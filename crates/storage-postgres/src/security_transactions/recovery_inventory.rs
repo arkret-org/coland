@@ -34,6 +34,45 @@ struct Document {
     inventory_digest: String,
 }
 
+const DOCUMENT: &str =
+    "SELECT i.canonical_bytes,i.inventory_digest FROM content_recovery_inventory_blobs i
+    JOIN blobs b ON b.id=i.blob_ref WHERE i.authorization_event_ref=$1 AND i.blob_ref=$2
+    AND b.storage_backend='recovery_inventory' AND b.visibility='device_bound'
+    AND NOT b.redacted AND NOT b.legal_hold FOR SHARE OF i,b";
+
+impl Document {
+    fn verified(
+        &self,
+        replacement: &ContentEndpoint,
+        cut: &CommittedEventRef,
+        authorization: &EventId,
+        reference: &BlobRef,
+    ) -> PersistenceResult<ContentRecoveryInventory> {
+        let inventory: ContentRecoveryInventory =
+            serde_json::from_slice(&self.canonical_bytes).map_err(invalid)?;
+        if &inventory.replacement != replacement
+            || inventory.actor_id != replacement.actor_id
+            || &inventory.pcr_cut != cut
+            || inventory.authorization_event_ref != *authorization
+            || arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?
+                != self.canonical_bytes
+            || arkret_crypto::content_history::recovery_inventory_digest(&inventory)
+                .map_err(invalid)?
+                .as_str()
+                != self.inventory_digest
+            || format!(
+                "ak:blob:sha256:{}",
+                arkret_canonical::sha256_hex(&self.canonical_bytes)
+            ) != reference.as_str()
+        {
+            return Err(invalid(
+                "stored private bytes differ from the prepared episode",
+            ));
+        }
+        Ok(inventory)
+    }
+}
+
 pub(super) async fn read(
     pool: &PgPool,
     reader: &HumanPcrHistoryReader,
@@ -55,32 +94,18 @@ pub(super) async fn read(
         episode.held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     }
-    let document=sql_query("SELECT i.canonical_bytes,i.inventory_digest FROM content_recovery_inventory_blobs i JOIN blobs b ON b.id=i.blob_ref WHERE i.authorization_event_ref=$1 AND i.blob_ref=$2 AND b.storage_backend='recovery_inventory' AND b.visibility='device_bound' AND NOT b.redacted AND NOT b.legal_hold FOR SHARE OF i,b")
-        .bind::<Text,_>(authorization.as_str()).bind::<Text,_>(reference.as_str()).get_result::<Document>(episode.held.connection()).await.optional().map_err(PersistenceError::database)?;
+    let document = sql_query(DOCUMENT)
+        .bind::<Text, _>(authorization.as_str())
+        .bind::<Text, _>(reference.as_str())
+        .get_result::<Document>(episode.held.connection())
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
     let Some(document) = document else {
         episode.held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
-    let inventory: ContentRecoveryInventory =
-        serde_json::from_slice(&document.canonical_bytes).map_err(invalid)?;
-    if inventory.replacement != value.replacement
-        || inventory.pcr_cut != value.pcr_cut
-        || inventory.authorization_event_ref != *authorization
-        || arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?
-            != document.canonical_bytes
-        || arkret_crypto::content_history::recovery_inventory_digest(&inventory)
-            .map_err(invalid)?
-            .as_str()
-            != document.inventory_digest
-        || format!(
-            "ak:blob:sha256:{}",
-            arkret_canonical::sha256_hex(&document.canonical_bytes)
-        ) != reference.as_str()
-    {
-        return Err(invalid(
-            "stored private bytes differ from the prepared episode",
-        ));
-    }
+    document.verified(&value.replacement, &value.pcr_cut, authorization, reference)?;
     episode.held.probe().await?;
     Ok(crate::pcr_history_read::guarded(
         episode.held,
@@ -172,6 +197,17 @@ async fn missing_publication(
     }))
 }
 
+// Traverse the frozen links, even when a predecessor subsequently completes.
+const EPISODES: &str = "WITH RECURSIVE episodes(id) AS (
+    SELECT authorization_event_ref FROM content_recovery_episodes
+     WHERE authorization_event_ref=$1 AND state='pending' AND security_completed_at IS NULL
+    UNION
+    SELECT prior.authorization_event_ref FROM episodes e
+    JOIN content_recovery_episodes parent ON parent.authorization_event_ref=e.id
+    JOIN content_recovery_census_sources s ON s.authorization_event_ref=e.id AND s.source_kind='predecessor'
+    JOIN content_recovery_episodes prior ON prior.authorization_event_ref=s.source->>'authorization_event_ref'
+     AND prior.actor_id=parent.actor_id AND prior.replacement=s.source->'replacement' AND prior.pcr_cut=s.source->'pcr_cut')";
+
 async fn confirm_governors(
     pool: &PgPool,
     authorization: &EventId,
@@ -183,11 +219,9 @@ async fn confirm_governors(
         return Ok(remote);
     };
     let mut conn = pg_conn(pool).await?;
-    let rows=sql_query("SELECT DISTINCT jsonb_build_object('realm',a.realm_id,'scope',s.effective_scope,'service',a.service_id) AS payload
-          FROM content_recovery_episodes e JOIN content_recovery_episodes prior ON prior.actor_id=e.actor_id
-          JOIN content_recovery_census_sources s ON s.authorization_event_ref=prior.authorization_event_ref
-          JOIN realm_authorities a ON a.realm_id=s.effective_scope->>'realm_id'
-         WHERE e.authorization_event_ref=$1 AND e.state='pending' AND prior.security_completed_at IS NULL AND a.service_id<>$2")
+    let rows=sql_query(format!("{EPISODES} SELECT DISTINCT jsonb_build_object('realm',a.realm_id,'scope',s.effective_scope,'service',a.service_id) AS payload
+          FROM episodes e JOIN content_recovery_census_sources s ON s.authorization_event_ref=e.id
+          JOIN realm_authorities a ON a.realm_id=s.effective_scope->>'realm_id' WHERE a.service_id<>$2"))
         .bind::<Text,_>(authorization.as_str()).bind::<Text,_>(service.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     drop(conn);
     for row in rows {
@@ -533,6 +567,78 @@ async fn claim_commits(
     Ok((!accepted.is_empty() && claims.as_ref() == Some(&accepted)).then_some(events))
 }
 
+fn group_key(scope: &ScopeRef, genesis: &EventId) -> PersistenceResult<Vec<u8>> {
+    arkret_canonical::canonical_json_bytes(
+        &json!({"effective_scope":scope,"genesis_event_ref":genesis}),
+    )
+    .map_err(invalid)
+}
+
+// An older inventory proves which exact groups must still be accounted for.
+// Its epoch and leaf list belonged to that cut and cannot supply the new base.
+async fn predecessor_groups(
+    conn: &mut AsyncPgConnection,
+    subject: &ContentEndpoint,
+    parent_cut: &CommittedEventRef,
+    source: &Value,
+    required: &mut BTreeSet<Vec<u8>>,
+) -> PersistenceResult<bool> {
+    let endpoint: ContentEndpoint =
+        serde_json::from_value(source["replacement"].clone()).map_err(invalid)?;
+    let cut: CommittedEventRef =
+        serde_json::from_value(source["pcr_cut"].clone()).map_err(invalid)?;
+    let id = &endpoint.authorization_event_ref;
+    if endpoint.actor_id != subject.actor_id
+        || source["authorization_event_ref"] != json!(id)
+        || cut.event_id != *id
+        || cut.stream_ref != parent_cut.stream_ref
+        || cut.stream_position >= parent_cut.stream_position
+    {
+        return Err(invalid("invalid frozen predecessor identity or ordering"));
+    }
+    let row = sql_query("SELECT jsonb_build_object('state',state,'blob',inventory_blob_ref) AS payload
+        FROM content_recovery_episodes WHERE authorization_event_ref=$1 AND actor_id=$2 AND replacement=$3 AND pcr_cut=$4 FOR SHARE")
+        .bind::<Text,_>(id.as_str()).bind::<Jsonb,_>(json!(subject.actor_id))
+        .bind::<Jsonb,_>(&source["replacement"]).bind::<Jsonb,_>(&source["pcr_cut"])
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(row) = row else { return Ok(false) };
+    let account = subject
+        .actor_id
+        .as_account_id()
+        .ok_or_else(|| invalid("predecessor is not a Human"))?;
+    let (event, commit) =
+        super::content_recovery_source::original(conn, id, cut.stream_ref.realm_id()).await?;
+    if commit.commit_id != cut.commit_id
+        || commit.stream_ref != cut.stream_ref
+        || commit.stream_position != cut.stream_position
+        || content_recovery_preparation::replacement(account, &event)? != endpoint
+    {
+        return Err(invalid(
+            "predecessor differs from its accepted PCR original",
+        ));
+    }
+    if row.payload["state"] == "pending" {
+        // Its frozen sources are reconciled by the same recursive traversal.
+        return Ok(true);
+    }
+    let reference: BlobRef =
+        serde_json::from_value(row.payload["blob"].clone()).map_err(invalid)?;
+    let document = sql_query(format!("{DOCUMENT} SKIP LOCKED"))
+        .bind::<Text, _>(id.as_str())
+        .bind::<Text, _>(reference.as_str())
+        .get_result::<Document>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+    let Some(document) = document else {
+        return Ok(false);
+    };
+    for entry in document.verified(&endpoint, &cut, id, &reference)?.entries {
+        required.insert(group_key(&entry.effective_scope, &entry.genesis_event_ref)?);
+    }
+    Ok(true)
+}
+
 async fn prepare(
     remote: &RemoteEvidence,
     materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
@@ -605,11 +711,30 @@ async fn prepare(
         return Err(invalid("replacement differs from native PCR unit"));
     }
     // All prior unfinished cuts contribute obligations, even when today's tree is empty.
-    let sources=sql_query("WITH RECURSIVE episodes(id) AS (SELECT $1::text UNION SELECT s.source->>'authorization_event_ref' FROM episodes e JOIN content_recovery_census_sources s ON s.authorization_event_ref=e.id WHERE s.source_kind='predecessor') SELECT jsonb_build_object('kind',s.source_kind,'scope',s.effective_scope,'source',s.source) AS payload FROM episodes e JOIN content_recovery_census_sources s ON s.authorization_event_ref=e.id WHERE s.source_kind<>'predecessor'")
+    let sources=sql_query(format!("{EPISODES} SELECT jsonb_build_object('kind',s.source_kind,'scope',s.effective_scope,'source',s.source,'parent_cut',p.pcr_cut) AS payload
+        FROM episodes e JOIN content_recovery_episodes p ON p.authorization_event_ref=e.id
+        JOIN content_recovery_census_sources s ON s.authorization_event_ref=e.id"))
         .bind::<Text,_>(authorization.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let mut required = BTreeSet::new();
     let mut groups = BTreeMap::new();
     let mut outcomes = Vec::new();
     for row in sources {
+        if row.payload["kind"] == "predecessor" {
+            let parent =
+                serde_json::from_value(row.payload["parent_cut"].clone()).map_err(invalid)?;
+            if !predecessor_groups(
+                conn,
+                &replacement,
+                &parent,
+                &row.payload["source"],
+                &mut required,
+            )
+            .await?
+            {
+                return Ok(false);
+            }
+            continue;
+        }
         let scope: ScopeRef =
             serde_json::from_value(row.payload["scope"].clone()).map_err(invalid)?;
         let source = &row.payload["source"];
@@ -625,10 +750,7 @@ async fn prepare(
                     source,
                 )
                 .await?;
-                let key = arkret_canonical::canonical_json_bytes(
-                    &json!({"effective_scope":scope,"genesis_event_ref":genesis}),
-                )
-                .map_err(invalid)?;
+                let key = group_key(&scope, &genesis)?;
                 groups.insert(key, (scope, genesis));
             }
             Some("outgoing_event") => {
@@ -673,10 +795,7 @@ async fn prepare(
                 &row.payload,
             )
             .await?;
-            let key = arkret_canonical::canonical_json_bytes(
-                &json!({"effective_scope":scope,"genesis_event_ref":genesis}),
-            )
-            .map_err(invalid)?;
+            let key = group_key(scope, &genesis)?;
             groups.insert(key, (scope.clone(), genesis));
         }
     }
@@ -714,6 +833,9 @@ async fn prepare(
         if !matches!(original.kind, EventKind::MlsCommit | EventKind::MlsGenesis) {
             return Err(invalid("outcome lacks a winning MLS original"));
         }
+    }
+    if required.iter().any(|key| !groups.contains_key(key)) {
+        return Ok(false);
     }
     let mut entries = Vec::new();
     for (scope, genesis) in groups.into_values() {

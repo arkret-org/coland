@@ -40,6 +40,23 @@ impl coland_storage::RecoveryInventoryPublicMaterial for AppState {
         Ok(located.bundle.current_assertion)
     }
 
+    async fn remote_publication(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+        request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+    ) -> coland_storage::PersistenceResult<Option<arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody>>{
+        match crate::routing::mls::read_peer_group_state_material(self, governor, request).await {
+            Ok(response) => Ok(Some(response)),
+            Err(error) if matches!(error.wire_code(), "not_found" | "revision_unavailable") => {
+                Ok(None)
+            }
+            Err(error) => Err(coland_storage::PersistenceError::Conflict(format!(
+                "revision_unavailable: recovery publication {}",
+                error.wire_code()
+            ))),
+        }
+    }
+
     async fn publication(
         &self,
         blob: &coland_storage::BlobRecord,

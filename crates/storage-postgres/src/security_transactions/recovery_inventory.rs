@@ -89,20 +89,101 @@ pub(super) async fn read(
     ))
 }
 
-type GovernorHeads = BTreeMap<arkret_wire::RealmId, arkret_wire::RealmAuthorityCurrentAssertion>;
+use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
+
+#[derive(Default)]
+struct RemoteEvidence {
+    heads: BTreeMap<arkret_wire::RealmId, arkret_wire::RealmAuthorityCurrentAssertion>,
+    trees: BTreeMap<
+        EventId,
+        (
+            MlsGroupStateMaterialRequestBody,
+            Vec<arkret_mls::MlsPublicEndpointLeaf>,
+        ),
+    >,
+}
+
+fn publication_refs(event: &arkret_wire::Event) -> PersistenceResult<(BlobRef, BlobRef)> {
+    use arkret_event_draft::EventPayloadExt as _;
+    match event.kind {
+        EventKind::MlsGenesis => {
+            let p = event.as_mls_genesis().map_err(invalid)?;
+            Ok((p.group_info_ref, p.ratchet_tree_ref))
+        }
+        EventKind::MlsCommit => {
+            let p = event.as_mls_commit().map_err(invalid)?;
+            Ok((p.group_info_ref().clone(), p.ratchet_tree_ref().clone()))
+        }
+        _ => Err(invalid("group state is not an MLS original")),
+    }
+}
+
+/// Select only an already anchored local original. Release the database
+/// connection before asking the governor for the two content-addressed blobs.
+async fn missing_publication(
+    pool: &PgPool,
+    scope: &ScopeRef,
+) -> PersistenceResult<Option<MlsGroupStateMaterialRequestBody>> {
+    let mut conn = pg_conn(pool).await?;
+    let stream = arkret_wire::CommitStreamRef::from_scope(scope, None).map_err(invalid)?;
+    let selector = arkret_wire::CurrentSelector::MlsGroup {
+        scope_ref: scope.clone(),
+    };
+    let Some((_, rows)) =
+        crate::replica_authorization::exact_current_evidence(&mut conn, &stream, &[selector])
+            .await?
+    else {
+        return Ok(None);
+    };
+    let Some(arkret_wire::CurrentState::Value { value, .. }) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    let group: arkret_wire::MlsGroupValue = serde_json::from_value(value).map_err(invalid)?;
+    if &group.effective_scope != scope {
+        return Err(invalid("foreign projection changed scope"));
+    }
+    let (event, _) =
+        original_in_scope(&mut conn, &group.current_mls_commit_event_ref, scope).await?;
+    let (info, tree) = publication_refs(&event)?;
+    if tree != group.public_tree_ref {
+        return Err(invalid("foreign tree differs from original"));
+    }
+    if crate::blobs::blob_for_delivery_in_connection(&mut conn, &info)
+        .await?
+        .is_some()
+        && crate::blobs::blob_for_delivery_in_connection(&mut conn, &tree)
+            .await?
+            .is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(MlsGroupStateMaterialRequestBody {
+        realm_id: event.realm_id,
+        effective_scope: scope.clone(),
+        mls_group_id: scope.canonical_mls_group_id().map_err(invalid)?,
+        epoch: group.epoch,
+        group_state_event_id: event.event_id,
+        caller_actor_id: None,
+        target_commit_event_ref: None,
+        target_epoch: None,
+        group_info_ref: info,
+        ratchet_tree_ref: tree,
+        max_response_bytes: None,
+    }))
+}
 
 async fn confirm_governors(
     pool: &PgPool,
     authorization: &EventId,
     service: &DidCoreId,
     materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
-) -> PersistenceResult<GovernorHeads> {
-    let mut heads = GovernorHeads::new();
+) -> PersistenceResult<RemoteEvidence> {
+    let mut remote = RemoteEvidence::default();
     let Some(materials) = materials else {
-        return Ok(heads);
+        return Ok(remote);
     };
     let mut conn = pg_conn(pool).await?;
-    let rows=sql_query("SELECT DISTINCT jsonb_build_object('realm',a.realm_id,'service',a.service_id) AS payload
+    let rows=sql_query("SELECT DISTINCT jsonb_build_object('realm',a.realm_id,'scope',s.effective_scope,'service',a.service_id) AS payload
           FROM content_recovery_episodes e JOIN content_recovery_episodes prior ON prior.actor_id=e.actor_id
           JOIN content_recovery_census_sources s ON s.authorization_event_ref=prior.authorization_event_ref
           JOIN realm_authorities a ON a.realm_id=s.effective_scope->>'realm_id'
@@ -112,13 +193,32 @@ async fn confirm_governors(
     for row in rows {
         let realm = serde_json::from_value(row.payload["realm"].clone()).map_err(invalid)?;
         let governor = serde_json::from_value(row.payload["service"].clone()).map_err(invalid)?;
-        let assertion = materials.governor_head(&realm, &governor).await?;
-        if assertion.realm_id != realm || assertion.current_service_id != governor {
-            return Err(invalid("governor changed during confirmation"));
+        if !remote.heads.contains_key(&realm) {
+            let assertion = materials.governor_head(&realm, &governor).await?;
+            if assertion.realm_id != realm || assertion.current_service_id != governor {
+                return Err(invalid("governor changed during confirmation"));
+            }
+            remote.heads.insert(realm, assertion);
         }
-        heads.insert(realm, assertion);
+        let scope = serde_json::from_value(row.payload["scope"].clone()).map_err(invalid)?;
+        if let Some(request) = missing_publication(pool, &scope).await?
+            && let Some(response) = materials.remote_publication(&governor, &request).await?
+        {
+            let bytes = response.validate_for_request(&request).map_err(invalid)?;
+            let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
+                &bytes.group_info_bytes,
+                &bytes.ratchet_tree_bytes,
+                request.mls_group_id.as_str(),
+                request.epoch,
+            )
+            .map_err(invalid)?;
+            let leaves = verified_leaves(&tracker, &request.ratchet_tree_ref)?;
+            remote
+                .trees
+                .insert(request.group_state_event_id.clone(), (request, leaves));
+        }
     }
-    Ok(heads)
+    Ok(remote)
 }
 
 async fn public_material(
@@ -128,11 +228,23 @@ async fn public_material(
     reference: &BlobRef,
     limit: usize,
 ) -> PersistenceResult<Option<Vec<u8>>> {
-    use arkret_models_collaboration::objects::blob::BlobVisibility;
     let Some(blob) = crate::blobs::blob_for_delivery_in_connection(conn, reference).await? else {
         return Ok(None);
     };
-    if blob.redacted
+    if !allowed_publication(&blob, realm, reference, limit) {
+        return Ok(None);
+    }
+    store.publication(&blob).await
+}
+
+fn allowed_publication(
+    blob: &coland_storage::BlobRecord,
+    realm: &arkret_wire::RealmId,
+    reference: &BlobRef,
+    limit: usize,
+) -> bool {
+    use arkret_models_collaboration::objects::blob::BlobVisibility;
+    !(blob.redacted
         || blob.legal_hold
         || blob.encryption.is_some()
         || !matches!(
@@ -144,15 +256,22 @@ async fn public_material(
             .as_deref()
             .is_some_and(|id| id != realm.as_str())
         || reference.as_str().strip_prefix("ak:blob:sha256:") != Some(blob.sha256.as_str())
-        || usize::try_from(blob.size_bytes).map_or(true, |size| size > limit)
-    {
-        return Ok(None);
+        || usize::try_from(blob.size_bytes).map_or(true, |size| size > limit))
+}
+
+fn verified_leaves(
+    tracker: &arkret_mls::MlsPublicGroupTracker,
+    reference: &BlobRef,
+) -> PersistenceResult<Vec<arkret_mls::MlsPublicEndpointLeaf>> {
+    let bytes = tracker.ratchet_tree_bytes().map_err(invalid)?;
+    if reference.as_str() != format!("ak:blob:sha256:{}", arkret_canonical::sha256_hex(bytes)) {
+        return Err(invalid("RFC tree differs from accepted publication"));
     }
-    store.publication(&blob).await
+    tracker.leaves().map_err(invalid)
 }
 
 async fn entry(
-    heads: &GovernorHeads,
+    remote: &RemoteEvidence,
     materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
     pcr_cut: &CommittedEventRef,
     conn: &mut AsyncPgConnection,
@@ -186,7 +305,7 @@ async fn entry(
         else {
             return Ok(None);
         };
-        let Some(assertion) = heads.get(realm) else {
+        let Some(assertion) = remote.heads.get(realm) else {
             return Ok(None);
         };
         if assertion.expires_at <= chrono::Utc::now() {
@@ -227,17 +346,35 @@ async fn entry(
     {
         return Err(invalid("group head differs from its originals"));
     }
-    use arkret_event_draft::EventPayloadExt as _;
-    let (info_ref, published_tree) = if event.kind == EventKind::MlsGenesis {
-        let p = event.as_mls_genesis().map_err(invalid)?;
-        (p.group_info_ref, p.ratchet_tree_ref)
-    } else {
-        let p = event.as_mls_commit().map_err(invalid)?;
-        (p.group_info_ref().clone(), p.ratchet_tree_ref().clone())
-    };
+    let (info_ref, published_tree) = publication_refs(&event)?;
     let group_id = scope.canonical_mls_group_id().map_err(invalid)?;
-    let tracker = if let Some(state) = local_state {
-        arkret_mls::MlsPublicGroupTracker::restore(&state, group_id.as_str(), value.epoch)
+    if value.public_tree_ref != published_tree {
+        return Err(invalid("current tree differs from publication"));
+    }
+    let leaves = if let Some(state) = local_state {
+        let tracker =
+            arkret_mls::MlsPublicGroupTracker::restore(&state, group_id.as_str(), value.epoch)
+                .map_err(invalid)?;
+        verified_leaves(&tracker, &published_tree)?
+    } else if let Some((request, leaves)) = remote.trees.get(&base) {
+        if request.effective_scope != scope
+            || request.epoch != value.epoch
+            || request.mls_group_id != group_id
+            || request.group_info_ref != info_ref
+            || request.ratchet_tree_ref != published_tree
+        {
+            return Ok(None);
+        }
+        // A local retention or disclosure decision must survive a peer fetch.
+        for reference in [&info_ref, &published_tree] {
+            if let Some(row) =
+                crate::blobs::blob_for_delivery_in_connection(conn, reference).await?
+                && !allowed_publication(&row, realm, reference, usize::MAX)
+            {
+                return Ok(None);
+            }
+        }
+        leaves.clone()
     } else {
         let Some(store) = materials else {
             return Ok(None);
@@ -246,26 +383,28 @@ async fn entry(
         let Some(info) = public_material(conn, store, realm, &info_ref, limit).await? else {
             return Ok(None);
         };
-        let Some(tree) = public_material(conn, store, realm, &published_tree, limit.saturating_sub(info.len())).await? else {
+        let Some(tree) = public_material(
+            conn,
+            store,
+            realm,
+            &published_tree,
+            limit.saturating_sub(info.len()),
+        )
+        .await?
+        else {
             return Ok(None);
         };
-        arkret_mls::MlsPublicGroupTracker::from_external(
+        let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
             &info,
             &tree,
             group_id.as_str(),
             value.epoch,
         )
-    }
-    .map_err(invalid)?;
-    let tree = tracker.ratchet_tree_bytes().map_err(invalid)?;
-    if value.public_tree_ref != published_tree
-        || published_tree.as_str()
-            != format!("ak:blob:sha256:{}", arkret_canonical::sha256_hex(tree))
-    {
-        return Err(invalid("RFC tree does not match the accepted publication"));
-    }
+        .map_err(invalid)?;
+        verified_leaves(&tracker, &published_tree)?
+    };
     let mut old_leaves = Vec::new();
-    for leaf in tracker.leaves().map_err(invalid)? {
+    for leaf in leaves {
         if leaf.actor_id != replacement.actor_id {
             continue;
         }
@@ -395,7 +534,7 @@ async fn claim_commits(
 }
 
 async fn prepare(
-    heads: &GovernorHeads,
+    remote: &RemoteEvidence,
     materials: Option<&dyn coland_storage::RecoveryInventoryPublicMaterial>,
     conn: &mut AsyncPgConnection,
     service: &DidCoreId,
@@ -579,7 +718,7 @@ async fn prepare(
     let mut entries = Vec::new();
     for (scope, genesis) in groups.into_values() {
         let Some(entry) = entry(
-            heads,
+            remote,
             materials,
             &cut,
             conn,
@@ -596,7 +735,10 @@ async fn prepare(
     }
     let now = chrono::Utc::now();
     if valid_until.is_some_and(|until| until <= now)
-        || heads.values().any(|assertion| assertion.expires_at <= now)
+        || remote
+            .heads
+            .values()
+            .any(|assertion| assertion.expires_at <= now)
     {
         return Ok(false);
     }

@@ -56,7 +56,7 @@ pub(crate) async fn locked_active(
     sql_query("SELECT to_jsonb(a.realm_id) AS payload FROM principal_resolutions p JOIN realm_authorities a ON a.realm_id=p.pcr_realm_id WHERE p.principal_id=$1 AND p.station_id=$2 FOR UPDATE OF a NOWAIT")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional()
-        .map_err(|_| PersistenceError::Conflict("temporarily_unavailable: recovery membership subject cut is busy or unavailable".into()))?
+        .map_err(|error| PersistenceError::Conflict(format!("temporarily_unavailable: recovery membership subject cut is unavailable: {error}")))?
         .ok_or_else(|| PersistenceError::Conflict("revision_unavailable: recovery membership subject has no native PCR".into()))?;
     crate::pcr_private_authority::lock_holder(conn, account, Some(&account.station_id)).await?;
     let blocked = sql_query("SELECT EXISTS(SELECT 1 FROM content_recovery_episodes WHERE actor_id=$1 AND security_completed_at IS NULL) AS blocked")

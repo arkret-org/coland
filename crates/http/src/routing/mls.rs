@@ -512,12 +512,23 @@ pub(crate) async fn read_member_group_state_material(
     // The Account Station never exposes a peer credential to the device. The
     // signed request carries the same exact caller and target selectors that
     // the governance Station will recheck at its own durable cut.
-    let body = arkret_canonical::canonical_json_bytes(&peer_request)
+    read_peer_group_state_material(state, &authority.service_id, &peer_request).await
+}
+
+pub(crate) async fn read_peer_group_state_material(
+    state: &AppState,
+    governor: &arkret_wire::DidCoreId,
+    peer_request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+) -> Result<
+    arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody,
+    AppError,
+> {
+    let body = arkret_canonical::canonical_json_bytes(peer_request)
         .map_err(|error| AppError::internal(format!("MLS material peer body: {error}")))?;
     let max_bytes = arkret_models_collaboration::mls_group_state_material::MLS_GROUP_STATE_MATERIAL_MAX_RESPONSE_BYTES as usize * 2;
     let response = crate::routing::federation::outbox::signed_peer_request(
         state,
-        authority.service_id.as_str(),
+        governor.as_str(),
         arkret_wire::PATH_PEER_MLS_GROUP_STATE_MATERIAL,
         &body,
         max_bytes,
@@ -534,7 +545,7 @@ pub(crate) async fn read_member_group_state_material(
         serde_json::from_slice(&response.body)
             .map_err(|_| mls_group_state_material_revision_unavailable())?;
     outcome
-        .validate_for_request(&peer_request)
+        .validate_for_request(peer_request)
         .map_err(|_| mls_group_state_material_revision_unavailable())?;
     Ok(outcome)
 }

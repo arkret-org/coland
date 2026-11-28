@@ -529,6 +529,13 @@ pub trait RecoveryInventoryPublicMaterial: Send + Sync {
         service: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<arkret_wire::RealmAuthorityCurrentAssertion>;
 
+    /// Fetch the exact governor publication under the Station's replication right.
+    async fn remote_publication(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+        request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialResponseBody>>;
+
     async fn publication(&self, blob: &crate::BlobRecord) -> PersistenceResult<Option<Vec<u8>>>;
 }
 

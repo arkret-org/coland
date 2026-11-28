@@ -798,6 +798,11 @@ pub(crate) async fn queue_replicated_welcomes_in_connection(
             .map_err(crate::PgTransactionError::into_persistence);
         match attempt {
             Ok(()) => {}
+            // Lock contention leaves the native cut undecided. The peer must
+            // replay the exact item before its transport receipt is committed.
+            Err(error) if error.conflict_code() == Some(ConflictCode::TemporarilyUnavailable) => {
+                return Err(error);
+            }
             Err(PersistenceError::Conflict(detail) | PersistenceError::SchemaViolation(detail)) => {
                 tracing::warn!(
                     welcome_id = %welcome.delivery.welcome_id.as_str(),
@@ -835,20 +840,58 @@ async fn queue_one_replicated_welcome(
         &delivery.recipient_actor_id,
     )
     .await?;
+    let request = welcome
+        .roster_witness
+        .as_ref()
+        .map(|witness| {
+            let request: MlsAttestAddRequestBody =
+                serde_json::from_slice(&witness.signed_attest_add_request_canonical_json)
+                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            request
+                .validate_claim_binding()
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            if arkret_canonical::canonical_json_bytes(&request)
+                .map_err(PersistenceError::database)?
+                != witness.signed_attest_add_request_canonical_json
+            {
+                return Err(PersistenceError::SchemaViolation(
+                    "MLS Add attestation outbox body is not canonical JSON".to_owned(),
+                ));
+            }
+            Ok(request)
+        })
+        .transpose()?;
     if claim_welcome_binding_in_connection(conn, delivery.keypackage_claim_ref.as_str())
         .await?
         .is_some()
     {
         bind_claim_welcome_in_connection(conn, claim, delivery).await?;
-        return store_recipient_roster_outbox(conn, event, commit, welcome, at).await;
+        return store_recipient_roster_outbox(conn, event, commit, welcome, request.as_ref(), at)
+            .await;
     }
     require_native_welcome_target(conn, welcome).await?;
+    if let Some(proof) = &request
+        && is_frozen_recovery_claim(
+            conn,
+            welcome,
+            claim,
+            &proof.attestation.authorization_event_ref,
+        )
+        .await?
+    {
+        // The governor accepted this Add while its claim was live. Reconcile
+        // the winning original without creating a Welcome delivery or an ACK
+        // binding for the superseded Device.
+        require_live_claim(conn, claim, Some(commit.committed_at)).await?;
+        return store_recipient_roster_outbox(conn, event, commit, welcome, request.as_ref(), at)
+            .await;
+    }
     require_live_claim(conn, claim, Some(at)).await?;
     crate::devices::enqueue_mls_welcome_in_connection(conn, delivery, event_pk, at, None)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
     bind_claim_welcome_in_connection(conn, claim, delivery).await?;
-    store_recipient_roster_outbox(conn, event, commit, welcome, at).await?;
+    store_recipient_roster_outbox(conn, event, commit, welcome, request.as_ref(), at).await?;
     if welcome.applet_device_scope_guard.is_some() {
         // Queue/outbox writers may wait while temporal sources expire. Refuse
         // only this delivery at the replica's existing savepoint.
@@ -857,29 +900,55 @@ async fn queue_one_replicated_welcome(
     Ok(())
 }
 
+async fn is_frozen_recovery_claim(
+    conn: &mut AsyncPgConnection,
+    welcome: &coland_storage::VerifiedMlsWelcome,
+    claim: &coland_storage::MlsWelcomeClaimLedgerKey,
+    original_authorization: &arkret_wire::EventId,
+) -> PersistenceResult<bool> {
+    let delivery = &welcome.delivery;
+    if !matches!(
+        delivery.recipient_endpoint,
+        arkret_wire::MlsWelcomeRecipientEndpoint::Device { .. }
+    ) || !crate::content_recovery_fence::locked_active(conn, &delivery.recipient_actor_id)
+        .await?
+    {
+        return Ok(false);
+    }
+    let origin = serde_json::json!({
+        "source_id": claim.source_id,
+        "claim_request_id": claim.claim_request_id,
+        "request_digest": claim.request_digest,
+    });
+    let held = sql_query(
+        "SELECT s.source AS payload FROM content_recovery_episodes e
+         JOIN content_recovery_census_sources s USING (authorization_event_ref)
+         WHERE e.actor_id=$1 AND e.security_completed_at IS NULL
+           AND e.authorization_event_ref <> $2 AND s.effective_scope=$3
+           AND s.source_kind='incoming_claim' AND s.source=$4 LIMIT 1 FOR SHARE OF e",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(delivery.recipient_actor_id))
+    .bind::<Text, _>(original_authorization.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(delivery.effective_scope))
+    .bind::<Jsonb, _>(origin)
+    .get_result::<crate::JsonPayloadRow>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    Ok(held.is_some())
+}
+
 async fn store_recipient_roster_outbox(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::RealmCommit,
     welcome: &coland_storage::VerifiedMlsWelcome,
+    request: Option<&MlsAttestAddRequestBody>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    let Some(witness) = &welcome.roster_witness else {
+    let (Some(witness), Some(request)) = (&welcome.roster_witness, request) else {
         return Ok(());
     };
-    let request: MlsAttestAddRequestBody =
-        serde_json::from_slice(&witness.signed_attest_add_request_canonical_json)
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    request
-        .validate_claim_binding()
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let exact_bytes =
-        arkret_canonical::canonical_json_bytes(&request).map_err(PersistenceError::database)?;
-    if exact_bytes != witness.signed_attest_add_request_canonical_json {
-        return Err(PersistenceError::SchemaViolation(
-            "MLS Add attestation outbox body is not canonical JSON".to_owned(),
-        ));
-    }
     let attestation = &request.attestation;
     let delivery = &welcome.delivery;
     let payload: MlsCommitPayload = serde_json::from_value(

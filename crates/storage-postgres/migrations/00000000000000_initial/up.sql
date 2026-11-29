@@ -3224,12 +3224,19 @@ CREATE TABLE content_recovery_group_commits (
     producer_signer_fact BYTEA NOT NULL,
     excluded_endpoints JSONB NOT NULL CHECK(jsonb_typeof(excluded_endpoints)='array'),
     isolation_commit_id TEXT REFERENCES realm_commits(commit_id) CHECK(step='external' OR isolation_commit_id IS NULL),
-    scope_cleanup JSONB CHECK(scope_cleanup IS NULL OR
-        (step='remove' AND scope_cleanup->>'state'='rekeyed')),
     PRIMARY KEY (authorization_event_ref, scope_key, step)
 );
 CREATE INDEX content_recovery_group_exclusions_by_scope
     ON content_recovery_group_commits(scope_key) WHERE step='external';
+-- Personal results belong to the native Account episode, including remote Realms.
+CREATE TABLE content_recovery_scope_results (
+    authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref) ON DELETE CASCADE,
+    scope_key TEXT NOT NULL,
+    winning_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+    scope_cleanup JSONB NOT NULL CHECK((scope_cleanup->>'state'='rekeyed'
+        AND scope_cleanup->'winning_commit'->>'commit_id'=winning_commit_id) IS TRUE),
+    PRIMARY KEY (authorization_event_ref, scope_key)
+);
 ALTER TABLE content_recovery_episodes ADD CONSTRAINT recovery_inventory_same_episode
     FOREIGN KEY(authorization_event_ref,inventory_blob_ref)
     REFERENCES content_recovery_inventory_blobs(authorization_event_ref,blob_ref);

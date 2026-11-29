@@ -61,6 +61,21 @@ pub(crate) async fn validate_root_basis(
     group: &MlsGroupValue,
     declaration: &Event,
 ) -> PersistenceResult<()> {
+    if root.effective_scope != group.effective_scope
+        || root.genesis_event_ref != group.genesis_event_ref
+        || root.cipher_suite != group.cipher_suite.as_str()
+        || root.epoch > group.epoch
+    {
+        return Err(invalid("content root context differs from its accepted group"));
+    }
+    validate_original_root_basis(conn, root, declaration).await
+}
+
+pub(crate) async fn validate_original_root_basis(
+    conn: &mut AsyncPgConnection,
+    root: &ContentRootContext,
+    declaration: &Event,
+) -> PersistenceResult<()> {
     root.validate()
         .map_err(|error| invalid(error.to_string()))?;
     let strategy = declaration
@@ -68,15 +83,11 @@ pub(crate) async fn validate_root_basis(
         .map_err(|error| invalid(error.to_string()))?
         .object
         .initial_encryption_backup_strategy;
-    if root.effective_scope != group.effective_scope
-        || root.genesis_event_ref != group.genesis_event_ref
-        || root.cipher_suite != group.cipher_suite.as_str()
-        || root.backup_strategy_ref != declaration.event_id
+    if root.backup_strategy_ref != declaration.event_id
         || root.encryption_backup_strategy != strategy
-        || root.epoch > group.epoch
     {
         return Err(invalid(
-            "content root context differs from its accepted group or original strategy",
+            "content root context differs from its original strategy",
         ));
     }
     let state = original_event(conn, &root.group_state_ref).await?;

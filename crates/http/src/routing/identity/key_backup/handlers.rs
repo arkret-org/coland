@@ -430,6 +430,7 @@ pub(super) async fn put_key_backup(
                         .with_reason_code(arkret_wire::ReasonCode::SERIES_SEQ_NOT_MONOTONIC);
                 }
                 Some(ConflictCode::FailedPrecondition) => {
+                    tracing::warn!(%error, "key backup authority precondition failed");
                     return crate::app_error!(
                         FailedPrecondition,
                         "backup authority precondition failed"

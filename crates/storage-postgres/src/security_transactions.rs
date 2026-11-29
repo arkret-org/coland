@@ -19,6 +19,7 @@ mod content_recovery_preparation;
 mod content_recovery_source;
 pub(crate) mod federated_rekey;
 pub(crate) mod local_rekey;
+pub(crate) mod rekey_exclusions;
 mod recovery_census_cut;
 mod recovery_inventory;
 mod recovery_unit;

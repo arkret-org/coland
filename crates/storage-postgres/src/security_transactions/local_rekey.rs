@@ -306,9 +306,16 @@ pub(crate) async fn accept(
         }
         "remove"
     };
+    let excluded = super::rekey_exclusions::accepted_endpoints(
+        conn,
+        &key,
+        &group.value.current_mls_commit_event_ref,
+        &entry.old_leaves,
+    )
+    .await?;
     sql_query(
-        "INSERT INTO content_recovery_group_commits(authorization_event_ref,scope_key,step,event_ref,commit_id,recovery_source,producer_signer_fact)
-         VALUES($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO content_recovery_group_commits(authorization_event_ref,scope_key,step,event_ref,commit_id,recovery_source,producer_signer_fact,excluded_endpoints)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind::<Text, _>(auth.as_str())
     .bind::<Text, _>(&key)
@@ -317,6 +324,7 @@ pub(crate) async fn accept(
     .bind::<Text, _>(tx.commit.commit_id.as_str())
     .bind::<Binary, _>(arkret_canonical::canonical_json_bytes(source).map_err(invalid)?)
     .bind::<Binary, _>(arkret_canonical::canonical_json_bytes(fact).map_err(invalid)?)
+    .bind::<Jsonb, _>(json!(excluded))
     .execute(conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -346,45 +354,37 @@ pub(crate) async fn is_accepted_replacement(
     Ok(row.is_some())
 }
 
-/// A confirmed scope remains closed to application traffic until its own
-/// accepted removal has an adequate, independently admitted root package.
+/// Under the Realm authority cut, check the group's accepted exclusion and RFC
+/// winners. Private root backup and completion remain independent home facts.
 pub(crate) async fn require_sendable(
     conn: &mut AsyncPgConnection,
     scope: &ScopeRef,
 ) -> PersistenceResult<()> {
     let key = crate::mls_group_current_states::scope_key(scope)?;
-    // The foreign Account has no private episode on its governor. Its first
-    // accepted External Commit records the local obligation at that same cut.
-    let foreign=sql_query("SELECT to_jsonb(x.event_ref) AS payload FROM content_recovery_group_commits x
-        WHERE x.scope_key=$1 AND x.step='external' AND NOT EXISTS
-          (SELECT 1 FROM content_recovery_episodes e WHERE e.authorization_event_ref=x.authorization_event_ref)
-        AND NOT EXISTS (SELECT 1 FROM content_recovery_group_commits r WHERE r.scope_key=x.scope_key
-          AND r.authorization_event_ref=x.authorization_event_ref AND r.scope_cleanup IS NOT NULL) LIMIT 1 FOR SHARE OF x")
-        .bind::<Text,_>(&key).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if foreign.is_some() {
-        return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());
-    }
-    let row = sql_query(
-        "SELECT to_jsonb(e.authorization_event_ref) AS payload
-         FROM content_recovery_episodes e
-         JOIN content_recovery_census_sources s USING(authorization_event_ref)
-         WHERE s.effective_scope=$1
-         AND e.security_completed_at IS NULL
-         AND NOT EXISTS(SELECT 1
-         FROM content_recovery_group_commits c
-         WHERE c.authorization_event_ref=e.authorization_event_ref
-         AND c.scope_key=$2
-         AND c.scope_cleanup IS NOT NULL)
-         LIMIT 1
-         FOR SHARE OF e",
+    let unresolved = sql_query(
+        "WITH obligations AS (
+             SELECT x.authorization_event_ref
+             FROM content_recovery_group_commits x WHERE x.scope_key=$1 AND x.step='external'
+             UNION
+             SELECT e.authorization_event_ref
+             FROM content_recovery_episodes e JOIN content_recovery_census_sources s USING(authorization_event_ref)
+             WHERE s.effective_scope=$2 AND e.security_completed_at IS NULL
+         )
+         SELECT to_jsonb(o.authorization_event_ref) AS payload FROM obligations o
+         WHERE NOT EXISTS (
+             SELECT 1 FROM content_recovery_group_commits r
+             JOIN realm_commits c ON c.commit_id=r.isolation_commit_id
+             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.mls.commit'
+             WHERE r.scope_key=$1 AND r.authorization_event_ref=o.authorization_event_ref AND r.step='external'
+         ) LIMIT 1",
     )
-    .bind::<Jsonb, _>(json!(scope))
     .bind::<Text, _>(&key)
+    .bind::<Jsonb, _>(json!(scope))
     .get_result::<JsonPayloadRow>(conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?;
-    if row.is_some() {
+    if unresolved.is_some() {
         return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());
     }
     Ok(())

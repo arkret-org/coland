@@ -210,6 +210,9 @@ pub(crate) async fn bind_add_in_connection(
     let rows = sql_query("SELECT leaf_index,actor_id,binding,origin_event_ref,origin_signature_key,leaf_signature_key FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND origin_event_ref=$2 AND origin_signature_key=$3 FOR UPDATE")
         .bind::<Text,_>(&key).bind::<Text,_>(attestation.commit_event_ref.as_str()).bind::<Text,_>(attestation.leaf_signature_key_base64url.as_str())
         .get_results::<BindingRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
     for row in rows {
         let binding = ContentEndpoint {
             actor_id: attestation.actor_id.clone(),
@@ -231,7 +234,7 @@ pub(crate) async fn bind_add_in_connection(
             .bind::<Text,_>(&key).bind::<BigInt,_>(row.leaf_index).bind::<Jsonb,_>(value)
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
-    Ok(())
+    crate::security_transactions::rekey_exclusions::record_isolation(conn, &key).await
 }
 
 fn unavailable(detail: impl Into<String>) -> PersistenceError {

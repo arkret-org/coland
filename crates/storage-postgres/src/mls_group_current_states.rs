@@ -297,6 +297,8 @@ async fn install_authorized_mls_group(
     let key = scope_key(&event.scope_ref)?;
     let current = locked_group(conn, &key).await?;
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
+    crate::security_transactions::rekey_exclusions::guard_transition(conn, transaction, installation)
+        .await?;
     let next = match event.kind {
         EventKind::MlsGenesis => {
             if current.is_some() {
@@ -428,6 +430,9 @@ async fn install_authorized_mls_group(
     }
     store_public_blobs(conn, event, &installation.public_blobs, commit).await?;
     crate::content_endpoint_bindings::install_in_connection(conn, transaction).await?;
+    if event.kind == EventKind::MlsCommit {
+        crate::security_transactions::rekey_exclusions::record_isolation(conn, &key).await?;
+    }
     crate::direct_conversation_admission::record_group_state_in_connection(
         conn,
         event,

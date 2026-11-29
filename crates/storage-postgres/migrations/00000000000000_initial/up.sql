@@ -3222,10 +3222,14 @@ CREATE TABLE content_recovery_group_commits (
     commit_id TEXT NOT NULL UNIQUE REFERENCES realm_commits(commit_id),
     recovery_source BYTEA NOT NULL,
     producer_signer_fact BYTEA NOT NULL,
+    excluded_endpoints JSONB NOT NULL CHECK(jsonb_typeof(excluded_endpoints)='array'),
+    isolation_commit_id TEXT REFERENCES realm_commits(commit_id) CHECK(step='external' OR isolation_commit_id IS NULL),
     scope_cleanup JSONB CHECK(scope_cleanup IS NULL OR
         (step='remove' AND scope_cleanup->>'state'='rekeyed')),
     PRIMARY KEY (authorization_event_ref, scope_key, step)
 );
+CREATE INDEX content_recovery_group_exclusions_by_scope
+    ON content_recovery_group_commits(scope_key) WHERE step='external';
 ALTER TABLE content_recovery_episodes ADD CONSTRAINT recovery_inventory_same_episode
     FOREIGN KEY(authorization_event_ref,inventory_blob_ref)
     REFERENCES content_recovery_inventory_blobs(authorization_event_ref,blob_ref);

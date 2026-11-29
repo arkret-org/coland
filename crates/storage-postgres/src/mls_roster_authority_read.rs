@@ -1,6 +1,7 @@
 //! Complete MLS historical roster at one member-authorized PostgreSQL cut.
 //! Never expose a partial result: missing/corrupt Add provenance is uniformly
 //! unavailable to an otherwise authorized caller.
+mod recovery;
 
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::mls_roster_authority::{
@@ -588,6 +589,9 @@ async fn read_in_connection(
             attestor_resolution,
         });
         historical_add_proofs.push(proof);
+    }
+    if !recovery::merge(conn, request, &key, &target_commit, &mut records).await? {
+        return Ok(unavailable());
     }
     Ok(MlsRosterAuthorityRead::Authorized {
         facts: Some(MlsRosterAuthorityFacts {

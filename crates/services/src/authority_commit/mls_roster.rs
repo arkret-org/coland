@@ -218,6 +218,20 @@ impl AuthorityCommitApplication {
 fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
     let mut proofs = facts.historical_add_proofs.iter();
     for record in &facts.records {
+        if let MlsRosterRecord::Recovery {
+            commit_event,
+            recovery_source,
+            producer_signer_fact,
+            ..
+        } = record
+            && (record.validate_shape().is_err()
+                || arkret_identity::content_scope_cleanup::verify_mls_recovery_source(recovery_source).is_err()
+                || arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
+                    commit_event, producer_signer_fact, commit_event.event_id.digest_suite_code().digest_suite()
+                ).is_err())
+        {
+            return false;
+        }
         if let MlsRosterRecord::Add {
             attestation,
             claim_issuer_resolution,

@@ -1278,7 +1278,7 @@ async fn post_peer<T: serde::Serialize>(
     Ok(response.body)
 }
 
-async fn ensure_historical_method_key(
+pub(crate) async fn ensure_historical_method_key(
     state: &AppState,
     located: &mut LocatedRealmAuthority,
     signature: &arkret_wire::DetachedObjectSignature,

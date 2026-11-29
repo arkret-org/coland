@@ -95,11 +95,82 @@ fn json_page(page: MlsRosterAuthorityReadResponseBody) -> JsonResult<serde_json:
     json_ok(value)
 }
 
+async fn recovery_proofs(
+    state: &AppState,
+    page: &MlsRosterAuthorityReadResponseBody,
+    request: &MlsRosterAuthorityReadRequestBody,
+    governor: &DidCoreId,
+) -> Result<Vec<arkret::VerifiedMlsRosterRecoveryRecord>, AppError> {
+    use arkret::MlsRosterRecord;
+    let mut proofs = Vec::new();
+    let mut authority = None;
+    for record in &page.records {
+        let MlsRosterRecord::Recovery {
+            covering_commit, ..
+        } = record
+        else {
+            continue;
+        };
+        let material_request = arkret::mls_roster_recovery_material_request(record, request)
+            .map_err(|_| unavailable())?;
+        let stored = state
+            .authority_commits()
+            .committed_event(&material_request.group_state_event_id)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        let original = arkret_wire::CommittedEventFullView {
+            event: stored.event,
+            commit: stored.commit,
+        };
+        let material = if governor == &state.service_core_id() {
+            super::serve_group_state_material(
+                state,
+                &material_request.as_peer_request(),
+                &original.event,
+            )
+            .await
+        } else {
+            super::read_member_group_state_material(state, &material_request).await
+        }
+        .map_err(|_| unavailable())?;
+        let located = match &mut authority {
+            Some(located) => located,
+            None => authority.insert(
+                crate::routing::realm_join::resolve_verified_authority_of_service(
+                    state,
+                    &request.realm_id,
+                    governor,
+                )
+                .await
+                .map_err(|_| unavailable())?,
+            ),
+        };
+        for signature in [&original.commit.signature, &covering_commit.signature] {
+            crate::state::ensure_historical_method_key(state, located, signature)
+                .await
+                .map_err(|_| unavailable())?;
+        }
+        proofs.push(
+            arkret::verify_mls_roster_recovery_record(
+                record,
+                &original,
+                &material,
+                &located.authority,
+                &located.keys,
+            )
+            .map_err(|_| unavailable())?,
+        );
+    }
+    Ok(proofs)
+}
+
 fn self_json_page(
     page: MlsRosterAuthorityReadResponseBody,
     request: &MlsRosterAuthorityReadRequestBody,
     authority: &DidCoreId,
     resolution: &arkret_models_identity::AuthenticatedServiceResolution,
+    recoveries: &[arkret::VerifiedMlsRosterRecoveryRecord],
     guard: Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
 ) -> GuardedJsonResult<serde_json::Value> {
     for record in &page.records {
@@ -122,9 +193,10 @@ fn self_json_page(
         }
     }
     let head = page.manifest.authority_head_commit_event_ref.clone();
-    let projected =
-        arkret::project_mls_self_roster_authority_page(page, request, authority, &head, resolution)
-            .map_err(|_| unavailable())?;
+    let projected = arkret::project_mls_self_roster_authority_page_with_recovery(
+        page, request, authority, &head, resolution, recoveries,
+    )
+    .map_err(|_| unavailable())?;
     guarded_json_ok(
         serde_json::to_value(projected).map_err(|_| unavailable())?,
         guard,
@@ -255,8 +327,16 @@ pub(super) async fn resolve_self_mls_roster_authority(
             )
             .await
             .map_err(|_| unavailable())?;
+        let recoveries = recovery_proofs(state, &page, &request, &authority.service_id).await?;
         recheck_self_cut(state, &member_request, &request, &authority).await?;
-        return self_json_page(page, &request, &authority.service_id, &resolution, guard);
+        return self_json_page(
+            page,
+            &request,
+            &authority.service_id,
+            &resolution,
+            &recoveries,
+            guard,
+        );
     }
     if !matches!(authorized, Preflight::ForwardRequired) {
         return Err(unavailable());
@@ -309,8 +389,16 @@ pub(super) async fn resolve_self_mls_roster_authority(
     {
         return Err(unavailable());
     }
+    let recoveries = recovery_proofs(state, &page, &request, &authority.service_id).await?;
     recheck_self_cut(state, &member_request, &request, &authority).await?;
-    self_json_page(page, &request, &authority.service_id, &resolution, guard)
+    self_json_page(
+        page,
+        &request,
+        &authority.service_id,
+        &resolution,
+        &recoveries,
+        guard,
+    )
 }
 
 #[salvo::oapi::endpoint(
@@ -335,5 +423,7 @@ pub(super) async fn resolve_peer_mls_roster_authority(
     {
         return Err(not_found());
     }
-    json_page(governance_page(state, &request, Some(&peer.source_service_id)).await?)
+    let page = governance_page(state, &request, Some(&peer.source_service_id)).await?;
+    recovery_proofs(state, &page, &request, &state.service_core_id()).await?;
+    json_page(page)
 }

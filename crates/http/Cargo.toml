@@ -27,7 +27,7 @@ test-support = [
 [dependencies]
 anyhow.workspace = true
 arc-swap.workspace = true
-arkret.workspace = true
+arkret = { workspace = true, features = ["mls"] }
 arkret-bootstrap.workspace = true
 arkret-canonical.workspace = true
 arkret-crypto = { workspace = true, features = ["account-data"] }

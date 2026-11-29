@@ -41,8 +41,14 @@ pub(super) async fn native_inventory(
     let MlsWelcomeRecipientEndpoint::Device { device_id } = &r.replacement.endpoint else {
         return Err(invalid("requires a Human Device"));
     };
-    let producer=event.account_device_producer().map_err(invalid)?.ok_or_else(||invalid("missing Device signature"))?;
-    if &producer.account_id!=account || &producer.device_id!=device_id || r.authorization_event_ref!=r.replacement.authorization_event_ref {
+    let producer = event
+        .account_device_producer()
+        .map_err(invalid)?
+        .ok_or_else(|| invalid("missing Device signature"))?;
+    if &producer.account_id != account
+        || &producer.device_id != device_id
+        || r.authorization_event_ref != r.replacement.authorization_event_ref
+    {
         return Err(invalid("Event producer differs from replacement Device"));
     }
     if event.actual_signer() != &event.actor_id
@@ -66,10 +72,6 @@ pub(super) async fn native_inventory(
          AND e.state='prepared'
          AND e.security_completed_at IS NULL
          AND i.inventory_digest=$4
-         AND NOT EXISTS(SELECT 1
-         FROM content_recovery_census_sources p
-         WHERE p.authorization_event_ref=e.authorization_event_ref
-         AND p.source_kind='predecessor')
          FOR UPDATE OF e",
     )
     .bind::<Text, _>(auth.as_str())

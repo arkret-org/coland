@@ -20,7 +20,7 @@ fn invalid(detail: impl std::fmt::Display) -> PersistenceError {
 
 /// Both the home-verified proposal and the governor-accepted original are required.
 /// The native source was frozen only after verifying the published replacement and old leaves.
-async fn forwarded_winner(
+pub(super) async fn forwarded_winner(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &RealmCommit,
@@ -106,12 +106,16 @@ pub(crate) async fn finish_root(
             continue;
         };
         let key = crate::mls_group_current_states::scope_key(&ctx.effective_scope)?;
+        // Rekeying can proceed with a predecessor. A personal terminal result
+        // also requires its outstanding obligations to have been reconciled.
         let relevant = sql_query(
             "SELECT to_jsonb(e.authorization_event_ref) AS payload FROM content_recovery_episodes e
              JOIN canonical_events ev ON ev.envelope->>'event_id'=$3
              WHERE e.authorization_event_ref=$1 AND e.actor_id=$2 AND e.state='prepared'
              AND e.security_completed_at IS NULL AND ev.kind='ak.mls.commit'
              AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_ref'=$1
+             AND NOT EXISTS(SELECT 1 FROM content_recovery_census_sources p
+                WHERE p.authorization_event_ref=e.authorization_event_ref AND p.source_kind='predecessor')
              AND NOT EXISTS(SELECT 1 FROM content_recovery_scope_results r
                 WHERE r.authorization_event_ref=e.authorization_event_ref AND r.scope_key=$4)",
         )

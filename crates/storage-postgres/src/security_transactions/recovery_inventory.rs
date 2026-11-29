@@ -1,4 +1,5 @@
 //! Reconcile frozen endpoint sources before publishing the private preparation.
+mod forwarded_leaf;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_models_crypto::{
@@ -451,16 +452,23 @@ async fn entry(
             let matches=sql_query("SELECT binding AS payload FROM content_endpoint_admission_history WHERE effective_scope=$1 AND genesis_event_ref=$2 AND binding->'actor_id'=$3 AND binding->>'signature_key_base64url'=$4 LIMIT 2")
                 .bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(genesis.as_str()).bind::<Jsonb,_>(json!(leaf.actor_id)).bind::<Text,_>(leaf.signature_key.as_str())
                 .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-            if matches.len() != 1 {
+            if matches.len() > 1 {
                 return Ok(None);
             }
             matches.into_iter().next()
         };
-        let Some(endpoint) = endpoint else {
-            return Ok(None);
+        let endpoint = match endpoint {
+            Some(row) => serde_json::from_value::<ContentEndpoint>(row.payload).map_err(invalid)?,
+            None if local.is_none() => {
+                let Some(endpoint) =
+                    forwarded_leaf::resolve(conn, pcr_cut, &scope, &genesis, &leaf).await?
+                else {
+                    return Ok(None);
+                };
+                endpoint
+            }
+            None => return Ok(None),
         };
-        let endpoint: ContentEndpoint =
-            serde_json::from_value(endpoint.payload).map_err(invalid)?;
         if endpoint.actor_id != leaf.actor_id
             || endpoint.signature_key_base64url != leaf.signature_key.as_str()
         {

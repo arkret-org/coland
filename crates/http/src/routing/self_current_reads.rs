@@ -794,14 +794,13 @@ async fn resolve_media_binding(
     let MediaServiceAnchorRead::Anchored { value, .. } = &anchor else {
         return Ok(None);
     };
-    let (route, signing_keys, _) =
-        super::media_service_binding::resolve_issuer(state, value).await?;
+    let issuer = super::media_service_binding::resolve_issuer(state, value).await?;
     let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let outcome = MediaServiceBindingResponseBody {
         request_id: request.request_id.clone(),
         realm_id: request.realm_id.clone(),
-        route,
-        signing_keys,
+        route: issuer.route,
+        signing_keys: issuer.keys,
         observed_at: now,
         expires_at: now + chrono::Duration::seconds(300),
     };

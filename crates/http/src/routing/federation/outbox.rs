@@ -538,7 +538,7 @@ pub(crate) async fn signed_deployment_account_status_resolve(
     .await
 }
 
-async fn signed_peer_request_to_target(
+pub(crate) async fn signed_peer_request_to_target(
     state: &AppState,
     peer_id: &str,
     peer_target: &ResolvedFederationPeerTarget,

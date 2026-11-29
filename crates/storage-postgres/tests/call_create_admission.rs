@@ -311,7 +311,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     let now = arkret_canonical::canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request = arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody {
         realm_id: realm.clone(), call_id, actor_id: ActorId::account(member.clone()), device_id: device,
-        focus_id: "permission-cut".to_owned(), capability_refs: Vec::new(), desired_media: None,
+        focus_id: "permission-cut".to_owned(), capability_refs: None, desired_media: None,
         join_context: arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(
             arkret_models_collaboration::call_invitation::CallVoluntaryJoinContext {
                 kind: arkret_models_collaboration::call_invitation::CallVoluntaryJoinKind::Voluntary,
@@ -763,7 +763,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         actor_id: founder.clone(),
         device_id: device.clone(),
         focus_id: "direct-actor".into(),
-        capability_refs: vec![],
+        capability_refs: None,
         desired_media: Some(CallMediaDesiredMedia {
             audio: Some(true),
             video: Some(false),

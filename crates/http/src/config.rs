@@ -742,6 +742,8 @@ impl ObjectStorageConfig {
 /// infrastructure and tune credential lifetimes per deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IceServersConfig {
+    /// Require relay candidates on this Station.
+    pub relay_only: bool,
     /// STUN server URLs advertised to clients (e.g. `stun:host:3478`).
     pub stun_urls: Vec<String>,
     /// TURN server URLs advertised to clients (e.g.
@@ -767,6 +769,7 @@ pub struct IceServersConfig {
 impl Default for IceServersConfig {
     fn default() -> Self {
         Self {
+            relay_only: false,
             stun_urls: vec!["stun:stun.l.google.com:19302".to_owned()],
             turn_urls: vec!["turn:turn.coland.local:3478?transport=udp".to_owned()],
             ttl_seconds: 300,
@@ -1061,7 +1064,7 @@ impl AppConfig {
             .ok()
             .filter(|value| !value.trim().is_empty());
         let object_storage = load_object_storage_config(values)?;
-        let ice = load_ice_servers_config(values);
+        let ice = load_ice_servers_config(values)?;
         let livekit = load_livekit_config(values);
         let media = load_media_issuer_config(values);
         let account_authority_url = env_non_empty(values, "COLAND_ACCOUNT_AUTHORITY_URL")
@@ -1846,15 +1849,17 @@ fn load_object_storage_config(
 /// env vars. Each field falls back to the corresponding
 /// [`IceServersConfig::default`] value when its env var is absent or empty,
 /// preserving the historical hardcoded behavior.
-fn load_ice_servers_config(values: &BTreeMap<String, String>) -> IceServersConfig {
-    IceServersConfig::resolve(
+fn load_ice_servers_config(values: &BTreeMap<String, String>) -> anyhow::Result<IceServersConfig> {
+    let mut ice = IceServersConfig::resolve(
         env_non_empty(values, "COLAND_ICE_STUN_URLS").as_deref(),
         env_non_empty(values, "COLAND_TURN_URLS").as_deref(),
         env_non_empty(values, "COLAND_ICE_TTL_SECONDS").as_deref(),
         env_non_empty(values, "COLAND_ICE_REFRESH_LEAD_SECONDS").as_deref(),
         env_non_empty(values, "COLAND_TURN_SECRET_ROTATION_WINDOW_SECS").as_deref(),
         env_non_empty(values, "COLAND_TURN_SHARED_SECRET"),
-    )
+    );
+    ice.relay_only = env_bool(values, "COLAND_ICE_RELAY_ONLY")?.unwrap_or(false);
+    Ok(ice)
 }
 
 impl IceServersConfig {
@@ -1885,6 +1890,7 @@ impl IceServersConfig {
             }
         };
         Self {
+            relay_only: defaults.relay_only,
             stun_urls: url_list(stun_urls, defaults.stun_urls),
             turn_urls: url_list(turn_urls, defaults.turn_urls),
             ttl_seconds: ttl_seconds

@@ -8,17 +8,20 @@ use coland_services::{ServiceError, ServiceResult};
 
 use crate::state::AppState;
 
+pub(crate) struct MediaIssuer {
+    pub(crate) route: ServiceResolutionProjection,
+    pub(crate) keys: Vec<ServiceSigningKey>,
+    pub(crate) evidence: AuthenticatedServiceResolution,
+    pub(crate) peer: Option<super::federation::ResolvedFederationPeerTarget>,
+}
+
 pub(crate) async fn resolve_issuer(
     state: &AppState,
     value: &RealmMediaServiceValue,
-) -> ServiceResult<(
-    ServiceResolutionProjection,
-    Vec<ServiceSigningKey>,
-    AuthenticatedServiceResolution,
-)> {
+) -> ServiceResult<MediaIssuer> {
     let unavailable =
         |detail: &str| ServiceError::Conflict(format!("temporarily_unavailable: {detail}"));
-    let (route, description_profiles, bundles, evidence) =
+    let (route, description_profiles, bundles, evidence, peer) =
         if value.service_id == state.service_core_id() {
             let evidence =
                 super::system::service_resolution::current_authenticated_service_resolution(state)
@@ -36,6 +39,7 @@ pub(crate) async fn resolve_issuer(
                 describe.supported_profiles,
                 describe.supported_operation_bundles,
                 evidence,
+                None,
             )
         } else {
             let route = match super::federation::resolved_peer_route(
@@ -65,11 +69,16 @@ pub(crate) async fn resolve_issuer(
                 .as_ref()
                 .ok_or_else(|| unavailable("verified issuer method evidence is unavailable"))?
                 .clone();
+            let target = super::federation::ResolvedFederationPeerTarget {
+                base_url: route.base_url().trim_end_matches('/').to_owned(),
+                trust_domain: route.trust_domain.to_string(),
+            };
             (
                 route.route.projection,
                 route.supported_profiles,
                 route.supported_operation_bundles,
                 evidence,
+                Some(target),
             )
         };
     if !description_profiles
@@ -164,5 +173,10 @@ pub(crate) async fn resolve_issuer(
             "issuer current assertion key set is outside the closed bound",
         ));
     }
-    Ok((route, signing_keys, evidence))
+    Ok(MediaIssuer {
+        route,
+        keys: signing_keys,
+        evidence,
+        peer,
+    })
 }

@@ -4,7 +4,9 @@
 //! - `POST /_arkret/self/rtc/ice-config` (TURN / STUN list)
 //! - `POST /_arkret/self/rtc/token` (media token exchange, AKP-0010)
 //!
-//! These are the only spec-registered media surfaces. Both are stateless with
+//! - `POST /_arkret/peer/rtc/token` (home Station exchange at the assigned issuer)
+//!
+//! All three are stateless with
 //! respect to any ephemeral signaling session: the media token issuer reads the
 //! independent durable focus and moderation cells; ICE
 //! config is a transport-layer
@@ -153,6 +155,7 @@ async fn issue_ice_config(
         ));
     }
 
+    home_media_device_key(state, &body.actor_id, &body.device_id).await?;
     let issued_at = now();
     let ttl_seconds: u32 = state.config().ice.ttl_seconds;
     // `webrtc-signaling.md` §4.2 — `refresh_lead_seconds` MUST be strictly less
@@ -170,7 +173,7 @@ async fn issue_ice_config(
     // `ice_bucket(issued_at)`. The bucket is derived from the signed issuance
     // time and is never repeated on wire.
     let ice_bucket = ice_bucket(issued_at);
-    let turn_required = body.turn_required;
+    let turn_required = body.turn_required || state.config().ice.relay_only;
     // `webrtc-signaling.md` §4.1 — REST-style (draft-uberti) TURN credential.
     // Each issuance has fresh private random input, including concurrent
     // refreshes within the same signed time bucket.
@@ -501,7 +504,7 @@ impl MediaTokenIssuer for LiveKitMediaIssuer {
 
 async fn handle_rtc_token_with_original(
     state: &AppState,
-    session: &SessionRecord,
+    device_signing_key: &str,
     body: CallMediaTokenExchangeRequestBody,
     original: Option<Value>,
 ) -> JsonResult<CallMediaTokenExchangeResponseBody> {
@@ -517,19 +520,7 @@ async fn handle_rtc_token_with_original(
         return Err(AppError::param_invalid("invalid call_id"));
     }
     let call_id = body.call_id.clone();
-    if body.actor_id
-        != crate::routing::identity::session_actor::session_actor_from_credential(state, session)?
-    {
-        return Err(AppError::param_invalid(
-            "actor_id must match the authenticated actor",
-        ));
-    }
     let actor_id = body.actor_id.clone();
-    if session.human_device_id().map(String::as_str) != Some(body.device_id.as_str()) {
-        return Err(AppError::param_invalid(
-            "device_id must match the authenticated device",
-        ));
-    }
     let device_id = body.device_id.clone();
     // Authz (`media-service-binding.md` §6 commit ordering) — the token issuer does NOT
     // depend on any ephemeral signaling session. Per `media-service-binding.md`
@@ -642,8 +633,14 @@ async fn handle_rtc_token_with_original(
     // exchange so the SFU cannot be linked back to (realm, call, actor, device)
     // by recomputing the id, and the wire form matches the schema pattern
     // `^ak:rtc_participant:<uuidv7>$`.
-    let refresh =
-        validate_token_join_context(state, session, &body, &call_cells, original.as_ref()).await?;
+    let refresh = validate_token_join_context(
+        state,
+        device_signing_key,
+        &body,
+        &call_cells,
+        original.as_ref(),
+    )
+    .await?;
     let participant_id =
         refresh.unwrap_or_else(|| arkret_identifiers::new_prefixed_uuid7("ak:rtc_participant:"));
     let signing_key = state.notary_signing_key();
@@ -739,28 +736,6 @@ async fn handle_rtc_token_with_original(
     #[cfg(feature = "conformance-harness")]
     release_probe::pause(state, &body).await?;
     final_invitation_token_cut(state, &body, &call_cells, desired_media).await?;
-    let facet =
-        crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(
-            state,
-            body.actor_id.signing_principal_id().as_str(),
-            body.device_id.as_str(),
-        )
-        .await
-        .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?;
-    crate::routing::identity::device_signing::current_device_authorization(
-        state,
-        &body.actor_id,
-        &body.device_id,
-        &facet,
-    )
-    .await
-    .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
-    .ok_or_else(|| {
-        crate::app_error!(
-            FailedPrecondition,
-            "device authority changed before token release"
-        )
-    })?;
     if !state
         .authority_commits()
         .check_call_media_release(&body, &state.service_core_id())
@@ -777,7 +752,7 @@ async fn handle_rtc_token_with_original(
 
 async fn validate_token_join_context(
     state: &AppState,
-    _session: &SessionRecord,
+    device_signing_key: &str,
     body: &CallMediaTokenExchangeRequestBody,
     cells: &CallMediaCells,
     original: Option<&Value>,
@@ -846,26 +821,8 @@ async fn validate_token_join_context(
             {
                 return Err(invalid("voluntary signer is not exact request device"));
             }
-            let facet=crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(state,body.actor_id.signing_principal_id().as_str(),body.device_id.as_str()).await.map_err(|e| crate::app_error!(TemporarilyUnavailable,e.to_string()))?;
-            if crate::routing::identity::device_signing::current_device_authorization(
-                state,
-                &body.actor_id,
-                &body.device_id,
-                &facet,
-            )
-            .await
-            .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
-            .is_none()
-            {
-                return Err(invalid("voluntary device is not currently authorized"));
-            }
             let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
-                value: facet
-                    .signing_key_did
-                    .as_deref()
-                    .and_then(|v| v.strip_prefix("did:key:"))
-                    .ok_or_else(|| invalid("current device key is unavailable"))?
-                    .to_owned(),
+                value: device_signing_key.strip_prefix("did:key:").ok_or_else(|| invalid("invalid device key"))?.to_owned(),
             };
             let value = original.cloned().unwrap_or(
                 serde_json::to_value(body).map_err(|e| AppError::internal(e.to_string()))?,
@@ -999,7 +956,7 @@ async fn final_invitation_token_cut(
                 screen: media.2,
             }),
         };
-        let outcome = crate::routing::call_admission::fresh_admission(state, &request).await?;
+        let outcome = crate::routing::call_admission::media_admission(state, &request).await?;
         if !outcome.admitted {
             return Err(AppError::capability_denied(
                 "first-contact media admission was refused",
@@ -1190,9 +1147,9 @@ pub(crate) async fn prepare_verified_roster_participant(
                 "media service current is unavailable".to_owned(),
             )
         })?;
-    let (_, keys, history) =
+    let issuer =
         crate::routing::media_service_binding::resolve_issuer(state, &descriptor).await?;
-    let key = keys
+    let key = issuer.keys
         .iter()
         .find(|key| key.verification_method == binding.issuer_kid)
         .ok_or_else(|| {
@@ -1205,7 +1162,7 @@ pub(crate) async fn prepare_verified_roster_participant(
             .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?,
     };
     arkret_signatures::media::VerifiedCallParticipant::verify(event, &descriptor.service_id, &key)
-        .map(|verified| verified.map(|verified| verified.with_issuer_history(history)))
+        .map(|verified| verified.map(|verified| verified.with_issuer_history(issuer.evidence)))
         .map_err(|e| coland_services::ServiceError::Conflict(e.to_string()))
 }
 
@@ -1473,6 +1430,7 @@ async fn arkret_rtc_token(
     body: JsonBody<CallMediaTokenExchangeRequestBody>,
     depot: &mut Depot,
     req: &mut Request,
+    res: &mut Response,
 ) -> JsonResult<CallMediaTokenExchangeResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
@@ -1482,7 +1440,178 @@ async fn arkret_rtc_token(
             .map_err(|e| AppError::json_invalid(e.to_string()))?,
     )
     .map_err(|e| AppError::json_invalid(e.to_string()))?;
-    handle_rtc_token_with_original(state, &session, body.into_inner(), Some(original)).await
+    set_ice_config_cache_headers(res);
+    let body = body.into_inner();
+    let subject =
+        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
+    if body.actor_id != subject
+        || session.human_device_id().map(String::as_str) != Some(body.device_id.as_str())
+    {
+        return Err(AppError::capability_denied(
+            "media request differs from authenticated device",
+        ));
+    }
+    let device_signing_key = home_media_device_key(state, &body.actor_id, &body.device_id).await?;
+    let descriptor = state
+        .authority_commits()
+        .realm_media_service_current(&body.realm_id)
+        .await
+        .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
+        .ok_or_else(|| token_issuer_unauthorised("media service is not assigned"))?;
+    let outcome = if descriptor.service_id == state.service_core_id() {
+        handle_rtc_token_with_original(state, &device_signing_key, body.clone(), Some(original))
+            .await?
+            .0
+    } else {
+        use arkret_models_collaboration::objects::media::PeerCallMediaTokenRequestBody;
+        if !descriptor
+            .foci
+            .iter()
+            .any(|focus| focus.focus_id.as_str() == body.focus_id)
+        {
+            return Err(token_issuer_unauthorised(
+                "requested focus is not assigned to this issuer",
+            ));
+        }
+        let issuer = crate::routing::media_service_binding::resolve_issuer(state, &descriptor)
+            .await
+            .map_err(|_| token_issuer_unauthorised("unable to verify the assigned issuer route"))?;
+        let account = body.actor_id.as_account_id().ok_or_else(|| {
+            AppError::capability_denied("peer media exchange requires a human account")
+        })?;
+        crate::routing::call_admission::require_human_home(state, account).await?;
+        let relay = PeerCallMediaTokenRequestBody {
+            nonce: crate::routing::call_admission::nonce(),
+            device_signing_key_did: device_signing_key.clone(),
+            request: body.clone(),
+        };
+        let target = issuer
+            .peer
+            .ok_or_else(|| token_issuer_unauthorised("remote media issuer route is unavailable"))?;
+        let bytes = arkret_canonical::canonical_json_bytes(&relay)
+            .map_err(|error| AppError::json_invalid(error.to_string()))?;
+        let response = crate::routing::federation::outbox::signed_peer_request_to_target(
+            state,
+            descriptor.service_id.as_str(),
+            &target,
+            arkret_wire::ServiceOperationId::PeerCallMediaExchangeIssueTokenV1
+                .descriptor()
+                .http_path,
+            &bytes,
+            None,
+            1024 * 1024,
+        )
+        .await
+        .map_err(|error| crate::app_error!(TemporarilyUnavailable, error))?;
+        crate::routing::call_admission::read_peer_response(response)?
+    };
+    if home_media_device_key(state, &body.actor_id, &body.device_id).await? != device_signing_key {
+        return Err(AppError::capability_denied(
+            "device authorization changed before credential delivery",
+        ));
+    }
+    json_ok(outcome)
+}
+
+async fn home_media_device_key(
+    state: &AppState,
+    actor: &arkret_wire::ActorId,
+    device: &DeviceId,
+) -> Result<arkret_wire::DidKey, AppError> {
+    let facet =
+        crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(
+            state,
+            actor.signing_principal_id().as_str(),
+            device.as_str(),
+        )
+        .await
+        .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?;
+    crate::routing::identity::device_signing::current_device_authorization(
+        state, actor, device, &facet,
+    )
+    .await
+    .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
+    .ok_or_else(|| {
+        crate::app_error!(
+            FailedPrecondition,
+            "device authority changed before token release"
+        )
+    })?;
+    arkret_wire::DidKey::new(
+        facet
+            .signing_key_did
+            .ok_or_else(|| AppError::capability_denied("authorized device key unavailable"))?,
+    )
+    .map_err(AppError::capability_denied)
+}
+
+#[endpoint(operation_id = "ak.peer.call.media.exchange.issue_token")]
+pub(crate) async fn peer_rtc_token(
+    depot: &mut Depot,
+    req: &mut Request,
+    res: &mut Response,
+) -> JsonResult<CallMediaTokenExchangeResponseBody> {
+    use arkret_models_collaboration::objects::media::PeerCallMediaTokenRequestBody;
+    set_ice_config_cache_headers(res);
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let peer = crate::routing::events::peer::authenticated_peer_context(state, req, true).await?;
+    let original: Value = req
+        .parse_json()
+        .await
+        .map_err(|e| AppError::json_invalid(e.to_string()))?;
+    let relay: PeerCallMediaTokenRequestBody = serde_json::from_value(original.clone())
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+    if !arkret_models_collaboration::call_invitation::valid_nonce(&relay.nonce)
+        || relay
+            .request
+            .actor_id
+            .as_account_id()
+            .is_none_or(|account| account.station_id != peer.source_service_id)
+    {
+        return Err(AppError::capability_denied(
+            "invalid media exchange source or nonce",
+        ));
+    }
+    let operation = arkret_wire::ServiceOperationId::PeerCallMediaExchangeIssueTokenV1.as_str();
+    let received = Utc::now();
+    let receipt = coland_storage::IdempotencyRecord {
+        authenticated_actor: arkret_wire::ActorId::service(peer.source_service_id),
+        operation_id: operation.to_owned(),
+        idempotency_key: relay.nonce,
+        request_hash: arkret_canonical::sha256_digest(
+            &arkret_canonical::canonical_json_bytes(&relay.request)
+                .map_err(|e| AppError::param_invalid(e.to_string()))?,
+        )
+        .to_string(),
+        response_status: 200,
+        response_body: serde_json::json!({"receipt":crate::routing::call_admission::nonce()}),
+        created_at: received,
+        expires_at: received + Duration::hours(24),
+    };
+    state
+        .persistence()
+        .record_idempotency(&receipt)
+        .await
+        .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?;
+    let winner = state
+        .persistence()
+        .scoped_idempotency_record(
+            &receipt.authenticated_actor,
+            operation,
+            &receipt.idempotency_key,
+        )
+        .await
+        .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?;
+    if winner.is_none_or(|row| row.response_body != receipt.response_body) {
+        return Err(AppError::conflict("media exchange nonce was consumed"));
+    }
+    handle_rtc_token_with_original(
+        state,
+        &relay.device_signing_key_did,
+        relay.request,
+        original.get("request").cloned(),
+    )
+    .await
 }
 
 #[cfg(test)]

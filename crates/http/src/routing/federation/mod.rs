@@ -17,7 +17,8 @@ pub(crate) mod well_known;
 mod wire;
 
 pub(crate) use outbound::{
-    configured_peer_targets, resolved_peer_base_url, resolved_peer_route, resolved_peer_target,
+    ResolvedFederationPeerTarget, configured_peer_targets, resolved_peer_base_url,
+    resolved_peer_route, resolved_peer_target,
 };
 #[cfg(test)]
 use salvo::http::StatusCode;

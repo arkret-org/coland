@@ -31,6 +31,7 @@ pub(super) fn peer_router() -> Router {
         .push(Router::with_path("consent/current").post(peer_current))
         .push(Router::with_path("rtc/invitation-admission").post(peer_admission))
         .push(Router::with_path("rtc/invitation").post(peer_relay))
+        .push(Router::with_path("rtc/token").post(super::interop::webrtc::peer_rtc_token))
 }
 
 fn method(state: &AppState) -> Result<DidUrl, AppError> {
@@ -191,10 +192,20 @@ pub(crate) async fn remote_post<T: serde::Serialize, O: serde::de::DeserializeOw
     )
     .await
     .map_err(unavailable)?;
+    read_peer_response(response)
+}
+
+pub(crate) fn read_peer_response<O: serde::de::DeserializeOwned>(
+    response: super::federation::outbox::PeerSubmitResponse,
+) -> Result<O, AppError> {
     if response.status != 200 {
-        return Err(unavailable(
-            "holder authority did not answer the outstanding request",
-        ));
+        if let Ok(problem) = serde_json::from_slice::<arkret_wire::problem_details::Problem>(&response.body)
+            && let Some(code) = problem.error_code()
+            && code.http_status() == response.status
+        {
+            return Err(AppError::from_rejection(code, "peer refused the call request"));
+        }
+        return Err(unavailable("peer could not complete the call request"));
     }
     serde_json::from_slice(&response.body).map_err(unavailable)
 }
@@ -380,6 +391,77 @@ async fn admission_at_authority(
         &outcome.signature_input().map_err(invalid)?,
     )
     .map_err(unavailable)?;
+    Ok(outcome)
+}
+
+/// The home Station attests a human device only after checking its private
+/// inception and fixed generation-zero authority.
+pub(crate) async fn require_human_home(
+    state: &AppState,
+    holder: &AccountId,
+) -> Result<(), AppError> {
+    let origin = state
+        .persistence()
+        .principal_resolution_by_account_id(holder)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| unavailable("holder inception unavailable"))?;
+    let governance =
+        arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event).map_err(unavailable)?;
+    if !matches!(&governance, arkret_wire::GenesisGovernance::Human(account) if account == holder && account.station_id == state.service_core_id())
+    {
+        return Err(AppError::capability_denied(
+            "peer media exchange requires the local human account",
+        ));
+    }
+    let current = state
+        .authority_commits()
+        .current_authority(&origin.pcr_realm_id)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| unavailable("holder authority unavailable"))?;
+    governance
+        .validate_current(&current.service_id, current.generation)
+        .map_err(unavailable)
+}
+
+/// A remote human media request has already been authenticated as a home
+/// Station exchange. Only that Station can govern the named human account.
+pub(crate) async fn media_admission(
+    state: &AppState,
+    request: &CallInvitationAdmissionRequestBody,
+) -> Result<CallInvitationAdmissionDecision, AppError> {
+    let holder = &request.invitation.holder_account_id;
+    if holder.station_id == state.service_core_id() {
+        return fresh_admission(state, request).await;
+    }
+    request.validate().map_err(invalid)?;
+    if request.admission_phase != CallInvitationAdmissionPhase::MediaToken
+        || request.audience_actor_id != ActorId::service(state.service_core_id())
+    {
+        return Err(AppError::capability_denied(
+            "incorrect media decision audience or phase",
+        ));
+    }
+    let outcome: CallInvitationAdmissionDecision = remote_post(
+        state,
+        &holder.station_id,
+        "/_arkret/peer/rtc/invitation-admission",
+        request,
+    )
+    .await?;
+    outcome
+        .validate_for_request(request, 0, Utc::now())
+        .map_err(unavailable)?;
+    verify_verdict_signature(
+        state,
+        &holder.station_id,
+        outcome.evaluated_at,
+        &DidUrl::new(outcome.proof.verification_method.clone()).map_err(invalid)?,
+        &outcome.proof.jws,
+        &outcome.signature_input().map_err(invalid)?,
+    )
+    .await?;
     Ok(outcome)
 }
 

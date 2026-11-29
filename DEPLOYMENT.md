@@ -219,6 +219,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_HEALTHCHECK_URL` | derived from `COLAND_BIND` | URL used by the built-in healthcheck command. |
 | `COLAND_ICE_STUN_URLS` | `stun:stun.l.google.com:19302` | Comma-separated STUN URLs advertised in signed ICE configs. |
 | `COLAND_ICE_TTL_SECONDS` | `300` | Lifetime of an issued ICE config / TURN credential before refresh; non-positive falls back to default. |
+| `COLAND_ICE_RELAY_ONLY` | `false` | Require connected devices to use this Station’s TURN relays for both peer and SFU connections. |
 | `COLAND_ICE_REFRESH_LEAD_SECONDS` | `75` | Lead time before TTL at which clients should refresh the ICE config. |
 | `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET_FILE` | unset | Path to a non-empty UTF-8 file containing the per-edge internal authority secret; surrounding whitespace is trimmed. It replaces the direct secret value, not the channel's URL or trust-domain bindings. Setting both forms, even to the same secret, fails startup. |
 | `COLAND_KEY_BACKUP_DAILY_DOWNLOAD_LIMIT` | spec default | Per-principal daily key-backup download limit. |
@@ -755,16 +756,15 @@ canonical shape — capture the row and escalate; do not delete.
 
 Media connectivity is configured in two independent layers:
 
-- **Per-deployment ICE/STUN/TURN (P2P NAT traversal)** — set via the
+- **Home Station ICE/STUN/TURN** — set via the
   `COLAND_ICE_*` / `COLAND_TURN_*` env vars above. These feed the signed
   `POST /_arkret/self/rtc/ice-config` response. Defaults reproduce the
   historical hardcoded `stun.l.google.com` / `turn.coland.local` values so
-  existing deployments behave identically until overridden. Point
-  `COLAND_TURN_URLS` at your own coturn/eturnal pool for production.
+  existing deployments behave identically until overridden. Configure each Station with its own TURN pool and a matching HMAC-SHA256 REST credential secret. Each device requests and refreshes ICE credentials at its own Station.
 - **Per-realm SFU foci (LiveKit / Mediasoup conferencing)** — declared in the
   realm `ak.component.realm.media_service.v1` cell as the `foci[]` array shown
   above, consumed by the AKP-0010 token exchange at
-  `POST /_arkret/self/rtc/token`. This is where a LiveKit pool's
+  `POST /_arkret/self/rtc/token` on the device’s home Station. For a remote assignment, the home Station calls the issuer’s signed `POST /_arkret/peer/rtc/token`. This is where a LiveKit pool's
   `connect_url` / `issuer_kid` / `audience` are bound; it is realm-scoped
   config, not a deployment env var.
   - **LiveKit API Key/Secret** are the one piece of the LiveKit binding that

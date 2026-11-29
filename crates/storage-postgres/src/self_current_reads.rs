@@ -113,7 +113,7 @@ enum MemberCut {
     /// Unknown Realm or not a currently joined member.
     NotVisible,
     /// A joined member of a Realm whose governing tenure is not `issuer`.
-    ForeignTenure,
+    ForeignTenure { generation: u64 },
     Member {
         generation: u64,
         /// Head of the Realm stream; `None` before the genesis Commit.
@@ -163,7 +163,9 @@ async fn member_cut(
     crate::agent_management_admission::read_controller_in_connection(conn, realm_id, caller)
         .await?;
     if tenure.service_id != issuer.as_str() {
-        return Ok(MemberCut::ForeignTenure);
+        return Ok(MemberCut::ForeignTenure {
+            generation: to_u64(tenure.generation, "governance generation")?,
+        });
     }
     let realm_stream = CommitStreamRef::Realm {
         realm_id: realm_id.clone(),
@@ -307,7 +309,7 @@ async fn list_streams_in_connection(
     {
         let realm_head = match member_cut(conn, realm_id, caller, issuer).await? {
             MemberCut::NotVisible => return Ok(AccountRealmStreamList::NotVisible),
-            MemberCut::ForeignTenure => {
+            MemberCut::ForeignTenure { .. } => {
                 return Ok(
                     crate::replica_stream_listing::in_connection(conn, realm_id, caller).await?,
                 );
@@ -445,7 +447,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
     }
     let (generation, head) = match member_cut(conn, &request.realm_id, &caller, issuer).await? {
         MemberCut::NotVisible => return Ok(SelfExactCurrentRead::NotFound),
-        MemberCut::ForeignTenure => {
+        MemberCut::ForeignTenure { .. } => {
             return Ok(SelfExactCurrentRead::Unresolved(
                 "this Station does not hold the Realm's governing tenure",
             ));
@@ -1176,7 +1178,7 @@ pub(crate) async fn strand_watch_observation_in_connection(
     }
     let (generation, head) = match member_cut(conn, &request.realm_id, &caller, issuer).await? {
         MemberCut::NotVisible => return Ok(SelfExactCurrentRead::NotFound),
-        MemberCut::ForeignTenure => {
+        MemberCut::ForeignTenure { .. } => {
             return Ok(SelfExactCurrentRead::Unresolved(
                 "this Station does not hold the Realm's governing tenure",
             ));
@@ -1383,25 +1385,62 @@ pub(crate) async fn media_service_anchor_for_account(
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         begin_read_cut(conn).await?;
-        if matches!(
-            member_cut(conn, realm_id, &caller, issuer).await?,
-            MemberCut::NotVisible
-        ) {
-            return Ok(MediaServiceAnchorRead::NotFound);
-        }
+        let unavailable = || PersistenceError::Conflict(
+            "temporarily_unavailable: accepted media binding basis is incomplete".into(),
+        );
+        let (generation, realm_head) = match member_cut(conn, realm_id, &caller, issuer).await? {
+            MemberCut::NotVisible => return Ok(MediaServiceAnchorRead::NotFound),
+            MemberCut::ForeignTenure { generation } => {
+                let stream = CommitStreamRef::Realm { realm_id: realm_id.clone() };
+                let selectors = [
+                    arkret_wire::CurrentSelector::MemberState { actor_id: caller.clone() },
+                    arkret_wire::CurrentSelector::RealmMediaService,
+                ];
+                let (head, rows) = crate::replica_authorization::exact_current_evidence(conn, &stream, &selectors)
+                    .await?.ok_or_else(unavailable)?;
+                let [membership, arkret_wire::CurrentState::Value { revision, value, .. }] = rows.as_slice() else {
+                    return Err(unavailable().into());
+                };
+                if membership.active_realm_member_revision(realm_id, &caller).is_none() {
+                    return Ok(MediaServiceAnchorRead::NotFound);
+                }
+                let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
+                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                value.validate().map_err(PersistenceError::database)?;
+                return Ok(MediaServiceAnchorRead::Anchored {
+                    value, revision: revision.clone(), generation, realm_head: head,
+                });
+            }
+            MemberCut::Member { generation, realm_head } => (generation, realm_head.ok_or_else(unavailable)?),
+        };
         let anchored = sql_query(MEDIA_ANCHOR_SQL)
             .bind::<Text, _>(realm_id.as_str())
             .bind::<Text, _>(arkret_wire::EventKind::RealmMediaService.as_str())
             .get_result::<ExistsRow>(&mut *conn)
             .await?
             .present;
-        if !anchored {return Ok(MediaServiceAnchorRead::NotFound);}
-        #[derive(QueryableByName)] struct MediaAnchor {#[diesel(sql_type=Jsonb)] value:serde_json::Value,#[diesel(sql_type=Text)] commit_id:String,#[diesel(sql_type=BigInt)] stream_position:i64}
-        let row=sql_query("SELECT value,current_commit_id AS commit_id,current_stream_position AS stream_position FROM realm_media_service_current_states WHERE realm_id=$1")
-            .bind::<Text,_>(realm_id.as_str()).get_result::<MediaAnchor>(&mut *conn).await.optional()?.ok_or_else(||PersistenceError::Conflict("temporarily_unavailable: accepted media current is incomplete".into()))?;
-        let value:arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue=serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+        if !anchored {
+            return Ok(MediaServiceAnchorRead::NotFound);
+        }
+        let row = sql_query(
+            "SELECT value,current_commit_id,current_stream_position,source_stream_ref AS stream_ref \
+             FROM realm_media_service_current_states WHERE realm_id=$1"
+        )
+            .bind::<Text,_>(realm_id.as_str())
+            .get_result::<CurrentRow>(&mut *conn).await.optional()?.ok_or_else(unavailable)?;
+        let stream: CommitStreamRef = serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
+        let revision = CurrentRevision {
+            commit_id: row.current_commit_id.parse().map_err(PersistenceError::database)?,
+            stream_position: to_u64(row.current_stream_position, "media service revision")?,
+        };
+        if stream != realm_head.stream_ref || revision.stream_position > realm_head.stream_position
+            || (revision.stream_position == realm_head.stream_position && revision.commit_id != realm_head.commit_id) {
+            return Err(unavailable().into());
+        }
+        let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
+            serde_json::from_value(row.value).map_err(PersistenceError::database)?;
         value.validate().map_err(PersistenceError::database)?;
-        Ok(MediaServiceAnchorRead::Anchored{value,revision:arkret_wire::CurrentRevision{commit_id:row.commit_id.parse().map_err(PersistenceError::database)?,stream_position:u64::try_from(row.stream_position).map_err(PersistenceError::database)?}})
+        Ok(MediaServiceAnchorRead::Anchored { value,revision,generation,realm_head })
 
     })
     .await

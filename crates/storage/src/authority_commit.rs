@@ -110,6 +110,8 @@ pub enum MediaServiceAnchorRead {
     Anchored {
         value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue,
         revision: arkret_wire::CurrentRevision,
+        generation: u64,
+        realm_head: arkret_wire::CommitStreamHead,
     },
 }
 

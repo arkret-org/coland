@@ -675,13 +675,45 @@ async fn accept_local_invitation(
     source: &str,
     request: CallInvitationSendRequestBody,
 ) -> Result<(), AppError> {
-    super::events::sync::signal::admit_signal_outer(state, source, &request.envelope).await?;
-    validate_relation(state, &request).await?;
     if request.invitation.holder_account_id.station_id != state.service_core_id() {
         return Err(AppError::capability_denied(
             "relay destination differs from exact holder Station",
         ));
     }
+    // A peer invitation and its governing Commit travel independently. Retain
+    // the original envelope while that exact basis catches up, then run the
+    // ordinary checks against both the declared and current authority cuts.
+    let envelope = &request.envelope;
+    let mut delay = std::time::Duration::from_millis(100);
+    loop {
+        let awaiting_basis = source != request.invitation.holder_account_id.station_id.as_str()
+            && matches!(
+                state
+                    .authority_commits()
+                    .committed_event_by_commit_id(&envelope.authority_commit_id)
+                    .await,
+                Ok(None)
+            );
+        match super::events::sync::signal::admit_signal_outer(state, source, envelope).await {
+            Ok(()) => break,
+            Err(error)
+                if awaiting_basis
+                    && error.wire_code() == arkret_wire::ErrorCode::SIGNAL_CLASS_DENIED =>
+            {
+                if (envelope.expires_at.min(request.invitation.expires_at) - Utc::now())
+                    .to_std()
+                    .ok()
+                    .is_none_or(|remaining| remaining <= delay)
+                {
+                    return Err(error);
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(2));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    validate_relation(state, &request).await?;
     let key = format!(
         "{}:{}",
         request.invitation.holder_account_id, request.invitation.envelope_digest

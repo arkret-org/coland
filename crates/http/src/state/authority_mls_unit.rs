@@ -105,6 +105,7 @@ pub(super) fn admit_mls_event<'a>(
         producer,
         producer_key,
         None,
+        None,
     ))
 }
 
@@ -116,6 +117,7 @@ pub(super) fn admit_native_mls_event<'a>(
     group_state_material: Option<&'a MlsGroupStateMaterial>,
     producer: AdmittedProducer,
     producer_key: &'a arkret_signatures::PublicKeyMaterial,
+    forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
 ) -> impl std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a {
     crate::boxed_future(move || {
@@ -127,6 +129,7 @@ pub(super) fn admit_native_mls_event<'a>(
             producer,
             producer_key,
             native_request,
+            forwarded_recovery,
         )
     })
 }
@@ -139,6 +142,7 @@ async fn admit_mls_event_inner(
     producer: AdmittedProducer,
     producer_key: &arkret_signatures::PublicKeyMaterial,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
+    forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     if let Some(context) = native_request.as_ref()
         && let Some(original) = context.replay(state).await?
@@ -200,7 +204,20 @@ async fn admit_mls_event_inner(
         }
         EventKind::MlsCommit => {
             let payload: MlsCommitPayload = payload(event)?;
-            let recovery_source = if let Some(recovery) = payload.recovery_binding() {
+            let recovery_source = if let Some(source) = forwarded_recovery {
+                if !matches!(producer, AdmittedProducer::Forwarded(_))
+                    || !welcomes.is_empty()
+                    || !matches!(event.scope_ref, ScopeRef::Realm { .. })
+                {
+                    return Err(failed_precondition(
+                        "foreign recovery requires its authenticated Human origin",
+                    ));
+                }
+                source.validate_submission_binding(event).map_err(schema)?;
+                arkret_identity::content_scope_cleanup::verify_mls_recovery_source(&source)
+                    .map_err(schema)?;
+                Some(source)
+            } else if let Some(recovery) = payload.recovery_binding() {
                 let AdmittedProducer::Local(guard) = &producer else {
                     return Err(failed_precondition("recovery requires its native origin"));
                 };
@@ -878,7 +895,7 @@ async fn verify_commit(
     }
 }
 
-async fn local_recovery_source(
+pub(super) async fn local_recovery_source(
     state: &AppState,
     event: &Event,
     recovery: &arkret_models_crypto::ContentRecoveryBinding,

@@ -823,6 +823,7 @@ impl AuthorityProtocolPort for AppState {
                         producer_guard,
                     )),
                     &producer_key,
+                    None,
                     Some(retry.clone()),
                 )
             })

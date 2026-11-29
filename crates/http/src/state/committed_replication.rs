@@ -412,7 +412,7 @@ async fn replicate_one(
         // The failed native transaction has already rolled back. A fresh
         // complete governing Snapshot can cover a formerly hidden target;
         // replaying its old ADD history cannot supply the missing baseline.
-        super::replica_anchor::refresh_reaction_current_baseline(state, &item.source_commit)
+        super::replica_anchor::refresh_current_baseline(state, &item.source_commit, None)
             .await
             .map_err(temporarily_unavailable)?;
         authorities.remove(&item.event_submission.event.realm_id);

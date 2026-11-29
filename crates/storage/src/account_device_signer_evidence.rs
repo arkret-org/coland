@@ -94,6 +94,17 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         body_digest: &arkret_wire::Hash,
     ) -> PersistenceResult<Option<arkret_models_crypto::ForwardDeviceProjectionAttestationCore>>;
 
+    async fn freeze_human_recovery_forward(
+        &self,
+        _submission: &arkret_wire::MlsCommitSubmission,
+        _public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
+        _candidate: &arkret_models_collaboration::content_history::ContentRecoverySource,
+    ) -> PersistenceResult<arkret_models_collaboration::content_history::ContentRecoverySource>
+    {
+        Err(PersistenceError::Conflict(
+            "failed_precondition: native recovery origin unavailable".into(),
+        ))
+    }
     async fn prepare_forward_request(
         &self,
         request: &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody,

@@ -155,6 +155,23 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         .map_err(retention_transaction_error)
     }
 
+    async fn freeze_human_recovery_forward(
+        &self,
+        submission: &arkret_wire::MlsCommitSubmission,
+        public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
+        candidate: &arkret_models_collaboration::content_history::ContentRecoverySource,
+    ) -> PersistenceResult<arkret_models_collaboration::content_history::ContentRecoverySource>
+    {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            crate::security_transactions::federated_rekey::freeze_source(
+                conn, submission, public, candidate,
+            )
+            .await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
     async fn prepare_forward_request(
         &self,
         request: &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody,

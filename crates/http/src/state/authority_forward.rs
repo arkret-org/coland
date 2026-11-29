@@ -15,6 +15,7 @@
 //! with the complete evidence retained in the Event's Commit transaction.
 //! Every refusal writes nothing.
 
+use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::authority_commit::{
     MLS_GROUP_STATE_MATERIAL_MAX_BLOB_BYTES, MlsGroupStateMaterial,
     PeerAuthorityForwardEventRequestBody, PeerAuthorityForwardMlsRequestBody,
@@ -404,18 +405,8 @@ pub(crate) async fn admit_forwarded_mls(
                 error.to_string(),
             )
         })?;
-    let native_request = if request.mls_submission.recovery_source.is_none() {
-        super::authority_managed_device::mls::MlsRequest::from_request(
-            &SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
-                commit_event: request.mls_submission.commit_event.clone(),
-                welcomes: request.mls_submission.welcomes.clone(),
-                idempotency_key: request.mls_submission.idempotency_key,
-                recovery_source: None,
-            }),
-        )?
-    } else {
-        None
-    };
+    let native_request =
+        super::authority_managed_device::mls::MlsRequest::from_forwarded(&request.mls_submission)?;
     // A replay bypasses today's business gates, never the original source identity.
     if native_request.is_some()
         && event
@@ -479,6 +470,7 @@ pub(crate) async fn admit_forwarded_mls(
             Some(&request.mls_group_state_material),
             producer,
             &key,
+            request.mls_submission.recovery_source,
             native_request,
         )
         .await
@@ -1268,15 +1260,62 @@ pub(super) async fn forward_self_mls(
     require_live_forward(state, &submission.commit_event).await?;
     // Match ordinary forwarding: the live device gate precedes every durable
     // forwarding effect, including the local queued Event.
+    let public = forwarded_mls_public_material(state, &submission.commit_event)
+        .await?
+        .ok_or_else(|| {
+            ServiceError::SchemaViolation("MLS Commit requires exact public material".into())
+        })?;
+    let payload = submission
+        .commit_event
+        .as_mls_commit()
+        .map_err(wire_refusal)?;
+    let source = if let Some(recovery) = payload.recovery_binding() {
+        // Holding the previous winner is not proof that its authorization
+        // projection has advanced. Re-establish this reader's signed cut.
+        let base = state
+            .authority_commits()
+            .committed_event(&recovery.base_group_state_ref)
+            .await?
+            .ok_or_else(|| temporarily_unavailable("recovery base original not yet replicated"))?;
+        let account = submission
+            .commit_event
+            .actor_id
+            .as_account_id()
+            .ok_or_else(|| {
+                ServiceError::SchemaViolation("expected Human recovery producer".into())
+            })?;
+        if base.event.scope_ref != submission.commit_event.scope_ref
+            || base.event.realm_id != submission.commit_event.realm_id
+        {
+            return Err(ServiceError::SchemaViolation(
+                "recovery base is outside the requested group".into(),
+            ));
+        }
+        crate::boxed_future(|| {
+            super::replica_anchor::refresh_current_baseline(state, &base.commit, Some(account))
+        })
+        .await
+        .map_err(temporarily_unavailable)?;
+        let candidate = super::authority_mls_unit::local_recovery_source(
+            state,
+            &submission.commit_event,
+            recovery,
+        )
+        .await?;
+        Some(
+            state
+                .persistence()
+                .freeze_human_recovery_forward(&submission, &public, &candidate)
+                .await?,
+        )
+    } else {
+        None
+    };
     let mut request = PeerAuthorityForwardMlsRequestBody {
         branch:
             arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
-        mls_submission: submission.clone().for_origin_forward(None),
-        mls_group_state_material: forwarded_mls_public_material(state, &submission.commit_event)
-            .await?
-            .ok_or_else(|| {
-                ServiceError::SchemaViolation("MLS Commit requires exact public material".into())
-            })?,
+        mls_submission: submission.clone().for_origin_forward(source),
+        mls_group_state_material: public,
         content_backup_sources: content_backup_sources(
             state,
             governance,
@@ -1462,7 +1501,7 @@ async fn recover_pending_mls_forward(
         idempotency_key: forward.mls_submission.idempotency_key,
         recovery_source: None,
     });
-    if forward.mls_submission.recovery_source.is_some() || &original != submission {
+    if &original != submission {
         return Err(ServiceError::Conflict(
             "duplicate_conflict: frozen peer body differs from the complete MLS original".into(),
         ));
@@ -1474,6 +1513,46 @@ async fn recover_pending_mls_forward(
         .current_authority(&event.realm_id)
         .await?
         .ok_or_else(|| temporarily_unavailable("MLS recovery has no current governing tenure"))?;
+    if forward.mls_submission.recovery_source.is_some() {
+        let mut located = crate::routing::realm_join::resolve_verified_authority_of_service(
+            state,
+            &event.realm_id,
+            &authority.service_id,
+        )
+        .await
+        .map_err(|e| temporarily_unavailable(e.message))?;
+        if let Some(commit) = super::replica_anchor::ensure_forwarded_target(
+            state,
+            &authority.service_id,
+            event,
+            None,
+            &mut located,
+            session,
+        )
+        .await
+        .map_err(temporarily_unavailable)?
+        {
+            let outcome = AuthoritySubmitResponseBody::Accepted {
+                status: arkret_wire::AuthorityCommitStatus::Duplicate,
+                commit,
+            };
+            validate_frozen_mls_outcome(submission, &outcome)?;
+            state
+                .authority_commits()
+                .retain_forwarded_outcome(event, &outcome, crate::wire::now())
+                .await?;
+            return Ok(outcome);
+        }
+        let _ = super::authority_producer_validation::verify_self_event_producer_key(
+            state, session, event,
+        )
+        .await?;
+        let mut fresh = forward.clone();
+        fresh.producer_device_evidence = None;
+        let mut fresh = PeerAuthoritySubmitRequestBody::AuthorityForwardMls(fresh);
+        fresh_device_request(state, &authority.service_id, &mut fresh).await?;
+        return send_forward(state, &authority.service_id, fresh, session).await;
+    }
     // An old still-valid proof may predate a revocation already known to H.
     // Omission of both dynamic proofs makes this request incapable of first
     // admission at G. The complete producer Event/material/unit is unchanged.

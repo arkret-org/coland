@@ -32,6 +32,28 @@ impl MlsRequest {
         }))
     }
 
+    pub(in crate::state) fn from_forwarded(
+        submission: &arkret_models_collaboration::content_history::PeerMlsCommitSubmission,
+    ) -> ServiceResult<Option<Self>> {
+        let original =
+            SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+                commit_event: submission.commit_event.clone(),
+                welcomes: submission.welcomes.clone(),
+                idempotency_key: submission.idempotency_key,
+                recovery_source: None,
+            });
+        let mut context = Self::from_request(&original)?;
+        if let Some(ctx) = &mut context
+            && submission.recovery_source.is_some()
+        {
+            // The governor's immutable retry identity includes the origin's original signature.
+            ctx.hash = arkret_canonical::sha256_digest(
+                &arkret_canonical::canonical_json_bytes(submission).map_err(schema)?,
+            );
+        }
+        Ok(context)
+    }
+
     pub(in crate::state) async fn replay(
         &self,
         state: &AppState,

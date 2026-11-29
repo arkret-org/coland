@@ -114,7 +114,6 @@ async fn submit_inner(
     if !matches!(
         event.kind,
         EventKind::MemberState
-
             | EventKind::MessageCreate
             | EventKind::MessageRedact
             | EventKind::StrandCreate
@@ -182,6 +181,7 @@ async fn submit_inner(
             None,
             unit::AdmittedProducer::Local(Box::new(guard)),
             &producer_key,
+            None,
             native_mls.clone(),
         )
         .await;

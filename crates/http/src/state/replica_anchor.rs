@@ -335,33 +335,40 @@ pub(crate) async fn refresh_account_snapshot(
     Ok(issued)
 }
 
-/// Recover missing Reaction current from the exact held reader's current
-/// governing Snapshot. This is a native Station baseline install, not a
-/// history scan and not an ordinary client's Event reducer.
-pub(crate) async fn refresh_reaction_current_baseline(
+/// Install the governing Snapshot for a current hosted opening join and check
+/// that it covers the required original before using its authorization rows.
+pub(crate) async fn refresh_current_baseline(
     state: &AppState,
     required: &arkret_wire::RealmCommit,
+    reader: Option<&arkret_wire::AccountId>,
 ) -> Result<(), String> {
     let commits = state.authority_commits();
-    let anchor = commits
+    let mut anchor = commits
         .replica_anchor_for_stream(&required.stream_ref)
         .await
         .map_err(temporary)?
-        .ok_or("Reaction current has no held reader anchor")?;
+        .ok_or("current baseline has no held reader anchor")?;
     if anchor.realm_id != required.realm_id
         || anchor.member_account_id.station_id != state.service_core_id()
     {
-        return Err("Reaction baseline reader does not bind this hosted Realm".into());
+        return Err("baseline reader does not bind this hosted Realm".into());
     }
     let readers = commits
         .replica_bootstrap_readers(&required.stream_ref, &state.service_core_id())
         .await
         .map_err(temporary)?;
-    if !readers.iter().any(|(account, join)| {
-        account == &anchor.member_account_id && join.commit_id == anchor.join_commit.commit_id
-    }) {
-        return Err("Reaction baseline's exact hosted opening join is no longer current".into());
-    }
+    let (account, join) = readers
+        .into_iter()
+        .find(|(account, join)| match reader {
+            Some(reader) => account == reader,
+            None => {
+                account == &anchor.member_account_id
+                    && join.commit_id == anchor.join_commit.commit_id
+            }
+        })
+        .ok_or("the requested reader has no current hosted opening join")?;
+    anchor.member_account_id = account;
+    anchor.join_commit = join;
     let governance = commits
         .current_authority(&required.realm_id)
         .await
@@ -377,21 +384,19 @@ pub(crate) async fn refresh_reaction_current_baseline(
     .map_err(|error| error.message)?;
     // The existing bootstrap validates this exact Account's membership,
     // scope, floors, authority tenure and whole original before atomically
-    // installing current plus its stream cut. It does not first replay the
-    // unknown reaction whose current is precisely what needs recovery.
+    // installing current plus its stream cut. It never advances a stale projection from the new
+    // Event alone.
     anchor_stream(state, &anchor, &governance, &mut located).await?;
     let head = commits
         .replica_authorization_head(&required.stream_ref)
         .await
         .map_err(temporary)?
-        .ok_or("Reaction complete Snapshot did not establish this stream's current cut")?;
+        .ok_or("governing Snapshot did not establish this stream's current cut")?;
     if head.stream_position < required.stream_position
         || (head.stream_position == required.stream_position
             && head.commit_id != required.commit_id)
     {
-        return Err(
-            "Reaction complete Snapshot does not cover the required accepted Commit".into(),
-        );
+        return Err("governing Snapshot does not cover the required accepted Commit".into());
     }
     Ok(())
 }
@@ -1083,25 +1088,28 @@ pub(crate) async fn verify_foreign_project_history(
         let member = arkret_wire::ActorId::account(query.member_account_id.clone());
         let still_covered = original.history_basis.as_ref().is_some_and(|basis| {
             basis.account_id == query.member_account_id && basis.stream_ref == query.scan.stream_ref
-        }) && original.active_realm_member_revision(&member) == current.active_realm_member_revision(&member) && original.visible_stream_heads.iter().all(|old| {
-            current.visible_stream_heads.iter().any(|new| {
-                new.stream_ref == old.stream_ref
-                    && (new.stream_position > old.stream_position || new == old)
+        }) && original.active_realm_member_revision(&member)
+            == current.active_realm_member_revision(&member)
+            && original.visible_stream_heads.iter().all(|old| {
+                current.visible_stream_heads.iter().any(|new| {
+                    new.stream_ref == old.stream_ref
+                        && (new.stream_position > old.stream_position || new == old)
+                })
             })
-        }) && original
-            .retention_and_history_floor
-            .stream_floors
-            .iter()
-            .all(|old| {
-                current
-                    .retention_and_history_floor
-                    .stream_floors
-                    .iter()
-                    .any(|new| {
-                        new.stream_ref == old.stream_ref
-                            && new.oldest_position <= old.oldest_position
-                    })
-            })
+            && original
+                .retention_and_history_floor
+                .stream_floors
+                .iter()
+                .all(|old| {
+                    current
+                        .retention_and_history_floor
+                        .stream_floors
+                        .iter()
+                        .any(|new| {
+                            new.stream_ref == old.stream_ref
+                                && new.oldest_position <= old.oldest_position
+                        })
+                })
             && original
                 .current_state_entries
                 .iter()

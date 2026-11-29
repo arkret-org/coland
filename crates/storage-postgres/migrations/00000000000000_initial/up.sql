@@ -1123,6 +1123,7 @@ CREATE TABLE public.authority_forward_attempts (
     -- Local frozen intent and verified governing result; neither is installed state.
     original_submission_json jsonb,
     peer_request_json jsonb,
+    recovery_source_json jsonb CHECK (recovery_source_json IS NULL OR original_submission_json IS NOT NULL),
     terminal_outcome_json jsonb,
     event_pk bigint PRIMARY KEY REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,
     status text NOT NULL CHECK (status IN ('forwarding', 'rejected', 'temporarily_unavailable')),
@@ -3213,7 +3214,8 @@ CREATE TABLE content_recovery_inventory_blobs (
 );
 -- Each winning step retains the owning Station's original recovery source.
 CREATE TABLE content_recovery_group_commits (
-    authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref),
+    -- Remote authorizations stay private at the origin; the signed source binds their identity.
+    authorization_event_ref TEXT NOT NULL,
     scope_key TEXT NOT NULL,
     step TEXT NOT NULL CHECK(step IN ('external','remove')),
     event_ref TEXT NOT NULL UNIQUE,

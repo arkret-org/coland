@@ -1,4 +1,5 @@
 //! Atomic admission of a local Human replacement's two RFC transitions.
+use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::ContentRecoveryInventory;
 use arkret_wire::{MlsWelcomeRecipientEndpoint, ScopeRef};
 use coland_storage::{
@@ -24,49 +25,36 @@ struct Inventory {
     blob_ref: String,
 }
 
-/// Called in the winning Event transaction, after original Device signature
-/// verification and before changing the current public tree or leaf bindings.
-pub(crate) async fn accept(
+pub(super) async fn native_inventory(
     conn: &mut AsyncPgConnection,
-    tx: &AuthorityCommitTransaction,
-    state: &MlsStateInstallation,
-) -> PersistenceResult<()> {
-    let event = &tx.event;
-    let source = state
-        .recovery_source
-        .as_ref()
-        .ok_or_else(|| invalid("requires the original native source"))?;
-    let a = &source.attestation;
-    let fact = tx
-        .producer_signer_fact
-        .as_ref()
-        .ok_or_else(|| invalid("has no original Device fact"))?;
-    source
-        .validate_original_binding(event, tx.commit.committed_at, fact)
-        .map_err(invalid)?;
-    arkret_identity::content_scope_cleanup::verify_mls_recovery_source(source).map_err(invalid)?;
-    arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
-        event,
-        fact,
-        event.realm_id.digest_suite_code().digest_suite(),
-    )
-    .map_err(invalid)?;
+    event: &arkret_wire::Event,
+    r: &arkret_models_crypto::ContentRecoveryBinding,
+) -> PersistenceResult<(
+    ContentRecoveryInventory,
+    arkret_wire::RealmId,
+    arkret_wire::RealmCommit,
+)> {
     let account = event
         .actor_id
         .as_account_id()
         .ok_or_else(|| invalid("requires a Human"))?;
-    let MlsWelcomeRecipientEndpoint::Device { device_id } = &a.replacement.endpoint else {
-        return Err(invalid("requires a Device"));
+    let MlsWelcomeRecipientEndpoint::Device { device_id } = &r.replacement.endpoint else {
+        return Err(invalid("requires a Human Device"));
     };
-    if event.executed_by.is_some()
+    let producer=event.account_device_producer().map_err(invalid)?.ok_or_else(||invalid("missing Device signature"))?;
+    if &producer.account_id!=account || &producer.device_id!=device_id || r.authorization_event_ref!=r.replacement.authorization_event_ref {
+        return Err(invalid("Event producer differs from replacement Device"));
+    }
+    if event.actual_signer() != &event.actor_id
+        || event.executed_by.is_some()
         || event.authorization_ref.is_some()
-        || tx.expected_authority.service_id != account.station_id
+        || r.replacement.actor_id != event.actor_id
         || !matches!(event.scope_ref, ScopeRef::Realm { .. })
         || !crate::content_recovery_fence::locked_active(conn, &event.actor_id).await?
     {
-        return Err(invalid("has no local recovery obligation"));
+        return Err(invalid("missing native episode"));
     }
-    let auth = &a.replacement.authorization_event_ref;
+    let auth = &r.authorization_event_ref;
     let active = sql_query(
         "SELECT i.canonical_bytes,i.blob_ref
          FROM content_recovery_episodes e
@@ -86,8 +74,8 @@ pub(crate) async fn accept(
     )
     .bind::<Text, _>(auth.as_str())
     .bind::<Jsonb, _>(json!(event.actor_id))
-    .bind::<Jsonb, _>(json!(a.replacement))
-    .bind::<Text, _>(a.inventory_digest.as_str())
+    .bind::<Jsonb, _>(json!(r.replacement))
+    .bind::<Text, _>(r.inventory_digest.as_str())
     .get_result::<Inventory>(&mut *conn)
     .await
     .optional()
@@ -96,10 +84,10 @@ pub(crate) async fn accept(
     let inv: ContentRecoveryInventory =
         serde_json::from_slice(&active.canonical_bytes).map_err(invalid)?;
     if inv.actor_id != event.actor_id
-        || inv.replacement != a.replacement
+        || inv.replacement != r.replacement
         || &inv.authorization_event_ref != auth
         || arkret_crypto::content_history::recovery_inventory_digest(&inv).map_err(invalid)?
-            != a.inventory_digest
+            != r.inventory_digest
         || arkret_canonical::canonical_json_bytes(&inv).map_err(invalid)? != active.canonical_bytes
         || active.blob_ref
             != format!(
@@ -136,31 +124,79 @@ pub(crate) async fn accept(
     let (original, authorization_commit) =
         content_recovery_source::original_in_scope(conn, auth, &ScopeRef::realm(pcr.clone()))
             .await?;
-    if fact
-        .as_account_device()
-        .is_none_or(|f| f.accepted_at != authorization_commit.committed_at)
-        || a.attested_at < authorization_commit.committed_at
-        || content_recovery_preparation::replacement(account, &original)? != a.replacement
-    {
-        return Err(invalid("changed replacement"));
+    if content_recovery_preparation::replacement(account, &original)? != r.replacement {
+        return Err(invalid("changed native authorization"));
     }
-    if event.realm_id == pcr {
-        crate::content_endpoint_bindings::home_human_device_producer(conn, tx, None).await?;
-    } else if !crate::scope_access::scope_member_in_connection(
-        conn,
-        &event.realm_id,
-        &event.scope_ref,
-        &event.actor_id,
+    Ok((inv, pcr, authorization_commit))
+}
+
+/// Called in the winning Event transaction, after original Device signature
+/// verification and before changing the current public tree or leaf bindings.
+pub(crate) async fn accept(
+    conn: &mut AsyncPgConnection,
+    tx: &AuthorityCommitTransaction,
+    state: &MlsStateInstallation,
+) -> PersistenceResult<()> {
+    let event = &tx.event;
+    let source = state
+        .recovery_source
+        .as_ref()
+        .ok_or_else(|| invalid("requires the original native source"))?;
+    let a = &source.attestation;
+    let fact = tx
+        .producer_signer_fact
+        .as_ref()
+        .ok_or_else(|| invalid("has no original Device fact"))?;
+    source
+        .validate_original_binding(event, tx.commit.committed_at, fact)
+        .map_err(invalid)?;
+    arkret_identity::content_scope_cleanup::verify_mls_recovery_source(source).map_err(invalid)?;
+    arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
+        event,
+        fact,
+        event.realm_id.digest_suite_code().digest_suite(),
     )
-    .await?
-    {
-        return Err(invalid("Actor is no longer joined"));
-    }
-    let entry = inv
-        .entries
-        .iter()
-        .find(|entry| entry.effective_scope == event.scope_ref)
-        .ok_or_else(|| invalid("scope absent from inventory"))?;
+    .map_err(invalid)?;
+    let account = event
+        .actor_id
+        .as_account_id()
+        .ok_or_else(|| invalid("requires a Human"))?;
+    let auth = &a.replacement.authorization_event_ref;
+    let native = tx.expected_authority.service_id == account.station_id;
+    let recovery = event
+        .as_mls_commit()
+        .map_err(invalid)?
+        .recovery_binding()
+        .cloned()
+        .ok_or_else(|| invalid("missing binding"))?;
+    let entry = if native {
+        let (inv, pcr, authorization) = native_inventory(conn, event, &recovery).await?;
+        if fact
+            .as_account_device()
+            .is_none_or(|f| f.accepted_at != authorization.committed_at)
+            || a.attested_at < authorization.committed_at
+        {
+            return Err(invalid("changed authorization time"));
+        }
+        if event.realm_id == pcr {
+            crate::content_endpoint_bindings::home_human_device_producer(conn, tx, None).await?;
+        } else if !crate::scope_access::scope_member_in_connection(
+            conn,
+            &event.realm_id,
+            &event.scope_ref,
+            &event.actor_id,
+        )
+        .await?
+        {
+            return Err(invalid("Actor is no longer joined"));
+        }
+        inv.entries
+            .into_iter()
+            .find(|e| e.effective_scope == event.scope_ref)
+            .ok_or_else(|| invalid("scope absent from inventory"))?
+    } else {
+        super::federated_rekey::governor_entry(conn, event, &recovery).await?
+    };
     let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?
@@ -317,6 +353,17 @@ pub(crate) async fn require_sendable(
     scope: &ScopeRef,
 ) -> PersistenceResult<()> {
     let key = crate::mls_group_current_states::scope_key(scope)?;
+    // The foreign Account has no private episode on its governor. Its first
+    // accepted External Commit records the local obligation at that same cut.
+    let foreign=sql_query("SELECT to_jsonb(x.event_ref) AS payload FROM content_recovery_group_commits x
+        WHERE x.scope_key=$1 AND x.step='external' AND NOT EXISTS
+          (SELECT 1 FROM content_recovery_episodes e WHERE e.authorization_event_ref=x.authorization_event_ref)
+        AND NOT EXISTS (SELECT 1 FROM content_recovery_group_commits r WHERE r.scope_key=x.scope_key
+          AND r.authorization_event_ref=x.authorization_event_ref AND r.scope_cleanup IS NOT NULL) LIMIT 1 FOR SHARE OF x")
+        .bind::<Text,_>(&key).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if foreign.is_some() {
+        return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());
+    }
     let row = sql_query(
         "SELECT to_jsonb(e.authorization_event_ref) AS payload
          FROM content_recovery_episodes e

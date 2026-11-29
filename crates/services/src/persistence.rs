@@ -384,6 +384,18 @@ impl PersistenceHandle {
             .prepare_forward_request(request, destination, grant_scope)
             .await
     }
+    pub async fn freeze_human_recovery_forward(
+        &self,
+        submission: &arkret_wire::MlsCommitSubmission,
+        public: &arkret_models_collaboration::authority_commit::MlsGroupStateMaterial,
+        candidate: &arkret_models_collaboration::content_history::ContentRecoverySource,
+    ) -> PersistenceResult<arkret_models_collaboration::content_history::ContentRecoverySource>
+    {
+        self.persistence
+            .account_device_signer_evidence()
+            .freeze_human_recovery_forward(submission, public, candidate)
+            .await
+    }
     pub async fn retain_forward_request(
         &self,
         request: &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody,

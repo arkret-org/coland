@@ -282,6 +282,13 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                     detail,
                 );
             }
+            Some(coland_storage::ConflictCode::CallAlreadyAnswered) => {
+                return crate::error::render_error_code(
+                    ErrorCode::CallAlreadyAnswered,
+                    res,
+                    "Another answer was already accepted",
+                );
+            }
             Some(coland_storage::ConflictCode::FailedPrecondition) => {
                 return crate::error::render_error_code(
                     arkret_wire::ErrorCode::FailedPrecondition,
@@ -1227,6 +1234,7 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
                 error.wire_code(),
                 &error.message,
             ),
+
         }
         return;
     }
@@ -1234,7 +1242,6 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         && matches!(
             &request.stream_ref,
             arkret_wire::CommitStreamRef::Realm { .. }
-
         )
     {
         match app_state

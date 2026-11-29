@@ -405,6 +405,9 @@ async fn prepare_self_event_unit(
     if let Some(outcome) = crate::boxed_future(|| exact_replay(state, event)).await? {
         return Ok(SelfEventPreparation::Outcome(Box::new(outcome)));
     }
+    if matches!(&producer, AdmittedProducer::Local(_)) {
+        crate::routing::call_admission::check_answer_at_origin(state, event).await?;
+    }
     let envelope = serde_json::to_value(event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let operation_id =

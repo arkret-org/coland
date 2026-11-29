@@ -272,6 +272,114 @@ struct CurrentRow {
     current_stream_position: i64,
 }
 
+/// Only the same accepted focus-bound device can update an existing token binding.
+fn occupies_answer_slot(
+    active: &CallParticipant,
+    joining: &CallParticipant,
+    focus_bound: bool,
+) -> bool {
+    active.actor_id == joining.actor_id && (!focus_bound || active.device_id != joining.device_id)
+}
+
+async fn accept_direct_leg(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &RealmCommit,
+    call: &arkret_wire::CallId,
+    participant: &CallParticipant,
+    current: &coland_storage::CallCurrentCut,
+) -> PersistenceResult<()> {
+    let producer = event
+        .account_device_producer()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| invalid("P2P join requires an authenticated Account Device"))?;
+    if event.executed_by.is_some()
+        || event.applet_id.is_some()
+        || event.actor_id != participant.actor_id
+        || participant.actor_id.as_account_id() != Some(&producer.account_id)
+        || participant.device_id != producer.device_id.as_str()
+        || participant.participant_id.is_some()
+    {
+        return Err(invalid(
+            "P2P participant differs from the signing device or mode",
+        ));
+    }
+    if current.moderation.iter().any(|r| {
+        r.actor_id == participant.actor_id && r.action == CallParticipantRemovalAction::Ban
+    }) {
+        return Err(conflict("participant is banned"));
+    }
+    if let Some(answer) = &participant.answer_invitation {
+        if event.created_at >= answer.expires_at
+            || commit.committed_at >= answer.expires_at
+            || chrono::Utc::now() >= answer.expires_at
+        {
+            return Err(conflict("P2P invitation has expired"));
+        }
+        #[derive(QueryableByName)]
+        struct Used {
+            #[diesel(sql_type=diesel::sql_types::Bool)]
+            used: bool,
+        }
+        let used = sql_query(
+            "SELECT EXISTS (
+                SELECT 1 FROM canonical_events e JOIN realm_commits c ON e.pk=c.event_pk
+                WHERE c.realm_id=$1 AND e.kind='ak.call.state' AND e.state='committed'
+                  AND e.envelope->>'event_id'<>$2 AND e.envelope#>>'{payload,call_id}'=$3
+                  AND e.envelope#>>'{payload,roster_delta,participant,answer_invitation,invitation_digest}'=$4
+            ) AS used"
+        )
+            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+            .bind::<Text,_>(call.as_str()).bind::<Text,_>(&answer.invitation_digest)
+            .get_result::<Used>(conn).await.map_err(PersistenceError::database)?;
+        if used.used {
+            return Err(PersistenceError::Conflict(
+                coland_storage::ConflictCode::CallAlreadyAnswered.to_string(),
+            ));
+        }
+    } else {
+        #[derive(QueryableByName)]
+        struct Original {
+            #[diesel(sql_type=Jsonb)]
+            envelope: serde_json::Value,
+        }
+        let original = sql_query(
+            "SELECT e.envelope FROM call_state_current_states s JOIN canonical_events e
+                ON e.realm_id=s.realm_id AND e.envelope->>'event_id'=s.create_event_id
+             WHERE s.realm_id=$1 AND s.call_id=$2 AND e.kind='ak.call.create' AND e.state='committed'
+               AND NOT EXISTS (
+                 SELECT 1 FROM realm_commits c JOIN canonical_events j ON j.pk=c.event_pk
+                 WHERE c.realm_id=s.realm_id AND j.kind='ak.call.state' AND j.state='committed'
+                   AND j.envelope#>>'{payload,call_id}'=s.call_id AND j.envelope->>'event_id'<>$3
+                   AND j.envelope#>>'{payload,roster_delta,operation}'='join'
+                   AND j.envelope#>'{payload,roster_delta,participant,actor_id}'=e.envelope->'actor_id'
+                   AND j.envelope#>>'{payload,roster_delta,participant,device_id}'=$4
+               )"
+        )
+            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(call.as_str())
+            .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(producer.device_id.as_str())
+            .get_result::<Original>(conn).await.optional().map_err(PersistenceError::database)?
+            .ok_or_else(|| conflict("an established creator device needs a fresh invitation to return"))?;
+        let create: Event =
+            serde_json::from_value(original.envelope).map_err(PersistenceError::database)?;
+        if create.executed_by.is_some()
+            || create.applet_id.is_some()
+            || create.actor_id != event.actor_id
+            || !create
+                .account_device_producer()
+                .map_err(PersistenceError::database)?
+                .is_some_and(|p| {
+                    p.account_id == producer.account_id && p.device_id == producer.device_id
+                })
+        {
+            return Err(conflict(
+                "only the original calling device can join without an invitation",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn conflict(message: &str) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: {message}"))
 }
@@ -700,6 +808,15 @@ async fn commit_state(
                 let sfu = focus.is_some_and(|f| {
                     matches!(f.mode, CallMode::Sfu | CallMode::Mcu) || f.session_focus.is_some()
                 });
+                if current
+                    .participants
+                    .iter()
+                    .any(|(leg, _)| occupies_answer_slot(leg, participant, sfu))
+                {
+                    return Err(PersistenceError::Conflict(
+                        coland_storage::ConflictCode::CallAlreadyAnswered.to_string(),
+                    ));
+                }
                 if sfu {
                     let service = &media
                         .as_ref()
@@ -712,7 +829,8 @@ async fn commit_state(
                         return Err(conflict("participant_binding_invalid"));
                     }
                 } else {
-                    return Err(conflict("verified P2P answer admission is unavailable"));
+                    accept_direct_leg(conn, event, commit, &payload.call_id, participant, &current)
+                        .await?;
                 }
             }
             CallRosterDelta::Leave {
@@ -881,4 +999,37 @@ pub(crate) async fn release_in_connection(
         };
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod direct_answer_tests {
+    use super::*;
+
+    #[test]
+    fn admission_serializes_competing_devices_by_complete_account() {
+        fn leg(station: &str, device: &str) -> CallParticipant {
+            serde_json::from_value(serde_json::json!({
+                "actor_id":{"kind":"account","account_id":{
+                    "principal_id":"ak:did_core:web:alice.example","station_id":station}},
+                "device_id":device,
+            }))
+            .unwrap()
+        }
+        let first = leg(
+            "ak:did_core:web:home.example",
+            "ak:device:01964137-0000-7000-8000-000000000001",
+        );
+        let sibling = leg(
+            "ak:did_core:web:home.example",
+            "ak:device:01964137-0000-7000-8000-000000000002",
+        );
+        let other = leg("ak:did_core:web:away.example", &first.device_id);
+        for focus_bound in [false, true] {
+            assert!(occupies_answer_slot(&first, &sibling, focus_bound));
+            assert!(occupies_answer_slot(&sibling, &first, focus_bound));
+            assert!(!occupies_answer_slot(&first, &other, focus_bound));
+        }
+        assert!(occupies_answer_slot(&first, &first, false));
+        assert!(!occupies_answer_slot(&first, &first, true));
+    }
 }

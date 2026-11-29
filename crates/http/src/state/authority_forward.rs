@@ -609,6 +609,7 @@ async fn fresh_device_request_inner(
             "only the producer's Account Station may issue its forward source".into(),
         ));
     }
+    crate::routing::call_admission::check_answer_at_origin(state, event).await?;
     let grant_scope =
         super::authority_agent_grant::prepare_owned_forward_scope(state, event, crate::wire::now())
             .await?;

@@ -256,6 +256,8 @@ pub enum ConflictCode {
     EventNotAccepted,
     /// A declared precondition does not hold.
     FailedPrecondition,
+    /// A different device has won this Call, or this invitation was consumed.
+    CallAlreadyAnswered,
     /// A Strand transition or Message targets an archived Strand.
     StrandNotActive,
     /// A Strand restore targets one that is not archived.
@@ -408,7 +410,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 92] = [
+    pub const ALL: [Self; 93] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -433,6 +435,7 @@ impl ConflictCode {
         Self::EventIdDigestMismatch,
         Self::EventNotAccepted,
         Self::FailedPrecondition,
+        Self::CallAlreadyAnswered,
         Self::StrandNotActive,
         Self::StrandNotArchived,
         Self::StrandAlreadyTerminal,
@@ -542,6 +545,7 @@ impl ConflictCode {
             Self::AccountDeactivated => arkret_wire::ErrorCode::ACCOUNT_DEACTIVATED,
             Self::AccountErased => arkret_wire::ErrorCode::ACCOUNT_ERASED,
             Self::FailedPrecondition => "failed_precondition",
+            Self::CallAlreadyAnswered => arkret_wire::ErrorCode::CALL_ALREADY_ANSWERED,
             Self::StrandNotActive => arkret_wire::ReasonCode::STRAND_NOT_ACTIVE,
             Self::StrandNotArchived => arkret_wire::ReasonCode::STRAND_NOT_ARCHIVED,
             Self::StrandAlreadyTerminal => arkret_wire::ReasonCode::STRAND_ALREADY_TERMINAL,

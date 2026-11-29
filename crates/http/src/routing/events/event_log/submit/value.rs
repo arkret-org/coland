@@ -76,6 +76,10 @@ fn guarded_unit_error(error: coland_services::ServiceError) -> SubmitOneError {
             arkret_wire::ErrorCode::UNSUPPORTED_EVENT_KIND,
         ),
         ServiceError::Conflict(_) => match error.conflict_code() {
+            Some(ConflictCode::CallAlreadyAnswered) => (
+                StatusCode::CONFLICT,
+                arkret_wire::ErrorCode::CALL_ALREADY_ANSWERED,
+            ),
             Some(ConflictCode::DuplicateConflict) => (StatusCode::CONFLICT, "duplicate_conflict"),
             Some(ConflictCode::SnapshotCapacityExceeded) => (
                 StatusCode::CONFLICT,

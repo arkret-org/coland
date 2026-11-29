@@ -664,6 +664,77 @@ pub(crate) async fn validate_relation(
     Ok(())
 }
 
+/// The holder Station runs this before committing locally or signing any
+/// forward (including a transport retry) for an answering device.
+pub(crate) async fn check_answer_at_origin(
+    state: &AppState,
+    event: &arkret_wire::Event,
+) -> coland_services::ServiceResult<()> {
+    use arkret_models_collaboration::events_payloads::call::{
+        CallAnswerInvitation, CallRosterDelta, CallStatePayload,
+    };
+    use coland_services::ServiceError;
+    if event.kind != arkret_wire::EventKind::CallState {
+        return Ok(());
+    }
+    let payload: CallStatePayload = serde_json::from_value(serde_json::json!(event.payload))
+        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    let Some(CallRosterDelta::Join { participant }) = payload.roster_delta else {
+        return Ok(());
+    };
+    let Some(binding) = &participant.answer_invitation else {
+        return Ok(());
+    };
+    let denied =
+        || ServiceError::Conflict("P2P answer invitation is unavailable or unauthorized".into());
+    let producer = event
+        .account_device_producer()
+        .map_err(|_| denied())?
+        .ok_or_else(denied)?;
+    if producer.account_id.station_id != state.service_core_id()
+        || event.executed_by.is_some()
+        || event.applet_id.is_some()
+        || participant.actor_id != ActorId::account(producer.account_id.clone())
+        || participant.device_id != producer.device_id.as_str()
+        || binding.expires_at <= Utc::now()
+    {
+        return Err(denied());
+    }
+    let desired = participant.signed_media().map_err(|_| denied())?;
+    let original = state
+        .call_invitations
+        .lock()
+        .values()
+        .find(|record| {
+            let invite = &record.invitation;
+            invite.holder_account_id == producer.account_id
+                && invite.call_id == payload.call_id
+                && invite.scope_ref == event.scope_ref
+                && desired.is_subset_of(&invite.media)
+                && CallAnswerInvitation::from_invitation(invite).as_ref().ok() == Some(binding)
+        })
+        .cloned()
+        .ok_or_else(denied)?;
+    let request = CallInvitationAdmissionRequestBody {
+        invitation: original.invitation,
+        envelope: original.envelope,
+        admission_phase: CallInvitationAdmissionPhase::ProductDelivery,
+        audience_actor_id: ActorId::service(state.service_core_id()),
+        subject_actor_id: participant.actor_id,
+        subject_device_id: producer.device_id,
+        nonce: nonce(),
+        focus_id: None,
+        desired_media: None,
+    };
+    let decision = fresh_admission(state, &request)
+        .await
+        .map_err(|_| denied())?;
+    if !decision.admitted || decision.expires_at <= Utc::now() {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 fn deferred() -> CallInvitationSendResponseBody {
     CallInvitationSendResponseBody {
         status: CallInvitationSendStatus::Deferred,

@@ -958,6 +958,22 @@ async fn prepare_commit(
         .await?
         .ok_or_else(|| failed_precondition("the scope has no accepted MLS Genesis"))?;
     let group = &current.value;
+    let recovery = payload.recovery_binding();
+    if recovery.is_some() != recovery_source.is_some() {
+        return Err(failed_precondition(
+            "recovery requires its native inventory admission",
+        ));
+    }
+    // A valid competing Commit can arrive after its base was superseded. Feeding
+    // it to the successor tree would misreport an RFC validation error. This
+    // request-level refusal does not establish a terminal outcome for the Event.
+    if payload.base_group_state_ref() != &group.current_mls_commit_event_ref
+        || payload.base_epoch() != group.epoch
+    {
+        return Err(binding_mismatch(
+            "the Commit base is not the scope's current MLS group",
+        ));
+    }
     let group_id = event.scope_ref.canonical_mls_group_id().map_err(schema)?;
     let mut tracker =
         MlsPublicGroupTracker::restore(&current.public_state, group_id.as_str(), group.epoch)
@@ -966,12 +982,6 @@ async fn prepare_commit(
             })?;
     let commit_bytes =
         arkret_canonical::base64url_decode(payload.commit_base64url()).map_err(schema)?;
-    let recovery = payload.recovery_binding();
-    if recovery.is_some() != recovery_source.is_some() {
-        return Err(failed_precondition(
-            "recovery requires its native inventory admission",
-        ));
-    }
     let public_cut = arkret_mls::MlsGovernanceBindingPublicState::new(
         event.scope_ref.clone(),
         Some(group.current_mls_commit_event_ref.clone()),

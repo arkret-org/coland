@@ -3536,6 +3536,13 @@ async fn commit_object_current_states_inner(
     let event = &request.authority_commit.event;
     let commit = &request.authority_commit.commit;
     crate::realm_actor_governance::commit(conn, event, commit, event_approvals).await?;
+    // Read the previous membership before replacing it in this same transaction.
+    Box::pin(
+        crate::mls_group_current_states::advance_key_access_revision_in_connection(
+            conn, event, commit,
+        ),
+    )
+    .await?;
     Box::pin(commit_parent_membership_current_states(conn, event, commit)).await?;
     Box::pin(commit_schema_definition_in_connection(
         conn,
@@ -3544,12 +3551,6 @@ async fn commit_object_current_states_inner(
         true,
         event_approvals,
     ))
-    .await?;
-    Box::pin(
-        crate::mls_group_current_states::advance_key_access_revision_in_connection(
-            conn, event, commit,
-        ),
-    )
     .await?;
     crate::mls_group_current_states::commit_mls_group_current_state_in_connection(
         conn,

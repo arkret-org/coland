@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS mls_membership_departures;
 ALTER TABLE IF EXISTS content_recovery_episodes DROP CONSTRAINT IF EXISTS recovery_inventory_same_episode;
 DROP FUNCTION IF EXISTS guard_prepared_inventory() CASCADE;
 DROP TABLE IF EXISTS content_recovery_inventory_blobs;

@@ -2504,6 +2504,7 @@ CREATE TABLE public.keypackage_claim_sources (
 -- Home Account/Agent intents outlive dispatch and destination governance.
 -- They belong to the requester's fixed Station, not the target Realm archive.
 CREATE TABLE ordinary_keypackage_claim_sources (
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  source_id TEXT NOT NULL,
  claim_request_id TEXT NOT NULL,
  actor_id JSONB NOT NULL CHECK(actor_id->>'kind'='account'),
@@ -2521,6 +2522,7 @@ CREATE INDEX ordinary_keypackage_claim_sources_authorization
 -- Source progress follows the requester Realm even when an ordinary recipient
 -- remains on the outgoing Station. It never owns or consumes a KeyPackage.
 CREATE TABLE public.realm_keypackage_claim_sources (
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     source_id text NOT NULL,
     claim_request_id text NOT NULL,
     request_digest text NOT NULL,
@@ -4776,6 +4778,20 @@ CREATE INDEX message_revision_current_states_realm ON message_revision_current_s
 -- `public_state` is the Station-private public RFC 9420 tracker the current
 -- transition was verified into; it holds no member secret and never leaves
 -- the Station.
+-- Admission fences at accepted membership cuts. Only the governing Realm writes them.
+CREATE TABLE mls_membership_departures (
+    scope_key text NOT NULL,
+    member_id text NOT NULL,
+    membership_commit_id text PRIMARY KEY,
+    stream_position bigint NOT NULL,
+    mls_event_ref text NOT NULL,
+    epoch bigint NOT NULL,
+    public_tree_ref text NOT NULL,
+    access_at_departure text NOT NULL CHECK (access_at_departure IN ('held','absent','unknown')),
+    key_access_revision bigint NOT NULL
+);
+CREATE INDEX mls_membership_departures_actor ON mls_membership_departures(scope_key,member_id,stream_position DESC);
+
 CREATE TABLE mls_group_current_states (
  realm_id TEXT NOT NULL,
  scope_key TEXT COLLATE "C" NOT NULL PRIMARY KEY,

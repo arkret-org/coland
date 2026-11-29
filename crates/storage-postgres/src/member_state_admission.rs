@@ -668,8 +668,8 @@ async fn check_agent_controller_join(
         review,
     )
     .await?;
-    // Joining changes the key-access revision. It does not install an MLS
-    // leaf; the later Add must cover the new revision with its own claim.
+    // Joining leaves the current epoch writable. The Agent acquires a leaf
+    // through its own authorized claim and a winning Add.
     let mls_active = sql_query(
         "SELECT EXISTS(SELECT 1 FROM mls_group_current_states \
          WHERE realm_id=$1 AND value->'effective_scope'->>'kind'='realm') AS present",

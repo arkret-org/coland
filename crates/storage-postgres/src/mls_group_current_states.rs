@@ -3,7 +3,7 @@
 //! One row per MLS effective scope (encryption-and-audit.md §2.5). The scope's
 //! accepted `ak.mls.genesis` creates it (§5.1), each winning `ak.mls.commit`
 //! merges its epoch, current Commit ref and covered key-access revision, and
-//! every membership change of the scope advances its current key-access
+//! a departure with current or uncertain access advances its key-access
 //! revision (§2.4.1). The accepting transaction of an MLS Event decides here,
 //! under the Realm authority row lock, everything its admission depends on:
 //! the actor's same-cut authorization, the exact current group the serving
@@ -13,6 +13,8 @@
 //!
 //! Realm groups use their exact membership and authority cut. Sidecar
 //! groups need their own scope membership basis and stay closed.
+
+mod departures;
 
 use arkret_event_draft::{
     EventContentEnvelopesExt as _, EventMetadataSendGateExt as _, EventPayloadExt as _,
@@ -25,6 +27,7 @@ use coland_storage::{
     AuthorityCommitTransaction, ConflictCode, MlsGroupCurrentRecord, MlsGroupCurrentStore,
     PersistenceError, PersistenceResult,
 };
+pub(crate) use departures::advance_key_access_revision_in_connection;
 use diesel::sql_types::{BigInt, Binary, Integer, Jsonb, Nullable, Text, Timestamptz};
 use diesel_async::{AsyncConnection, AsyncPgConnection};
 use horme::RunQueryDsl;
@@ -297,8 +300,12 @@ async fn install_authorized_mls_group(
     let key = scope_key(&event.scope_ref)?;
     let current = locked_group(conn, &key).await?;
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
-    crate::security_transactions::rekey_exclusions::guard_transition(conn, transaction, installation)
-        .await?;
+    crate::security_transactions::rekey_exclusions::guard_transition(
+        conn,
+        transaction,
+        installation,
+    )
+    .await?;
     let next = match event.kind {
         EventKind::MlsGenesis => {
             if current.is_some() {
@@ -349,6 +356,9 @@ async fn install_authorized_mls_group(
                 return Err(binding_mismatch(
                     "the Commit binding does not name the scope's current key-access revision",
                 ));
+            }
+            if group.current_key_access_revision > group.covered_key_access_revision {
+                departures::require_exclusion(conn, &key, group, transaction, installation).await?;
             }
             MlsGroupValue {
                 current_mls_commit_event_ref: event.event_id.clone(),
@@ -1412,7 +1422,15 @@ pub(crate) async fn fresh_claim_deadlines_in_connection(
     if transaction.event.kind != EventKind::MlsCommit {
         return Ok(deadlines);
     }
+    let scope = scope_key(&transaction.event.scope_ref)?;
     for welcome in &transaction.welcomes {
+        if let Some(deadline) = crate::boxed_future(|| {
+            departures::rejoined_claim_deadline(conn, &scope, transaction, welcome)
+        })
+        .await?
+        {
+            deadlines.push(deadline);
+        }
         if let Some(claim) = &welcome.claim {
             deadlines.push(require_live_claim(conn, claim, None).await?);
         } else if transaction.event.actor_id.as_realm_actor_id().is_some() {
@@ -1502,21 +1520,29 @@ async fn require_realm_source_claim(
     let outcome = result
         .claim_outcome
         .ok_or_else(|| failed_precondition("Realm Add source lost its original claim outcome"))?;
+    checked_claim_deadline(conn, transaction, welcome, &original.request, &outcome).await
+}
+
+async fn checked_claim_deadline(
+    conn: &mut AsyncPgConnection,
+    transaction: &AuthorityCommitTransaction,
+    welcome: &coland_storage::VerifiedMlsWelcome,
+    request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
+    outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
+) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
+    let delivery = &welcome.delivery;
     let mut claims = outcome
         .claims
         .iter()
         .filter(|record| record.claim_id == delivery.keypackage_claim_ref.as_str());
     let record = claims
         .next()
-        .ok_or_else(|| failed_precondition("Realm Add original claim id differs"))?;
+        .ok_or_else(|| failed_precondition("Add original claim id differs"))?;
     if claims.next().is_some() {
-        return Err(failed_precondition(
-            "Realm Add original claim id is ambiguous",
-        ));
+        return Err(failed_precondition("Add original claim id is ambiguous"));
     }
-    arkret_models_crypto::validate_target_claim_evidence(record, &outcome.claim_receipt).map_err(
-        |error| failed_precondition(format!("Realm Add original target differs: {error}")),
-    )?;
+    arkret_models_crypto::validate_target_claim_evidence(record, &outcome.claim_receipt)
+        .map_err(|error| failed_precondition(format!("Add original target differs: {error}")))?;
     let endpoint_matches = match &delivery.recipient_endpoint {
         arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } => {
             record.device_id.as_ref() == Some(device_id)
@@ -1535,20 +1561,18 @@ async fn require_realm_source_claim(
             != outcome.claim_receipt.claims_digest.as_str()
     {
         return Err(binding_mismatch(
-            "Realm Add Welcome differs from its original claim target",
+            "Add Welcome differs from its original claim target",
         ));
     }
     let installation = transaction
         .mls_state
         .as_ref()
-        .ok_or_else(|| failed_precondition("Realm Add has no verified public transition"))?;
+        .ok_or_else(|| failed_precondition("Add has no verified public transition"))?;
     let mut matches = 0_usize;
     for proposal in &installation.consumed_proposals {
         if proposal.proposal_type == 1 {
-            let leaf =
-                arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire).map_err(|error| {
-                    binding_mismatch(format!("Realm Add proposal is invalid: {error}"))
-                })?;
+            let leaf = arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire)
+                .map_err(|error| binding_mismatch(format!("Add proposal is invalid: {error}")))?;
             if leaf.actor_id == record.actor_id && leaf.key_package_bytes == package {
                 matches += 1;
             }
@@ -1556,20 +1580,17 @@ async fn require_realm_source_claim(
     }
     if matches != 1 {
         return Err(binding_mismatch(
-            "Realm Add original package does not match one consumed Add",
+            "Add original package does not match one consumed Add",
         ));
     }
     let at = physical_clock(conn).await?;
-    if at >= original.request.expires_at
-        || at >= outcome.claim_receipt.expires_at
-        || at >= record.expires_at
+    if at >= request.expires_at || at >= outcome.claim_receipt.expires_at || at >= record.expires_at
     {
         return Err(failed_precondition(
-            "Realm Add original claim reservation expired before acceptance",
+            "Add original claim reservation expired before acceptance",
         ));
     }
-    Ok(original
-        .request
+    Ok(request
         .expires_at
         .min(outcome.claim_receipt.expires_at)
         .min(record.expires_at))
@@ -1731,43 +1752,6 @@ pub(crate) async fn require_mls_send_gate_in_connection(
         envelopes.as_deref(),
     )
     .map_err(coland_storage::MlsSendGateRefusal::into_conflict)
-}
-
-/// encryption-and-audit.md §2.4.1: a membership change of the Realm scope
-/// strictly advances its current key-access revision, so new application
-/// ciphertext waits for a Commit that covers it.
-pub(crate) async fn advance_key_access_revision_in_connection(
-    conn: &mut AsyncPgConnection,
-    event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
-) -> PersistenceResult<()> {
-    if !matches!(
-        event.kind,
-        EventKind::MemberState | EventKind::InviteAccept | EventKind::RealmInviteLinkAccept
-    ) {
-        return Ok(());
-    }
-    let scope = event.scope_ref.clone();
-    let key = scope_key(&scope)?;
-    let Some(current) = locked_group(conn, &key).await? else {
-        return Ok(());
-    };
-    let mut value = current.value;
-    value.current_key_access_revision = value
-        .current_key_access_revision
-        .checked_add(1)
-        .ok_or_else(|| {
-            PersistenceError::SchemaViolation("MLS key-access revision overflow".to_owned())
-        })?;
-    write_group(
-        conn,
-        &key,
-        &event.realm_id,
-        &value,
-        &current.public_state,
-        commit,
-    )
-    .await
 }
 
 /// The public MLS current is distinct from the governor's admission-owned
@@ -1974,13 +1958,8 @@ mod tests {
         )
     }
 
-    /// encryption-and-audit.md §2.4.1: each membership change of the Realm
-    /// scope advances its current key-access revision by exactly one at the
-    /// membership Commit, leaving epoch, current MLS Commit and covered
-    /// revision unchanged; other kinds and Realms without a group write
-    /// nothing.
     #[tokio::test]
-    async fn a_membership_change_advances_only_the_current_key_access_revision() {
+    async fn only_a_departure_with_unproven_absence_advances_key_access() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
         let store = PgMlsGroupCurrentStore { pool: pool.clone() };
@@ -2027,7 +2006,33 @@ mod tests {
             .unwrap();
         assert_eq!(store.current(&scope).await.unwrap().unwrap(), seeded);
 
-        let membership = event(EventKind::MemberState);
+        let mut membership = event(EventKind::MemberState);
+        membership.payload = serde_json::from_value(serde_json::json!({
+            "realm_id": realm_id(), "member_id": membership.actor_id, "membership": "join"
+        }))
+        .unwrap();
+        for kind in [EventKind::InviteAccept, EventKind::RealmInviteLinkAccept] {
+            let accepted = event(kind);
+            advance_key_access_revision_in_connection(&mut conn, &accepted, &commit(&accepted, 6))
+                .await
+                .unwrap();
+        }
+        for state in ["join", "knock"] {
+            membership
+                .payload
+                .insert("membership".into(), serde_json::json!(state));
+            advance_key_access_revision_in_connection(
+                &mut conn,
+                &membership,
+                &commit(&membership, 6),
+            )
+            .await
+            .unwrap();
+            assert_eq!(store.current(&scope).await.unwrap().unwrap(), seeded);
+        }
+        membership
+            .payload
+            .insert("membership".into(), serde_json::json!("leave"));
         let membership_commit = commit(&membership, 7);
         advance_key_access_revision_in_connection(&mut conn, &membership, &membership_commit)
             .await

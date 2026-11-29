@@ -100,11 +100,11 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
     .unwrap();
     let did = Did::new(inception.did.clone()).unwrap();
     let station = arkret_wire::project_did_to_core_id(&did).unwrap();
-    let database = TestDatabase::lease().await;
-    database.bind_device_inventory_station(station.as_str());
-    let pool = database.pool();
-    let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
     for full_request in [false, true] {
+        let database = TestDatabase::lease().await;
+        database.bind_device_inventory_station(station.as_str());
+        let pool = database.pool();
+        let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
         let discussion = Box::pin(ordinary_realm::open_discussion_for_station(
             &pool,
             &format!("source-intent-{full_request}"),
@@ -132,6 +132,26 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
         );
 
         let mut writer = pool.get().await.unwrap();
+        // The fixture admits the PCR and Profile separately from registration.
+        // Publishing a complete forward request also needs the local Account row.
+        if full_request {
+            let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(request.clone());
+            let denied = archive.retain_forward_request(&request).await.unwrap_err();
+            assert!(
+                denied
+                    .to_string()
+                    .contains("private owner Account is unavailable"),
+                "{denied}"
+            );
+            assert_eq!(queued(&pool, event).await, None);
+            let owner = event.actual_signer().as_account_id().unwrap();
+            diesel::sql_query("INSERT INTO accounts(principal_id,station_id) VALUES($1,$2)")
+                .bind::<Text, _>(owner.principal_id.as_str())
+                .bind::<Text, _>(owner.station_id.as_str())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+        }
         writer.batch_execute("CREATE FUNCTION test_forward_source_writer_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT EXISTS(SELECT 1 FROM canonical_events e WHERE (e.envelope->>'event_id')=(NEW.evidence_json #>> '{device_projection_attestation,attestation,event_authorization,event_id}') AND e.state='queued') THEN RAISE EXCEPTION 'test source lacks queued original'; END IF; RAISE EXCEPTION 'test injected source writer failure'; END $$; CREATE TRIGGER test_forward_source_writer_abort BEFORE INSERT ON account_device_signer_evidence FOR EACH ROW EXECUTE FUNCTION test_forward_source_writer_abort();")
             .await.unwrap();
         let failed = if full_request {
@@ -196,7 +216,16 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
             .execute(&mut *conn)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("foreign key"), "{error}");
+        assert!(
+            matches!(
+                error,
+                horme::Error::Query(diesel::result::Error::DatabaseError(
+                    diesel::result::DatabaseErrorKind::ForeignKeyViolation,
+                    _
+                ))
+            ),
+            "{error}"
+        );
         let sources = diesel::sql_query("SELECT jsonb_build_object('commits',(SELECT count(*) FROM realm_commits c WHERE c.event_pk=e.pk),'bindings',(SELECT count(*) FROM mls_endpoint_current_bindings b WHERE b.current_event_ref=$2)) AS payload FROM canonical_events e WHERE e.id=$1")
             .bind::<Binary, _>(event.event_id.token_bytes().to_vec())
             .bind::<Text, _>(event.event_id.as_str())

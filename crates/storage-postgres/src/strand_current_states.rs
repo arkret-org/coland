@@ -85,7 +85,9 @@ pub(crate) async fn locked_active_strand_scope(
     {
         return Err(reject("signed Strand is absent, inactive or inconsistent"));
     }
-    let scope = arkret_wire::ScopeRef::Realm { realm_id: realm.clone() };
+    let scope = arkret_wire::ScopeRef::Realm {
+        realm_id: realm.clone(),
+    };
     let stream = match &scope {
         arkret_wire::ScopeRef::Realm { realm_id } => arkret_wire::CommitStreamRef::Realm {
             realm_id: realm_id.clone(),
@@ -143,6 +145,15 @@ pub(crate) fn strand_create_current_value(
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let object = payload.object;
+    if object.chat_rank.is_some() {
+        let mut initial = object.clone();
+        initial.state = Some(arkret_wire::ObjectState::Active);
+        if !initial.is_active_chat() {
+            return Err(PersistenceError::SchemaViolation(
+                "Initial chat_rank requires a discussion-primary Strand".into(),
+            ));
+        }
+    }
     let authored = serde_json::to_value(&object).map_err(PersistenceError::database)?;
     if authored.get("state").is_some_and(|state| state != "active") {
         return Err(PersistenceError::SchemaViolation(
@@ -227,7 +238,9 @@ async fn commit_strand_create_current_state_with_authority_in_connection(
     .await?;
     let expected_stream = match (
         &event.scope_ref,
-        value.get("scope_circle_id").filter(|legacy| !legacy.is_null()),
+        value
+            .get("scope_circle_id")
+            .filter(|legacy| !legacy.is_null()),
     ) {
         (arkret_wire::ScopeRef::Realm { realm_id }, None) if realm_id == &event.realm_id => {
             arkret_wire::CommitStreamRef::Realm {
@@ -295,7 +308,11 @@ pub(crate) async fn commit_strand_transition_in_connection(
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let expected_stream = match &event.scope_ref {
-        arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id => arkret_wire::CommitStreamRef::Realm { realm_id: realm_id.clone() },
+        arkret_wire::ScopeRef::Realm { realm_id } if realm_id == &event.realm_id => {
+            arkret_wire::CommitStreamRef::Realm {
+                realm_id: realm_id.clone(),
+            }
+        }
         _ => {
             return Err(reject(
                 "Strand transition has an unsupported effective scope",
@@ -363,10 +380,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
     }
     let current: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(row.value.clone()).map_err(PersistenceError::database)?;
-    if current.id.as_ref() != Some(&target)
-        || current.realm_id != event.realm_id
-
-    {
+    if current.id.as_ref() != Some(&target) || current.realm_id != event.realm_id {
         return Err(reject("Strand transition target identity or scope differs"));
     }
     if current.state == Some(arkret_wire::ObjectState::Redacted) {
@@ -500,6 +514,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
                 | "metadata"
                 | "encrypted_metadata"
                 | "topic"
+                | "chat_rank"
                 | "content"
                 | "encrypted_content"
         ) && !matches!(
@@ -517,6 +532,9 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
         }
     }
     let (row, current, position) = lock_active_patch_target(conn, event, commit, &payload).await?;
+    payload
+        .validate_chat_rank_update(&row.value)
+        .map_err(|error| reject(error.to_string()))?;
     if payload.patch.iter().any(|(path, _)| path == "topic") {
         if payload.expected_state_digest.is_none()
             || crate::direct_conversation_admission::direct_conversation_realm_in_connection(
@@ -525,7 +543,6 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
             )
             .await?
             .is_none()
-
             || !arkret_models_collaboration::objects::profiles::resolve_primary_track(
                 &current.tracks,
                 None,
@@ -649,7 +666,6 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
     }
     if next.id != current.id
         || next.realm_id != current.realm_id
-
         || retained_tracks != current.tracks
         || next.state != current.state
         || next.state_changed_at != current.state_changed_at
@@ -724,7 +740,9 @@ async fn lock_active_patch_target(
             ));
         }
     }
-    let expected_scope = arkret_wire::ScopeRef::Realm { realm_id: current.realm_id.clone() };
+    let expected_scope = arkret_wire::ScopeRef::Realm {
+        realm_id: current.realm_id.clone(),
+    };
     if event.scope_ref != expected_scope {
         return Err(reject("Strand patch Event scope differs from target scope"));
     }
@@ -798,7 +816,9 @@ pub(crate) async fn refresh_calendar_source_in_connection(
         .get_result::<SourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let strand: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(row.value.clone()).map_err(PersistenceError::database)?;
-    let scope = ScopeRef::Realm { realm_id: strand.realm_id.clone() };
+    let scope = ScopeRef::Realm {
+        realm_id: strand.realm_id.clone(),
+    };
     let mut source = row
         .calendar_schedule_source_value
         .map(serde_json::from_value::<CalendarScheduleSourceValue>)
@@ -1078,6 +1098,65 @@ mod signed_scope_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn chat_rank_commits_at_authority_cut_and_stale_cas_writes_nothing() {
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
+        let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
+        let discussion = Box::pin(signed_scope_test_realm::open_discussion(
+            &pool,
+            "chat-default-order",
+        ))
+        .await;
+        let mut head = discussion.head.authority_commit.clone();
+        let actor = head.event.actor_id.clone();
+        let mut conn = pool.get().await.unwrap();
+        let before=diesel::sql_query("SELECT realm_id,current_commit_id,current_stream_position,value FROM strand_current_states WHERE strand_id=$1")
+            .bind::<Text,_>(discussion.strand_id.as_str()).get_result::<StrandCurrentRow>(&mut *conn).await.unwrap();
+        drop(conn);
+        let digest = arkret_canonical::sha256_digest(
+            arkret_canonical::canonical_json_bytes(&before.value).unwrap(),
+        );
+        let body = json!({"strand_id":discussion.strand_id,"patch":{"chat_rank":{"$op":"set","value":"M"}},"expected_state_digest":digest});
+        let request = Box::pin(signed_scope_test_realm::source_request(
+            &pool,
+            signed_scope_test_realm::next_request(
+                &head,
+                arkret_wire::EventKind::StrandUpdate,
+                actor.signing_principal_id(),
+                body.clone(),
+                head.commit.committed_at,
+            ),
+        ))
+        .await;
+        head = request.authority_commit.clone();
+        Box::pin(uow.commit_event(request)).await.unwrap();
+        let stale = Box::pin(signed_scope_test_realm::source_request(
+            &pool,
+            signed_scope_test_realm::next_request(
+                &head,
+                arkret_wire::EventKind::StrandUpdate,
+                actor.signing_principal_id(),
+                body,
+                head.commit.committed_at,
+            ),
+        ))
+        .await;
+        assert!(Box::pin(uow.commit_event(stale)).await.is_err());
+        let mut conn = pool.get().await.unwrap();
+        let after=diesel::sql_query("SELECT realm_id,current_commit_id,current_stream_position,value FROM strand_current_states WHERE strand_id=$1")
+            .bind::<Text,_>(discussion.strand_id.as_str()).get_result::<StrandCurrentRow>(&mut *conn).await.unwrap();
+        assert_eq!(after.value["chat_rank"], "M");
+        assert_eq!(after.current_commit_id, head.commit.commit_id.as_str());
+        assert_eq!(
+            after.current_stream_position,
+            head.commit.stream_position as i64
+        );
+        assert_eq!(after.value.get("topic"), before.value.get("topic"));
+        assert_eq!(after.value["tracks"], before.value["tracks"]);
+        assert_eq!(after.value["metadata"], before.value["metadata"]);
+    }
 
     #[tokio::test]
     async fn accepted_update_and_tracks_keep_signed_current_scope_readable() {

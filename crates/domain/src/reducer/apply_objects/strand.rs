@@ -69,7 +69,9 @@ impl ProjectionState {
             };
         }
         if object.contains_key("scope_circle_id") {
-            return ProjectionEffect::Rejected { reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned() };
+            return ProjectionEffect::Rejected {
+                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
+            };
         }
         if let Err(reason) = strand_position_from_create_payload(object) {
             return ProjectionEffect::Rejected {
@@ -546,7 +548,7 @@ fn apply_strand_narrative_patch(
     typed_patch.validate().map_err(|_| "strand_patch_invalid")?;
     let mut narrative_patch = arkret_wire::patch::Patch::new();
     for (path, op) in typed_patch.iter() {
-        if path != "topic" {
+        if !matches!(path.as_str(), "topic" | "chat_rank") {
             narrative_patch
                 .insert_op(path.clone(), op.clone())
                 .map_err(|_| "strand_patch_invalid")?;

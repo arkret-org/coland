@@ -10,8 +10,7 @@ use arkret_models_collaboration::objects::relation::Relation;
 use arkret_models_collaboration::objects::space::Space;
 use arkret_models_collaboration::objects::strand::{Strand, StrandPositionCurrent};
 use arkret_wire::{
-    ActorId, CommitStreamRef, ObjectState, RealmId, ScopeRef, SpaceId, SpaceState,
-    StrandId,
+    ActorId, CommitStreamRef, ObjectState, RealmId, ScopeRef, SpaceId, SpaceState, StrandId,
 };
 use coland_storage::{
     ObjectCurrentSnapshot, ObjectCurrentSnapshotStore, PersistenceError, PersistenceResult,
@@ -175,7 +174,9 @@ impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
                 {
                     return Err(corrupt("Strand current identity mismatch"));
                 }
-                let expected_stream_ref = CommitStreamRef::Realm { realm_id: strand.realm_id.clone() };
+                let expected_stream_ref = CommitStreamRef::Realm {
+                    realm_id: strand.realm_id.clone(),
+                };
                 let source_stream_ref = row
                     .source_stream_ref
                     .ok_or_else(|| corrupt("Strand current has no covering RealmCommit"))?;
@@ -266,10 +267,13 @@ pub(crate) async fn lists_for_actor_in_connection(
         );
     }
     let space_rows = diesel::sql_query(
-            "SELECT s.value || p.value AS value FROM space_current_states s \
+        "SELECT s.value || p.value AS value FROM space_current_states s \
              JOIN space_parent_current_states p ON p.realm_id=s.realm_id AND p.space_id=s.space_id \
              WHERE s.realm_id=$1 ORDER BY s.space_id",
-        ).bind::<Text,_>(realm_id.as_str()).load::<ValueRow>(&mut *conn).await?;
+    )
+    .bind::<Text, _>(realm_id.as_str())
+    .load::<ValueRow>(&mut *conn)
+    .await?;
     let mut spaces = Vec::new();
     let mut space_objects = BTreeMap::new();
     for row in space_rows {
@@ -421,9 +425,7 @@ pub(crate) async fn lists_for_actor_in_connection(
             let list = space_objects
                 .get(&position.list_space_id)
                 .ok_or_else(|| corrupt("position List metadata absent"))?;
-            if board.kind != "board"
-                || list.kind != "list"
-            {
+            if board.kind != "board" || list.kind != "list" {
                 return Err(
                     corrupt("position cannot form an available structural placement").into(),
                 );
@@ -470,6 +472,7 @@ pub(crate) async fn lists_for_actor_in_connection(
                 .as_ref()
                 .and_then(|metadata| metadata.summary.clone()),
             topic: strand.topic,
+            chat_rank: strand.chat_rank,
             board_space_id: placement.as_ref().map(|(board, _)| board.clone()),
             list_space_id: placement
                 .as_ref()

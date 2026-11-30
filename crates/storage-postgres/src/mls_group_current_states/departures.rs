@@ -25,6 +25,11 @@ pub(crate) async fn advance_key_access_revision_in_connection(
     let Some(current) = locked_group(conn, &key).await? else {
         return Ok(());
     };
+    // The writer runs before the new membership row is installed. Only a
+    // previously joined member has a membership incarnation to close.
+    if crate::member_state_admission::locked_membership(conn, &event.realm_id, &p.member_id).await? != "join" {
+        return Ok(());
+    }
     let actor = p.member_id.to_string();
     let group_id = event
         .scope_ref

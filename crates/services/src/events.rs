@@ -569,6 +569,7 @@ pub struct CommitAcceptedEventCommand {
     pub agent_deployment_ceiling:
         arkret_models_collaboration::governance::agent_participation::ParticipationBits,
     pub event: AcceptedEvent,
+    pub verified_join_proofs: Option<coland_storage::VerifiedJoinProofs>,
     pub parent_membership_admission: Option<coland_storage::ParentMembershipAdmissionCheck>,
     pub contact_projection: Option<CommitContactProjection>,
     pub device_revocation_transition: Option<coland_storage::DeviceRevocationTransition>,
@@ -2000,6 +2001,7 @@ mod tests {
                 forwarded_producer_evidence: None,
                 forwarded_agent_producer: None,
                 agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+                verified_join_proofs: None,
                 parent_membership_admission: None,
                 contact_projection: None,
 

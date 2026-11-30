@@ -155,6 +155,7 @@ mod mls_keypackage_publication;
 mod mls_keypackage_revocation;
 mod mls_recipient_attestation_outbox;
 mod mls_roster_attest_add;
+mod mls_first_join_claim;
 mod mls_roster_authority_read;
 mod moderation_state_current_states;
 mod morph_projection_reads;

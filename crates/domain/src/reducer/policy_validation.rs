@@ -434,14 +434,14 @@ pub(crate) fn normalize_policy_did_method(value: &str) -> Option<&str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrincipalAdmissionSubjectClass {
+pub enum PrincipalAdmissionSubjectClass {
     RealmManaged,
     Human,
     Agent,
     Service,
 }
 
-pub(crate) fn principal_admission_gate_allows(
+pub fn principal_admission_gate_allows(
     gate: &serde_json::Map<String, Value>,
     member: &str,
     subject_class: PrincipalAdmissionSubjectClass,
@@ -550,7 +550,7 @@ pub(crate) fn did_list_contains(
 /// field comparison alone. Freshness uses the enclosing Event's own signed
 /// `created_at`: a receiver clock would make the same Event admissible on one
 /// replay and not on another.
-pub(crate) fn join_gate_proof_binding_holds(
+pub fn join_gate_proof_binding_holds(
     proof: &JoinGateProof,
     realm_id: &str,
     applicant_actor_id: &arkret_wire::ActorId,
@@ -580,7 +580,7 @@ pub(crate) fn join_gate_proof_binding_holds(
 ///
 /// The issuer boundary is not optional: a gate with no `trusted_issuer_ids`
 /// would accept a self-signed claim, so an absent or empty list rejects.
-pub(crate) fn claim_required_gate_has_proof(
+pub fn claim_required_gate_has_proof(
     gate: &serde_json::Map<String, Value>,
     proof: &JoinGateProof,
 ) -> bool {
@@ -627,7 +627,7 @@ pub(crate) fn claim_required_gate_has_proof(
 /// `verification_method` to a key controlled by the gate's `provider_did`,
 /// are the admission layer's job: they need DID resolution, which a reducer
 /// replaying accepted history cannot perform.
-pub(crate) fn challenge_response_gate_allows(
+pub fn challenge_response_gate_allows(
     gate: &serde_json::Map<String, Value>,
     proof: &JoinGateProof,
 ) -> bool {
@@ -662,13 +662,13 @@ pub(crate) fn challenge_response_gate_allows(
 /// The gate's `max_proof_age`, which bounds how stale a proof may be relative
 /// to the Event carrying it. A gate that declares an unparseable duration has
 /// no evaluable freshness bound and fails closed at the call site.
-pub(crate) fn gate_max_proof_age(gate: &serde_json::Map<String, Value>) -> Option<Duration> {
+pub fn gate_max_proof_age(gate: &serde_json::Map<String, Value>) -> Option<Duration> {
     gate.get("max_proof_age")
         .and_then(Value::as_str)
         .and_then(parse_iso8601_duration)
 }
 
-pub(crate) fn parse_iso8601_duration(value: &str) -> Option<Duration> {
+pub fn parse_iso8601_duration(value: &str) -> Option<Duration> {
     let rest = value.strip_prefix('P')?;
     if rest.is_empty() {
         return None;

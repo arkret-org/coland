@@ -472,6 +472,7 @@ impl Fixture {
                 .capability_revocations
                 .iter()
                 .map(|intent| arkret_wire::EventAdmissionSubmission {
+                    mls_join_admission_receipt: None,
                     event: self.admin_event(
                         EventKind::CapabilityRevoke,
                         ScopeRef::Realm {
@@ -490,6 +491,7 @@ impl Fixture {
                 })
                 .collect();
             let members=preview.revoke_plan.membership_removals.iter().map(|intent| arkret_wire::EventAdmissionSubmission {
+                mls_join_admission_receipt: None,
             event:self.admin_event(EventKind::MemberState,ScopeRef::Realm {realm_id:self.realm.clone()},json!({"member_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code})), approval_signatures:None,
         }).collect();
             let body = serde_json::to_value(AppletRevokeRequestBody {

@@ -17,6 +17,8 @@ mod device_authorization_history;
 mod historical_human;
 #[path = "../support/hydration.rs"]
 mod hydration;
+use coland_test_support::signed_claim;
+
 use historical_human::ordinary_realm;
 #[path = "../../../test-support/src/pcr_genesis.rs"]
 #[allow(dead_code)]
@@ -5209,6 +5211,7 @@ fn recipient_roster_witness(
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };
     let record = KeyPackageClaimRecord {
+        claim_attestation: signed_claim::issue(&delivery.effective_scope, &commit.authority_commit.event.actor_id, &delivery.recipient_actor_id, delivery.recipient_endpoint.clone(), authorization_event_ref, &arkret_wire::Base64UrlString::new(claim_key.claim_request_id.clone()).unwrap(), arkret_wire::Hash::new(claim_key.request_digest.clone()).unwrap(), &delivery.keypackage_claim_ref, "ak:keypackage:test", arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7;32])).unwrap(), at, at + chrono::Duration::hours(1), &verification_method, &[19;32]),
         claim_id: delivery.keypackage_claim_ref.to_string(),
         keypackage_ref: "ak:keypackage:test".to_owned(),
         actor_id: delivery.recipient_actor_id.clone(),

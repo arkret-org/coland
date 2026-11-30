@@ -31,6 +31,8 @@ mod pcr_genesis;
     reason = "This integration uses the shared database support without its contract-schema helpers."
 )]
 mod support;
+use coland_test_support::signed_claim;
+
 use arkret_models_crypto::MlsGovernanceBindingPayload;
 use coland_storage::{
     AuthorityCommitStore, ConflictCode, DeviceMessageStore, DeviceRevocationGateSelector,
@@ -1991,7 +1993,24 @@ fn signed_add_attestation(
         arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } => device_id.clone(),
         _ => panic!("fixture uses a device"),
     };
+    let outcome = match original_claim {
+        Some(outcome) => outcome,
+        None => {
+            let claim_request: PeerKeyPackagesClaimFields = serde_json::from_value(serde_json::json!({
+        "claim_request_id": uuid::Uuid::now_v7().simple().to_string(),
+        "intended_realm_id": delivery.realm_id,
+        "effective_scope": delivery.effective_scope,
+        "mls_group_id": delivery.effective_scope.canonical_mls_group_id().unwrap(),
+        "claim_purpose": "realm_membership",
+        "requester_account_id": commit.authority_commit.event.actor_id.as_account_id().unwrap(),
+        "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
+        "target_device_ids": [&device_id],
+        "required_capabilities": [arkret_models_crypto::ARKRET_CONTENT_V1],
+        "expires_at": arkret_canonical::format_timestamp_canonical(at + chrono::Duration::hours(1)),
+    }))
+    .unwrap();
     let record = KeyPackageClaimRecord {
+        claim_attestation: signed_claim::issue(&delivery.effective_scope, &commit.authority_commit.event.actor_id, &delivery.recipient_actor_id, delivery.recipient_endpoint.clone(), &authorization_event_ref, &claim_request.claim_request_id, arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&claim_request).unwrap()).unwrap(), &delivery.keypackage_claim_ref, keypackage.keypackage_ref.as_str(), leaf_key.clone(), at, at + chrono::Duration::hours(1), &method, &[19;32]),
         claim_id: delivery.keypackage_claim_ref.to_string(),
         keypackage_ref: keypackage.keypackage_ref.to_string(),
         actor_id: delivery.recipient_actor_id.clone(),
@@ -2013,22 +2032,6 @@ fn signed_add_attestation(
         last_resort: None,
     };
     record.validate_shape().unwrap();
-    let outcome = match original_claim {
-        Some(outcome) => outcome,
-        None => {
-            let claim_request: PeerKeyPackagesClaimFields = serde_json::from_value(serde_json::json!({
-        "claim_request_id": uuid::Uuid::now_v7().simple().to_string(),
-        "intended_realm_id": delivery.realm_id,
-        "effective_scope": delivery.effective_scope,
-        "mls_group_id": delivery.effective_scope.canonical_mls_group_id().unwrap(),
-        "claim_purpose": "realm_membership",
-        "requester_account_id": commit.authority_commit.event.actor_id.as_account_id().unwrap(),
-        "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
-        "target_device_ids": [record.device_id.as_ref().unwrap()],
-        "required_capabilities": [arkret_models_crypto::ARKRET_CONTENT_V1],
-        "expires_at": arkret_canonical::format_timestamp_canonical(at + chrono::Duration::hours(1)),
-    }))
-    .unwrap();
             let mut receipt = PeerKeyPackageClaimReceipt {
                 claim_authority_ref: None,
                 claim_request_id: claim_request.claim_request_id.clone(),
@@ -2064,10 +2067,11 @@ fn signed_add_attestation(
             }
         }
     };
-    assert_eq!(
-        arkret_canonical::canonical_json_bytes(&outcome.claims).unwrap(),
-        arkret_canonical::canonical_json_bytes(&[record]).unwrap(),
-    );
+    assert_eq!(outcome.claims.len(), 1);
+    let record = &outcome.claims[0];
+    assert_eq!(record.claim_id, delivery.keypackage_claim_ref.as_str());
+    assert_eq!(record.keypackage, keypackage.keypackage);
+    assert_eq!(record.device_authorize_event_id.as_ref(), Some(&authorization_event_ref));
     let receipt = outcome.claim_receipt.clone();
     let mut attestation = MlsAddAuthorityAttestation {
         claim_authority_ref: None,
@@ -3055,6 +3059,7 @@ fn mls_complete_retry_record(
             .map(|w| w.delivery.clone())
             .collect(),
         idempotency_key: arkret_wire::UuidV7::new(key).unwrap(),
+        approval_signatures: None,
         recovery_source: None,
     };
     submission.validate().unwrap();

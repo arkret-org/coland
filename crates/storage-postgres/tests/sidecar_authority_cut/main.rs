@@ -2025,6 +2025,8 @@ async fn consumed_sidecar_agent_scenario(
         let requester_authorize = principal.history.events.iter()
             .find(|event| event.kind == EventKind::DeviceAuthorize).unwrap().event_id.clone();
         let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
+            first_join_evidence: None,
+            first_join_evidence_digest: None,
             target_membership_commit_id: None,
             claim_request_id: request_id.clone(), target_account_id: None, target_actor_id: None,
             requester_account_id: Some(controller.clone()), requester_actor_id: None,
@@ -2093,6 +2095,8 @@ async fn consumed_sidecar_agent_scenario(
             updated_at: now.timestamp(),
         };
         let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
+            sign_claim: std::sync::Arc::new(|bytes| ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83;32]), bytes).to_bytes()),
+            first_join: None,
             request: claim_command, requester: None, mimi_room_uri: None, claim_issuer_resolution: None,
         });
         let group_id = scope.canonical_mls_group_id().unwrap();
@@ -2112,7 +2116,7 @@ async fn consumed_sidecar_agent_scenario(
                 })
                 .await
                 .unwrap(),
-            coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(_)
+            coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(..)
         ));
         package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
         package.claim_id = Some(claim_id.to_string());
@@ -2339,6 +2343,8 @@ async fn consumed_sidecar_agent_scenario(
                 pool: origin_pool.clone(),
             };
             let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+    approval_signatures: None,
+
     recovery_source: None,
 
                 commit_event: accepted.event.clone(),
@@ -11843,7 +11849,7 @@ async fn owned_consumer_queue_later_welcome(
             })
             .await
             .unwrap(),
-        coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(_)
+        coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(..)
     ));
     package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
     package.claim_id = Some(claim_id.to_string());

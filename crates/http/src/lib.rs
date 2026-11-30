@@ -16,6 +16,7 @@ where
 
 pub mod account_erasure_worker;
 mod approval_admission;
+mod join_gate_proofs;
 pub mod authz;
 pub mod canonical_body;
 pub mod config;

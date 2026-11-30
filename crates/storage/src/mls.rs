@@ -326,10 +326,25 @@ pub struct MlsWelcomeClaimBinding {
     pub commit_event_ref: String,
 }
 
+pub type ClaimSigner = dyn Fn(&[u8]) -> [u8; 64] + Send + Sync;
+
+/// Private evidence for one issuer-side allocation. The response and discovery
+/// bundle were verified together by the caller before entering storage.
+#[derive(Clone)]
+pub struct FirstJoinAllocation {
+    pub grant: arkret_models_crypto::MlsFirstJoinClaimGrant,
+    pub bundle: arkret_wire::RealmAuthorityBundle,
+    pub signer_history: arkret_models_identity::AuthenticatedServiceResolution,
+    pub target_key: [u8; 32],
+}
+
 /// Actual SDK command and any authenticated local native requester. Internal
 /// acceptance inputs only; the target still has its own independent guard.
 #[derive(Clone)]
 pub struct MlsKeyPackageClaimAdmission {
+    pub first_join: Option<FirstJoinAllocation>,
+    /// Local issuer only. Called inside the candidate CAS transaction, after native authorization.
+    pub sign_claim: std::sync::Arc<ClaimSigner>,
     /// A signed MIMI transport locator; it never changes native claim identity.
     pub mimi_room_uri: Option<arkret_wire::MimiRoomUri>,
     /// Exact verified issuing Station history frozen with a Realm target claim.
@@ -401,7 +416,7 @@ pub struct PeerClaimTerminalTransition<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PeerKeyPackageClaimAttemptResult {
-    Claimed(Box<MlsKeyPackageRow>),
+    Claimed(Box<MlsKeyPackageRow>, Box<PeerKeyPackageClaimLedgerRecord>),
     Existing(Box<PeerKeyPackageClaimLedgerRecord>),
     KeyPackageUnavailable,
 }

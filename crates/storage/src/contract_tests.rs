@@ -1549,6 +1549,7 @@ mls_state: None, welcomes: vec![], recipient_queue_capacity: 0 },
             self_producer_guard: None, applet_producer_guard: None, widget_token_gate: None, agent_grant_scope_evidence: None,
             forwarded_producer_evidence: None, forwarded_agent_producer: None,
             agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            verified_join_proofs: None,
             parent_membership_admission: None, contact_projection: None, device_revocation_transition: None,
             device_revocation_gate: None, projections: vec![], idempotency: None, outbox: vec![], realm_fanout_source: None,
         });
@@ -2157,6 +2158,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
         forwarded_agent_producer: None,
         agent_deployment_ceiling:
             arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+        verified_join_proofs: None,
         parent_membership_admission: None,
         contact_projection: Some(ContactProjectionCommit {
             completion_intent: None,
@@ -2259,6 +2261,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
             forwarded_producer_evidence: None,
             forwarded_agent_producer: None,
             agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            verified_join_proofs: None,
             parent_membership_admission: None,
             contact_projection: Some(ContactProjectionCommit {
                 completion_intent: None,
@@ -3370,7 +3373,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
                 })
                 .await
                 .expect("claim reusable last-resort KeyPackage"),
-            PeerKeyPackageClaimAttemptResult::Claimed(_)
+            PeerKeyPackageClaimAttemptResult::Claimed(..)
         ));
     }
     assert_eq!(

@@ -1,8 +1,7 @@
 //! Same-cut admission of the Realm membership FSM.
 //!
-//! Two registered Event kinds move a Realm `member_state` outside the
-//! bootstrap unit: an ordinary `ak.member.state` transition and the
-//! `leave -> join` edge an exact `ak.invite.accept` drives
+//! Outside bootstrap, ordinary membership Events and exact directed or link
+//! invitation acceptances write the Realm membership
 //! (`common-fields.md` §4.5, `realm-and-space.md` §2.7,
 //! `governance-objects.md` §5.3). An ordinary transition is decided here,
 //! inside the Event's RealmCommit transaction and before any of its writes, against the locked
@@ -32,9 +31,9 @@ use serde_json::Value;
 use crate::realm_authorization_cut::{RealmAuthorizationCut, lock_realm_authorization_cut};
 
 #[derive(diesel::QueryableByName)]
-struct PresentRow {
+pub(crate) struct PresentRow {
     #[diesel(sql_type = Bool)]
-    present: bool,
+    pub(crate) present: bool,
 }
 
 #[derive(diesel::QueryableByName)]
@@ -311,7 +310,7 @@ async fn membership_at_cut(
         .map_or_else(|| "leave".to_owned(), |row| row.membership))
 }
 
-async fn realm_current_value(
+pub(crate) async fn realm_current_value(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
     family: &str,
@@ -334,7 +333,22 @@ async fn realm_current_value(
 }
 
 /// The Realm's join policy component at this cut, if one is declared.
-async fn join_policy(
+pub(crate) async fn join_policy_candidate(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+) -> PersistenceResult<Option<Value>> {
+    Ok(sql_query(
+        "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1",
+    )
+    .bind::<Text, _>(realm_id.as_str())
+    .get_result::<CurrentValueRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .and_then(|row| row.value.get("join_policy").cloned()))
+}
+
+pub(crate) async fn join_policy(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<Value>> {
@@ -366,6 +380,10 @@ async fn check_self_entry(
         .await?
         .ok_or_else(gate_check_failed)?;
     let rule = rule.as_str().ok_or_else(gate_check_failed)?;
+    if to == "knock" && matches!(rule, "knock" | "knock_restricted") && !has_gate_proofs {
+        // Hard gates were evaluated in prepare_parent_membership_transaction.
+        return Ok(());
+    }
     let gates = supported_join_gates(conn, realm_id, has_gate_proofs).await?;
     if !self_entry_open(rule, to, gates.len()) {
         return Err(gate_check_failed());
@@ -375,7 +393,7 @@ async fn check_self_entry(
 
 fn self_entry_open(rule: &str, to: &str, supported_gate_count: usize) -> bool {
     match (rule, to) {
-        ("public", "join") | ("knock", "knock") => true,
+        ("public", "join") => true,
         // Only parent-membership gates reach here. Their authoritative
         // dependencies were re-proved in the same accepting transaction.
         // A missing or empty policy must never turn restricted into public.
@@ -859,24 +877,39 @@ pub(crate) async fn require_invitation_entry(
 ) -> PersistenceResult<()> {
     let absent = || PersistenceError::NotFound("Realm invite link not found".into());
     require_ordinary_member(conn, &event.realm_id, &event.actor_id).await?;
-    if locked_membership(conn, &event.realm_id, &event.actor_id).await? != "leave" {
-        return Err(absent());
-    }
     let rule = realm_current_value(conn, &event.realm_id, "realm_join_rule").await?;
-    if !matches!(
-        rule.as_ref().and_then(Value::as_str),
-        Some("invite" | "restricted" | "public" | "knock" | "knock_restricted")
-    ) {
+    let current = locked_membership(conn, &event.realm_id, &event.actor_id).await?;
+    if !invitation_entry_open(rule.as_ref().and_then(Value::as_str), &current) {
         return Err(absent());
     }
-    // Parent-only gates are re-proved by prepare_parent_membership_transaction.
-    // Unsupported proof gates remain closed for every admission path.
-    check_join_policy(conn, &event.realm_id, false).await
+    Ok(())
+}
+
+fn invitation_entry_open(rule: Option<&str>, membership: &str) -> bool {
+    matches!(
+        (rule, membership),
+        (Some("knock_restricted"), "knock")
+            | (Some("invite" | "restricted" | "public" | "knock"), "leave")
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{EdgeWriter, edge_writer, self_entry_open};
+
+    #[test]
+    fn invitation_membership_matches_the_current_rule() {
+        for rule in [Some("knock_restricted"), Some("restricted"), Some("invite"), Some("knock"), Some("public"), Some("closed"), None] {
+            for state in ["knock", "leave", "ban", "join"] {
+                let expected = match rule {
+                    Some("knock_restricted") => state == "knock",
+                    Some("restricted" | "invite" | "knock" | "public") => state == "leave",
+                    _ => false,
+                };
+                assert_eq!(super::invitation_entry_open(rule, state), expected);
+            }
+        }
+    }
 
     #[test]
     fn restricted_self_join_requires_a_supported_automatic_gate() {
@@ -890,7 +923,7 @@ mod tests {
     fn automatic_parent_gate_does_not_open_other_entry_modes() {
         assert!(self_entry_open("public", "join", 0));
         assert!(self_entry_open("public", "join", 1));
-        assert!(self_entry_open("knock", "knock", 0));
+        assert!(!self_entry_open("knock", "knock", 0));
         for rule in ["invite", "knock", "knock_restricted", "closed", "unknown"] {
             assert!(!self_entry_open(rule, "join", 1));
         }

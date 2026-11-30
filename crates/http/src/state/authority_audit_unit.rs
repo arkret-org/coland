@@ -234,6 +234,7 @@ async fn commit(
                 envelope,
                 received_at: at,
             },
+            verified_join_proofs: None,
             parent_membership_admission: None,
             contact_projection: None,
             device_revocation_transition: None,

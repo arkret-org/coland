@@ -1317,6 +1317,7 @@ impl CommittedRealm {
                 forwarded_agent_producer: None,
                 agent_deployment_ceiling: arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
                 event: record,
+                verified_join_proofs: None,
                 parent_membership_admission: None,
                 contact_projection: None,
 

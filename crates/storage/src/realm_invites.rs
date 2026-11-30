@@ -16,6 +16,13 @@ pub struct InviteCurrent {
 
 #[async_trait]
 pub trait InviteCurrentStateStore: Send + Sync {
+    async fn first_join_claim_window(
+        &self, claim: &arkret_models_crypto::KeyPackagesClaimRequestBody, authority: &crate::CurrentRealmAuthority,
+        verified: Option<&crate::VerifiedJoinProofs>,
+    ) -> PersistenceResult<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>;
+
+    async fn join_policy(&self, realm: &arkret_wire::RealmId) -> PersistenceResult<Option<serde_json::Value>>;
+
     async fn check_realm_invite_link_preview(
         &self,
         request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,

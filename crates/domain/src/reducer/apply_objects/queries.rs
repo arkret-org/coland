@@ -460,7 +460,16 @@ impl ProjectionState {
             Some(
                 arkret_wire::EventKind::InviteAccept
                 | arkret_wire::EventKind::RealmInviteLinkAccept,
-            ) => (Some(operation.context.sender.to_string()), true),
+            ) => {
+                let realm = operation.realm_id.as_str();
+                let restricted = self.realm_default_join_rule(realm) == "knock_restricted";
+                let actor = operation.context.sender.to_string();
+                let membership = self.member(realm, &actor).map_or("leave", |row| row.state.as_str());
+                if membership != (if restricted { "knock" } else { "leave" }) || self.realm_default_join_rule(realm) == "closed" {
+                    return Err("gate_check_failed");
+                }
+                (Some(actor), false)
+            }
             _ => return Ok(()),
         };
         let member = member.as_deref();
@@ -480,7 +489,7 @@ impl ProjectionState {
             operation.realm_id.as_str(),
             member,
             hard_gates_only,
-            operation.context.sender.to_string() == member,
+            kind == Some(arkret_wire::EventKind::MemberState) && operation.context.sender.to_string() == member,
             operation
                 .payload
                 .get("gate_proofs")

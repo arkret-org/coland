@@ -2557,6 +2557,20 @@ CREATE TABLE public.peer_keypackage_claims (
 
 CREATE UNIQUE INDEX peer_keypackage_claims_single_use_keypackage_id_key ON public.peer_keypackage_claims USING btree (keypackage_id) WHERE key_package_use = 'single_use' AND keypackage_id IS NOT NULL;
 
+CREATE TABLE public.mls_first_join_allocations (
+    source_id text NOT NULL,
+    admission_id text NOT NULL,
+    claim_request_id text NOT NULL,
+    original_request jsonb NOT NULL,
+    governor_grant jsonb NOT NULL,
+    authority_bundle jsonb NOT NULL,
+    signer_history jsonb NOT NULL,
+    PRIMARY KEY (source_id, admission_id),
+    UNIQUE (source_id, claim_request_id),
+    FOREIGN KEY (source_id, claim_request_id)
+        REFERENCES public.peer_keypackage_claims (source_id, claim_request_id) ON DELETE CASCADE
+);
+
 -- device-lifecycle.md Â§9.2.3 (decision 0121): the one Welcome binding of one
 -- claim of a ledger row, written by the claim destination in the transaction
 -- that queues the Welcome; consume is checked against it alone.

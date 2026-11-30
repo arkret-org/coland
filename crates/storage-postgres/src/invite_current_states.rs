@@ -547,28 +547,10 @@ async fn commit_invite_cancel(
 /// target Invite, not a Realm grant: the invitee is not yet a member, and
 /// `ak.invite.accept` is `subject_only` (`authz/capabilities.md` §13,
 /// decision 0113).
-async fn commit_invite_accept(
-    conn: &mut AsyncPgConnection,
-    event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
-) -> PersistenceResult<()> {
-    let payload: InviteAcceptPayload = typed_payload(event)?;
-    payload.validate().map_err(schema_violation)?;
-    lock_realm_authorization_cut(conn, &event.realm_id).await?;
-    if event.applet_id.is_some() {
-        // The Applet producer guard has already bound the Service proof,
-        // active exact install, revoke fence and the actor's own
-        // install-bound grant. The actor must additionally be a Bot or Ghost
-        // this Applet provisioned; the Invite binding below stays the only
-        // authority for the acceptance itself (`ak.invite.accept` is
-        // `subject_only`).
-        crate::managed_message_actor::require_managed_actor_in_connection(
-            conn,
-            event,
-            commit.committed_at,
-        )
-        .await?;
-    }
+pub(crate) async fn check_accept(
+    conn: &mut AsyncPgConnection, event: &arkret_wire::Event, payload: &InviteAcceptPayload,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
     let realm_id = event.realm_id.as_str();
     let stored = locked_lifecycle(conn, realm_id, &payload.invite_id)
         .await?
@@ -609,9 +591,36 @@ async fn commit_invite_accept(
     .map_err(PersistenceError::database)?;
     let source: arkret_wire::Event = serde_json::from_value(source.envelope).map_err(corrupt)?;
     let create: InviteCreatePayload = typed_payload(&source)?;
-    if commit.committed_at >= create.expires_at {
+    if at >= create.expires_at {
         return Err(PersistenceError::NotFound("invitation not found".into()));
     }
+    Ok(create.expires_at)
+}
+
+async fn commit_invite_accept(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::RealmCommit,
+) -> PersistenceResult<()> {
+    let payload: InviteAcceptPayload = typed_payload(event)?;
+    payload.validate().map_err(schema_violation)?;
+    lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    if event.applet_id.is_some() {
+        // The Applet producer guard has already bound the Service proof,
+        // active exact install, revoke fence and the actor's own
+        // install-bound grant. The actor must additionally be a Bot or Ghost
+        // this Applet provisioned; the Invite binding below stays the only
+        // authority for the acceptance itself (`ak.invite.accept` is
+        // `subject_only`).
+        crate::managed_message_actor::require_managed_actor_in_connection(
+            conn,
+            event,
+            commit.committed_at,
+        )
+        .await?;
+    }
+    check_accept(conn, event, &payload, commit.committed_at).await?;
+    let realm_id = event.realm_id.as_str();
     set_lifecycle(
         conn,
         realm_id,
@@ -620,7 +629,7 @@ async fn commit_invite_accept(
         commit,
     )
     .await?;
-    release_live_target(conn, realm_id, &payload.invite_id, &invitee, commit).await
+    release_live_target(conn, realm_id, &payload.invite_id, &payload.invitee_account_id, commit).await
 }
 
 /// Admit and write the registered Invite typed current results of `event`.
@@ -691,6 +700,22 @@ pub struct PgInviteCurrentStateStore {
 
 #[async_trait::async_trait]
 impl coland_storage::InviteCurrentStateStore for PgInviteCurrentStateStore {
+    async fn first_join_claim_window(
+        &self, claim: &arkret_models_crypto::KeyPackagesClaimRequestBody, authority: &coland_storage::CurrentRealmAuthority,
+        verified: Option<&coland_storage::VerifiedJoinProofs>,
+    ) -> PersistenceResult<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+        use diesel_async::AsyncConnection as _;
+        let mut conn = crate::pg_conn(&self.pool).await?;
+        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
+            Ok(crate::mls_first_join_claim::window(conn,claim,authority,verified).await?)
+        }).await.map_err(crate::PgTransactionError::into_persistence)
+    }
+
+    async fn join_policy(&self, realm: &arkret_wire::RealmId) -> PersistenceResult<Option<Value>> {
+        let mut conn = crate::pg_conn(&self.pool).await?;
+        crate::member_state_admission::join_policy(&mut conn, realm).await
+    }
+
     async fn check_realm_invite_link_preview(
         &self,
         request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,

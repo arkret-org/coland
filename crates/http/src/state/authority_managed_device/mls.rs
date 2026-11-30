@@ -40,6 +40,7 @@ impl MlsRequest {
                 commit_event: submission.commit_event.clone(),
                 welcomes: submission.welcomes.clone(),
                 idempotency_key: submission.idempotency_key,
+                approval_signatures: submission.approval_signatures.clone(),
                 recovery_source: None,
             });
         let mut context = Self::from_request(&original)?;
@@ -52,6 +53,13 @@ impl MlsRequest {
             );
         }
         Ok(context)
+    }
+
+    pub(in crate::state) fn approval_signatures(&self) -> Option<&[arkret_wire::ApprovalSignature]> {
+        match self.request.as_ref() {
+            SelfAuthoritySubmitRequestBody::MlsCommit(submission) => submission.approval_signatures.as_deref(),
+            _ => None,
+        }
     }
 
     pub(in crate::state) async fn replay(
@@ -309,6 +317,7 @@ mod tests {
                 "01904100-0000-7000-8000-000000000093"
             ))
             .unwrap(),
+            approval_signatures: None,
             recovery_source: None,
         };
         submission.validate().unwrap();

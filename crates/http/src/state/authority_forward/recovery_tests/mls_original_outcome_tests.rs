@@ -69,6 +69,7 @@ fn complete_with_material(
         commit_event: event,
         welcomes: Vec::new(),
         idempotency_key: serde_json::from_value(serde_json::json!(uuid::Uuid::now_v7())).unwrap(),
+        approval_signatures: None,
         recovery_source: None,
     };
     submission.validate().unwrap();

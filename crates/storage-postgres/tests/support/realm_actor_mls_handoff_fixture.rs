@@ -198,6 +198,8 @@ async fn admission_add_boundary_recipient(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -379,6 +381,8 @@ async fn admission_native_mls_writer_expiry(
         ),
     );
     let request = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),

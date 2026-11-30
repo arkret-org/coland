@@ -144,7 +144,7 @@ async fn usable(
     realm: &RealmId,
     link: &RealmInviteLinkId,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<RealmInviteLinkDefinitionValue> {
+) -> PersistenceResult<(RealmInviteLinkDefinitionValue, chrono::DateTime<chrono::Utc>)> {
     let (definition, source) = definition(conn, realm, link).await?;
     if current(conn, realm, link, "realm_invite_link_lifecycle").await?
         != Value::String("active".into())
@@ -172,7 +172,8 @@ async fn usable(
     if count >= i64::from(definition.max_use_count) {
         return Err(unavailable());
     }
-    Ok(definition)
+    let deadline = definition.expires_at.min(creator.invitation_horizon(&source, at));
+    Ok((definition, deadline))
 }
 
 /// Preview uses an independent purpose and never writes or consumes an allowance.
@@ -186,7 +187,7 @@ pub(crate) async fn preview_in_connection(
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     lock_realm_authorization_cut(conn, realm).await?;
-    let definition = usable(conn, realm, link, at).await?;
+    let (definition, _) = usable(conn, realm, link, at).await?;
     arkret_signatures::realm_invite_link::verify_realm_invite_link_proof(
         &definition.public_key,
         proof,
@@ -197,6 +198,43 @@ pub(crate) async fn preview_in_connection(
         false,
     )
     .map_err(|_| unavailable())
+}
+
+pub(crate) async fn check_accept(
+    conn: &mut AsyncPgConnection, event: &Event, at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<(RealmInviteLinkAcceptPayload, String, chrono::DateTime<chrono::Utc>)> {
+    let p: RealmInviteLinkAcceptPayload = payload(event)?;
+    if event.actor_id.as_account_id() != Some(&p.subject_account_id) {
+        return Err(unavailable());
+    }
+    let (definition, deadline) = usable(
+        conn,
+        &event.realm_id,
+        &p.realm_invite_link_id,
+        at,
+    )
+    .await?;
+    arkret_signatures::realm_invite_link::verify_realm_invite_link_proof(
+        &definition.public_key,
+        &p.link_proof,
+        &event.realm_id,
+        &p.realm_invite_link_id,
+        &p.subject_account_id,
+        &p.request_id,
+        true,
+    )
+    .map_err(|_| unavailable())?;
+    crate::member_state_admission::require_invitation_entry(conn, event).await?;
+    let subject = String::from_utf8(
+        arkret_canonical::canonical_json_bytes(&p.subject_account_id).map_err(invalid)?,
+    )
+    .map_err(invalid)?;
+
+    let used = diesel::sql_query("SELECT count(*) AS count FROM realm_invite_link_current_states WHERE realm_id=$1 AND realm_invite_link_id=$2 AND state_kind='realm_invite_link_use' AND subject_account_id=$3")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(p.realm_invite_link_id.as_str()).bind::<Text,_>(&subject)
+        .get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    if used.count != 0 { return Err(unavailable()); }
+    Ok((p, subject, deadline))
 }
 
 /// Called only for new authority admissions, before the ordinary member current writer.
@@ -321,32 +359,7 @@ pub(crate) async fn commit_in_connection(
             .await
         }
         EventKind::RealmInviteLinkAccept => {
-            let p: RealmInviteLinkAcceptPayload = payload(event)?;
-            if event.actor_id.as_account_id() != Some(&p.subject_account_id) {
-                return Err(unavailable());
-            }
-            let definition = usable(
-                conn,
-                &event.realm_id,
-                &p.realm_invite_link_id,
-                commit.committed_at,
-            )
-            .await?;
-            arkret_signatures::realm_invite_link::verify_realm_invite_link_proof(
-                &definition.public_key,
-                &p.link_proof,
-                &event.realm_id,
-                &p.realm_invite_link_id,
-                &p.subject_account_id,
-                &p.request_id,
-                true,
-            )
-            .map_err(|_| unavailable())?;
-            crate::member_state_admission::require_invitation_entry(conn, event).await?;
-            let subject = String::from_utf8(
-                arkret_canonical::canonical_json_bytes(&p.subject_account_id).map_err(invalid)?,
-            )
-            .map_err(invalid)?;
+            let (p, subject, _) = check_accept(conn, event, commit.committed_at).await?;
             let record = RealmInviteLinkUseRecord {
                 realm_invite_link_id: p.realm_invite_link_id.clone(),
                 subject_account_id: p.subject_account_id,

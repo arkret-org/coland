@@ -1,3 +1,5 @@
+use coland_test_support::signed_claim;
+
 use arkret_identity::{DidKeyResolver, DidResolver};
 use arkret_models_crypto::*;
 use arkret_models_identity::*;
@@ -102,8 +104,11 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
         },
         issuer_resolution: resolution,
     };
+    let claim_id = arkret_wire::KeypackageClaimId::new(format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7())).unwrap();
+    let scope = arkret_wire::ScopeRef::Realm { realm_id: arkret_wire::RealmId::new(format!("ak:realm:{}", arkret_canonical::base64url_encode([1u8;33]))).unwrap() };
     let claim = KeyPackageClaimRecord {
-        claim_id: format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7()),
+        claim_attestation: signed_claim::issue(&scope, &ActorId::account(account.clone()), &ActorId::account(account.clone()), arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id: device.clone() }, &event, &arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([13;32])).unwrap(), arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"request")).unwrap(), &claim_id, package.keypackage_ref.as_str(), arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(device_key.verifying_key().as_bytes())).unwrap(), at, at + chrono::Duration::minutes(2), &format!("did:key:{multibase}#{multibase}"), &[118;32]),
+        claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: ActorId::account(account.clone()),
         principal_id: account.principal_id,

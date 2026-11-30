@@ -726,6 +726,17 @@ impl PersistenceHandle {
     }
 
     /// Invite results, optionally across all Realms, at one committed cut.
+    pub async fn first_join_claim_window(
+        &self, claim: &arkret_models_crypto::KeyPackagesClaimRequestBody, authority: &coland_storage::CurrentRealmAuthority,
+        verified: Option<&coland_storage::VerifiedJoinProofs>,
+    ) -> PersistenceResult<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+        self.persistence.invite_current_states().first_join_claim_window(claim, authority, verified).await
+    }
+
+    pub async fn join_policy(&self, realm: &arkret_wire::RealmId) -> PersistenceResult<Option<serde_json::Value>> {
+        self.persistence.invite_current_states().join_policy(realm).await
+    }
+
     pub async fn check_realm_invite_link_preview(
         &self,
         request: &arkret_models_collaboration::governance::realm_join_intake::PeerRealmJoinPreviewRequestBody,

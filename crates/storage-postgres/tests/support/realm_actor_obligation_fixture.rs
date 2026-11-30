@@ -879,6 +879,8 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
         welcomes.push(welcome);
     }
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -1113,6 +1115,8 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
     );
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request = KeyPackagesClaimRequestBody {
+        first_join_evidence: None,
+        first_join_evidence_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
@@ -1665,6 +1669,8 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),

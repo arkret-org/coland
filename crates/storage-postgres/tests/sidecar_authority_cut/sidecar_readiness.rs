@@ -57,7 +57,10 @@ pub(super) fn claim_outcome(
         PeerKeyPackagesClaimFields,
     };
     let expires_at = at + chrono::TimeDelta::milliseconds(3_000_000);
+    let kid = format!("{station_did}#authority");
+    let leaf = arkret_mls::author_leaf_from_key_package_bytes(&arkret_canonical::base64url_decode(&package.keypackage).unwrap(), 0).unwrap();
     let record = KeyPackageClaimRecord {
+        claim_attestation: coland_test_support::signed_claim::issue(scope, &arkret_wire::ActorId::account(controller.clone()), &arkret_wire::ActorId::account(agent.clone()), arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: method.clone() }, authorization, request_id, arkret_wire::Hash::new(format!("sha256:{}", "6".repeat(64))).unwrap(), claim_id, package.keypackage_ref.as_str(), arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(leaf.signature_key)).unwrap(), at, expires_at, &kid, &[83;32]),
         claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: arkret_wire::ActorId::account(agent.clone()),
@@ -80,7 +83,6 @@ pub(super) fn claim_outcome(
         "required_capabilities":package.capabilities,"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
         "target_agent_id":agent.principal_id,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
     })).unwrap();
-    let kid = format!("{station_did}#authority");
     let mut receipt = PeerKeyPackageClaimReceipt {
         claim_request_id: request_id.clone(),
         request_digest: arkret_wire::Hash::new(format!("sha256:{}", "6".repeat(64))).unwrap(),

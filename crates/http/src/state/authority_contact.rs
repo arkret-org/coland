@@ -161,6 +161,7 @@ pub(crate) async fn commit_contact_event_unit(
             envelope,
             received_at: accepted_at,
         },
+        verified_join_proofs: None,
         parent_membership_admission: None,
         contact_projection: Some(projection),
 

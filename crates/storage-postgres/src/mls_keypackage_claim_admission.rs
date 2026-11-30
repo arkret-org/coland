@@ -409,6 +409,87 @@ pub(crate) async fn prepare_source(
 
 /// Checks local native requester facts, while remote participant key facts
 /// remain the authenticated origin Station's responsibility under section9.2.
+/// A carried join is a causal reference. An issuer holding an anchored replica must
+/// identify the same active join in that replica at the allocation cut.
+async fn require_held_join(
+    conn: &mut AsyncPgConnection,
+    request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
+) -> PersistenceResult<()> {
+    let Some(join) = &request.target_membership_commit_id else { return Ok(()) };
+    let realm = &request.intended_realm_id;
+    let stream = arkret_wire::CommitStreamRef::Realm { realm_id: realm.clone() };
+    let actor = request.target_actor_id.clone()
+        .or_else(|| request.target_account_id.clone().map(ActorId::account))
+        .or_else(|| request.target_agent_id.clone().map(|id| ActorId::account(
+            arkret_wire::AccountId::new(id, request.service_binding.destination_id.clone()))))
+        .ok_or_else(|| denied("missing target for held membership"))?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
+    let local = sql_query("SELECT EXISTS (SELECT 1 FROM realm_authorities WHERE realm_id=$1 AND service_id=$2) AS present")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(request.service_binding.destination_id.as_str())
+        .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+    if local {
+        let matches = sql_query("SELECT EXISTS (SELECT 1 FROM member_state_current_states m JOIN realm_commits c ON c.commit_id=m.current_commit_id WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND c.stream_key=$3 AND c.stream_position=m.current_stream_position AND c.commit_id=$4) AS present")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(actor.to_string())
+            .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?).bind::<Text,_>(join.as_str())
+            .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+        if !matches { return Err(denied("claim names another governing join")); }
+    } else {
+        let anchored = sql_query("SELECT EXISTS (SELECT 1 FROM replica_stream_anchors WHERE stream_key=$1 AND anchor_commit_id IS NOT NULL) AS present")
+            .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
+            .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+        if anchored && crate::replica_authorization::current_actor_join_commit(conn, realm, &actor).await?
+            .is_none_or(|commit| commit.commit_id != *join) {
+            return Err(denied("claim does not match the currently anchored join"));
+        }
+    }
+    Ok(())
+}
+
+/// Receipt recovery happens before this gate. Only a new allocation uses these deadlines.
+fn require_first_join_window(admission: &coland_storage::MlsKeyPackageClaimAdmission) -> PersistenceResult<()> {
+    match (&admission.first_join, &admission.request.first_join_evidence) {
+        (None, None) => Ok(()),
+        (Some(allocation), Some(evidence)) => {
+            let assertion = &allocation.bundle.current_assertion;
+            let grant = &allocation.grant;
+            let at = Utc::now();
+            if at < grant.checked_at || at >= grant.expires_at.min(assertion.expires_at)
+                || assertion.current_generation != evidence.reservation.governance_generation
+                || assertion.current_service_id != grant.issuer_station_id
+                || assertion.realm_id != admission.request.intended_realm_id
+                || grant.request_digest.as_str() != arkret_canonical::canonical_sha256(&admission.request).map_err(denied)?
+            {
+                return Err(denied("first join allocation grant has expired or changed"));
+            }
+            Ok(())
+        }
+        _ => Err(denied("first join allocation lacks its verified private request")),
+    }
+}
+
+pub(crate) async fn freeze_first_join_allocation(
+    conn: &mut AsyncPgConnection, attempt: &PeerKeyPackageClaimAttempt<'_>,
+) -> PersistenceResult<()> {
+    let Some(admission) = attempt.admission.as_ref() else { return Ok(()) };
+    let Some(allocation) = &admission.first_join else { return Ok(()) };
+    let evidence = admission.request.first_join_evidence.as_ref().ok_or_else(|| denied("first join reservation missing"))?;
+    let inserted = sql_query("INSERT INTO mls_first_join_allocations
+        (source_id,admission_id,claim_request_id,original_request,governor_grant,authority_bundle,signer_history)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(&attempt.ledger.source_id)
+        .bind::<Text,_>(&evidence.reservation.admission_id)
+        .bind::<Text,_>(&attempt.ledger.claim_request_id)
+        .bind::<Jsonb,_>(serde_json::to_value(&admission.request).map_err(denied)?)
+        .bind::<Jsonb,_>(serde_json::to_value(&allocation.grant).map_err(denied)?)
+        .bind::<Jsonb,_>(serde_json::to_value(&allocation.bundle).map_err(denied)?)
+        .bind::<Jsonb,_>(serde_json::to_value(&allocation.signer_history).map_err(denied)?)
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    if inserted != 1 {
+        return Err(PersistenceError::Conflict("duplicate_conflict: first admission already allocated".into()));
+    }
+    require_first_join_window(admission)
+}
+
 pub(crate) async fn require_admission(
     conn: &mut AsyncPgConnection,
     attempt: &PeerKeyPackageClaimAttempt<'_>,
@@ -429,6 +510,8 @@ pub(crate) async fn require_admission(
             "claim admission differs from the exact signed command",
         ));
     }
+    require_first_join_window(admission)?;
+    require_held_join(conn, request).await?;
     if let Some(room) = &admission.mimi_room_uri {
         let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(
             attempt
@@ -695,6 +778,50 @@ fn outcome_matches_row(
         return Err(denied("claim response has another full owner Account"));
     }
     Ok(())
+}
+
+/// Complete both original signatures only after the final candidate CAS and locks.
+pub(crate) fn finalize_claim_ledger(
+    attempt: &PeerKeyPackageClaimAttempt<'_>, row: &MlsKeyPackageRow, claimed_at_ms: i64,
+) -> PersistenceResult<PeerKeyPackageClaimLedgerRecord> {
+    let mut ledger = attempt.ledger.clone();
+    let Some(admission) = &attempt.admission else { return Ok(ledger) };
+    let mut outcome: arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(
+        ledger.outcome.take().ok_or_else(||denied("claim draft missing"))?).map_err(denied)?;
+    let [record] = outcome.claims.as_mut_slice() else {return Err(denied("one selected package required"))};
+    let now = chrono::DateTime::from_timestamp_millis(claimed_at_ms).ok_or_else(|| denied("invalid claim issuance time"))?;
+    let deadline = record.expires_at.min(outcome.claim_receipt.expires_at)
+        .min(admission.request.expires_at);
+    if now >= deadline || now.timestamp() < row.lifetime_not_before || now.timestamp() >= row.lifetime_not_after {
+        return Err(denied("claim expired before allocation"));
+    }
+    if let Some(allocation) = &admission.first_join {
+        let r = &admission.request.first_join_evidence.as_ref().ok_or_else(||denied("missing reservation"))?.reservation;
+        let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes,0).map_err(denied)?;
+        if row.last_resort || leaf.signature_key.as_slice() != allocation.target_key
+            || r.target.actor_id != record.actor_id || r.target.endpoint != record.claim_attestation.endpoint
+            || record.device_authorize_event_id.as_ref() != Some(&r.target.authorization_event_ref)
+            || record.claim_attestation.leaf_signature_key_base64url.as_str() != arkret_canonical::base64url_encode(allocation.target_key)
+            || arkret_mls::keypackage_ciphersuite_canonical_id(&row.key_package_bytes).map_err(denied)? != r.cipher_suite.as_str() {
+            return Err(denied("selected package differs from the authorized first join endpoint"));
+        }
+        require_first_join_window(admission)?;
+    }
+    let proof = &mut record.claim_attestation;
+    if arkret_canonical::sha256_digest(&row.key_package_bytes) != proof.keypackage_ref.as_str(){
+        return Err(denied("claim reference differs from the selected KeyPackage bytes"));
+    }
+    proof.claimed_at=now;
+    proof.expires_at=deadline;
+    let signature = |bytes: &[u8]| arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode((admission.sign_claim)(bytes))).map_err(denied);
+    proof.signature.signature=signature(&proof.signing_bytes().map_err(denied)?)?;
+    let receipt=&mut outcome.claim_receipt;
+    receipt.claimed_at=now;
+    receipt.claims_digest=arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&outcome.claims).map_err(denied)?).map_err(denied)?;
+    receipt.signature.signature=signature(&arkret_models_crypto::peer_keypackage_claim_receipt_signing_bytes(receipt).map_err(denied)?)?;
+    outcome_matches_row(&outcome,row)?;
+    ledger.outcome=Some(serde_json::to_value(outcome).map_err(denied)?);
+    Ok(ledger)
 }
 
 pub(crate) fn require_outcome(

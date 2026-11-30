@@ -153,6 +153,8 @@ pub(super) async fn advance(
     let submission =
         arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(
             arkret_wire::MlsCommitSubmission {
+                approval_signatures: None,
+
                 recovery_source: None,
                 commit_event: event.clone(),
                 welcomes: Vec::new(),

@@ -656,6 +656,7 @@ async fn prepare_self_event_unit(
         forwarded_agent_producer,
         agent_deployment_ceiling: state.config().agent_participation_ceiling,
         event: record,
+        verified_join_proofs: crate::join_gate_proofs::verify(state, event).await?,
         parent_membership_admission: None,
         contact_projection: None,
 
@@ -891,6 +892,7 @@ pub(crate) async fn submit_applet_event(
         });
     }
     let submission = EventAdmissionSubmission {
+        mls_join_admission_receipt: None,
         event,
         approval_signatures: None,
     };

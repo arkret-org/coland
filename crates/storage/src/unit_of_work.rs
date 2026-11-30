@@ -104,6 +104,7 @@ pub struct EventCommitRequest {
     /// authority: PostgreSQL must lock the exact policy named by the digest
     /// and re-evaluate all `parent_membership` dependencies before writing.
     pub parent_membership_admission: Option<ParentMembershipAdmissionCheck>,
+    pub verified_join_proofs: Option<VerifiedJoinProofs>,
     pub contact_projection: Option<ContactProjectionCommit>,
     /// Reducer-derived target for an accepted `ak.device.revoke`.
     pub device_revocation_transition: Option<DeviceRevocationTransition>,
@@ -128,6 +129,16 @@ pub struct ParentMembershipAdmissionCheck {
     /// revalidation.
     pub require_joined_source: bool,
 }
+
+/// Process-local signature verdicts bound to the exact membership original and policy.
+/// The transaction independently reads its current policy and parent/hard gate state.
+#[derive(Clone, Debug)]
+pub struct VerifiedJoinProofs {
+    pub event_digest: String,
+    pub policy_digest: String,
+    pub satisfied_gates: std::collections::BTreeSet<String>,
+}
+
 
 /// Applet projection mutation committed with a closed Event aggregate.
 #[derive(Clone, Debug)]

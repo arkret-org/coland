@@ -1500,6 +1500,7 @@ async fn recover_pending_mls_forward(
         commit_event: forward.mls_submission.commit_event.clone(),
         welcomes: forward.mls_submission.welcomes.clone(),
         idempotency_key: forward.mls_submission.idempotency_key,
+        approval_signatures: forward.mls_submission.approval_signatures.clone(),
         recovery_source: None,
     });
     if &original != submission {

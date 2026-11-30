@@ -647,6 +647,8 @@ fn claim_request_with_lifetime(
         realm_id: authority.realm_id.clone(),
     };
     let mut request = KeyPackagesClaimRequestBody {
+        first_join_evidence: None,
+        first_join_evidence_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
@@ -1279,6 +1281,8 @@ pub(super) async fn human_updates_group(
     .unwrap();
     let event = fixture.admin_event(EventKind::MlsCommit, scope.clone(), json!(payload));
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -1774,6 +1778,8 @@ async fn commit_add(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -2315,6 +2321,8 @@ async fn human_adds_runtime_to_group_in_authority(
         .clone();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut claim = KeyPackagesClaimRequestBody {
+        first_join_evidence: None,
+        first_join_evidence_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
@@ -2528,6 +2536,8 @@ async fn human_adds_runtime_to_group_in_authority(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -2660,6 +2670,8 @@ pub(super) async fn human_rotates_out_runtime(
         ),
     );
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),

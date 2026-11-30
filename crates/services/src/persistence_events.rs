@@ -98,6 +98,7 @@ fn persistence_event_commit_request(
         forwarded_agent_producer: command.forwarded_agent_producer,
         agent_deployment_ceiling: command.agent_deployment_ceiling,
         event: command.event,
+        verified_join_proofs: command.verified_join_proofs,
         parent_membership_admission: command.parent_membership_admission,
         contact_projection: command.contact_projection,
         device_revocation_transition: command.device_revocation_transition,

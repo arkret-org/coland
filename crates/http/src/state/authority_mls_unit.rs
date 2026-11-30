@@ -299,7 +299,11 @@ async fn admit_mls_event_inner(
     let welcomes = verify_welcomes(state, event, welcomes, &added_leaves, producer_key).await?;
     let outcome = super::authority_self_event_unit::commit_event_unit(
         state,
-        &EventAdmissionSubmission::new(event.clone()),
+        &EventAdmissionSubmission {
+            mls_join_admission_receipt: None,
+            event: event.clone(),
+            approval_signatures: native_request.as_ref().and_then(|request| request.approval_signatures()).map(<[_]>::to_vec),
+        },
         producer,
         SelfEventUnitEffects {
             owner_transfer_successor: None,

@@ -2791,6 +2791,11 @@ impl RealmAuthorizationCut {
         }
     }
 
+    pub(crate) fn invitation_horizon(&self, event: &arkret_wire::Event, at: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+        let (target, _) = self.event_operation(event);
+        self.audit_material_expiry(&target, at)
+    }
+
     /// Revalidate a shared invitation creator at the accepting cut.
     /// The existing creation is not another quota-consuming creation.
     pub(crate) fn require_live_invitation_creator(

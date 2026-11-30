@@ -548,6 +548,82 @@ async fn validate_parent_membership_dependencies(
     Ok(())
 }
 
+/// Resolve the invitation's current policy, hard gates and parent dependencies in
+/// a single authority cut. The same read is used before allocation and at admission.
+pub(crate) async fn check_invitation_policy(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    expected: &coland_storage::CurrentRealmAuthority,
+    cut_at: chrono::DateTime<chrono::Utc>,
+    verified: Option<&coland_storage::VerifiedJoinProofs>,
+) -> PersistenceResult<()> {
+    let is_knock = event.kind == arkret_wire::EventKind::MemberState && event.payload.get("membership").and_then(serde_json::Value::as_str) == Some("knock");
+    let realm = &event.realm_id;
+    let candidate = crate::member_state_admission::join_policy_candidate(conn, realm).await?;
+    let dependencies = candidate.as_ref().map(parent_membership_dependencies).transpose()?.flatten();
+    let sources = dependencies.as_ref().map(|d| d.sources.as_slice()).unwrap_or_default();
+    lock_authorities_for_parent_membership(conn, realm, sources, expected).await?;
+    advisory_lock(conn, format!("parent-membership:policy:{}", realm.as_str())).await?;
+    let current = crate::member_state_admission::join_policy(conn, realm).await?;
+    if candidate != current { return Err(gate_check_failed()); }
+    let rule = crate::member_state_admission::realm_current_value(conn, realm, "realm_join_rule").await?;
+    let restricted = matches!(rule.as_ref().and_then(serde_json::Value::as_str), Some("restricted" | "knock_restricted"));
+    let has_proofs = event.payload.get("gate_proofs").and_then(serde_json::Value::as_array).is_some_and(|v| !v.is_empty());
+    if verified.is_some() != has_proofs { return Err(gate_check_failed()); }
+    let Some(policy) = current else {
+        return if restricted || has_proofs { Err(gate_check_failed()) } else { Ok(()) };
+    };
+    if let Some(snapshot) = verified
+        && (snapshot.event_digest != arkret_canonical::canonical_sha256(event).map_err(PersistenceError::database)?
+            || snapshot.policy_digest != arkret_canonical::canonical_sha256(&policy).map_err(PersistenceError::database)?) {
+        return Err(gate_check_failed());
+    }
+    let member = event.actor_id.to_string();
+    let account = event.actor_id.as_account_id().ok_or_else(gate_check_failed)?;
+    let gates = policy["gates"].as_array().ok_or_else(gate_check_failed)?;
+    let mut automatic = Vec::new();
+    for gate in gates {
+        let fields = gate.as_object().ok_or_else(gate_check_failed)?;
+        match gate["kind"].as_str() {
+            Some("principal_admission") => {
+                let did = if fields.contains_key("allowed_did_methods") {
+                    let row = sql_query("SELECT v.value->'did' AS value FROM principal_resolution_current_states v JOIN realm_commits c ON c.commit_id=v.current_commit_id AND c.stream_position=v.current_stream_position WHERE v.principal_id=$1 AND v.station_id=$2 AND c.committed_at <= $3 FOR SHARE OF v")
+                        .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str()).bind::<diesel::sql_types::Timestamptz,_>(event.created_at)
+                        .get_result::<ParentMembershipPolicyRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(gate_check_failed)?;
+                    Some(serde_json::from_value::<arkret_wire::Did>(row.value).map_err(|_|gate_check_failed())?)
+                } else { None };
+                if !coland_domain::reducer::principal_admission_gate_allows(fields,&member,coland_domain::reducer::PrincipalAdmissionSubjectClass::Human,did.as_ref()) { return Err(gate_check_failed()); }
+            }
+            Some("cooldown") => {
+                let interval = gate["min_interval_since_leave"].as_str().and_then(coland_domain::reducer::parse_iso8601_duration).ok_or_else(gate_check_failed)?;
+                let threshold = cut_at.checked_sub_signed(interval).ok_or_else(gate_check_failed)?;
+                let denied = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'member_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at > $3) AS present")
+                    .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?).bind::<diesel::sql_types::Timestamptz,_>(threshold)
+                    .get_result::<crate::member_state_admission::PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+                if denied.present { return Err(gate_check_failed()); }
+            }
+            Some("parent_membership") => {}
+            Some("claim_required" | "challenge_response") => {
+                let id = gate["gate_id"].as_str().ok_or_else(gate_check_failed)?;
+                automatic.push(verified.is_some_and(|v| v.satisfied_gates.contains(id)));
+            }
+            _ => return Err(gate_check_failed()),
+        }
+    }
+    let require_parent = if restricted && !is_knock {
+        match policy["combinator"].as_str() {
+            Some("all") if automatic.iter().all(|ok| *ok) && (!automatic.is_empty() || dependencies.is_some()) => true,
+            Some("any") if automatic.contains(&true) => false,
+            Some("any") if dependencies.is_some() => true,
+            _ => return Err(gate_check_failed()),
+        }
+    } else { false };
+    if let Some(dependencies) = dependencies {
+        validate_parent_membership_dependencies(conn, realm, &dependencies, Some(&member), require_parent).await?;
+    }
+    Ok(())
+}
+
 /// Lock and revalidate the complete co-governed `parent_membership` cut before
 /// the canonical Event is queued. Any error therefore rolls back with zero
 /// Event, RealmCommit, or current-state writes.
@@ -584,22 +660,23 @@ async fn prepare_parent_membership_transaction(
         event.kind,
         arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept
     );
-    if !invitation_accept
-        && (event.kind != arkret_wire::EventKind::MemberState
+    let knock = event.kind == arkret_wire::EventKind::MemberState && event.payload.get("membership").and_then(serde_json::Value::as_str) == Some("knock");
+    if invitation_accept || knock {
+        return check_invitation_policy(conn,event,&request.authority_commit.expected_authority,request.authority_commit.commit.committed_at,request.verified_join_proofs.as_ref()).await;
+    }
+    if event.kind != arkret_wire::EventKind::MemberState
             || event
                 .payload
                 .get("membership")
                 .and_then(serde_json::Value::as_str)
-                != Some("join"))
+                != Some("join")
     {
         if request.parent_membership_admission.is_some() {
             return Err(gate_check_failed());
         }
         return Ok(());
     }
-    let member = if invitation_accept {
-        event.actor_id.to_string()
-    } else {
+    let member = {
         let value = event
             .payload
             .get("member_id")

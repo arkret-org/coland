@@ -726,6 +726,12 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                         }
                     }
                 }
+                // Freeze the issuance coordinate after locking the publication and authorization.
+                let claimed_at_ms = if attempt.admission.is_some() {
+                    chrono::Utc::now().timestamp_millis()
+                } else {
+                    attempt.claimed_at_unix_ms
+                };
                 if attempt.ledger.key_package_use == "last_resort" {
                     if attempt.ledger.state != "last_resort_claimed"
                         || attempt.ledger.claim_expires_at_unix_ms
@@ -754,7 +760,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     .bind::<Nullable<Binary>, _>(parse_authorize_event_id(
                         attempt.agent_key_authorize_event_id,
                     )?)
-                    .bind::<BigInt, _>(attempt.claimed_at_unix_ms)
+                    .bind::<BigInt, _>(claimed_at_ms)
                     .bind::<BigInt, _>(attempt.claim_expires_at_unix_ms)
                     .bind::<Text, _>(realm)
                     .get_result::<MlsKeyPackagePgRow>(conn)
@@ -766,16 +772,19 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     };
                     let claimed=validated_keypackage_row(claimed)?;
                     if !candidate.same_publication(&claimed) {return Err(PersistenceError::Conflict("duplicate_conflict: KeyPackage original changed during claim".into()).into());}
-                    crate::mls_keypackage_claim_admission::require_outcome(&attempt,&claimed)?;
+                    let ledger = crate::mls_keypackage_claim_admission::finalize_claim_ledger(&attempt, &claimed, claimed_at_ms)?;
+                let attempt = PeerKeyPackageClaimAttempt {ledger: &ledger, ..attempt};
+                crate::mls_keypackage_claim_admission::require_outcome(&attempt,&claimed)?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
                     if let Some(guard)=&attempt.applet_device_scope_guard {
                         let deadline=chrono::DateTime::from_timestamp_millis(attempt.claim_expires_at_unix_ms).ok_or_else(||PersistenceError::SchemaViolation("invalid claim expiry".into()))?;
                         crate::boxed_future(||crate::mls_keypackage_claim_admission::require_target(conn,&claimed,guard,deadline)).await?;
                     }
                     insert_peer_claim_strict(conn, attempt.ledger).await?;
+                    crate::boxed_future(||crate::mls_keypackage_claim_admission::freeze_first_join_allocation(conn,&attempt)).await?;
                     crate::realm_claim_history::retain(conn,&attempt).await?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
-                    return Ok(PeerKeyPackageClaimAttemptResult::Claimed(Box::new(claimed)));
+                    return Ok(PeerKeyPackageClaimAttemptResult::Claimed(Box::new(claimed),Box::new(ledger)));
                 }
                 if attempt.ledger.key_package_use != "single_use"
                     || attempt.ledger.claim_expires_at_unix_ms
@@ -807,7 +816,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 .bind::<Nullable<Binary>, _>(parse_authorize_event_id(
                     attempt.agent_key_authorize_event_id,
                 )?)
-                .bind::<BigInt, _>(attempt.claimed_at_unix_ms)
+                .bind::<BigInt, _>(claimed_at_ms)
                 .bind::<BigInt, _>(attempt.claim_expires_at_unix_ms)
                 .get_result::<MlsKeyPackagePgRow>(conn)
                 .await
@@ -818,6 +827,8 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 };
                 let claimed=validated_keypackage_row(claimed)?;
                 if !candidate.same_publication(&claimed) {return Err(PersistenceError::Conflict("duplicate_conflict: KeyPackage original changed during claim".into()).into());}
+                let ledger = crate::mls_keypackage_claim_admission::finalize_claim_ledger(&attempt, &claimed, claimed_at_ms)?;
+                let attempt = PeerKeyPackageClaimAttempt {ledger: &ledger, ..attempt};
                 crate::mls_keypackage_claim_admission::require_outcome(&attempt,&claimed)?;
                 crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
                 if let Some(guard)=&attempt.applet_device_scope_guard {
@@ -825,9 +836,10 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                         crate::boxed_future(||crate::mls_keypackage_claim_admission::require_target(conn,&claimed,guard,deadline)).await?;
                 }
                 insert_peer_claim_strict(conn, attempt.ledger).await?;
+                    crate::boxed_future(||crate::mls_keypackage_claim_admission::freeze_first_join_allocation(conn,&attempt)).await?;
                     crate::realm_claim_history::retain(conn,&attempt).await?;
                     crate::boxed_future(||crate::mls_keypackage_claim_admission::require_admission(conn,&attempt)).await?;
-                Ok(PeerKeyPackageClaimAttemptResult::Claimed(Box::new(claimed)))
+                Ok(PeerKeyPackageClaimAttemptResult::Claimed(Box::new(claimed),Box::new(ledger)))
             })
             .await;
         match result {

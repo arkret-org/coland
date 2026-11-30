@@ -695,6 +695,7 @@ async fn racing_realm_commit_accepts_only_one_event_and_rolls_back_the_loser() {
             forwarded_agent_producer: None,
             agent_deployment_ceiling:
                 arkret_models_collaboration::governance::agent_participation::ParticipationBits::ALL,
+            verified_join_proofs: None,
             parent_membership_admission: None,
             event: record,
             contact_projection: None,

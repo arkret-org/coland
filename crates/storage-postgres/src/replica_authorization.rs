@@ -256,11 +256,19 @@ pub(crate) async fn current_join_commit(
     realm: &RealmId,
     account: &arkret_wire::AccountId,
 ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    current_actor_join_commit(conn, realm, &arkret_wire::ActorId::account(account.clone())).await
+}
+
+pub(crate) async fn current_actor_join_commit(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    actor: &arkret_wire::ActorId,
+) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
     let stream = arkret_wire::CommitStreamRef::Realm {
         realm_id: realm.clone(),
     };
     let selector = CurrentSelector::MemberState {
-        actor_id: arkret_wire::ActorId::account(account.clone()),
+        actor_id: actor.clone(),
     };
     let Some((_, rows)) =
         exact_current_evidence(conn, &stream, std::slice::from_ref(&selector)).await?
@@ -268,7 +276,7 @@ pub(crate) async fn current_join_commit(
         return Ok(None);
     };
     let Some(revision) = rows.first().and_then(|row| {
-        row.active_realm_member_revision(realm, &arkret_wire::ActorId::account(account.clone()))
+        row.active_realm_member_revision(realm, actor)
     }) else {
         return Ok(None);
     };

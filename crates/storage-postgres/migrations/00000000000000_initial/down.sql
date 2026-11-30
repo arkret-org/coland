@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS public.mls_first_join_allocations;
 DROP TABLE IF EXISTS mls_membership_departures;
 ALTER TABLE IF EXISTS content_recovery_episodes DROP CONSTRAINT IF EXISTS recovery_inventory_same_episode;
 ALTER TABLE IF EXISTS content_recovery_episodes DROP CONSTRAINT IF EXISTS recovery_episode_native_pairing;

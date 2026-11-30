@@ -74,6 +74,7 @@ use crate::wire::now;
 /// sync visibility, sidecar binding, MIMI interop, Realm epoch rotation).
 pub(crate) mod payload_fields;
 
+mod first_join;
 mod mls_keypackage_native;
 mod mls_keypackage_upload;
 
@@ -343,6 +344,7 @@ pub(crate) fn peer_router() -> Router {
             Router::with_path("mls/roster-authority/query")
                 .post(mls_roster_read::resolve_peer_mls_roster_authority),
         )
+        .push(Router::with_path("mls/first-join-claim/query").post(first_join::read_first_join_claim))
         .push(Router::with_path("mls/add-authority-attestations").post(peer_mls_attest_add))
 }
 
@@ -1217,8 +1219,16 @@ async fn claim_keypackage_at_destination_with_room(
     }
 
     let native_targets = mls_keypackage_native::targets(state, body).await?;
-    let policy_authorized =
-        peer_claim_policy_authorized(state, body, &source_id, !native_targets.is_empty()).await?;
+    let first_join = if let Some(evidence) = body.first_join_evidence.as_deref() {
+        if mimi_room.is_some() || native_requester.is_some() || !native_targets.is_empty() {
+            return Err(peer_claim_failed());
+        }
+        Some(first_join::authorize_allocation(state, body, evidence).await?)
+    } else {
+        None
+    };
+    let policy_authorized = first_join.is_some()
+        || peer_claim_policy_authorized(state, body, &source_id, !native_targets.is_empty()).await?;
     if !policy_authorized {
         tracing::warn!(
             %source_id,
@@ -1385,9 +1395,9 @@ async fn claim_keypackage_at_destination_with_room(
             predicted.claim_expires_at_unix_ms = Some(body.expires_at.timestamp_millis());
             predicted.consumed_at = None;
         }
-        let outcome =
-            build_peer_claim_outcome(state, body, &source_id, &request_digest, &predicted).await?;
-        let outcome_value = serde_json::to_value(&outcome).map_err(|error| {
+        let draft =
+            prepare_peer_claim_outcome(state, body, &source_id, &request_digest, &predicted).await?;
+        let outcome_value = serde_json::to_value(&draft).map_err(|error| {
             AppError::internal(format!("peer claim outcome serialize: {error}"))
         })?;
         let ledger = PeerKeyPackageClaimLedgerRecord {
@@ -1437,6 +1447,11 @@ async fn claim_keypackage_at_destination_with_room(
             .mls_key_packages()
             .claim_peer_key_package(PeerKeyPackageClaimAttempt {
                 admission: Some(&coland_storage::MlsKeyPackageClaimAdmission {
+                    first_join: first_join.clone(),
+                    sign_claim: {
+                        let key = state.notary_signing_key();
+                        std::sync::Arc::new(move |bytes| key.sign(bytes).to_bytes())
+                    },
                     mimi_room_uri: mimi_room.cloned(),
                     request: body.clone(),
                     claim_issuer_resolution: if body.target_actor_id.is_some() {
@@ -1457,10 +1472,10 @@ async fn claim_keypackage_at_destination_with_room(
             .await
             .map_err(mls_keypackage_native::claim_error)?
         {
-            PeerKeyPackageClaimAttemptResult::Claimed(claimed) => {
+            PeerKeyPackageClaimAttemptResult::Claimed(claimed, ledger) => {
                 debug_assert_eq!(claimed.id, candidate_id);
                 state.projections().retain_mls_key_package(*claimed);
-                return json_ok(outcome);
+                return replay_peer_claim(*ledger, &request_digest);
             }
             PeerKeyPackageClaimAttemptResult::Existing(existing) => {
                 return replay_peer_claim(*existing, &request_digest);
@@ -2189,18 +2204,13 @@ async fn peer_claim_policy_authorized(
     Ok(true)
 }
 
-async fn build_peer_claim_outcome(
+async fn prepare_peer_claim_outcome(
     state: &AppState,
     body: &KeyPackagesClaimRequestBody,
     source_id: &str,
     request_digest: &str,
     claimed: &MlsKeyPackageRow,
 ) -> Result<KeyPackagesClaimResponseBody, AppError> {
-    let claims = vec![keypackage_claim_record(state, claimed, body).await?];
-    let claims_value = serde_json::to_value(&claims)
-        .map_err(|error| AppError::internal(format!("peer claim records serialize: {error}")))?;
-    let claims_digest = arkret_canonical::canonical_sha256(&claims_value)
-        .map_err(|error| AppError::internal(format!("peer claims digest: {error}")))?;
     let service_did = state.service_resolution_commitment().did.clone();
     let verification_method = format!("{service_did}#notary-key");
     let claim_authority_ref = if body.target_actor_id.is_some() {
@@ -2217,12 +2227,11 @@ async fn build_peer_claim_outcome(
     } else {
         None
     };
-    let mut receipt = PeerKeyPackageClaimReceipt {
+    let receipt = PeerKeyPackageClaimReceipt {
         claim_request_id: body.claim_request_id.clone(),
         request_digest: Hash::new(request_digest.to_owned())
             .map_err(|error| AppError::internal(format!("request digest invalid: {error}")))?,
-        claims_digest: Hash::new(claims_digest)
-            .map_err(|error| AppError::internal(format!("claims digest invalid: {error}")))?,
+        claims_digest: Hash::new(arkret_canonical::sha256_digest([])).expect("SHA-256 digest"),
         source_id: arkret_wire::DidCoreId::new(source_id.to_owned())
             .map_err(|error| AppError::internal(format!("source service id invalid: {error}")))?,
         destination_id: arkret_wire::DidCoreId::new(state.service_id().clone())
@@ -2243,21 +2252,12 @@ async fn build_peer_claim_outcome(
                 .expect("placeholder receipt signature is base64url"),
         },
     };
-    let signing_bytes = peer_keypackage_claim_receipt_signing_bytes(&receipt)
-        .map_err(|error| AppError::internal(format!("peer claim receipt transcript: {error}")))?;
-    let signature = state.notary_signing_key().sign(&signing_bytes);
-    receipt.signature.signature =
-        arkret_wire::Base64UrlString::new(URL_SAFE_NO_PAD.encode(signature.to_bytes()))
-            .map_err(|error| AppError::internal(format!("receipt signature invalid: {error}")))?;
-    let outcome = KeyPackagesClaimResponseBody {
+    let record = keypackage_claim_record(state, claimed, body, &receipt).await?;
+    Ok(KeyPackagesClaimResponseBody {
         claim_request_id: body.claim_request_id.clone(),
-        claims,
+        claims: vec![record],
         claim_receipt: receipt,
-    };
-    outcome
-        .validate_shape()
-        .map_err(|error| AppError::internal(format!("peer claim outcome shape: {error}")))?;
-    Ok(outcome)
+    })
 }
 
 async fn record_peer_claim_failed(
@@ -4960,6 +4960,7 @@ async fn keypackage_claim_record(
     state: &AppState,
     record: &MlsKeyPackageRow,
     request: &KeyPackagesClaimRequestBody,
+    receipt: &PeerKeyPackageClaimReceipt,
 ) -> Result<KeyPackageClaimRecord, AppError> {
     if record.device_authorize_event_id.is_none() && record.agent_key_authorize_event_id.is_none() {
         return Err(AppError::capability_denied(
@@ -5035,7 +5036,33 @@ async fn keypackage_claim_record(
     };
     let keypackage = URL_SAFE_NO_PAD.encode(&record.key_package_bytes);
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
+    let endpoint = match (&device_id, &agent_verification_method) {
+        (Some(device_id), None) => arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id: device_id.clone() },
+        (None, Some(method)) => arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: method.clone() },
+        _ => return Err(peer_claim_failed()),
+    };
+    let authorization = record.device_authorize_event_id.as_ref().or(record.agent_key_authorize_event_id.as_ref()).ok_or_else(peer_claim_failed)?;
+    let requester = request.requester_actor_id.clone()
+        .or_else(||request.requester_account_id.clone().map(arkret_wire::ActorId::account))
+        .or_else(||match &request.requester_authorization {
+            PeerKeyPackageRequesterAuthorization::Agent {requester_agent_id,..} => Some(arkret_wire::ActorId::account(arkret_wire::AccountId::new(requester_agent_id.clone(),receipt.source_id.clone()))),
+            _=>None
+        }).ok_or_else(peer_claim_failed)?;
+    let leaf = arkret_mls::author_leaf_from_key_package_bytes(&record.key_package_bytes,0).map_err(|_|peer_claim_failed())?;
+    let claim_attestation = arkret_models_crypto::KeyPackageClaimAttestation {
+        issuer_station_id:receipt.destination_id.clone(),source_station_id:receipt.source_id.clone(),
+        claim_request_id:request.claim_request_id.clone(),request_digest:receipt.request_digest.clone(),
+        claim_id:arkret_wire::KeypackageClaimId::new(claim_id.clone()).map_err(|_|peer_claim_failed())?,
+        intended_realm_id:request.intended_realm_id.clone(),effective_scope:request.effective_scope.clone(),mls_group_id:request.mls_group_id.clone(),
+        target_membership_commit_id:request.target_membership_commit_id.clone(),requester_actor_id:requester,
+        actor_id:actor_id.clone(),endpoint,authorization_event_ref:arkret_wire::EventId::new(authorization).map_err(|_|peer_claim_failed())?,
+        keypackage_ref:arkret_wire::NonEmptyString::new(record.keypackage_ref.clone()).map_err(|_|peer_claim_failed())?,
+        leaf_signature_key_base64url:arkret_wire::Base64UrlString::new(URL_SAFE_NO_PAD.encode(leaf.signature_key)).map_err(|_|peer_claim_failed())?,
+        claim_authority_ref:receipt.claim_authority_ref.clone(),claimed_at:receipt.claimed_at,expires_at:receipt.expires_at,
+        signature:receipt.signature.clone(),
+    };
     Ok(KeyPackageClaimRecord {
+        claim_attestation,
         claim_id,
         keypackage_ref: record.keypackage_ref.clone(),
         actor_id,
@@ -5535,7 +5562,11 @@ mod trust_binding_tests {
             ))
         };
         let device = "ak:device:01964137-0000-7000-8000-000000000021";
+        let at = now();
+        let scope = arkret_wire::ScopeRef::Realm { realm_id: arkret_wire::RealmId::new(format!("ak:realm:{}", arkret_canonical::base64url_encode([1u8;33]))).unwrap() };
+        let authorization = arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[67;32]);
         let record = KeyPackageClaimRecord {
+            claim_attestation: coland_test_support::signed_claim::issue(&scope, &account(station), &account(station), arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id: arkret_wire::DeviceId::new(device).unwrap() }, &authorization, &arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([13;32])).unwrap(), arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"request")).unwrap(), &arkret_wire::KeypackageClaimId::new("ak:keypackage_claim:01964137-0000-7000-8000-000000000022").unwrap(), &format!("sha256:{}", "2".repeat(64)), arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([17;32])).unwrap(), at, at + chrono::Duration::minutes(2), "did:web:claim-read-station.example#authority", &[19;32]),
             claim_id: "ak:keypackage_claim:01964137-0000-7000-8000-000000000022".to_owned(),
             keypackage_ref: format!("sha256:{}", "2".repeat(64)),
             actor_id: account(station),
@@ -5546,9 +5577,9 @@ mod trust_binding_tests {
             agent_verification_method: None,
             keypackage: "AA".to_owned(),
             capabilities: Vec::new(),
-            device_authorize_event_id: None,
+            device_authorize_event_id: Some(authorization),
             agent_key_authorize_event_id: None,
-            expires_at: now(),
+            expires_at: at + chrono::Duration::minutes(2),
             revocation_status: None,
             last_resort: None,
         };

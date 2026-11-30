@@ -400,6 +400,8 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let method = history.device_verification_method.clone();
     let mut request = KeyPackagesClaimRequestBody {
+        first_join_evidence: None,
+        first_join_evidence_digest: None,
         target_membership_commit_id: None,
         claim_request_id: random(),
         target_account_id: Some(account.clone()),
@@ -513,6 +515,7 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
         row,
         ledger,
         admission: Arc::new(MlsKeyPackageClaimAdmission {
+            first_join: None,
             request,
             requester: None,
             mimi_room_uri: None,
@@ -588,7 +591,7 @@ pub(super) async fn recover(
     );
     assert!(matches!(
         positive.allocate(pool, true).await.unwrap(),
-        PeerKeyPackageClaimAttemptResult::Claimed(_)
+        PeerKeyPackageClaimAttemptResult::Claimed(..)
     ));
     let retained_origin = positive.remote_intent();
     Box::pin(exercise_origin(pool, &retained_origin)).await;

@@ -126,7 +126,7 @@ async fn validate_result(
             || receipt.destination_id != request.service_binding.destination_id
             || !histories.iter().any(|history| {
                 history.service_kind == "station"
-                    && arkret::verify_peer_keypackage_claim_receipt_signature(receipt, history)
+                    && arkret::verify_keypackage_claim_outcome(outcome, history)
                         .is_ok()
             })
         {

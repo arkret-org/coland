@@ -5239,6 +5239,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                     commit_event: v.mls_submission.commit_event.clone(),
                     welcomes: v.mls_submission.welcomes.clone(),
                     idempotency_key: v.mls_submission.idempotency_key,
+                    approval_signatures: v.mls_submission.approval_signatures.clone(),
                     recovery_source: None,
                 })
             }

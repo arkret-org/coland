@@ -510,6 +510,8 @@ fn admission_signed_claim(
     let method = DidUrl::new(format!("{}#{}", source.native_did, source.device_id)).unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut body = KeyPackagesClaimRequestBody {
+        first_join_evidence: None,
+        first_join_evidence_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
@@ -765,6 +767,8 @@ async fn admission_native_last_resort(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -1132,6 +1136,8 @@ async fn admission_current_mls_policy(
         &signer,
     );
     let request = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -1238,6 +1244,8 @@ async fn admission_accepted_self_update(
         &signer,
     );
     let request = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),
@@ -1487,6 +1495,8 @@ async fn admission_claimed_target_fence(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        approval_signatures: None,
+
         recovery_source: None,
 
         commit_event: event.clone(),

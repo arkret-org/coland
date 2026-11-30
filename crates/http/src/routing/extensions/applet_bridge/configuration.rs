@@ -570,6 +570,7 @@ async fn govern(
     // The earlier transport issuance time cannot predate the creation Commit.
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let submission = arkret_wire::EventAdmissionSubmission {
+        mls_join_admission_receipt: None,
         event: event.clone(),
         approval_signatures: (!approval_signatures.is_empty()).then_some(approval_signatures),
     };

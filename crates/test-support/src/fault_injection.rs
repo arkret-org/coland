@@ -147,6 +147,14 @@ impl PersistenceStore for FaultInjectingStore {
 
 #[async_trait]
 impl EventCommitUnitOfWork for FaultInjectingStore {
+    async fn commit_mls_add(&self, request: EventBatchCommitRequest, sign: &coland_storage::MlsAdmissionCommitSigner<'_>)
+        -> PersistenceResult<arkret_wire::RealmCommit> {
+        self.injector.check(FaultPoint::EventCommit,FaultTiming::Before)?;
+        let commit=self.inner.commit_mls_add(request,sign).await?;
+        self.injector.check(FaultPoint::EventCommit,FaultTiming::After)?;
+        Ok(commit)
+    }
+
     async fn commit_event(
         &self,
         request: EventCommitRequest,

@@ -29,12 +29,9 @@
 use std::collections::BTreeMap;
 
 use arkret_mls::{MlsPublicEndpointLeaf, MlsPublicGroupTracker, MlsPublicHandshakeTransition};
-use arkret_models_collaboration::authority_commit::MlsGroupStateMaterial;
+use arkret_models_collaboration::authority_commit::{MlsAddClaimSource, MlsGroupStateMaterial};
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::events_payloads::mls_proposal_admission::MlsProposalSenderClass;
-use arkret_models_collaboration::mls_roster_authority::{
-    MlsAddAuthorityAttestation, MlsAttestAddRequestBody,
-};
 use arkret_models_crypto::{
     KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
 };
@@ -46,7 +43,7 @@ use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{
     ConflictCode, MlsConsumedProposalInstallation, MlsInstalledBase, MlsProposalLeafProvenance,
     MlsPublicBlob, MlsStateInstallation, MlsWelcomeClaimLedgerKey,
-    VerifiedMlsRecipientRosterWitness, VerifiedMlsWelcome,
+    VerifiedMlsWelcome,
 };
 
 use super::AppState;
@@ -106,6 +103,7 @@ pub(super) fn admit_mls_event<'a>(
         producer_key,
         None,
         None,
+        None,
     ))
 }
 
@@ -119,6 +117,7 @@ pub(super) fn admit_native_mls_event<'a>(
     producer_key: &'a arkret_signatures::PublicKeyMaterial,
     forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
+    forwarded_sources: Option<(&'a arkret_wire::DidCoreId, &'a [MlsAddClaimSource])>,
 ) -> impl std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a {
     crate::boxed_future(move || {
         admit_mls_event_inner(
@@ -130,6 +129,7 @@ pub(super) fn admit_native_mls_event<'a>(
             producer_key,
             native_request,
             forwarded_recovery,
+            forwarded_sources,
         )
     })
 }
@@ -143,6 +143,7 @@ async fn admit_mls_event_inner(
     producer_key: &arkret_signatures::PublicKeyMaterial,
     native_request: Option<super::authority_managed_device::mls::MlsRequest>,
     forwarded_recovery: Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
+    forwarded_sources: Option<(&arkret_wire::DidCoreId, &[MlsAddClaimSource])>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     if let Some(context) = native_request.as_ref()
         && let Some(original) = context.replay(state).await?
@@ -272,7 +273,7 @@ async fn admit_mls_event_inner(
                 PreparedCommit::KeyAccessRefused(added_leaves) => {
                     // A malformed or unsealed Welcome is a request refusal,
                     // never a durable Event-level rejection.
-                    verify_welcomes(state, event, welcomes, &added_leaves, producer_key).await?;
+                    verify_welcomes(state, event, welcomes, &added_leaves, producer_key, forwarded_sources).await?;
                     let authority = refusal_authority.as_ref().ok_or_else(|| {
                         failed_precondition("MLS refusal has no current authority")
                     })?;
@@ -296,11 +297,12 @@ async fn admit_mls_event_inner(
         }
     };
     require_own_sidecar_authoring(state, event, &installation.member_principals, welcomes).await?;
-    let welcomes = verify_welcomes(state, event, welcomes, &added_leaves, producer_key).await?;
+    let welcomes = verify_welcomes(state, event, welcomes, &added_leaves, producer_key, forwarded_sources).await?;
     let outcome = super::authority_self_event_unit::commit_event_unit(
         state,
         &EventAdmissionSubmission {
             mls_join_admission_receipt: None,
+            membership_compensation_delegation: None,
             event: event.clone(),
             approval_signatures: native_request.as_ref().and_then(|request| request.approval_signatures()).map(<[_]>::to_vec),
         },
@@ -397,7 +399,7 @@ pub(super) async fn require_own_sidecar_authoring(
             .ok_or_else(|| {
                 failed_precondition("a personal Sidecar recipient is not hosted by its owning H")
             })?;
-        let (_, claim, deadline) = resolve_claim(state, event, welcome).await?;
+        let (_, claim, deadline, _) = resolve_claim(state, event, welcome,None).await?;
         let deadline = deadline
             .ok_or_else(|| {
                 failed_precondition("the selected Sidecar claim has no original deadline")
@@ -443,269 +445,6 @@ fn ordinary_retry_outcome(
 /// Sign the original local claim's Add proof after the covering Commit has
 /// received its exact stream position, but before the accepting transaction.
 /// The transaction rechecks all selectors against its locked accepted cut.
-pub(super) async fn attach_local_roster_witnesses(
-    state: &AppState,
-    transaction: &mut coland_storage::AuthorityCommitTransaction,
-) -> ServiceResult<()> {
-    if transaction.event.kind != EventKind::MlsCommit {
-        return Ok(());
-    }
-    if !transaction
-        .welcomes
-        .iter()
-        .any(|welcome| welcome.claim.is_some())
-    {
-        return Ok(());
-    }
-    let current = state
-        .mls_groups()
-        .current(&transaction.event.scope_ref)
-        .await?
-        .ok_or_else(|| failed_precondition("the scope has no accepted MLS Genesis"))?;
-    let installation = transaction
-        .mls_state
-        .as_ref()
-        .ok_or_else(|| schema("MLS Commit has no public transition"))?;
-    let added = installation
-        .consumed_proposals
-        .iter()
-        .filter(|proposal| proposal.proposal_type == 1)
-        .map(|proposal| {
-            arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire).map_err(schema)
-        })
-        .collect::<ServiceResult<Vec<_>>>()?;
-    sign_local_roster_witnesses(
-        state,
-        &transaction.event,
-        &transaction.commit,
-        &current.value.genesis_event_ref,
-        installation.epoch,
-        transaction.commit.committed_at,
-        &added,
-        &mut transaction.welcomes,
-    )
-    .await
-}
-
-/// A replica recipient signs the exact Add after its original governance
-/// receipt has been verified. It does not reconstruct a pre-join MLS group.
-pub(super) async fn attach_replicated_roster_witnesses(
-    state: &AppState,
-    item: &arkret_models_collaboration::authority_commit::CommittedEventSubmission,
-    welcomes: &mut [VerifiedMlsWelcome],
-) -> ServiceResult<()> {
-    if welcomes.is_empty() {
-        return Ok(());
-    }
-    let event = &item.event_submission.event;
-    let payload: MlsCommitPayload = payload(event)?;
-    let genesis = item
-        .genesis_event_ref
-        .as_ref()
-        .ok_or_else(|| failed_precondition("replicated Welcome lacks accepted Genesis selector"))?;
-    let group = event.scope_ref.canonical_mls_group_id().map_err(schema)?;
-    let added = arkret_mls::verify_adds_from_accepted_public_commit(
-        &arkret_canonical::base64url_decode(payload.commit_base64url()).map_err(schema)?,
-        group.as_str(),
-        payload.governance_binding().previous_epoch(),
-    )
-    .map_err(schema)?;
-    for welcome in welcomes.iter_mut() {
-        if let Some(request) = state
-            .authority_commits()
-            .mls_recipient_attestation(&event.event_id, &welcome.delivery.welcome_id)
-            .await?
-        {
-            welcome.roster_witness =
-                Some(VerifiedMlsRecipientRosterWitness {
-                    accepted_genesis_event_ref: genesis.clone(),
-                    signed_attest_add_request_canonical_json:
-                        arkret_canonical::canonical_json_bytes(&request).map_err(schema)?,
-                    local_attestor_resolution: None,
-                    claim_issuer_resolution: None,
-                });
-        }
-    }
-    sign_local_roster_witnesses(
-        state,
-        event,
-        &item.source_commit,
-        genesis,
-        payload.next_epoch(),
-        crate::wire::now(),
-        &added,
-        welcomes,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn sign_local_roster_witnesses(
-    state: &AppState,
-    event: &Event,
-    commit: &arkret_wire::RealmCommit,
-    genesis: &arkret_wire::EventId,
-    epoch: u64,
-    attested_at: chrono::DateTime<chrono::Utc>,
-    added: &[arkret_mls::MlsVerifiedAddProposalLeaf],
-    welcomes: &mut [VerifiedMlsWelcome],
-) -> ServiceResult<()> {
-    if welcomes
-        .iter()
-        .all(|welcome| welcome.roster_witness.is_some())
-    {
-        return Ok(());
-    }
-    let resolution =
-        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
-            .await
-            .map_err(|error| {
-                ServiceError::Internal(format!("local Station history unavailable: {error}"))
-            })?;
-    let station = state.service_core_id();
-    let method = format!("{}#notary-key", state.service_did());
-    let group = event.scope_ref.canonical_mls_group_id().map_err(schema)?;
-    for welcome in welcomes {
-        if welcome.roster_witness.is_some() {
-            continue;
-        }
-        let Some(claim_key) = &welcome.claim else {
-            continue;
-        };
-        let row = state
-            .mls_key_packages()
-            .peer_claim_by_claim_id(welcome.delivery.keypackage_claim_ref.as_str())
-            .await?
-            .ok_or_else(|| failed_precondition("local Add claim outcome is unavailable"))?;
-        if row.source_id != claim_key.source_id
-            || row.claim_request_id != claim_key.claim_request_id
-            || row.request_digest != claim_key.request_digest
-            || !matches!(row.state.as_str(), "claimed" | "last_resort_claimed")
-        {
-            return Err(failed_precondition(
-                "local Add claim differs from the verified claim",
-            ));
-        }
-        let outcome: KeyPackagesClaimResponseBody = serde_json::from_value(
-            row.outcome
-                .ok_or_else(|| failed_precondition("local Add claim has no signed outcome"))?,
-        )
-        .map_err(schema)?;
-        let selected = outcome
-            .claims
-            .iter()
-            .find(|claim| claim.claim_id == welcome.delivery.keypackage_claim_ref.as_str())
-            .ok_or_else(|| failed_precondition("local Add claim id is absent"))?;
-        let package = arkret_canonical::base64url_decode(&selected.keypackage).map_err(schema)?;
-        let mut matching = added.iter().filter(|parsed| {
-            parsed.actor_id == welcome.delivery.recipient_actor_id
-                && parsed.key_package_bytes == package
-        });
-        let parsed = matching
-            .next()
-            .ok_or_else(|| failed_precondition("local claim does not match a consumed Add"))?;
-        if matching.next().is_some() {
-            return Err(failed_precondition(
-                "local claim matches multiple consumed Adds",
-            ));
-        }
-        let authorization_event_ref = match &welcome.delivery.recipient_endpoint {
-            MlsWelcomeRecipientEndpoint::Device { .. } => {
-                selected.device_authorize_event_id.clone()
-            }
-            MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
-                selected.agent_key_authorize_event_id.clone()
-            }
-        }
-        .ok_or_else(|| failed_precondition("local Add lacks endpoint authorization"))?;
-        let mut attestation = MlsAddAuthorityAttestation {
-            attestor_station_id: station.clone(),
-            realm_id: event.realm_id.clone(),
-            effective_scope: event.scope_ref.clone(),
-            mls_group_id: group.clone(),
-            genesis_event_ref: genesis.clone(),
-            commit_event_ref: event.event_id.clone(),
-            commit_stream_position: commit.stream_position,
-            epoch,
-            welcome_id: welcome.delivery.welcome_id.clone(),
-            claim_id: welcome.delivery.keypackage_claim_ref.clone(),
-            actor_id: welcome.delivery.recipient_actor_id.clone(),
-            endpoint: welcome.delivery.recipient_endpoint.clone(),
-            authorization_event_ref,
-            leaf_signature_key_base64url: parsed.leaf_signature_key.clone(),
-            claim_record_digest: arkret_wire::Hash::new(
-                arkret_canonical::canonical_sha256(selected).map_err(schema)?,
-            )
-            .map_err(schema)?,
-            claim_receipt: outcome.claim_receipt.clone(),
-            claim_authority_ref: outcome.claim_receipt.claim_authority_ref.clone(),
-            attested_at,
-            signature: KeyOperationSignature {
-                kid: arkret_wire::NonEmptyString::new(method.clone()).map_err(schema)?,
-                signature_algorithm: Some(
-                    arkret_wire::NonEmptyString::new("Ed25519").map_err(schema)?,
-                ),
-                signature: Base64UrlString::new("AA").map_err(schema)?,
-            },
-        };
-        attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-            &state.notary_signing_key().to_bytes(),
-            &method,
-            &attestation.signing_bytes().map_err(schema)?,
-        )
-        .map_err(schema)?;
-        let request = MlsAttestAddRequestBody {
-            attestation,
-            claim_outcome: outcome,
-        };
-        request.validate_claim_binding().map_err(schema)?;
-        let claim_resolution = if request
-            .claim_outcome
-            .claim_receipt
-            .request
-            .target_actor_id
-            .is_some()
-        {
-            state
-                .mls_key_packages()
-                .realm_claim_issuer_resolution(&row.source_id, &row.claim_request_id)
-                .await?
-                .ok_or_else(|| {
-                    failed_precondition("original Realm claim issuer history was not imported")
-                })?
-        } else if request.claim_outcome.claim_receipt.destination_id == station {
-            resolution.clone()
-        } else {
-            crate::routing::identity::agents::evidence::fetch_service_resolution(
-                state,
-                &request.claim_outcome.claim_receipt.destination_id,
-                None,
-            )
-            .await
-            .map_err(|error| {
-                failed_precondition(format!("claim issuer history unavailable: {error:?}"))
-            })?
-        };
-        arkret::verify_mls_attest_add_request(&request, &claim_resolution, &resolution)
-            .map_err(schema)?;
-        welcome.roster_witness = Some(VerifiedMlsRecipientRosterWitness {
-            accepted_genesis_event_ref: genesis.clone(),
-            signed_attest_add_request_canonical_json: arkret_canonical::canonical_json_bytes(
-                &request,
-            )
-            .map_err(schema)?,
-            local_attestor_resolution: Some(resolution.clone()),
-            claim_issuer_resolution: Some(claim_resolution),
-        });
-    }
-    Ok(())
-}
-
-/// §5.1: the Genesis GroupInfo and ratchet tree are content-addressed Blobs
-/// describing the scope's group at epoch 0 with the creator as its only leaf,
-/// under the exact `0 -> 0` binding the Event signs. A cross-Station Genesis
-/// carries their raw bytes (§5.1.2): each must address its own ref before
-/// anything is written, and both are stored with the Genesis Commit.
 async fn verify_genesis(
     state: &AppState,
     event: &Event,
@@ -1205,6 +944,7 @@ async fn verify_welcomes(
     welcomes: &[MlsWelcomeDelivery],
     added_leaves: &[MlsPublicEndpointLeaf],
     producer_key: &arkret_signatures::PublicKeyMaterial,
+    forward: Option<(&arkret_wire::DidCoreId, &[MlsAddClaimSource])>,
 ) -> ServiceResult<Vec<VerifiedMlsWelcome>> {
     if welcomes.len() != added_leaves.len() {
         return Err(failed_precondition(
@@ -1221,67 +961,71 @@ async fn verify_welcomes(
         .map(|leaf| (leaf.signature_key.as_str().to_owned(), leaf))
         .collect::<BTreeMap<_, _>>();
     let local = state.service_core_id();
-    let mut claims = BTreeMap::new();
-    let mut native_targets = BTreeMap::new();
-    for welcome in welcomes {
-        verify_welcome_proof(welcome, producer_method, producer_key)?;
-        if welcome.realm_id != event.realm_id
-            || welcome.effective_scope != event.scope_ref
-            || welcome.commit_event_ref != event.event_id
-        {
-            return Err(failed_precondition(
-                "the Welcome does not name the exact Commit Event",
-            ));
-        }
-        let owner = crate::routing::actor_delivery_station(state, &welcome.recipient_actor_id)
-            .await
-            .map_err(|error| failed_precondition(error.to_string()))?;
-        if owner != local {
-            continue;
-        }
-        let (claim, record, _) = resolve_claim(state, event, welcome).await?;
-        if let Some(guard) = native_welcome_target(state, welcome).await? {
-            native_targets.insert(welcome.welcome_id.clone(), guard);
-        }
-        let leaf = arkret_mls::author_leaf_from_key_package_bytes(
-            &arkret_canonical::base64url_decode(&record.keypackage).map_err(schema)?,
-            0,
-        )
-        .map_err(|error| schema(format!("claimed KeyPackage is invalid: {error}")))?;
-        let signature_key = arkret_canonical::base64url_encode(&leaf.signature_key);
-        let Some(added) = unmatched.remove(&signature_key) else {
-            return Err(failed_precondition(
-                "the Welcome's claimed KeyPackage is not a leaf the Commit adds",
-            ));
-        };
-        if added.actor_id != welcome.recipient_actor_id {
-            return Err(failed_precondition(
-                "the added leaf belongs to another actor than the Welcome recipient",
-            ));
-        }
-        claims.insert(welcome.welcome_id.clone(), claim);
-    }
+    let mut received = forward.into_iter().flat_map(|(_, sources)| sources);
     let mut verified = Vec::with_capacity(welcomes.len());
     for welcome in welcomes {
-        let claim = claims.remove(&welcome.welcome_id);
-        if claim.is_none() {
-            let Some(key) = unmatched
-                .iter()
-                .find(|(_, leaf)| leaf.actor_id == welcome.recipient_actor_id)
-                .map(|(key, _)| key.clone())
-            else {
-                return Err(failed_precondition(
-                    "no leaf the Commit adds belongs to the remote Welcome recipient",
-                ));
-            };
-            unmatched.remove(&key);
+        verify_welcome_proof(welcome, producer_method, producer_key)?;
+        if welcome.realm_id != event.realm_id || welcome.effective_scope != event.scope_ref
+            || welcome.commit_event_ref != event.event_id {
+            return Err(failed_precondition("Welcome does not name its Commit and scope"));
         }
+        let owner = crate::routing::actor_delivery_station(state, &welcome.recipient_actor_id)
+            .await.map_err(|error| failed_precondition(error.to_string()))?;
+        let source = if owner != local && forward.is_some() {
+            received.next().cloned()
+        } else {
+            state.persistence().claim_source_for_add(&welcome.keypackage_claim_ref).await?
+        }.ok_or_else(|| failed_precondition("missing original Add claim source"))?;
+        let proof = &source.claim_attestation;
+        match (&source.leaf_allocation, &proof.leaf_allocation_digest) {
+            (None, None) => {}
+            (Some(grant), Some(digest)) if grant.validate_shape().is_ok()
+                && arkret_canonical::canonical_sha256(grant).is_ok_and(|actual| actual == digest.as_str())
+                && grant.target.actor_id == proof.actor_id && grant.target.endpoint == proof.endpoint
+                && grant.target.authorization_event_ref == proof.authorization_event_ref
+                && Some(&grant.target_membership_commit_id) == proof.target_membership_commit_id.as_ref()
+                && grant.effective_scope == proof.effective_scope && grant.mls_group_id == proof.mls_group_id
+                && grant.committer.actor_id == event.actor_id
+                && grant.committer.verification_method.as_str() == producer_method.as_str()
+                && grant.issued_at <= proof.claimed_at && proof.expires_at <= grant.expires_at => {}
+            _ => return Err(failed_precondition("private leaf authorization differs from the issuer proof or Commit")),
+        }
+        if proof.claim_id != welcome.keypackage_claim_ref || proof.actor_id != welcome.recipient_actor_id
+            || proof.endpoint != welcome.recipient_endpoint || proof.requester_actor_id != event.actor_id
+            || proof.effective_scope != event.scope_ref || proof.intended_realm_id != event.realm_id
+            || forward.is_some_and(|(origin,_)| &proof.source_station_id != origin) {
+            return Err(failed_precondition("Add claim source differs from the ordered Welcome"));
+        }
+        // A Realm recipient is local to its current governor. Its original
+        // issuer is checked against imported governance tenure by resolve_claim.
+        let issuer = if proof.actor_id.as_realm_actor_id().is_some() {
+            &proof.issuer_station_id
+        } else {
+            &owner
+        };
+        arkret::verify_keypackage_claim_attestation(proof,issuer,&source.claim_issuer_resolution)
+            .map_err(|e|ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid,e))?;
+        let leaf = unmatched.remove(proof.leaf_signature_key_base64url.as_str())
+            .ok_or_else(|| failed_precondition("claimed leaf key does not occur once in the Add"))?;
+        if leaf.actor_id != proof.actor_id {
+            return Err(failed_precondition("Add leaf belongs to another recipient"));
+        }
+        let (claim, guard) = if owner == local {
+            let (claim, record, ..) = resolve_claim(state, event, welcome,None).await?;
+            if record.claim_attestation != *proof {
+                return Err(failed_precondition("local outcome differs from its portable claim"));
+            }
+            (Some(claim), native_welcome_target(state, welcome).await?)
+        } else {
+            (None, None)
+        };
         verified.push(VerifiedMlsWelcome {
-            delivery: welcome.clone(),
-            claim,
-            applet_device_scope_guard: native_targets.remove(&welcome.welcome_id),
-            roster_witness: None,
+            delivery:welcome.clone(),claim_source:Some(source),claim,applet_device_scope_guard:guard,
+
         });
+    }
+    if received.next().is_some() {
+        return Err(failed_precondition("surplus Add claim sources"));
     }
     Ok(verified)
 }
@@ -1327,7 +1071,8 @@ pub(super) async fn resolve_claim(
     state: &AppState,
     event: &Event,
     welcome: &MlsWelcomeDelivery,
-) -> ServiceResult<(MlsWelcomeClaimLedgerKey, KeyPackageClaimRecord, Option<i64>)> {
+    accepted_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> ServiceResult<(MlsWelcomeClaimLedgerKey, KeyPackageClaimRecord, Option<i64>, arkret_models_identity::AuthenticatedServiceResolution)> {
     let local = state.service_core_id();
     let row = state
         .mls_key_packages()
@@ -1336,7 +1081,10 @@ pub(super) async fn resolve_claim(
         .ok_or_else(|| {
             failed_precondition("the Welcome's KeyPackage claim is not in the ledger")
         })?;
-    if !matches!(row.state.as_str(), "claimed" | "last_resort_claimed") {
+    let historical = row.key_package_use == "single_use" && accepted_at.is_some_and(|at|
+        row.claim_expires_at_unix_ms.is_some_and(|end| at.timestamp_millis()<end));
+    if !matches!(row.state.as_str(),"claimed" | "last_resort_claimed")
+        && !(historical && matches!(row.state.as_str(),"revoked" | "consumed" | "expired")) {
         return Err(failed_precondition(
             "the Welcome's KeyPackage claim is no longer live",
         ));
@@ -1496,6 +1244,7 @@ pub(super) async fn resolve_claim(
         },
         record,
         row.claim_expires_at_unix_ms,
+        resolution,
     ))
 }
 
@@ -1908,7 +1657,7 @@ mod tests {
             bytes: vec![0x44; 32],
         };
         assert!(
-            verify_welcomes(&state, &event, &[], &leaves, &key)
+            verify_welcomes(&state, &event, &[], &leaves, &key, None)
                 .await
                 .is_err()
         );

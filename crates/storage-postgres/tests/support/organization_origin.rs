@@ -512,6 +512,7 @@ impl OrganizationFixture {
         };
         let mut submission = EventAdmissionSubmission {
             mls_join_admission_receipt: None,
+            membership_compensation_delegation: None,
             event: event.clone(),
             approval_signatures: approvals,
         };

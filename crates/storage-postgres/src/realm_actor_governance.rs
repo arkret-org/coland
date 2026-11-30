@@ -146,6 +146,7 @@ async fn commit_inner(
         arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission {
                 mls_join_admission_receipt: None,
+                membership_compensation_delegation: None,
                 event: event.clone(),
                 approval_signatures: prepared
                     .map(|p| p.methods.iter().map(|m| m.signature.clone()).collect()),

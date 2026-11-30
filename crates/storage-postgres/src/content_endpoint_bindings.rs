@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
-use arkret_models_collaboration::mls_roster_authority::MlsAddAuthorityAttestation;
 use arkret_models_crypto::ContentEndpoint;
 use arkret_wire::{MlsGroupValue, MlsWelcomeRecipientEndpoint};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
@@ -81,6 +80,19 @@ pub(crate) async fn install_in_connection(
     } else {
         None
     };
+    for proposal in installation.consumed_proposals.iter().filter(|p| p.proposal_type == 3) {
+        let before = proposal.target_before.as_ref().ok_or_else(|| invalid("Remove lacks pre-Commit provenance"))?;
+        let prior = old.get(&i64::from(before.leaf_index)).ok_or_else(|| invalid("missing pre-Commit leaf origin"))?;
+        if prior.leaf_signature_key != before.signature_key.as_str() || prior.actor_id != serde_json::json!(before.actor_id) {
+            return Err(invalid("Remove differs from the exact pre-Commit endpoint"));
+        }
+        sql_query("INSERT INTO mls_removed_leaf_origins
+            (scope_key,origin_event_ref,origin_signature_key,removal_event_ref,removal_ordinal)
+            VALUES ($1,$2,$3,$4,$5)")
+            .bind::<Text,_>(&key).bind::<Text,_>(&prior.origin_event_ref).bind::<Text,_>(&prior.origin_signature_key)
+            .bind::<Text,_>(event.event_id.as_str()).bind::<BigInt,_>(i64::try_from(proposal.ordinal).map_err(PersistenceError::database)?)
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    }
     sql_query("DELETE FROM mls_endpoint_current_bindings WHERE scope_key=$1")
         .bind::<Text, _>(&key)
         .execute(&mut *conn)
@@ -169,9 +181,25 @@ pub(crate) async fn install_in_connection(
                 previous.origin_signature_key,
             )
         } else {
-            // An Add binds only after the native original dual-signature proof.
+            let mut binding = None;
+            if added {
+                let source = transaction.welcomes.iter()
+                    .filter_map(|w| w.claim_source.as_ref())
+                    .find(|s| s.claim_attestation.leaf_signature_key_base64url == leaf.signature_key)
+                    .ok_or_else(|| invalid("new RFC leaf lacks its verified claim authority"))?;
+                let claim = &source.claim_attestation;
+                if claim.actor_id != leaf.actor_id {
+                    return Err(invalid("new RFC leaf differs from its claimed Actor"));
+                }
+                binding = Some(ContentEndpoint {
+                    actor_id: claim.actor_id.clone(),
+                    endpoint: claim.endpoint.clone(),
+                    authorization_event_ref: claim.authorization_event_ref.clone(),
+                    signature_key_base64url: leaf.signature_key.to_string(),
+                });
+            }
             (
-                None,
+                binding,
                 event.event_id.to_string(),
                 leaf.signature_key.as_str().to_owned(),
             )
@@ -198,43 +226,6 @@ pub(crate) async fn install_in_connection(
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
     Ok(())
-}
-
-/// Called after both native Add signatures and all original selectors pass.
-pub(crate) async fn bind_add_in_connection(
-    conn: &mut AsyncPgConnection,
-    attestation: &MlsAddAuthorityAttestation,
-) -> PersistenceResult<()> {
-    crate::content_endpoint_history::record_add(conn, attestation).await?;
-    let key = crate::mls_group_current_states::scope_key(&attestation.effective_scope)?;
-    let rows = sql_query("SELECT leaf_index,actor_id,binding,origin_event_ref,origin_signature_key,leaf_signature_key FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND origin_event_ref=$2 AND origin_signature_key=$3 FOR UPDATE")
-        .bind::<Text,_>(&key).bind::<Text,_>(attestation.commit_event_ref.as_str()).bind::<Text,_>(attestation.leaf_signature_key_base64url.as_str())
-        .get_results::<BindingRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    if rows.is_empty() {
-        return Ok(());
-    }
-    for row in rows {
-        let binding = ContentEndpoint {
-            actor_id: attestation.actor_id.clone(),
-            endpoint: attestation.endpoint.clone(),
-            authorization_event_ref: attestation.authorization_event_ref.clone(),
-            signature_key_base64url: row.leaf_signature_key,
-        };
-        let value = serde_json::to_value(&binding).map_err(PersistenceError::database)?;
-        if row.actor_id
-            != serde_json::to_value(&binding.actor_id).map_err(PersistenceError::database)?
-            || row
-                .binding
-                .as_ref()
-                .is_some_and(|previous| previous != &value)
-        {
-            return Err(invalid("native Add cannot rebind another current endpoint"));
-        }
-        sql_query("UPDATE mls_endpoint_current_bindings SET binding=$3 WHERE scope_key=$1 AND leaf_index=$2")
-            .bind::<Text,_>(&key).bind::<BigInt,_>(row.leaf_index).bind::<Jsonb,_>(value)
-            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    }
-    crate::security_transactions::rekey_exclusions::record_isolation(conn, &key).await
 }
 
 fn unavailable(detail: impl Into<String>) -> PersistenceError {

@@ -153,11 +153,11 @@ pub(super) async fn merge(
         records.sort_by_key(|record| match record {
             MlsRosterRecord::Genesis { .. } => (0, 0),
             MlsRosterRecord::Add {
-                attestation,
+                commit_stream_position,
                 consumed_proposal_ordinal,
                 ..
             } => (
-                attestation.commit_stream_position,
+                *commit_stream_position,
                 *consumed_proposal_ordinal,
             ),
             MlsRosterRecord::Recovery {

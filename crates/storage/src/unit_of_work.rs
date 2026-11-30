@@ -296,8 +296,14 @@ pub struct EventCommitOutcome {
     pub outbox_inserted: usize,
 }
 
+pub type MlsAdmissionCommitSigner<'a> = dyn Fn(&crate::AuthorityCommitTransaction, chrono::DateTime<chrono::Utc>)
+    -> PersistenceResult<arkret_wire::RealmCommit> + Send + Sync + 'a;
+
 #[async_trait]
 pub trait EventCommitUnitOfWork: Send + Sync {
+    async fn commit_mls_add(&self, request: EventBatchCommitRequest, sign: &crate::MlsAdmissionCommitSigner<'_>)
+        -> PersistenceResult<arkret_wire::RealmCommit>;
+
     async fn commit_event(
         &self,
         request: EventCommitRequest,

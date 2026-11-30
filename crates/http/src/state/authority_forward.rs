@@ -462,29 +462,11 @@ pub(crate) async fn admit_forwarded_mls(
         now,
     )?;
 
-    if native_request.is_some() {
-        super::authority_mls_unit::admit_native_mls_event(
-            state,
-            event,
-            &request.mls_submission.welcomes,
-            Some(&request.mls_group_state_material),
-            producer,
-            &key,
-            request.mls_submission.recovery_source,
-            native_request,
-        )
-        .await
-    } else {
-        super::authority_mls_unit::admit_mls_event(
-            state,
-            event,
-            &request.mls_submission.welcomes,
-            Some(&request.mls_group_state_material),
-            producer,
-            &key,
-        )
-        .await
-    }
+    super::authority_mls_unit::admit_native_mls_event(
+        state,event,&request.mls_submission.welcomes,Some(&request.mls_group_state_material),
+        producer,&key,request.mls_submission.recovery_source,native_request,
+        Some((&peer.source_service_id,request.mls_add_claim_sources.as_deref().unwrap_or_default())),
+    ).await
 }
 
 /// The attested device key a verified forwarded producer proof verified
@@ -1250,6 +1232,35 @@ async fn forward_self_event_inner(
     send_forward(state, governance, request, session).await
 }
 
+async fn forward_claim_sources(
+    state: &AppState,
+    governance: &DidCoreId,
+    submission: &MlsCommitSubmission,
+) -> ServiceResult<Option<Vec<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>> {
+    let mut sources = Vec::new();
+    for welcome in &submission.welcomes {
+        let recipient = crate::routing::actor_delivery_station(state, &welcome.recipient_actor_id)
+            .await.map_err(|error| temporarily_unavailable(error.message))?;
+        if &recipient == governance {
+            continue;
+        }
+        let source = state.persistence().claim_source_for_add(&welcome.keypackage_claim_ref)
+            .await?.ok_or_else(|| ServiceError::protocol(ErrorCode::FailedPrecondition,
+                "the requester has no frozen source for this Welcome"))?;
+        let proof = &source.claim_attestation;
+        if proof.actor_id != welcome.recipient_actor_id || proof.endpoint != welcome.recipient_endpoint
+            || proof.requester_actor_id != submission.commit_event.actor_id
+            || proof.effective_scope != submission.commit_event.scope_ref
+            || proof.source_station_id != state.service_core_id() {
+            return Err(ServiceError::protocol(ErrorCode::FailedPrecondition, "the original claim does not bind this Welcome"));
+        }
+        arkret::verify_keypackage_claim_attestation(proof, &recipient, &source.claim_issuer_resolution)
+            .map_err(|e|ServiceError::protocol(ErrorCode::SignatureInvalid,e))?;
+        sources.push(source);
+    }
+    Ok((!sources.is_empty()).then_some(sources))
+}
+
 /// A: forward one self-submitted MLS Commit; the Commit Event's producer
 /// decides the evidence exactly as for an ordinary Event.
 pub(super) async fn forward_self_mls(
@@ -1317,6 +1328,7 @@ pub(super) async fn forward_self_mls(
             arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
         mls_submission: submission.clone().for_origin_forward(source),
         mls_group_state_material: public,
+        mls_add_claim_sources: forward_claim_sources(state, governance, &submission).await?,
         content_backup_sources: content_backup_sources(
             state,
             governance,

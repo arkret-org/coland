@@ -3617,6 +3617,7 @@ async fn assert_direct_replica_governance_fixed(
         realm.digest_suite_code().digest_suite(),
     ).unwrap();
     let replica = coland_storage::CommittedReplica {
+        join_admission_receipt_digest: None,
         local_service_id: member_station.clone(),
         authority,
         historical_commit: None,
@@ -3811,8 +3812,8 @@ async fn assert_direct_governance_fixed(
             "peer_keypackage_claims",
             "keypackage_claim_welcome_bindings",
             "realm_claim_issuer_histories",
-            "mls_add_authority_attestations",
-            "mls_add_authority_attestation_outbox",
+            "mls_roster_add_claims",
+            "mls_recipient_claim_winners",
             "mls_welcome_deliveries",
             "sync_cursor_handles",
             "device_message_ack_tokens",

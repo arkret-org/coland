@@ -12,6 +12,7 @@ pub fn issue(
     method: &str, seed: &[u8; 32],
 ) -> KeyPackageClaimAttestation {
     let mut proof = KeyPackageClaimAttestation {
+        leaf_allocation_digest: None,
         issuer_station_id: target.as_account_id().unwrap().station_id.clone(),
         source_station_id: requester.as_account_id().unwrap().station_id.clone(),
         claim_request_id: request_id.clone(), request_digest: digest, claim_id: claim_id.clone(),

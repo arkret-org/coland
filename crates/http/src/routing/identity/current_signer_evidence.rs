@@ -445,11 +445,14 @@ async fn exact_visible_committed_event(
         {
             return false;
         }
+    }
+    if record.event.kind == arkret_wire::EventKind::RealmCreate
+        || arkret_models_collaboration::authority_commit::uses_compensation_delegation(&record.event)
+    {
         let Ok(actor) = super::session_actor::validated_session_actor(state, session).await else {
             return false;
         };
-        // The original author's ordinary history shortcut cannot establish
-        // current membership for the narrow founding-original disclosure.
+        // Both historical sources require the recipient's exact current Full view.
         return matches!(state.authority_commits().committed_event_for_member(
             &reference.event_id, &actor, &state.service_core_id()).await,
             Ok(coland_storage::MemberCommittedEventRead::Read(view))

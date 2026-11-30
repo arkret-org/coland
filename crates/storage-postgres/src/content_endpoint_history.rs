@@ -2,7 +2,6 @@
 //! These rows locate evidence; they never prove a complete recovery census.
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::mls_roster_authority::MlsAddAuthorityAttestation;
 use arkret_models_crypto::ContentEndpoint;
 use arkret_wire::{CommittedEventRef, Event, EventId, RealmCommit, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -177,40 +176,11 @@ pub(crate) async fn record_genesis(
     .await
 }
 
-pub(crate) async fn record_add(
-    conn: &mut AsyncPgConnection,
-    attestation: &MlsAddAuthorityAttestation,
+pub(crate) async fn record_native_claim(conn: &mut AsyncPgConnection, genesis: &arkret_wire::EventId,
+    event: &arkret_wire::EventId, claim: &arkret_wire::KeyPackageClaimAttestation,
 ) -> PersistenceResult<()> {
-    retain_add(conn, attestation, None).await
-}
-
-pub(crate) async fn record_replicated_add(
-    conn: &mut AsyncPgConnection,
-    attestation: &MlsAddAuthorityAttestation,
-) -> PersistenceResult<()> {
-    let receipt = &attestation.claim_receipt;
-    let origin = serde_json::json!({"source_id":receipt.source_id,"claim_request_id":receipt.claim_request_id,"request_digest":receipt.request_digest});
-    retain_add(conn, attestation, Some(("incoming_claim", origin))).await
-}
-
-async fn retain_add(
-    conn: &mut AsyncPgConnection,
-    attestation: &MlsAddAuthorityAttestation,
-    frozen_origin: Option<(&str, serde_json::Value)>,
-) -> PersistenceResult<()> {
-    let endpoint = ContentEndpoint {
-        actor_id: attestation.actor_id.clone(),
-        endpoint: attestation.endpoint.clone(),
-        authorization_event_ref: attestation.authorization_event_ref.clone(),
-        signature_key_base64url: attestation.leaf_signature_key_base64url.to_string(),
-    };
-    retain(
-        conn,
-        &attestation.effective_scope,
-        &attestation.genesis_event_ref,
-        &endpoint,
-        &attestation.commit_event_ref,
-        frozen_origin,
-    )
-    .await
+    let endpoint = ContentEndpoint {actor_id:claim.actor_id.clone(),endpoint:claim.endpoint.clone(),
+        authorization_event_ref:claim.authorization_event_ref.clone(),signature_key_base64url:claim.leaf_signature_key_base64url.to_string()};
+    let origin = serde_json::json!({"source_id":claim.source_station_id,"claim_request_id":claim.claim_request_id,"request_digest":claim.request_digest});
+    retain(conn,&claim.effective_scope,genesis,&endpoint,event,Some(("incoming_claim",origin))).await
 }

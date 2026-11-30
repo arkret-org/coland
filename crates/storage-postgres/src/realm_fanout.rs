@@ -613,6 +613,49 @@ async fn membership_targets(
     Ok(targets)
 }
 
+/// A snapshot may precede the authenticated, recipient-specific original.
+pub(crate) async fn retain_winning_receipt(
+    conn: &mut AsyncPgConnection, commit: &arkret_wire::RealmCommit, recipient: &arkret_wire::DidCoreId, digest: &arkret_wire::Hash,
+) -> Result<(), PgTransactionError> {
+    let kept = sql_query("INSERT INTO mls_join_winning_receipts AS w (realm_id,join_commit_id,recipient_station_id,receipt_digest)
+        VALUES ($1,$2,$3,$4) ON CONFLICT (realm_id,join_commit_id) DO UPDATE SET receipt_digest=EXCLUDED.receipt_digest
+        WHERE w.receipt_digest=EXCLUDED.receipt_digest AND w.recipient_station_id=EXCLUDED.recipient_station_id")
+        .bind::<Text,_>(commit.realm_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
+        .bind::<Text,_>(recipient.as_str()).bind::<Text,_>(digest.as_str()).execute(&mut *conn).await?;
+    if kept != 1 {return Err(PersistenceError::Conflict("duplicate_conflict: winning admission receipt differs".into()).into());}
+    Ok(())
+}
+
+async fn activate_join(
+    conn: &mut AsyncPgConnection, source: &arkret_wire::EventAdmissionSubmission, commit: &arkret_wire::RealmCommit,
+) -> Result<Option<(arkret_wire::DidCoreId, arkret_wire::Hash)>, PgTransactionError> {
+    let Some(delegation) = &source.membership_compensation_delegation else { return Ok(None) };
+    source.validate().map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    let receipt = source.mls_join_admission_receipt.as_ref().ok_or_else(|| PersistenceError::Conflict("failed_precondition: missing signed receipt".into()))?;
+    let r = &receipt.commitment.reservation;
+    let target = r.target.actor_id.as_account_id().ok_or_else(|| PersistenceError::SchemaViolation("post-join allocation requires a target Account".into()))?;
+    if source.event.event_id != commit.event_ref || receipt.issued_at > commit.committed_at || commit.committed_at >= r.expires_at
+        || r.governance_generation != commit.governance_generation || delegation.proof.created_at > commit.committed_at {
+        return Err(PersistenceError::Conflict("failed_precondition: reservation is outside the accepted membership cut".into()).into());
+    }
+    let digest = arkret_wire::Hash::new(arkret_canonical::canonical_sha256(receipt).map_err(PersistenceError::database)?)
+        .map_err(PersistenceError::database)?;
+    retain_winning_receipt(conn, commit, &target.station_id, &digest).await?;
+    let inserted = sql_query("INSERT INTO mls_join_activations (realm_id,join_commit_id,issuer_station_id,admission_id,delegation_id,receipt,delegation)
+        SELECT $1,$2,$3,$4,$5,$6,$7 FROM mls_group_current_states g WHERE g.realm_id=$1 AND g.mls_group_id=$8
+        AND g.value->>'current_mls_commit_event_ref'=$9 AND g.value->>'epoch'=$10 AND g.value->>'current_key_access_revision'=$11 AND g.value->>'cipher_suite'=$12
+        ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(r.issuer_station_id.as_str())
+        .bind::<Text,_>(&r.admission_id).bind::<Text,_>(delegation.delegation_id.as_str())
+        .bind::<Jsonb,_>(serde_json::to_value(receipt).map_err(PersistenceError::database)?)
+        .bind::<Jsonb,_>(serde_json::to_value(delegation).map_err(PersistenceError::database)?)
+        .bind::<Text,_>(r.mls_group_id.as_str()).bind::<Text,_>(r.base_group_state_ref.as_str())
+        .bind::<Text,_>(r.previous_epoch.to_string()).bind::<Text,_>(r.key_access_revision.to_string())
+        .bind::<Text,_>(r.cipher_suite.as_str()).execute(&mut *conn).await?;
+    if inserted != 1 {return Err(PersistenceError::Conflict("failed_precondition: admission already consumed or MLS group changed".into()).into());}
+    Ok(Some((target.station_id.clone(), digest)))
+}
+
 /// Whether a frozen fanout intent to `peer` is still owed at the current
 /// accepted cut (`federation.md` §4.1.1): at least one frozen
 /// `(member_id, membership_event_ref)` basis must, as a whole, still be a
@@ -672,6 +715,30 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         if source.is_some() {return Err(PersistenceError::Conflict("unsupported replication stream".into()).into());}
         return Ok(0);
     }
+    let ordinary_device_join = match event.kind {
+        arkret_wire::EventKind::MemberState => event.payload.get("membership").and_then(|s| s.as_str()) == Some("join")
+            && event.payload.get("agent_controller_binding").is_none()
+            && event.payload.get("member_id").and_then(|v| serde_json::from_value::<arkret_wire::ActorId>(v.clone()).ok())
+                .is_some_and(|actor| actor.as_account_id().is_some()),
+        arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept =>
+            event.actor_id.as_account_id().is_some(),
+        _ => false,
+    };
+    if ordinary_device_join {
+        let required = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM realm_bootstrap_current_states r
+            JOIN mls_group_current_states g ON g.realm_id=r.realm_id WHERE r.realm_id=$1
+              AND r.state_family='realm_genesis' AND r.value->>'purpose'='collaboration' AND g.scope_key=$2)) AS payload")
+            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        if required.payload == true && source.is_none_or(|s| s.membership_compensation_delegation.is_none()
+            || s.mls_join_admission_receipt.is_none()) {
+            return Err(PersistenceError::Conflict("failed_precondition: ordinary encrypted join requires its one-use receipt and delegation".into()).into());
+        }
+    }
+    let winning = match source {
+        Some(submission) => activate_join(conn, submission, commit).await?,
+        None => None,
+    };
     let targets = remote_targets(conn, event, authority_station, commit.committed_at).await?;
     let mut replicated_welcomes: BTreeMap<_, Vec<arkret_wire::MlsWelcomeDelivery>> =
         BTreeMap::new();
@@ -740,18 +807,28 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         .await?;
     let mut inserted = 0;
     for (station, authority_witnesses) in targets {
-        let request = PeerAuthoritySubmitRequestBody::CommittedReplication(
-            PeerCommittedReplicationRequestBody {
-                branch: CommittedReplicationBranch::CommittedReplication,
-                replications: vec![CommittedEventSubmission::from_source_submission(
-                    source,
-                    commit.clone(),
-                    producer_signer_fact.clone(),
-                    genesis_event_ref.clone(),
-                    replicated_welcomes.remove(&station),
-                )],
-            },
+        let mut item = CommittedEventSubmission::from_source_submission(
+            source, commit.clone(), producer_signer_fact.clone(), genesis_event_ref.clone(), replicated_welcomes.remove(&station),
         );
+        item.join_admission_receipt_digest = winning.as_ref().and_then(|(recipient, digest)|
+            (recipient == &station).then(|| digest.clone()));
+        let request = if arkret_models_collaboration::authority_commit::uses_compensation_delegation(event) {
+            use arkret_models_collaboration::authority_commit::{
+                MembershipCompensationFederationSubmission, MembershipCompensationUnitKind,
+                PeerRegisteredAtomicUnit, PeerRegisteredAtomicUnitRequestBody, RegisteredAtomicUnitBranch,
+            };
+            PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(PeerRegisteredAtomicUnitRequestBody {
+                branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
+                unit: PeerRegisteredAtomicUnit::MembershipCompensation(MembershipCompensationFederationSubmission {
+                    unit_kind: MembershipCompensationUnitKind::MembershipCompensation,
+                    committed_event: item,
+                }),
+            })
+        } else {
+            PeerAuthoritySubmitRequestBody::CommittedReplication(PeerCommittedReplicationRequestBody {
+                branch: CommittedReplicationBranch::CommittedReplication, replications: vec![item],
+            })
+        };
         request
             .validate()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

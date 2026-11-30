@@ -191,8 +191,7 @@ async fn validate_result(
             || durable.mls_group_id != request.mls_group_id
             || durable.durable_at > consume.consumed_at
             || consume.consumed_at < outcome.claim_receipt.claimed_at
-            || consume.consumed_at >= request.expires_at
-            || consume.consumed_at >= outcome.claim_receipt.expires_at
+            || (claim.last_resort == Some(true) && consume.consumed_at >= outcome.claim_receipt.expires_at)
             || !histories.iter().any(|h| {
                 arkret::verify_peer_keypackage_consume_receipt_signature(consume, &issuer, h)
                     .is_ok()
@@ -206,7 +205,7 @@ async fn validate_result(
         let issuer = signer(&terminal.signature)?;
         if terminal.request_digest.as_str() != digest
             || terminal.source_id != request.service_binding.source_id
-            || terminal.destination_id != issuer
+            || terminal.destination_id != request.service_binding.destination_id
             || !histories.iter().any(|h| {
                 arkret::verify_peer_keypackage_terminal_receipt_signature(terminal, &issuer, h)
                     .is_ok()
@@ -215,6 +214,18 @@ async fn validate_result(
             return Err(invalid("terminal binding or historical signature differs"));
         }
         require_issuer(conn, request, &issuer, None, terminal.terminal_at).await?;
+        if issuer != terminal.destination_id {
+            let realm = request.target_actor_id.as_ref().and_then(arkret_wire::ActorId::as_realm_actor_id)
+                .ok_or_else(|| invalid("fixed recipient cannot change Station"))?;
+            let predecessor = sql_query("SELECT to_jsonb(EXISTS(
+                SELECT 1 FROM realm_authority_handoffs h JOIN realm_commits c
+                  ON c.realm_id=h.realm_id AND c.commit_id=h.handoff_json->>'change_commit_id'
+                WHERE h.realm_id=$1 AND h.handoff_json->>'from_service_id'=$2 AND c.committed_at<=$3)) AS payload")
+                .bind::<Text,_>(realm.realm_id.as_str()).bind::<Text,_>(terminal.destination_id.as_str())
+                .bind::<diesel::sql_types::Timestamptz,_>(terminal.terminal_at)
+                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+            if predecessor.payload != json!(true) { return Err(invalid("original recipient lacks a prior verified tenure")); }
+        }
         if let Some(outcome) = &result.claim_outcome {
             let expected = outcome
                 .claims
@@ -279,8 +290,21 @@ pub(crate) async fn retain(
         {
             return Ok(prior.clone());
         }
-        if prior.state != State::Claimed
-            || json!(prior.claim_outcome) != json!(result.claim_outcome)
+        let negative = result.state == State::UnacceptedExpired
+            && matches!(prior.state, State::Claimed | State::Expired | State::Revoked)
+            && prior.claim_outcome.as_ref().is_some_and(|o| o.claims.iter().all(|c| c.last_resort != Some(true)));
+        let closure = match result.state {
+            State::ClosedMixed | State::ClosedConsumed | State::ClosedInvalidated => {
+                let has_multiple = prior.claim_outcome.as_ref().is_some_and(|batch| batch.claims.len() > 1);
+                (result.state != State::ClosedMixed || has_multiple) && (
+                    matches!(prior.state, State::Claimed | State::Revoked | State::Expired)
+                    || (prior.state == State::Consumed && result.state != State::ClosedInvalidated)
+                )
+            }
+            _ => false,
+        };
+        if !closure && !negative && (prior.state != State::Claimed
+            || json!(prior.claim_outcome) != json!(result.claim_outcome))
         {
             return Err(invalid("first durable result cannot be replaced"));
         }

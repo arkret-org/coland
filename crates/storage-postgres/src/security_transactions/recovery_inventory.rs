@@ -523,83 +523,52 @@ async fn claim_commits(
     scope: &ScopeRef,
     source: &Value,
 ) -> PersistenceResult<Option<Vec<EventId>>> {
-    use arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody;
-    use arkret_models_identity::AuthenticatedServiceResolution;
-    #[derive(QueryableByName)]
-    struct Installed {
-        #[diesel(sql_type=Jsonb)]
-        request_json: Value,
-        #[diesel(sql_type=Text)]
-        attestation_digest: String,
-        #[diesel(sql_type=Nullable<Binary>)]
-        attestor_resolution_canonical_json: Option<Vec<u8>>,
-        #[diesel(sql_type=Nullable<Binary>)]
-        claim_issuer_resolution_canonical_json: Option<Vec<u8>>,
+    let source_id = field(source, "source_id")?;
+    let request_id = field(source, "claim_request_id")?;
+    let request_digest = field(source, "request_digest")?;
+    let batch = sql_query("SELECT jsonb_build_object('outcome', l.outcome,
+            'history', COALESCE(h.resolution, i.claim_issuer_resolution, o.claim_issuer_resolution)) AS payload
+        FROM peer_keypackage_claims l
+        LEFT JOIN keypackage_claim_sources i USING(source_id,claim_request_id,request_digest)
+        LEFT JOIN ordinary_keypackage_claim_sources o USING(source_id,claim_request_id,request_digest)
+        LEFT JOIN realm_claim_issuer_histories h ON h.source_id=l.source_id AND h.claim_request_id=l.claim_request_id
+        WHERE l.source_id=$1 AND l.claim_request_id=$2 AND l.request_digest=$3 AND l.outcome IS NOT NULL")
+        .bind::<Text,_>(source_id).bind::<Text,_>(request_id).bind::<Text,_>(request_digest)
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(batch) = batch else { return Ok(None) };
+    if batch.payload["history"].is_null() { return Ok(None); }
+    let history = serde_json::from_value(batch.payload["history"].clone()).map_err(invalid)?;
+    let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
+        serde_json::from_value(batch.payload["outcome"].clone()).map_err(invalid)?;
+    arkret::verify_keypackage_claim_outcome(&outcome, &history).map_err(invalid)?;
+    let receipt = &outcome.claim_receipt;
+    if receipt.source_id.as_str() != source_id || receipt.claim_request_id.as_str() != request_id
+        || receipt.request_digest.as_str() != request_digest || &receipt.request.effective_scope != scope {
+        return Err(invalid("signed allocation differs from frozen recovery source"));
     }
-    let rows=sql_query("SELECT a.request_json,a.attestation_digest,a.attestor_resolution_canonical_json,a.claim_issuer_resolution_canonical_json
-        FROM mls_add_authority_attestations a JOIN mls_consumed_proposal_provenance p USING(scope_key,commit_event_ref,consumed_proposal_ordinal)
-        WHERE a.scope_key=$1 AND a.request_json#>>'{attestation,claim_receipt,source_id}'=$2
-          AND a.request_json#>>'{attestation,claim_receipt,claim_request_id}'=$3 AND a.request_json#>>'{attestation,claim_receipt,request_digest}'=$4
-          AND p.proposal_type=1 AND p.target_after_actor_id=a.request_json#>'{attestation,actor_id}'
-          AND p.target_after_signature_key=a.request_json#>>'{attestation,leaf_signature_key_base64url}'
-        UNION ALL SELECT a.request_json,a.attestation_digest,NULL::bytea,NULL::bytea
-          FROM mls_add_authority_attestation_outbox a
-         WHERE a.acknowledged_at IS NOT NULL AND a.scope_key=$1
-           AND a.request_json#>>'{attestation,claim_receipt,source_id}'=$2
-           AND a.request_json#>>'{attestation,claim_receipt,claim_request_id}'=$3
-           AND a.request_json#>>'{attestation,claim_receipt,request_digest}'=$4")
-        .bind::<Text,_>(crate::mls_group_current_states::scope_key(scope)?).bind::<Text,_>(field(source,"source_id")?).bind::<Text,_>(field(source,"claim_request_id")?).bind::<Text,_>(field(source,"request_digest")?)
-        .get_results::<Installed>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let mut claims = None;
-    let mut accepted = BTreeSet::new();
-    let mut events = Vec::new();
-    for row in rows {
-        let proof: MlsAttestAddRequestBody =
-            serde_json::from_value(row.request_json).map_err(invalid)?;
-        match (
-            row.claim_issuer_resolution_canonical_json,
-            row.attestor_resolution_canonical_json,
-        ) {
-            (Some(issuer), Some(attestor)) => {
-                let issuer: AuthenticatedServiceResolution =
-                    serde_json::from_slice(&issuer).map_err(invalid)?;
-                let attestor: AuthenticatedServiceResolution =
-                    serde_json::from_slice(&attestor).map_err(invalid)?;
-                arkret::verify_mls_attest_add_request(&proof, &issuer, &attestor)
-                    .map_err(invalid)?;
-            }
-            // A recipient's immutable original is independently acknowledged
-            // by the governor only after its signed Add has been installed.
-            (None, None) => proof.validate_claim_binding().map_err(invalid)?,
-            _ => return Err(invalid("incomplete Add signer history")),
-        }
-        let a = &proof.attestation;
-        if &a.effective_scope != scope
-            || a.claim_receipt.request_digest.as_str() != field(source, "request_digest")?
-            || arkret_canonical::canonical_sha256(&proof).map_err(invalid)?
-                != row.attestation_digest
-        {
-            return Err(invalid("durable Add differs from frozen claim"));
-        }
-        let (event, commit) = original_in_scope(conn, &a.commit_event_ref, scope).await?;
-        if event.kind != EventKind::MlsCommit || commit.stream_position != a.commit_stream_position
-        {
-            return Err(invalid("Add and winning Commit differ"));
-        }
-        let expected = proof
-            .claim_outcome
-            .claims
-            .iter()
-            .map(|claim| claim.claim_id.clone())
-            .collect::<BTreeSet<_>>();
-        if claims.as_ref().is_some_and(|prior| prior != &expected) {
-            return Err(invalid("claim has conflicting signed outcomes"));
-        }
-        claims = Some(expected);
-        accepted.insert(a.claim_id.to_string());
-        events.push(a.commit_event_ref.clone());
+    let key = crate::mls_group_current_states::scope_key(scope)?;
+    let mut events = BTreeSet::new();
+    for entry in &outcome.claims {
+        let proof = &entry.claim_attestation;
+        let digest = arkret_canonical::canonical_sha256(proof).map_err(invalid)?;
+        let matched = sql_query("SELECT to_jsonb(commit_event_ref) AS payload FROM mls_roster_add_claims
+            WHERE scope_key=$1 AND claim_id=$2 AND claim_attestation=$3
+            UNION SELECT to_jsonb(commit_event_ref) FROM mls_recipient_claim_winners
+            WHERE source_id=$4 AND claim_request_id=$5 AND claim_id=$2 AND claim_digest=$6
+            UNION SELECT to_jsonb(commit_event_ref) FROM keypackage_claim_welcome_bindings
+            WHERE source_id=$4 AND claim_request_id=$5 AND claim_id=$2")
+            .bind::<Text,_>(&key).bind::<Text,_>(proof.claim_id.as_str()).bind::<Jsonb,_>(json!(proof))
+            .bind::<Text,_>(source_id).bind::<Text,_>(request_id).bind::<Text,_>(&digest)
+            .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        if matched.is_empty() { return Ok(None); }
+        let [winner] = matched.as_slice() else {return Err(invalid("conflicting native Add winners"));};
+        let id: EventId = serde_json::from_value(winner.payload.clone()).map_err(invalid)?;
+        let (event, commit) = original_in_scope(conn, &id, scope).await?;
+        if event.kind != EventKind::MlsCommit || event.actor_id != proof.requester_actor_id ||
+            commit.committed_at >= proof.expires_at {return Err(invalid("winning Commit differs from signed claim")); }
+        events.insert(id);
     }
-    Ok((!accepted.is_empty() && claims.as_ref() == Some(&accepted)).then_some(events))
+    Ok((!events.is_empty()).then(|| events.into_iter().collect()))
 }
 
 fn group_key(scope: &ScopeRef, genesis: &EventId) -> PersistenceResult<Vec<u8>> {
@@ -873,8 +842,8 @@ async fn prepare(
             UNION ALL SELECT p.scope_key::jsonb FROM mls_consumed_proposal_provenance p
              WHERE p.proposal_type=1 AND p.target_after_actor_id=$1
             UNION ALL SELECT b.scope_key::jsonb FROM mls_endpoint_current_bindings b WHERE b.actor_id=$1
-            UNION ALL SELECT a.scope_key::jsonb FROM mls_add_authority_attestations a
-             WHERE a.request_json->'attestation'->'actor_id'=$1
+            UNION ALL SELECT a.scope_key::jsonb FROM mls_roster_add_claims a
+             WHERE a.claim_attestation->'actor_id'=$1
          ) native_scopes")
         .bind::<Jsonb,_>(json!(replacement.actor_id)).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let known_scopes = groups

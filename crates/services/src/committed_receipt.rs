@@ -107,6 +107,10 @@ pub async fn verify_committed_event_receipt_with_source(
         receiver,
         digest_suite,
     )?;
+    if arkret_models_collaboration::authority_commit::uses_compensation_delegation(event)
+        && !matches!(fact, Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) {
+        return Err(ServiceError::protocol(ErrorCode::SignatureInvalid, "membership compensation needs the original Commit-bound executor fact"));
+    }
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
             arkret_identity::account_device_signer_evidence::verify_historical_producer_committed_event(

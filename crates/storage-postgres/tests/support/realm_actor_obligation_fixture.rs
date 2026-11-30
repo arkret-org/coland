@@ -349,8 +349,8 @@ async fn obligation_mls_footprint(fixture: &Fixture) -> Value {
         "mls_group_current_states",
         "mls_consumed_proposal_provenance",
         "mls_welcome_provenance",
-        "mls_add_authority_attestations",
-        "mls_add_authority_attestation_outbox",
+        "mls_roster_add_claims",
+        "mls_recipient_claim_winners",
         "device_messages",
         "device_message_txns",
         "device_message_idempotency",
@@ -613,8 +613,8 @@ where
         (other_initial, other_before.clone()),
     ] {
         for table in [
-            "mls_add_authority_attestations",
-            "mls_add_authority_attestation_outbox",
+            "mls_roster_add_claims",
+            "mls_recipient_claim_winners",
         ] {
             initial.as_object_mut().unwrap().remove(table);
             prepared.as_object_mut().unwrap().remove(table);
@@ -1115,8 +1115,10 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
     );
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request = KeyPackagesClaimRequestBody {
-        first_join_evidence: None,
-        first_join_evidence_digest: None,
+        leaf_allocation_digest: None,
+        leaf_allocation: None,
+        mls_join_admission_receipt: None,
+        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),

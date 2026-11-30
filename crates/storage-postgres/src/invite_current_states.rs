@@ -700,16 +700,6 @@ pub struct PgInviteCurrentStateStore {
 
 #[async_trait::async_trait]
 impl coland_storage::InviteCurrentStateStore for PgInviteCurrentStateStore {
-    async fn first_join_claim_window(
-        &self, claim: &arkret_models_crypto::KeyPackagesClaimRequestBody, authority: &coland_storage::CurrentRealmAuthority,
-        verified: Option<&coland_storage::VerifiedJoinProofs>,
-    ) -> PersistenceResult<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
-        use diesel_async::AsyncConnection as _;
-        let mut conn = crate::pg_conn(&self.pool).await?;
-        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
-            Ok(crate::mls_first_join_claim::window(conn,claim,authority,verified).await?)
-        }).await.map_err(crate::PgTransactionError::into_persistence)
-    }
 
     async fn join_policy(&self, realm: &arkret_wire::RealmId) -> PersistenceResult<Option<Value>> {
         let mut conn = crate::pg_conn(&self.pool).await?;

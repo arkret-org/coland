@@ -963,6 +963,24 @@ fn producer_fact_outcome(
 ) -> PersistenceResult<SignerKeyResolution> {
     use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
     match fact {
+        Fact::MembershipCompensation(f) => {
+            use arkret_models_collaboration::authority_commit::CompensationExecutorSignerFact;
+            let basis = f.compensation_basis_digest.clone();
+            let reference = arkret_wire::CommittedEventRef { event_id:commit.event_ref.clone(), commit_id:commit.commit_id.clone(), stream_ref:commit.stream_ref.clone(),stream_position:commit.stream_position };
+            Ok(match &f.executor_signer_fact {
+                CompensationExecutorSignerFact::AccountDevice(device) => SignerKeyResolution::CompensationDeviceResolved {
+                    selector:SignerKeyQuerySelector::HistoricalEvent {sender:HistoricalSignerKeyQuerySender::AccountDevice {
+                        actor:device.actor.clone(),device_id:device.device_id.clone(),verification_method:device.verification_method.clone(), committed_event_ref:reference}},
+                    key:device.key.clone(),accepted_at:device.accepted_at,compensation_basis_digest:basis,
+                },
+                CompensationExecutorSignerFact::Station(station) => SignerKeyResolution::CompensationStationResolved {
+                    selector:SignerKeyQuerySelector::HistoricalEvent {sender:HistoricalSignerKeyQuerySender::Service {
+                        actor:station.actor.clone(),verification_method:station.verification_method.clone(),committed_event_ref:reference}},
+                    key:arkret_models_identity::CurrentDeviceSigningKey { public_key_base64url:station.public_key_base64url.clone() },
+                    accepted_at:station.accepted_at,compensation_basis_digest:basis,
+                },
+            })
+        }
         Fact::AccountDevice(fact) => Ok(human_fact_outcome(fact, commit)),
         Fact::Service(fact) => Ok(service_fact_outcome(fact, commit)),
         Fact::RealmDevice(fact) => Ok(SignerKeyResolution::HistoricalRealmDeviceResolved {
@@ -1211,7 +1229,8 @@ pub(crate) async fn read(
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let commit: arkret_wire::RealmCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
-    if (event.actor_id.as_realm_actor_id().is_some()
+    if (arkret_models_collaboration::authority_commit::uses_compensation_delegation(&event)
+        || event.actor_id.as_realm_actor_id().is_some()
         || event
             .account_device_producer()
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
@@ -1252,6 +1271,8 @@ pub(crate) async fn read(
         && matches!(
             outcome,
             SignerKeyResolution::HistoricalResolved { .. }
+                | SignerKeyResolution::CompensationDeviceResolved { .. }
+                | SignerKeyResolution::CompensationStationResolved { .. }
                 | SignerKeyResolution::HistoricalServiceResolved { .. }
                 | SignerKeyResolution::HistoricalRealmDeviceResolved { .. }
         );
@@ -1700,7 +1721,7 @@ pub(crate) async fn retain_prepared_producer_in_connection(
         arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
             fact,
         ) if !matches!(commit.stream_ref, arkret_wire::CommitStreamRef::RealmControl { .. }) => retain_prepared_service_in_connection(conn, event, commit, fact).await,
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) => {
+        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?).await?;
             let written = sql_query("UPDATE agent_producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")

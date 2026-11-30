@@ -165,18 +165,17 @@ async fn recovery_proofs(
     Ok(proofs)
 }
 
-fn self_json_page(
+fn project_member_page(
     page: MlsRosterAuthorityReadResponseBody,
     request: &MlsRosterAuthorityReadRequestBody,
     authority: &DidCoreId,
     resolution: &arkret_models_identity::AuthenticatedServiceResolution,
     recoveries: &[arkret::VerifiedMlsRosterRecoveryRecord],
-    guard: Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
-) -> GuardedJsonResult<serde_json::Value> {
+) -> Result<arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,AppError> {
     for record in &page.records {
         if let arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {
             proposal_wire_base64url,
-            attestation,
+            claim_attestation: attestation,
             ..
         } = record
         {
@@ -197,10 +196,7 @@ fn self_json_page(
         page, request, authority, &head, resolution, recoveries,
     )
     .map_err(|_| unavailable())?;
-    guarded_json_ok(
-        serde_json::to_value(projected).map_err(|_| unavailable())?,
-        guard,
-    )
+    Ok(projected)
 }
 
 async fn recheck_self_cut(
@@ -284,6 +280,12 @@ pub(super) async fn resolve_self_mls_roster_authority(
         }
         None
     };
+    let page=member_page(state,&member_request).await?;
+    guarded_json_ok(serde_json::to_value(page).map_err(|_| unavailable())?,guard)
+}
+
+async fn member_page(state: &AppState,member_request:&MlsMemberRosterAuthorityReadRequestBody)
+    -> Result<arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,AppError> {
     let local = state.service_core_id();
     let (request, selected_governance) = match state
         .authority_commits()
@@ -329,13 +331,12 @@ pub(super) async fn resolve_self_mls_roster_authority(
             .map_err(|_| unavailable())?;
         let recoveries = recovery_proofs(state, &page, &request, &authority.service_id).await?;
         recheck_self_cut(state, &member_request, &request, &authority).await?;
-        return self_json_page(
+        return project_member_page(
             page,
             &request,
             &authority.service_id,
             &resolution,
             &recoveries,
-            guard,
         );
     }
     if !matches!(authorized, Preflight::ForwardRequired) {
@@ -394,14 +395,59 @@ pub(super) async fn resolve_self_mls_roster_authority(
     }
     let recoveries = recovery_proofs(state, &page, &request, &authority.service_id).await?;
     recheck_self_cut(state, &member_request, &request, &authority).await?;
-    self_json_page(
+    project_member_page(
         page,
         &request,
         &authority.service_id,
         &resolution,
         &recoveries,
-        guard,
     )
+}
+
+/// H uses the target's signed allocation authority and its ordinary member
+/// read gate. A snapshot of today's active tree cannot prove a first creation.
+pub(super) async fn leaf_creation_history(state:&AppState,grant:&arkret_wire::MlsLeafAllocation)
+    -> Result<Option<coland_storage::VerifiedLeafCreationHistory>,AppError> {
+    use arkret_models_collaboration::mls_roster_authority::MlsRosterRecord;
+    let cut=state.mls_groups().held_current_value(&grant.effective_scope).await
+        .map_err(|_|unavailable())?.ok_or_else(unavailable)?;
+    if cut.genesis_event_ref!=grant.genesis_event_ref {return Err(unavailable())}
+    if cut.epoch==0 {return Ok(None)}
+    let selector=MlsMemberRosterAuthorityReadRequestBody {
+        realm_id:grant.effective_scope.realm_id().clone(),effective_scope:grant.effective_scope.clone(),
+        mls_group_id:grant.mls_group_id.clone(),target_commit_event_ref:cut.current_mls_commit_event_ref.clone(),
+        target_epoch:cut.epoch,caller_actor_id:grant.target.actor_id.clone(),cursor:None,
+    };
+    let mut request=selector.clone();
+    let mut pages=Vec::new();
+    loop {
+        let page=member_page(state,&request).await?;
+        if page.roster.page_index!=pages.len() as u64 || pages.first().is_some_and(|p:&arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody|
+            p.roster.manifest.signature!=page.roster.manifest.signature) {return Err(unavailable())}
+        request.cursor=page.roster.next_cursor.clone();
+        pages.push(page);
+        if request.cursor.is_none() {break}
+    }
+    let verified=arkret::verify_mls_member_roster_authority_pages(&pages,&selector).map_err(|_|unavailable())?;
+    if verified.genesis_event_ref!=cut.genesis_event_ref {return Err(unavailable())}
+    let mut creations=Vec::new();
+    for record in pages.into_iter().flat_map(|page|page.roster.records) {
+        let (actor,endpoint,auth,at,reference)=match record {
+            MlsRosterRecord::Genesis {..}=>continue,
+            MlsRosterRecord::Add {claim_attestation:p,commit_stream_position,commit_event_ref,consumed_proposal_ordinal,..} =>
+                (p.actor_id,p.endpoint,p.authorization_event_ref,commit_stream_position,arkret_wire::MlsReplacedLeaf {
+                    commit_event_ref,consumed_proposal_ordinal:Some(consumed_proposal_ordinal)}),
+            MlsRosterRecord::Recovery {covering_commit,recovery_source,commit_event,..}=>{
+                let p=recovery_source.attestation.replacement;
+                (p.actor_id,p.endpoint,p.authorization_event_ref,covering_commit.stream_position,arkret_wire::MlsReplacedLeaf {
+                    commit_event_ref:commit_event.event_id,consumed_proposal_ordinal:None})
+            }
+        };
+        if actor==grant.target.actor_id && endpoint==grant.target.endpoint && auth==grant.target.authorization_event_ref {
+            creations.push((at,reference));
+        }
+    }
+    Ok(Some(coland_storage::VerifiedLeafCreationHistory {cut,creations}))
 }
 
 #[salvo::oapi::endpoint(

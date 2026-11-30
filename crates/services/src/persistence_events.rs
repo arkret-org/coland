@@ -83,7 +83,7 @@ fn persistence_outbox_row(
     persisted
 }
 
-fn persistence_event_commit_request(
+pub(crate) fn persistence_event_commit_request(
     command: crate::events::CommitAcceptedEventCommand,
 ) -> coland_storage::EventCommitRequest {
     coland_storage::EventCommitRequest {

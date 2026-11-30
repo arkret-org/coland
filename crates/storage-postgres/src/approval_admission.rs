@@ -224,6 +224,7 @@ fn validate_candidate_with_operation_digest<'a>(
                     .map_err(|e| error(crypt_code, e))?;
                 let original = arkret_wire::EventAdmissionSubmission {
                     mls_join_admission_receipt: None,
+                    membership_compensation_delegation: None,
                     event: event.clone(),
                     approval_signatures: None,
                 };

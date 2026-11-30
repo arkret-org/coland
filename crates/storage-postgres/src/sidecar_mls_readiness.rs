@@ -16,56 +16,8 @@ struct Evidence {
     claim_request_id: String,
     #[diesel(sql_type = Text)]
     keypackage_ref: String,
-    #[diesel(sql_type = Binary)]
-    attestor_resolution_canonical_json: Vec<u8>,
-}
-
-fn verify_consume_receipt_issuer(
-    receipt: &arkret_models_crypto::KeyPackageConsumeReceipt,
-    resolution_bytes: &[u8],
-) -> coland_storage::PersistenceResult<()> {
-    use coland_storage::PersistenceError;
-    let resolution: arkret_models_identity::AuthenticatedServiceResolution =
-        serde_json::from_slice(resolution_bytes).map_err(PersistenceError::database)?;
-    if resolution.service_id != receipt.recipient_durable_receipt.recipient_id
-        || resolution.service_kind != "station"
-        || arkret_canonical::canonical_json_bytes(&resolution)
-            .map_err(PersistenceError::database)?
-            != resolution_bytes
-    {
-        return Err(PersistenceError::SchemaViolation(
-            "consume receipt has no exact retained recipient Station history".into(),
-        ));
-    }
-    let document = arkret_identity::authenticated_service_document_at(
-        &resolution,
-        &receipt.recipient_durable_receipt.recipient_id,
-        receipt.consumed_at,
-    )
-    .map_err(PersistenceError::database)?;
-    let method = arkret_wire::DidUrl::new(receipt.signature.kid.as_str())
-        .map_err(PersistenceError::database)?;
-    arkret_identity::validate_verification_method_relationship(
-        &document,
-        &method,
-        &document.id,
-        arkret_identity::DidVerificationRelationship::AssertionMethod,
-    )
-    .map_err(PersistenceError::database)?;
-    let material = arkret_identity::public_key_material_from_document(&document, &method)
-        .map_err(PersistenceError::database)?;
-    let key = material
-        .ed25519_bytes()
-        .map_err(PersistenceError::database)?;
-    arkret_signatures::keypackages::verify_keypackage_signing_input(
-        &key,
-        method.as_str(),
-        &receipt
-            .canonical_signing_bytes()
-            .map_err(PersistenceError::database)?,
-        &receipt.signature,
-    )
-    .map_err(PersistenceError::database)
+    #[diesel(sql_type = Jsonb)]
+    claim_issuer_resolution: serde_json::Value,
 }
 
 #[derive(QueryableByName)]
@@ -248,7 +200,6 @@ async fn leaf_origin_in_connection(
     leaf: &arkret_mls::MlsPublicEndpointLeaf,
     candidate: Option<&coland_storage::AuthorityCommitTransaction>,
 ) -> coland_storage::PersistenceResult<Option<(MlsWelcomeRecipientEndpoint, EventId)>> {
-    use arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody;
     use coland_storage::PersistenceError;
     use diesel::sql_types::{BigInt, Jsonb};
     if let Some(candidate) = candidate {
@@ -286,32 +237,20 @@ async fn leaf_origin_in_connection(
             .is_some()
         {
             for welcome in &candidate.welcomes {
-                let Some(witness) = &welcome.roster_witness else {
-                    continue;
-                };
-                let proof: MlsAttestAddRequestBody =
-                    serde_json::from_slice(&witness.signed_attest_add_request_canonical_json)
-                        .map_err(PersistenceError::database)?;
-                proof
-                    .validate_claim_binding()
-                    .map_err(PersistenceError::database)?;
-                let a = proof.attestation;
-                if a.effective_scope == current.effective_scope
-                    && a.genesis_event_ref == current.genesis_event_ref
-                    && a.mls_group_id
-                        == current
-                            .effective_scope
-                            .canonical_mls_group_id()
-                            .map_err(PersistenceError::database)?
-                    && a.commit_event_ref == candidate.event.event_id
-                    && a.epoch == current.epoch
+                let Some(source) = &welcome.claim_source else { continue };
+                let a = &source.claim_attestation;
+                let Some(issuer) = leaf.actor_id.fixed_route_service_id() else { continue };
+                if arkret::verify_keypackage_claim_attestation(a, issuer, &source.claim_issuer_resolution).is_ok()
+                    && a.effective_scope == current.effective_scope
+                    && a.claim_id == welcome.delivery.keypackage_claim_ref
+                    && a.mls_group_id == current.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?
                     && welcome.delivery.commit_event_ref == candidate.event.event_id
                     && welcome.delivery.recipient_actor_id == leaf.actor_id
                     && welcome.delivery.recipient_endpoint == a.endpoint
                     && a.actor_id == leaf.actor_id
                     && a.leaf_signature_key_base64url == leaf.signature_key
                 {
-                    return Ok(Some((a.endpoint, a.authorization_event_ref)));
+                    return Ok(Some((a.endpoint.clone(), a.authorization_event_ref.clone())));
                 }
             }
             return Ok(None);
@@ -320,11 +259,13 @@ async fn leaf_origin_in_connection(
     #[derive(QueryableByName)]
     struct Origin {
         #[diesel(sql_type = Jsonb)]
-        request_json: serde_json::Value,
+        claim_attestation: serde_json::Value,
+        #[diesel(sql_type = Jsonb)]
+        claim_issuer_resolution: serde_json::Value,
     }
     let scope_key = crate::mls_group_current_states::scope_key(&current.effective_scope)?;
-    let origin = diesel::sql_query("SELECT a.request_json FROM mls_consumed_proposal_provenance p \
-        JOIN mls_add_authority_attestations a ON a.scope_key=p.scope_key AND a.commit_event_ref=p.commit_event_ref AND a.consumed_proposal_ordinal=p.consumed_proposal_ordinal \
+    let origin = diesel::sql_query("SELECT a.claim_attestation, a.claim_issuer_resolution FROM mls_consumed_proposal_provenance p \
+        JOIN mls_roster_add_claims a ON a.scope_key=p.scope_key AND a.commit_event_ref=p.commit_event_ref AND a.consumed_proposal_ordinal=p.consumed_proposal_ordinal \
         JOIN canonical_events e ON e.envelope->>'event_id'=p.commit_event_ref AND e.state='committed' \
         JOIN realm_commits c ON c.event_pk=e.pk AND c.stream_position=p.commit_stream_position \
         WHERE p.scope_key=$1 AND p.proposal_type=1 AND p.epoch<=$2 AND p.target_after_leaf_index=$3 \
@@ -332,14 +273,11 @@ async fn leaf_origin_in_connection(
         .bind::<Text,_>(&scope_key).bind::<BigInt,_>(i64::try_from(current.epoch).map_err(PersistenceError::database)?)
         .bind::<BigInt,_>(i64::from(leaf.leaf_index)).get_result::<Origin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(origin) = origin {
-        let proof: MlsAttestAddRequestBody =
-            serde_json::from_value(origin.request_json).map_err(PersistenceError::database)?;
-        proof
-            .validate_claim_binding()
-            .map_err(PersistenceError::database)?;
-        let a = proof.attestation;
+        let a: arkret_wire::KeyPackageClaimAttestation = serde_json::from_value(origin.claim_attestation).map_err(PersistenceError::database)?;
+        let resolution = serde_json::from_value(origin.claim_issuer_resolution).map_err(PersistenceError::database)?;
+        let Some(issuer) = leaf.actor_id.fixed_route_service_id() else { return Ok(None) };
+        arkret::verify_keypackage_claim_attestation(&a, issuer, &resolution).map_err(PersistenceError::database)?;
         return Ok((a.effective_scope == current.effective_scope
-            && a.genesis_event_ref == current.genesis_event_ref
             && a.actor_id == leaf.actor_id
             && a.leaf_signature_key_base64url == leaf.signature_key)
             .then_some((a.endpoint, a.authorization_event_ref)));
@@ -560,13 +498,13 @@ pub(crate) async fn consumed_endpoint_in_connection(
         } => ("", verification_method.as_str()),
     };
     let evidence = diesel::sql_query("SELECT convert_from(w.delivery_canonical_json,'UTF8')::jsonb AS delivery, \
-        p.consume_receipt AS receipt,p.consume_request_digest,p.claim_request_id,k.keypackage_ref,attestor.attestor_resolution_canonical_json \
+        p.consume_receipt AS receipt,p.consume_request_digest,p.claim_request_id,k.keypackage_ref,a_claim.claim_issuer_resolution \
         FROM mls_key_packages k JOIN accounts a ON a.principal_id=k.owner_actor_id->'account_id'->>'principal_id' AND a.station_id=k.owner_actor_id->'account_id'->>'station_id' \
         JOIN peer_keypackage_claims p ON p.keypackage_id=k.id \
         JOIN keypackage_claim_welcome_bindings b ON b.source_id=p.source_id AND b.claim_request_id=p.claim_request_id \
         JOIN mls_welcome_provenance w ON w.claim_id=b.claim_id AND w.welcome_id=b.welcome_id AND w.commit_event_ref=b.commit_event_ref \
-        JOIN mls_add_authority_attestations attestor ON attestor.welcome_id=w.welcome_id AND attestor.claim_id=w.claim_id \
-            AND attestor.scope_key=w.scope_key AND attestor.commit_event_ref=w.commit_event_ref AND attestor.attestor_station_id=w.recipient_station_id \
+        JOIN mls_roster_add_claims a_claim ON a_claim.claim_id=w.claim_id \
+            AND a_claim.scope_key=w.scope_key AND a_claim.commit_event_ref=w.commit_event_ref AND a_claim.claim_attestation->>'issuer_station_id'=w.recipient_station_id \
         JOIN canonical_events e ON e.envelope->>'event_id'=w.commit_event_ref AND e.state='committed' \
         JOIN realm_commits c ON c.event_pk=e.pk \
         JOIN mls_group_current_states g ON g.scope_key=w.scope_key \
@@ -598,7 +536,8 @@ pub(crate) async fn consumed_endpoint_in_connection(
         // digest. Its outer request signature cannot be reconstructed from
         // the nested receipt. Authenticate the retained issuer at consume
         // time, then bind the accepted fact to the exact delivery below.
-        if verify_consume_receipt_issuer(&receipt, &evidence.attestor_resolution_canonical_json)
+        let resolution = serde_json::from_value(evidence.claim_issuer_resolution).map_err(PersistenceError::database)?;
+        if arkret::verify_peer_keypackage_consume_receipt_signature(&receipt, &account.station_id, &resolution)
             .is_err()
         {
             continue;

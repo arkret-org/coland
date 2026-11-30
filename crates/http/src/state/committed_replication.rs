@@ -154,19 +154,25 @@ async fn verified_replicated_welcomes(
             continue;
         }
         let preparation: ServiceResult<_> = async {
-            let (claim, ..) =
-                super::authority_mls_unit::resolve_claim(state, event, welcome).await?;
+            let (claim, record, _, resolution) =
+                super::authority_mls_unit::resolve_claim(state, event, welcome,Some(item.source_commit.committed_at)).await?;
             let guard = super::authority_mls_unit::native_welcome_target(state, welcome).await?;
-            Ok((claim, guard))
+            arkret::verify_keypackage_claim_attestation(&record.claim_attestation, &resolution.service_id, &resolution)
+                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
+            let source = arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+                claim_attestation: record.claim_attestation, claim_issuer_resolution: resolution, leaf_allocation: None,
+            };
+            Ok((claim, guard, source))
         }
         .await;
         match preparation {
-            Ok((claim, guard)) => {
+            Ok((claim, guard, source)) => {
                 verified.push(VerifiedMlsWelcome {
                     delivery: welcome.clone(),
                     claim: Some(claim),
                     applet_device_scope_guard: guard,
-                    roster_witness: None,
+                    claim_source: Some(source),
+
                 });
             }
             Err(error @ (ServiceError::Database(_) | ServiceError::Internal(_))) => {
@@ -176,34 +182,6 @@ async fn verified_replicated_welcomes(
         }
     }
     Ok(verified)
-}
-
-async fn prepare_replica_roster_witnesses(
-    state: &AppState,
-    item: &CommittedEventSubmission,
-    welcomes: Vec<VerifiedMlsWelcome>,
-) -> ServiceResult<Vec<VerifiedMlsWelcome>> {
-    let mut prepared = Vec::with_capacity(welcomes.len());
-    for mut welcome in welcomes {
-        match super::authority_mls_unit::attach_replicated_roster_witnesses(
-            state,
-            item,
-            std::slice::from_mut(&mut welcome),
-        )
-        .await
-        {
-            Ok(()) => prepared.push(welcome),
-            Err(error @ (ServiceError::Database(_) | ServiceError::Internal(_))) => {
-                return Err(error);
-            }
-            Err(error) => tracing::warn!(
-                commit_event_ref = %item.event_submission.event.event_id,
-                welcome_id = %welcome.delivery.welcome_id,
-                %error, "replicated Welcome refused without rejecting its accepted Commit"
-            ),
-        }
-    }
-    Ok(prepared)
 }
 
 async fn prepare_or_replicate_one(
@@ -217,6 +195,9 @@ async fn prepare_or_replicate_one(
     item.validate()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let event = &item.event_submission.event;
+    if item.join_admission_receipt_digest.is_some() && hosted_member_join(state, event, &item.source_commit).is_none() {
+        return Err(ServiceError::SchemaViolation("winning receipt digest must be delivered only to the joining member's Station".into()));
+    }
     super::authority_port::refuse_actor_private_event(&event.kind)?;
     let commit = &item.source_commit;
     if event.kind == arkret_wire::EventKind::SidecarCreate
@@ -282,7 +263,7 @@ async fn prepare_or_replicate_one(
                     "duplicate_conflict: original replicated Human source differs".into(),
                 ));
             }
-            if receipt.is_none()
+            if receipt.is_none() && item.join_admission_receipt_digest.is_none()
                 && welcomes.is_empty()
                 && !matches!(
                     event.kind,
@@ -295,8 +276,7 @@ async fn prepare_or_replicate_one(
             }
             // A replay may retain exact Genesis provenance or queue outstanding
             // Welcomes only after re-proving this authenticated peer's origin.
-            if receipt.is_none() {
-                let welcomes = prepare_replica_roster_witnesses(state, item, welcomes).await?;
+            if receipt.is_none() && item.join_admission_receipt_digest.is_none() {
                 return state
                     .authority_commits()
                     .queue_replicated_welcomes(
@@ -355,8 +335,8 @@ async fn prepare_or_replicate_one(
         item.producer_signer_fact.as_ref(),
     )
     .await?;
-    let welcomes = prepare_replica_roster_witnesses(state, item, welcomes).await?;
     let replica = CommittedReplica {
+        join_admission_receipt_digest: item.join_admission_receipt_digest.clone(),
         local_service_id: state.service_core_id(),
         authority: located.current_authority(),
         historical_commit: (commit.governance_generation < located.authority.current_generation())
@@ -431,6 +411,22 @@ fn needs_reaction_baseline(kind: &arkret_wire::EventKind, error: &ServiceError) 
         kind,
         arkret_wire::EventKind::ReactionAdd | arkret_wire::EventKind::ReactionRemove
     ) && error.conflict_code() == Some(ConflictCode::DependencyMissing)
+}
+
+pub(super) async fn receive_compensation(
+    state: &AppState,
+    peer: &AuthenticatedPeerContext,
+    request: arkret_models_collaboration::authority_commit::MembershipCompensationFederationSubmission,
+) -> ServiceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome> {
+    use arkret_models_collaboration::authority_commit::{AggregateAcceptanceStatus, MembershipCompensationAcceptanceOutcome};
+    request.validate().map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let item = &request.committed_event;
+    let (outcome, _) = replicate_one(state, peer, &mut BTreeMap::new(), item, peer.replay_receipt.as_ref()).await?;
+    let status = match outcome {
+        CommittedReplicaOutcome::Stored => AggregateAcceptanceStatus::Committed,
+        CommittedReplicaOutcome::Duplicate => AggregateAcceptanceStatus::Duplicate,
+    };
+    Ok(MembershipCompensationAcceptanceOutcome { unit_kind: request.unit_kind, status, commit: item.source_commit.clone() })
 }
 
 pub(super) async fn receive_audit_pair(

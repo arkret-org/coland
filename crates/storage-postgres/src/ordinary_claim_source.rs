@@ -49,6 +49,52 @@ struct Source {
     authorization_commit_id: String,
 }
 
+/// Include only stable slot coordinates. Renewing a signature or changing a nonce
+/// cannot discard an unresolved result or reset a reservation's backoff.
+fn allocation_slot(request: &KeyPackagesClaimRequestBody) -> PersistenceResult<Option<String>> {
+    let tuple = if let Some(receipt) = &request.mls_join_admission_receipt {
+        let reservation = &receipt.commitment.reservation;
+        serde_json::json!(["join", reservation.issuer_station_id, reservation.admission_id])
+    } else if let Some(grant) = &request.leaf_allocation {
+        serde_json::json!(["leaf", grant.effective_scope, grant.target_membership_commit_id,
+            grant.target.actor_id, grant.target.endpoint, grant.target.authorization_event_ref, grant.replaced_leaf])
+    } else {
+        return Ok(None);
+    };
+    arkret_canonical::canonical_sha256(&tuple).map(Some).map_err(denied)
+}
+
+async fn require_slot_retry(
+    conn: &mut diesel_async::AsyncPgConnection, request: &KeyPackagesClaimRequestBody, slot: &str,
+) -> PersistenceResult<()> {
+    let prior = sql_query("SELECT jsonb_build_object('id', s.claim_request_id, 'state', p.state,
+            'terminal', p.terminal_receipt, 'attempts', count(*) OVER (),
+            'closed_at', p.updated_at) AS payload
+        FROM ordinary_keypackage_claim_sources s LEFT JOIN peer_keypackage_claims p
+          USING (source_id, claim_request_id, request_digest)
+        WHERE s.source_id=$1 AND s.allocation_slot=$2 ORDER BY s.recorded_at DESC, s.claim_request_id DESC LIMIT 1")
+        .bind::<Text,_>(request.service_binding.source_id.as_str()).bind::<Text,_>(slot)
+        .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(prior) = prior else { return Ok(()) };
+    if prior.payload["id"].as_str() == Some(request.claim_request_id.as_str()) { return Ok(()) }
+    let terminal = &prior.payload["terminal"];
+    let zero = prior.payload["state"] == "claim_failed" && terminal["terminal_state"] == "never_claimed";
+    let unused = prior.payload["state"] == "unaccepted_expired" && terminal["terminal_state"] == "unaccepted_expired";
+    if !zero && !(unused && request.leaf_allocation.is_some()) {
+        return Err(denied("previous slot attempt has no qualifying terminal receipt"));
+    }
+    if request.mls_join_admission_receipt.is_some() {
+        let failures = prior.payload["attempts"].as_u64().ok_or_else(|| denied("missing attempt count"))?;
+        let closed = prior.payload["closed_at"].as_i64().ok_or_else(|| denied("missing terminal timestamp"))?;
+        let wait = 60_i64.saturating_mul(1_i64 << failures.saturating_sub(1).min(56));
+        // The ledger timestamp is stored in whole seconds. Round upward to avoid early dispatch.
+        if chrono::Utc::now().timestamp() < closed.saturating_add(1).saturating_add(wait) {
+            return Err(denied("original reservation is in backoff"));
+        }
+    }
+    Ok(())
+}
+
 /// This is pre-dispatch retention, not a reservation, membership proof or a
 /// permission to install a remote leaf. Even a crash before outbox enqueue
 /// leaves an obligation for the recovery coordinator to reconcile.
@@ -81,11 +127,28 @@ pub(crate) async fn prepare(
         let digest = arkret_canonical::canonical_sha256(request).map_err(denied)?;
         let body = serde_json::to_value(request).map_err(denied)?;
         let actor = serde_json::to_value(actor).map_err(denied)?;
-        let inserted = sql_query("INSERT INTO ordinary_keypackage_claim_sources(source_id,claim_request_id,actor_id,request_digest,request_body,authorization_event_pk,authorization_commit_id) SELECT $1,$2,$3,$4,$5,e.pk,$7 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$6 AND e.state='committed' AND c.commit_id=$7 ON CONFLICT(source_id,claim_request_id) DO NOTHING")
+        if let Some(receipt) = &request.mls_join_admission_receipt {
+            let r = &receipt.commitment.reservation;
+            let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
+                JOIN mls_join_receipt_journals j USING(issuer_station_id,admission_id)
+                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_id=$3 AND j.receipt=$4)) AS payload")
+                .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
+                .bind::<Text,_>(request.claim_request_id.as_str()).bind::<Jsonb,_>(serde_json::json!(receipt))
+                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+            if registered.payload != true { return Err(denied("claim differs from its issued journal attempt").into()); }
+        }
+        let slot = allocation_slot(request)?;
+        if let Some(slot) = slot.as_deref() {
+            sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind::<Text,_>(slot).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            require_slot_retry(conn, request, slot).await?;
+        }
+        let inserted = sql_query("INSERT INTO ordinary_keypackage_claim_sources(source_id,claim_request_id,actor_id,request_digest,request_body,authorization_event_pk,authorization_commit_id,allocation_slot) SELECT $1,$2,$3,$4,$5,e.pk,$7,$8 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$6 AND e.state='committed' AND c.commit_id=$7 ON CONFLICT(source_id,claim_request_id) DO NOTHING")
             .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())
             .bind::<Jsonb, _>(&actor).bind::<Text, _>(&digest).bind::<Jsonb, _>(&body)
             .bind::<Binary, _>(authorization.event_id.token_bytes().to_vec())
             .bind::<Text, _>(authorization.commit_id.as_str())
+            .bind::<diesel::sql_types::Nullable<Text>, _>(slot)
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
         let original = sql_query("SELECT s.actor_id,s.request_digest,s.request_body,e.envelope->>'event_id' AS authorization_event_ref,s.authorization_commit_id FROM ordinary_keypackage_claim_sources s JOIN canonical_events e ON e.pk=s.authorization_event_pk WHERE s.source_id=$1 AND s.claim_request_id=$2 FOR SHARE OF s,e")
             .bind::<Text, _>(station.as_str()).bind::<Text, _>(request.claim_request_id.as_str())

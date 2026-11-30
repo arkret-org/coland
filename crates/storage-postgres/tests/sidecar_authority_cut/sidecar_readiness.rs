@@ -117,65 +117,18 @@ pub(super) fn claim_outcome(
     outcome
 }
 
-pub(super) fn add_witness(
+pub(super) fn claim_source(
     outcome: arkret_models_crypto::KeyPackagesClaimResponseBody,
     delivery: &arkret_wire::MlsWelcomeDelivery,
-    base: &arkret_wire::MlsGroupValue,
-    position: u64,
     leaf_key: arkret_wire::Base64UrlString,
     resolution: arkret_models_identity::AuthenticatedServiceResolution,
-) -> coland_storage::VerifiedMlsRecipientRosterWitness {
-    use arkret_models_collaboration::mls_roster_authority::{
-        MlsAddAuthorityAttestation, MlsAttestAddRequestBody,
-    };
-    let mut attestation = MlsAddAuthorityAttestation {
-        claim_authority_ref: None,
-        attestor_station_id: delivery
-            .recipient_actor_id
-            .as_account_id()
-            .expect("Agent Account recipient")
-            .station_id
-            .clone(),
-        realm_id: delivery.realm_id.clone(),
-        effective_scope: delivery.effective_scope.clone(),
-        mls_group_id: base.effective_scope.canonical_mls_group_id().unwrap(),
-        genesis_event_ref: base.genesis_event_ref.clone(),
-        commit_event_ref: delivery.commit_event_ref.clone(),
-        commit_stream_position: position,
-        epoch: base.epoch + 1,
-        welcome_id: delivery.welcome_id.clone(),
-        claim_id: delivery.keypackage_claim_ref.clone(),
-        actor_id: delivery.recipient_actor_id.clone(),
-        endpoint: delivery.recipient_endpoint.clone(),
-        authorization_event_ref: outcome.claims[0]
-            .agent_key_authorize_event_id
-            .clone()
-            .unwrap(),
-        leaf_signature_key_base64url: leaf_key,
-        claim_record_digest: arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(&outcome.claims[0]).unwrap(),
-        )
-        .unwrap(),
-        claim_receipt: outcome.claim_receipt.clone(),
-        attested_at: outcome.claim_receipt.claimed_at,
-        signature: outcome.claim_receipt.signature.clone(),
-    };
-    attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &[83; 32],
-        attestation.signature.kid.as_str(),
-        &attestation.signing_bytes().unwrap(),
-    )
-    .unwrap();
-    let request = MlsAttestAddRequestBody {
-        attestation,
-        claim_outcome: outcome,
-    };
-    request.validate_claim_binding().unwrap();
-    coland_storage::VerifiedMlsRecipientRosterWitness {
-        accepted_genesis_event_ref: base.genesis_event_ref.clone(),
-        signed_attest_add_request_canonical_json: arkret_canonical::canonical_json_bytes(&request)
-            .unwrap(),
-        local_attestor_resolution: Some(resolution),
-        claim_issuer_resolution: None,
+) -> arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+    arkret::verify_keypackage_claim_outcome(&outcome, &resolution).unwrap();
+    let proof = &outcome.claims.iter().find(|entry| entry.claim_id == delivery.keypackage_claim_ref.as_str()).unwrap().claim_attestation;
+    assert_eq!(proof.leaf_signature_key_base64url, leaf_key);
+    arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+        claim_attestation: proof.clone(),
+        claim_issuer_resolution: resolution,
+        leaf_allocation: None,
     }
 }

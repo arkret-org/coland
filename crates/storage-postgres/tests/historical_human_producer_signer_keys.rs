@@ -624,6 +624,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     };
     let authority = join.authority_commit.expected_authority.clone();
     let replica = |request: &coland_storage::EventCommitRequest, role| CommittedReplica {
+        join_admission_receipt_digest: None,
         local_service_id: member_account.station_id.clone(),
         authority: authority.clone(),
         historical_commit: None,

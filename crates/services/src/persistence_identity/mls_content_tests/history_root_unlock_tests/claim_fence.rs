@@ -400,8 +400,10 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let method = history.device_verification_method.clone();
     let mut request = KeyPackagesClaimRequestBody {
-        first_join_evidence: None,
-        first_join_evidence_digest: None,
+        leaf_allocation_digest: None,
+        leaf_allocation: None,
+        mls_join_admission_receipt: None,
+        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: random(),
         target_account_id: Some(account.clone()),
@@ -457,8 +459,35 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
         coland_storage::PeerKeyPackageClaimRateDecision::Allowed
     );
     let digest = Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();
+    let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
+    let station_method = history.authority_method();
+    let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes, 0).unwrap();
+    let mut claim_attestation = KeyPackageClaimAttestation {
+        issuer_station_id: account.station_id.clone(),
+        source_station_id: account.station_id.clone(),
+        claim_request_id: request.claim_request_id.clone(),
+        request_digest: digest.clone(),
+        claim_id: KeypackageClaimId::new(claim_id.clone()).unwrap(),
+        intended_realm_id: request.intended_realm_id.clone(),
+        effective_scope: scope.clone(),
+        mls_group_id: request.mls_group_id.clone(),
+        target_membership_commit_id: None,
+        requester_actor_id: actor.clone(),
+        actor_id: actor.clone(),
+        endpoint: MlsWelcomeRecipientEndpoint::Device {device_id: device.clone()},
+        authorization_event_ref: authorize.clone(),
+        keypackage_ref: NonEmptyString::new(&row.keypackage_ref).unwrap(),
+        leaf_signature_key_base64url: Base64UrlString::new(arkret_canonical::base64url_encode(leaf.signature_key)).unwrap(),
+        claim_authority_ref: None,
+        claimed_at: at,
+        expires_at: request.expires_at,
+        leaf_allocation_digest: None,
+        signature: operation_signature(station_method.as_str(), [83; 32], b"unsigned construction"),
+    };
+    claim_attestation.signature = operation_signature(station_method.as_str(), [83; 32], &claim_attestation.signing_bytes().unwrap());
     let claims = vec![KeyPackageClaimRecord {
-        claim_id: format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7()),
+        claim_id,
+        claim_attestation,
         keypackage_ref: row.keypackage_ref.clone(),
         actor_id: actor,
         principal_id: account.principal_id.clone(),
@@ -473,7 +502,6 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
         revocation_status: Some("active".into()),
         last_resort: None,
     }];
-    let station_method = history.authority_method();
     let mut receipt = PeerKeyPackageClaimReceipt {
         claim_request_id: request.claim_request_id.clone(),
         request_digest: digest.clone(),
@@ -515,7 +543,8 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
         row,
         ledger,
         admission: Arc::new(MlsKeyPackageClaimAdmission {
-            first_join: None,
+            sign_claim: Arc::new(|bytes| SigningKey::from_bytes(&[83; 32]).sign(bytes).to_bytes()),
+            post_join: None,
             request,
             requester: None,
             mimi_room_uri: None,

@@ -219,6 +219,7 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
             branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
             mls_submission: submission.clone().for_origin_forward(None),
             mls_group_state_material: material,
+            mls_add_claim_sources: None,
             content_backup_sources: None,
             producer_device_evidence: None,
             producer_agent_evidence: None,
@@ -323,7 +324,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
             let request = PeerAuthorityForwardMlsRequestBody {
                 branch:arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 mls_submission:submission.clone().for_origin_forward(None),
-                mls_group_state_material:material.clone(),content_backup_sources:None,
+                mls_group_state_material:material.clone(),mls_add_claim_sources: None,content_backup_sources:None,
                 producer_device_evidence:include_device.then(||device.clone()),
                 producer_agent_evidence:Some(agent.clone()),
             };

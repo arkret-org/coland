@@ -850,6 +850,7 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                             unit_kind: unit.submission.unit_kind,
                             committed_events: std::array::from_fn(|index| {
                                 CommittedEventSubmission {
+                                    join_admission_receipt_digest: None,
                                     event_submission: unit.submission.events[index].clone(),
                                     source_commit: commits[index].clone(),
                                     producer_signer_fact: unit.transactions[index].producer_signer_fact.clone(),

@@ -2157,6 +2157,7 @@ async fn open_forwarded_join(
         require_forward_source(state, session, event, located).await?;
         let installed = commits
             .install_committed_replica(&CommittedReplica {
+                join_admission_receipt_digest: None,
                 local_service_id: state.service_core_id(),
                 authority: located.current_authority(),
                 historical_commit: (full.commit.governance_generation
@@ -2413,6 +2414,7 @@ async fn store_scanned_pair(
         let source = AuditPairedEventFederationSubmission {
             unit_kind: AuditPairedEventUnitKind::AuditPairedEvent,
             committed_events: [business, audit].map(|full| CommittedEventSubmission {
+                join_admission_receipt_digest: None,
                 event_submission: arkret_wire::EventAdmissionSubmission::new(full.event.clone()),
                 source_commit: full.commit.clone(),
                 genesis_event_ref: None,
@@ -2439,6 +2441,7 @@ async fn store_scanned_pair(
             .await
             .map_err(temporary)?;
             replicas.push(CommittedReplica {
+                join_admission_receipt_digest: None,
                 local_service_id: state.service_core_id(),
                 authority: located.current_authority(),
                 historical_commit: (slot.source_commit.governance_generation
@@ -2623,6 +2626,7 @@ async fn store_scanned(
             }
             let outcome = commits
                 .install_committed_replica(&CommittedReplica {
+                    join_admission_receipt_digest: None,
                     local_service_id: state.service_core_id(),
                     authority: located.current_authority(),
                     historical_commit: (commit.governance_generation

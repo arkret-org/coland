@@ -13,6 +13,7 @@ pub(crate) mod authority_audit_unit;
 mod authority_bootstrap_validation;
 pub(crate) mod authority_consent;
 mod authority_contact;
+mod authority_compensation;
 mod authority_direct_conversation;
 mod authority_forward;
 mod authority_handoff;
@@ -68,6 +69,7 @@ pub use notification::{
     EventBroadcast, EventNotification, EventNotificationKind, EventNotificationRelay, Mutex,
 };
 pub use replica_anchor::spawn_pending_anchor_sweeper;
+pub use crate::routing::mls::spawn_mls_claim_maintenance;
 pub(crate) use replica_anchor::{
     account_continuation_recoverable, foreign_content_ceiling, read_foreign_project_page,
     refresh_account_snapshot, verify_foreign_project_history,

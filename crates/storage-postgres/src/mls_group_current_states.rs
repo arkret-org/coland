@@ -15,12 +15,12 @@
 //! groups need their own scope membership basis and stay closed.
 
 mod departures;
+mod leaf_replacement;
 
 use arkret_event_draft::{
     EventContentEnvelopesExt as _, EventMetadataSendGateExt as _, EventPayloadExt as _,
 };
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
-use arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody;
 use arkret_models_crypto::MlsCommitPayload;
 use arkret_wire::{EventKind, MlsGroupValue, ScopeRef};
 use coland_storage::{
@@ -80,12 +80,6 @@ struct RosterOutboxRow {
     attestation_digest: String,
     #[diesel(sql_type = Jsonb)]
     request_json: serde_json::Value,
-}
-
-#[derive(QueryableByName)]
-struct ClaimOutcomeRow {
-    #[diesel(sql_type = Nullable<Jsonb>)]
-    outcome: Option<serde_json::Value>,
 }
 
 fn refused(code: ConflictCode, detail: impl std::fmt::Display) -> PersistenceError {
@@ -360,6 +354,7 @@ async fn install_authorized_mls_group(
             if group.current_key_access_revision > group.covered_key_access_revision {
                 departures::require_exclusion(conn, &key, group, transaction, installation).await?;
             }
+            crate::boxed_future(|| leaf_replacement::check_grants(conn, transaction, installation, group, &key)).await?;
             MlsGroupValue {
                 current_mls_commit_event_ref: event.event_id.clone(),
                 epoch: payload.next_epoch(),
@@ -423,6 +418,18 @@ async fn install_authorized_mls_group(
     require_live_claim_deadlines(conn, &deadlines).await?;
     crate::sidecar_membership_provenance::freeze_in_connection(conn, transaction, installation)
         .await?;
+    if event.kind == EventKind::MlsGenesis {
+        sql_query("INSERT INTO mls_admission_clocks(realm_id,governance_generation,floor_at)
+            VALUES ($1,$2,$3) ON CONFLICT (realm_id) DO NOTHING")
+            .bind::<Text,_>(event.realm_id.as_str()).bind::<BigInt,_>(i64::try_from(commit.governance_generation).map_err(PersistenceError::database)?)
+            .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    } else if !transaction.welcomes.is_empty() {
+        let updated=sql_query("UPDATE mls_admission_clocks SET floor_at=$3
+            WHERE realm_id=$1 AND governance_generation=$2 AND floor_at<=$3")
+            .bind::<Text,_>(event.realm_id.as_str()).bind::<BigInt,_>(i64::try_from(commit.governance_generation).map_err(PersistenceError::database)?)
+            .bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        if updated!=1 {return Err(failed_precondition("Add admission precedes its durable governance floor"));}
+    }
     write_group(
         conn,
         &key,
@@ -434,6 +441,7 @@ async fn install_authorized_mls_group(
     .await?;
     if event.kind == EventKind::MlsCommit {
         freeze_consumed_proposals(conn, transaction, installation, &key).await?;
+        freeze_add_claims(conn, transaction, installation, &key).await?;
         crate::realm_actor_recovery::complete_mls_cleanup(conn, transaction, installation)
             .await
             .map_err(crate::PgTransactionError::into_persistence)?;
@@ -475,7 +483,7 @@ async fn install_authorized_mls_group(
             continue;
         };
         require_native_welcome_target(conn, welcome).await?;
-        require_live_claim(conn, claim, None).await?;
+        require_live_claim(conn, claim, None, false).await?;
         crate::devices::enqueue_mls_welcome_in_connection(
             conn,
             &welcome.delivery,
@@ -486,52 +494,6 @@ async fn install_authorized_mls_group(
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
         bind_claim_welcome_in_connection(conn, claim, &welcome.delivery).await?;
-        // Storage queue fixtures can exercise a Commit without any consumed
-        // Proposal. A real Add is always present in the verified transition.
-        if installation.consumed_proposals.is_empty() {
-            continue;
-        }
-        let witness = welcome.roster_witness.as_ref().ok_or_else(|| {
-            failed_precondition("same-Station Add has no signed historical attestation")
-        })?;
-        let resolution = witness.local_attestor_resolution.as_ref().ok_or_else(|| {
-            failed_precondition("same-Station Add has no historical Station resolution")
-        })?;
-        if witness.accepted_genesis_event_ref != next.genesis_event_ref {
-            return Err(binding_mismatch("same-Station Add names another Genesis"));
-        }
-        let request: MlsAttestAddRequestBody =
-            serde_json::from_slice(&witness.signed_attest_add_request_canonical_json)
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let stored_claim = sql_query(
-            "SELECT outcome FROM peer_keypackage_claims \
-             WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR UPDATE",
-        )
-        .bind::<Text, _>(&claim.source_id)
-        .bind::<Text, _>(&claim.claim_request_id)
-        .bind::<Text, _>(&claim.request_digest)
-        .get_result::<ClaimOutcomeRow>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?;
-        if stored_claim.and_then(|row| row.outcome)
-            != Some(
-                serde_json::to_value(&request.claim_outcome).map_err(PersistenceError::database)?,
-            )
-        {
-            return Err(binding_mismatch(
-                "same-Station Add differs from original claim outcome",
-            ));
-        }
-        if arkret_canonical::canonical_json_bytes(&request).map_err(PersistenceError::database)?
-            != witness.signed_attest_add_request_canonical_json
-            || request.attestation.genesis_event_ref != next.genesis_event_ref
-            || request.attestation.welcome_id != welcome.delivery.welcome_id
-        {
-            return Err(binding_mismatch(
-                "same-Station Add witness differs from accepted facts",
-            ));
-        }
         crate::realm_fanout::freeze_welcomes_in_connection(
             conn,
             event,
@@ -540,26 +502,81 @@ async fn install_authorized_mls_group(
         )
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
-        let verified = coland_storage::VerifiedMlsAddAuthorityAttestation {
-            source_station_id: transaction.expected_authority.service_id.clone(),
-            request: request.clone(),
-            attestor_resolution: resolution.clone(),
-            claim_issuer_resolution: if request.attestation.actor_id.as_realm_actor_id().is_some() {
-                witness.claim_issuer_resolution.clone().ok_or_else(|| {
-                    failed_precondition("Realm Add lacks its original claim issuer resolution")
-                })?
-            } else {
-                resolution.clone()
-            },
+
+    }
+    Ok(())
+}
+
+/// Freeze the native H proof together with the accepted RFC leaf and MLS head.
+async fn freeze_add_claims(
+    conn: &mut AsyncPgConnection,
+    transaction: &AuthorityCommitTransaction,
+    installation: &coland_storage::MlsStateInstallation,
+    scope: &str,
+) -> PersistenceResult<()> {
+    for proposal in installation.consumed_proposals.iter().filter(|p| p.proposal_type == 1) {
+        let leaf = arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire)
+            .map_err(binding_mismatch)?;
+        let mut sources = transaction.welcomes.iter().filter_map(|w| w.claim_source.as_ref())
+            .filter(|s| s.claim_attestation.leaf_signature_key_base64url == leaf.leaf_signature_key);
+        let source = sources.next().ok_or_else(|| binding_mismatch("Add has no claim for its RFC leaf"))?;
+        let claim = &source.claim_attestation;
+        let issuer = leaf.actor_id.fixed_route_service_id().unwrap_or(&claim.issuer_station_id);
+        arkret::verify_keypackage_claim_attestation(claim, issuer, &source.claim_issuer_resolution)
+            .map_err(|e| refused(ConflictCode::SignatureInvalid, e))?;
+        if sources.next().is_some() || claim.actor_id != leaf.actor_id
+            || claim.keypackage_ref.as_str() != arkret_canonical::sha256_digest(&leaf.key_package_bytes)
+            || claim.effective_scope != transaction.event.scope_ref
+            || transaction.commit.committed_at >= claim.expires_at {
+            return Err(binding_mismatch("Add claim differs from the accepted proposal or admission cut"));
+        }
+        let record = arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {
+            commit_event_ref: transaction.event.event_id.clone(),
+            commit_stream_position: transaction.commit.stream_position,
+            epoch: installation.epoch,
+            consumed_proposal_ordinal: proposal.ordinal,
+            sender_actor_id: proposal.sender_leaf.actor_id.clone(),
+            proposal_wire_base64url: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(&proposal.proposal_wire))
+                .map_err(binding_mismatch)?,
+            claim_attestation: claim.clone(),
+            claim_issuer_resolution: source.claim_issuer_resolution.clone(),
         };
-        crate::boxed_future(|| {
-            crate::mls_roster_attest_add::install_in_connection(
-                conn,
-                &verified,
-                &transaction.expected_authority.service_id,
-            )
-        })
-        .await?;
+        require_add_page_budget(&record, claim)?;
+        let stored = sql_query("INSERT INTO mls_roster_add_claims
+            (scope_key,commit_event_ref,consumed_proposal_ordinal,claim_id,claim_attestation,claim_issuer_resolution)
+            VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+            .bind::<Text,_>(scope).bind::<Text,_>(transaction.event.event_id.as_str())
+            .bind::<BigInt,_>(i64::try_from(proposal.ordinal).map_err(PersistenceError::database)?)
+            .bind::<Text,_>(claim.claim_id.as_str()).bind::<Jsonb,_>(serde_json::json!(claim))
+            .bind::<Jsonb,_>(serde_json::json!(source.claim_issuer_resolution))
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        if stored != 1 {
+            return Err(refused(ConflictCode::DuplicateConflict, "Add claim already won in this scope"));
+        }
+    }
+    Ok(())
+}
+
+/// All reserved JSON values are represented by a single zero byte before substitution.
+fn require_add_page_budget(
+    record: &arkret_models_collaboration::mls_roster_authority::MlsRosterRecord,
+    claim: &arkret_wire::KeyPackageClaimAttestation,
+) -> PersistenceResult<()> {
+    use serde_json::json;
+    let peer = json!({"manifest":0,"page_index":0,"next_cursor":0,"records":[record]});
+    let key = "A".repeat(43);
+    let wrapper = json!({
+        "roster":peer,
+        "manifest_signing_key":{"verification_method":0,"public_key_base64url":key},
+        "add_signing_keys":[{
+            "record_digest":arkret_canonical::canonical_sha256(record).map_err(PersistenceError::database)?,
+            "claim_attestation_signing_key":{"verification_method":claim.signature.kid,"public_key_base64url":key}
+        }]
+    });
+    const PAGE_RESERVE: usize = (32768 - 1) + (16 - 1) + (6146 - 1);
+    let size = |v| arkret_canonical::canonical_json_bytes(v).map(|b| b.len()).map_err(PersistenceError::database);
+    if size(&peer)? + PAGE_RESERVE > 2097152 || size(&wrapper)? + PAGE_RESERVE + (13826 - 1) > 2097152 {
+        return Err(failed_precondition("a singleton Add exceeds the roster page budget"));
     }
     Ok(())
 }
@@ -855,58 +872,72 @@ async fn queue_one_replicated_welcome(
         &delivery.recipient_actor_id,
     )
     .await?;
-    let request = welcome
-        .roster_witness
-        .as_ref()
-        .map(|witness| {
-            let request: MlsAttestAddRequestBody =
-                serde_json::from_slice(&witness.signed_attest_add_request_canonical_json)
-                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            request
-                .validate_claim_binding()
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            if arkret_canonical::canonical_json_bytes(&request)
-                .map_err(PersistenceError::database)?
-                != witness.signed_attest_add_request_canonical_json
-            {
-                return Err(PersistenceError::SchemaViolation(
-                    "MLS Add attestation outbox body is not canonical JSON".to_owned(),
-                ));
-            }
-            Ok(request)
-        })
-        .transpose()?;
+    let source = welcome.claim_source.as_ref().ok_or_else(|| failed_precondition("replicated Welcome lacks its native H proof"))?;
+    let proof = &source.claim_attestation;
+    if proof.claim_id != delivery.keypackage_claim_ref || proof.endpoint != delivery.recipient_endpoint
+        || proof.actor_id != delivery.recipient_actor_id || proof.effective_scope != event.scope_ref
+        || proof.requester_actor_id != event.actor_id || commit.committed_at >= proof.expires_at {
+        return Err(failed_precondition("replicated Welcome differs from its timely accepted claim"));
+    }
+    let key = scope_key(&event.scope_ref)?;
+    let genesis = sql_query("SELECT to_jsonb(genesis_event_ref) AS payload FROM mls_replica_genesis_provenance
+        WHERE scope_key=$1 UNION SELECT value->'genesis_event_ref' FROM mls_group_current_states WHERE scope_key=$1")
+        .bind::<Text,_>(&key).get_results::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let [genesis] = genesis.as_slice() else {return Err(refused(ConflictCode::TemporarilyUnavailable,"replicated Welcome awaits a unique Genesis"))};
+    let genesis = serde_json::from_value(genesis.payload.clone()).map_err(PersistenceError::database)?;
+    if proof.source_station_id.as_str() != claim.source_id || proof.claim_request_id.as_str() != claim.claim_request_id
+        || proof.request_digest.as_str() != claim.request_digest {
+        return Err(binding_mismatch("replicated claim differs from its original local allocation"));
+    }
+    // Lock the H ledger before recording a winner. A stale verifier cannot revive an
+    // already closed batch or replace an entry with another signed claim from H.
+    let original = sql_query("SELECT EXISTS(SELECT 1 FROM jsonb_array_elements(outcome->'claims') e
+            WHERE e->>'claim_id'=$4 AND e->'claim_attestation'=$5) AS present
+        FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR UPDATE")
+        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_id).bind::<Text,_>(&claim.request_digest)
+        .bind::<Text,_>(proof.claim_id.as_str()).bind::<Jsonb,_>(serde_json::json!(proof))
+        .get_result::<crate::ExistsRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if !original.is_some_and(|row| row.present) {
+        return Err(binding_mismatch("replicated Welcome differs from its retained H claim batch"));
+    }
+    let digest = arkret_canonical::canonical_sha256(proof).map_err(PersistenceError::database)?;
+    let kept = sql_query("INSERT INTO mls_recipient_claim_winners AS w
+        (source_id,claim_request_id,claim_id,claim_digest,commit_event_ref) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(claim_id) DO UPDATE SET claim_id=EXCLUDED.claim_id
+        WHERE (w.source_id,w.claim_request_id,w.claim_digest,w.commit_event_ref)=
+              (EXCLUDED.source_id,EXCLUDED.claim_request_id,EXCLUDED.claim_digest,EXCLUDED.commit_event_ref)")
+        .bind::<Text,_>(&claim.source_id).bind::<Text,_>(&claim.claim_request_id)
+        .bind::<Text,_>(proof.claim_id.as_str()).bind::<Text,_>(&digest).bind::<Text,_>(event.event_id.as_str())
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    if kept != 1 { return Err(refused(ConflictCode::DuplicateConflict,"replicated claim already has a different winning Commit")); }
+    crate::content_endpoint_history::record_native_claim(conn,&genesis,&event.event_id,proof).await?;
     if claim_welcome_binding_in_connection(conn, delivery.keypackage_claim_ref.as_str())
         .await?
         .is_some()
     {
         bind_claim_welcome_in_connection(conn, claim, delivery).await?;
-        return store_recipient_roster_outbox(conn, event, commit, welcome, request.as_ref(), at)
-            .await;
+        return Ok(());
     }
     require_native_welcome_target(conn, welcome).await?;
-    if let Some(proof) = &request
-        && is_frozen_recovery_claim(
+    if is_frozen_recovery_claim(
             conn,
             welcome,
             claim,
-            &proof.attestation.authorization_event_ref,
+            &proof.authorization_event_ref,
         )
         .await?
     {
         // The governor accepted this Add while its claim was live. Reconcile
         // the winning original without creating a Welcome delivery or an ACK
         // binding for the superseded Device.
-        require_live_claim(conn, claim, Some(commit.committed_at)).await?;
-        return store_recipient_roster_outbox(conn, event, commit, welcome, request.as_ref(), at)
-            .await;
+        require_live_claim(conn, claim, Some(commit.committed_at), true).await?;
+        return Ok(());
     }
-    require_live_claim(conn, claim, Some(at)).await?;
+    require_live_claim(conn, claim, Some(commit.committed_at), false).await?;
     crate::devices::enqueue_mls_welcome_in_connection(conn, delivery, event_pk, at, None)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
     bind_claim_welcome_in_connection(conn, claim, delivery).await?;
-    store_recipient_roster_outbox(conn, event, commit, welcome, request.as_ref(), at).await?;
     if welcome.applet_device_scope_guard.is_some() {
         // Queue/outbox writers may wait while temporal sources expire. Refuse
         // only this delivery at the replica's existing savepoint.
@@ -953,169 +984,6 @@ async fn is_frozen_recovery_claim(
     Ok(held.is_some())
 }
 
-async fn store_recipient_roster_outbox(
-    conn: &mut AsyncPgConnection,
-    event: &arkret_wire::Event,
-    commit: &arkret_wire::RealmCommit,
-    welcome: &coland_storage::VerifiedMlsWelcome,
-    request: Option<&MlsAttestAddRequestBody>,
-    at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<()> {
-    let (Some(witness), Some(request)) = (&welcome.roster_witness, request) else {
-        return Ok(());
-    };
-    let attestation = &request.attestation;
-    let delivery = &welcome.delivery;
-    let payload: MlsCommitPayload = serde_json::from_value(
-        serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-    )
-    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if attestation.realm_id != event.realm_id
-        || attestation.effective_scope != event.scope_ref
-        || attestation.mls_group_id
-            != event
-                .scope_ref
-                .canonical_mls_group_id()
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-        || attestation.genesis_event_ref != witness.accepted_genesis_event_ref
-        || attestation.commit_event_ref != event.event_id
-        || attestation.commit_stream_position != commit.stream_position
-        || attestation.epoch != payload.next_epoch()
-        || attestation.welcome_id != delivery.welcome_id
-        || attestation.claim_id != delivery.keypackage_claim_ref
-        || attestation.actor_id != delivery.recipient_actor_id
-        || attestation.endpoint != delivery.recipient_endpoint
-        || !crate::realm_actor_mls_route::matches_accepted_add(
-            &delivery.recipient_actor_id,
-            &attestation.attestor_station_id,
-            commit,
-        )
-    {
-        return Err(PersistenceError::SchemaViolation(
-            "MLS Add attestation differs from accepted Commit and Welcome".to_owned(),
-        ));
-    }
-    #[derive(QueryableByName)]
-    struct GenesisRefRow {
-        #[diesel(sql_type = Text)]
-        genesis_event_ref: String,
-    }
-    let key = scope_key(&event.scope_ref)?;
-    let replica_genesis = sql_query(
-        "SELECT genesis_event_ref FROM mls_replica_genesis_provenance \
-         WHERE scope_key=$1 FOR SHARE",
-    )
-    .bind::<Text, _>(&key)
-    .get_result::<GenesisRefRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    let governance_genesis = sql_query(
-        "SELECT value->>'genesis_event_ref' AS genesis_event_ref \
-         FROM mls_group_current_states WHERE scope_key=$1 FOR SHARE",
-    )
-    .bind::<Text, _>(&key)
-    .get_result::<GenesisRefRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    if replica_genesis.is_none() && governance_genesis.is_none()
-        || replica_genesis
-            .as_ref()
-            .is_some_and(|row| row.genesis_event_ref != attestation.genesis_event_ref.as_str())
-        || governance_genesis
-            .as_ref()
-            .is_some_and(|row| row.genesis_event_ref != attestation.genesis_event_ref.as_str())
-    {
-        return Err(refused(
-            ConflictCode::DuplicateConflict,
-            "MLS Add attestation has no matching frozen group Genesis",
-        ));
-    }
-    let digest =
-        arkret_canonical::canonical_sha256(&request).map_err(PersistenceError::database)?;
-    let request_json = serde_json::to_value(&request).map_err(PersistenceError::database)?;
-    let existing = sql_query(
-        "SELECT attestation_digest,request_json FROM mls_add_authority_attestation_outbox \
-         WHERE commit_event_ref=$1 AND welcome_id=$2 FOR UPDATE",
-    )
-    .bind::<Text, _>(event.event_id.as_str())
-    .bind::<Text, _>(delivery.welcome_id.as_str())
-    .get_result::<RosterOutboxRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    if let Some(existing) = existing {
-        return if existing.attestation_digest == digest && existing.request_json == request_json {
-            Ok(())
-        } else {
-            Err(refused(
-                ConflictCode::DuplicateConflict,
-                "MLS Add attestation replay differs from frozen outbox",
-            ))
-        };
-    }
-    let claim = welcome.claim.as_ref().ok_or_else(|| {
-        PersistenceError::SchemaViolation("MLS Add attestation lacks local claim".to_owned())
-    })?;
-    let Some(claim_row) = sql_query(
-        "SELECT outcome FROM peer_keypackage_claims \
-         WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3 FOR UPDATE",
-    )
-    .bind::<Text, _>(&claim.source_id)
-    .bind::<Text, _>(&claim.claim_request_id)
-    .bind::<Text, _>(&claim.request_digest)
-    .get_result::<ClaimOutcomeRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    else {
-        return Err(failed_precondition(
-            "MLS Add attestation original claim ledger row is unavailable",
-        ));
-    };
-    if claim_row.outcome
-        != Some(serde_json::to_value(&request.claim_outcome).map_err(PersistenceError::database)?)
-    {
-        return Err(refused(
-            ConflictCode::DuplicateConflict,
-            "MLS Add attestation outcome differs from original claim",
-        ));
-    }
-    crate::content_endpoint_history::record_replicated_add(conn, attestation).await?;
-    let inserted = sql_query(
-        "INSERT INTO mls_add_authority_attestation_outbox \
-         (attestor_station_id,realm_id,scope_key,mls_group_id,genesis_event_ref, \
-          commit_event_ref,commit_stream_position,epoch,welcome_id,claim_id, \
-          attestation_digest,request_json,created_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING",
-    )
-    .bind::<Text, _>(attestation.attestor_station_id.as_str())
-    .bind::<Text, _>(event.realm_id.as_str())
-    .bind::<Text, _>(&key)
-    .bind::<Text, _>(attestation.mls_group_id.as_str())
-    .bind::<Text, _>(attestation.genesis_event_ref.as_str())
-    .bind::<Text, _>(event.event_id.as_str())
-    .bind::<BigInt, _>(position(commit.stream_position)?)
-    .bind::<BigInt, _>(position(attestation.epoch)?)
-    .bind::<Text, _>(delivery.welcome_id.as_str())
-    .bind::<Text, _>(delivery.keypackage_claim_ref.as_str())
-    .bind::<Text, _>(&digest)
-    .bind::<Jsonb, _>(request_json)
-    .bind::<Timestamptz, _>(at)
-    .execute(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    if inserted != 1 {
-        return Err(refused(
-            ConflictCode::DuplicateConflict,
-            "MLS Add attestation claim or Welcome is already frozen elsewhere",
-        ));
-    }
-    Ok(())
-}
-
-/// The Welcome id a claim is bound to, if its Welcome was queued.
 async fn claim_welcome_binding_in_connection(
     conn: &mut AsyncPgConnection,
     claim_id: &str,
@@ -1424,6 +1292,9 @@ pub(crate) async fn fresh_claim_deadlines_in_connection(
     }
     let scope = scope_key(&transaction.event.scope_ref)?;
     for welcome in &transaction.welcomes {
+        if let Some(source) = &welcome.claim_source {
+            deadlines.push(source.claim_attestation.expires_at);
+        }
         if let Some(deadline) = crate::boxed_future(|| {
             departures::rejoined_claim_deadline(conn, &scope, transaction, welcome)
         })
@@ -1432,7 +1303,7 @@ pub(crate) async fn fresh_claim_deadlines_in_connection(
             deadlines.push(deadline);
         }
         if let Some(claim) = &welcome.claim {
-            deadlines.push(require_live_claim(conn, claim, None).await?);
+            deadlines.push(require_live_claim(conn, claim, None, false).await?);
         } else if transaction.event.actor_id.as_realm_actor_id().is_some() {
             deadlines.push(
                 crate::boxed_future(|| require_realm_source_claim(conn, transaction, welcome))
@@ -1600,6 +1471,7 @@ async fn require_live_claim(
     conn: &mut AsyncPgConnection,
     claim: &coland_storage::MlsWelcomeClaimLedgerKey,
     historical_at: Option<chrono::DateTime<chrono::Utc>>,
+    superseded: bool,
 ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
     let row = sql_query(
         "SELECT request_digest,state,claim_expires_at_unix_ms FROM peer_keypackage_claims \
@@ -1615,11 +1487,12 @@ async fn require_live_claim(
     // A fresh acceptance may have waited on this ledger lock. The signed
     // candidate Commit timestamp is not the accepting transaction's clock.
     let at = match historical_at {
-        Some(at) => at,
-        None => physical_clock(conn).await?,
+        Some(at) if row.state != "last_resort_claimed" => at,
+        _ => physical_clock(conn).await?,
     };
     if row.request_digest != claim.request_digest
-        || !matches!(row.state.as_str(), "claimed" | "last_resort_claimed")
+        || !(matches!(row.state.as_str(), "claimed" | "last_resort_claimed")
+            || (superseded && historical_at.is_some() && row.state == "revoked"))
         || row
             .claim_expires_at_unix_ms
             .is_none_or(|expires| expires <= at.timestamp_millis())

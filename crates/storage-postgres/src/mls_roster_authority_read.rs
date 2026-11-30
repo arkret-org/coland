@@ -5,12 +5,11 @@ mod recovery;
 
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::mls_roster_authority::{
-    MlsAttestAddRequestBody, MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
+    MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
 };
 use arkret_models_crypto::MlsCommitPayload;
 use arkret_wire::{
     ActorId, Base64UrlString, CommitStreamRef, DidCoreId, EventId, EventKind, MlsGroupValue,
-    MlsWelcomeDelivery,
 };
 use coland_storage::{
     MlsMemberGroupStateMaterialRead, MlsRosterAuthorityFacts, MlsRosterAuthorityRead,
@@ -198,26 +197,6 @@ struct AddRow {
     target_after_signature_key: String,
 }
 
-#[derive(QueryableByName)]
-struct InstalledRow {
-    #[diesel(sql_type = Text)]
-    attestation_digest: String,
-    #[diesel(sql_type = Jsonb)]
-    request_json: serde_json::Value,
-    #[diesel(sql_type = Binary)]
-    attestor_resolution_canonical_json: Vec<u8>,
-    #[diesel(sql_type = Binary)]
-    claim_issuer_resolution_canonical_json: Vec<u8>,
-}
-
-#[derive(QueryableByName)]
-struct WelcomeRow {
-    #[diesel(sql_type = Text)]
-    delivery_digest: String,
-    #[diesel(sql_type = Binary)]
-    delivery_canonical_json: Vec<u8>,
-}
-
 fn unavailable() -> MlsRosterAuthorityRead {
     MlsRosterAuthorityRead::RevisionUnavailable
 }
@@ -251,7 +230,7 @@ async fn accepted(
     .transpose()
 }
 
-async fn read_in_connection(
+pub(crate) async fn read_in_connection(
     conn: &mut AsyncPgConnection,
     request: &MlsRosterAuthorityReadRequestBody,
     issuer: &DidCoreId,
@@ -382,7 +361,7 @@ async fn read_in_connection(
         endpoint: payload.creator_leaf_authority.endpoint,
         authorization_event_ref: payload.creator_leaf_authority.authorization_event_ref,
     }];
-    let mut historical_add_proofs = Vec::new();
+
     let additions = sql_query(
         "SELECT commit_event_ref,commit_stream_position,epoch,consumed_proposal_ordinal, \
          proposal_type,proposal_wire,sender_actor_id,target_after_actor_id,target_after_signature_key \
@@ -440,134 +419,22 @@ async fn read_in_connection(
         {
             return Ok(unavailable());
         }
-        let Some(installed) = sql_query(
-            "SELECT attestation_digest,request_json,attestor_resolution_canonical_json,claim_issuer_resolution_canonical_json FROM mls_add_authority_attestations \
-             WHERE scope_key=$1 AND commit_event_ref=$2 AND consumed_proposal_ordinal=$3",
-        )
-        .bind::<Text, _>(&key)
-        .bind::<Text, _>(commit_ref.as_str())
-        .bind::<BigInt, _>(row.consumed_proposal_ordinal)
-        .get_result::<InstalledRow>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        else {
+        let Some(source) = sql_query("SELECT jsonb_build_object('claim_attestation',claim_attestation,
+              'claim_issuer_resolution',claim_issuer_resolution) AS payload FROM mls_roster_add_claims
+              WHERE scope_key=$1 AND commit_event_ref=$2 AND consumed_proposal_ordinal=$3 AND claim_id=claim_attestation->>'claim_id'")
+            .bind::<Text,_>(&key).bind::<Text,_>(commit_ref.as_str()).bind::<BigInt,_>(row.consumed_proposal_ordinal)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+        else { return Ok(unavailable()); };
+        let Ok(source) = serde_json::from_value::<arkret_models_collaboration::authority_commit::MlsAddClaimSource>(source.payload) else {
             return Ok(unavailable());
         };
-        let Ok(proof) = serde_json::from_value::<MlsAttestAddRequestBody>(installed.request_json)
-        else {
-            return Ok(unavailable());
-        };
-        if proof.validate_claim_binding().is_err()
-            || arkret_canonical::canonical_sha256(&proof).ok().as_deref()
-                != Some(installed.attestation_digest.as_str())
-        {
-            return Ok(unavailable());
-        }
-        let attestation = proof.attestation.clone();
-        let Ok(attestor_resolution) = serde_json::from_slice::<
-            arkret_models_identity::AuthenticatedServiceResolution,
-        >(&installed.attestor_resolution_canonical_json) else {
-            return Ok(unavailable());
-        };
-        if arkret_canonical::canonical_json_bytes(&attestor_resolution)
-            .ok()
-            .as_deref()
-            != Some(installed.attestor_resolution_canonical_json.as_slice())
-            || attestor_resolution.service_id != attestation.attestor_station_id
-            || attestor_resolution.service_kind != "station"
-        {
-            return Ok(unavailable());
-        }
-        let Ok(claim_issuer_resolution) =
-            serde_json::from_slice::<arkret_models_identity::AuthenticatedServiceResolution>(
-                &installed.claim_issuer_resolution_canonical_json,
-            )
-        else {
-            return Ok(unavailable());
-        };
-        if arkret_canonical::canonical_json_bytes(&claim_issuer_resolution)
-            .ok()
-            .as_deref()
-            != Some(installed.claim_issuer_resolution_canonical_json.as_slice())
-            || arkret::verify_mls_attest_add_request(
-                &proof,
-                &claim_issuer_resolution,
-                &attestor_resolution,
-            )
-            .is_err()
-        {
-            return Ok(unavailable());
-        }
-        if attestation.realm_id != request.realm_id
-            || attestation.effective_scope != request.effective_scope
-            || attestation.mls_group_id != request.mls_group_id
-            || attestation.genesis_event_ref != request.genesis_event_ref
-            || attestation.commit_event_ref != commit_ref
-            || i64::try_from(attestation.commit_stream_position).ok()
-                != Some(row.commit_stream_position)
-            || i64::try_from(attestation.epoch).ok() != Some(row.epoch)
-            || attestation.actor_id != target_actor
-            || attestation.leaf_signature_key_base64url != parsed.leaf_signature_key
-        {
-            return Ok(unavailable());
-        }
-        let Some(claim) = proof
-            .claim_outcome
-            .claims
-            .iter()
-            .find(|claim| claim.claim_id == attestation.claim_id.as_str())
-        else {
-            return Ok(unavailable());
-        };
-        let Ok(claim_bytes) =
-            arkret_canonical::base64url::base64url_decode(claim.keypackage.as_bytes())
-        else {
-            return Ok(unavailable());
-        };
-        if claim_bytes != parsed.key_package_bytes
-            || arkret_canonical::sha256_digest(&claim_bytes) != claim.keypackage_ref
-        {
-            return Ok(unavailable());
-        }
-        let Some(welcome) = sql_query(
-            "SELECT delivery_digest,delivery_canonical_json FROM mls_welcome_provenance \
-             WHERE welcome_id=$1 AND scope_key=$2 AND commit_event_ref=$3",
-        )
-        .bind::<Text, _>(attestation.welcome_id.as_str())
-        .bind::<Text, _>(&key)
-        .bind::<Text, _>(commit_ref.as_str())
-        .get_result::<WelcomeRow>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        else {
-            return Ok(unavailable());
-        };
-        let Ok(delivery) =
-            serde_json::from_slice::<MlsWelcomeDelivery>(&welcome.delivery_canonical_json)
-        else {
-            return Ok(unavailable());
-        };
-        if arkret_canonical::canonical_json_bytes(&delivery).ok()
-            != Some(welcome.delivery_canonical_json)
-            || arkret_canonical::canonical_sha256(&delivery)
-                .ok()
-                .as_deref()
-                != Some(welcome.delivery_digest.as_str())
-            || delivery.welcome_id != attestation.welcome_id
-            || delivery.recipient_actor_id != attestation.actor_id
-            || delivery.recipient_endpoint != attestation.endpoint
-            || delivery.keypackage_claim_ref != attestation.claim_id
-            || delivery.commit_event_ref != commit_ref
-            || !crate::realm_actor_mls_route::accepted_add_matches(
-                conn,
-                &delivery.recipient_actor_id,
-                &attestation.attestor_station_id,
-                &commit_ref,
-            )
-            .await?
-        {
+        let claim = source.claim_attestation;
+        let issuer = parsed.actor_id.fixed_route_service_id().unwrap_or(&claim.issuer_station_id);
+        if arkret::verify_keypackage_claim_attestation(&claim, issuer, &source.claim_issuer_resolution).is_err()
+            || commit.committed_at >= claim.expires_at
+            || claim.effective_scope != request.effective_scope || claim.actor_id != parsed.actor_id
+            || claim.requester_actor_id != sender_actor || claim.leaf_signature_key_base64url != parsed.leaf_signature_key
+            || arkret_canonical::sha256_digest(&parsed.key_package_bytes) != claim.keypackage_ref.as_str() {
             return Ok(unavailable());
         }
         let Ok(proposal_wire_base64url) =
@@ -581,14 +448,11 @@ async fn read_in_connection(
                 .map_err(PersistenceError::database)?,
             sender_actor_id: sender_actor,
             proposal_wire_base64url,
-            claim_issuer_resolution: attestation
-                .actor_id
-                .as_realm_actor_id()
-                .map(|_| claim_issuer_resolution),
-            attestation,
-            attestor_resolution,
+            commit_stream_position: commit.stream_position,
+            epoch: commit_payload.next_epoch(),
+            claim_attestation: claim,
+            claim_issuer_resolution: source.claim_issuer_resolution,
         });
-        historical_add_proofs.push(proof);
     }
     if !recovery::merge(conn, request, &key, &target_commit, &mut records).await? {
         return Ok(unavailable());
@@ -618,7 +482,7 @@ async fn read_in_connection(
             ratchet_tree_ref: payload.ratchet_tree_ref,
             authority_head_commit_event_ref: head_event.event_id,
             records,
-            historical_add_proofs,
+
         }),
     })
 }

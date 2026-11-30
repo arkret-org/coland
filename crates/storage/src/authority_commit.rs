@@ -266,6 +266,26 @@ impl DirectConversationReplicaCut {
 
 /// Signs the exact material proved at an issuance cut. It runs inside that
 /// cut, so it must be synchronous and must not read other state.
+pub enum MembershipCompensationExecutorSource {
+    Station(arkret_models_identity::AuthenticatedServiceResolution),
+    ForwardedDevice(arkret_models_identity::ForwardAccountDeviceSignerEvidence),
+    LocalDevice(crate::DeviceRevocationGateSelector),
+}
+
+pub type MembershipCompensationSigner<'a> = &'a (dyn Fn(
+    &CurrentRealmAuthority,
+    Option<&arkret_wire::CommitStreamHead>,
+    &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    DateTime<Utc>,
+) -> PersistenceResult<RealmCommit> + Send + Sync);
+
+#[derive(Clone, Debug)]
+pub struct MembershipCompensationActivation {
+    pub join: CommittedEventRecord,
+    pub receipt: arkret_wire::MlsJoinAdmissionReceipt,
+    pub delegation: arkret_wire::MembershipCompensationDelegation,
+}
+
 pub type RealmStateSnapshotSigner<'a> = &'a (
         dyn Fn(&RealmStateSnapshotMaterial) -> PersistenceResult<RealmStateSnapshot> + Send + Sync
     );
@@ -1029,40 +1049,11 @@ pub struct MlsInstalledBase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerifiedMlsWelcome {
     pub delivery: MlsWelcomeDelivery,
+    pub claim_source: Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>,
     pub claim: Option<MlsWelcomeClaimLedgerKey>,
     /// Required for a locally hosted native package; storage checks the original
     /// package and current PCR/scope facts inside the accepting transaction.
     pub applet_device_scope_guard: Option<crate::AppletManagedDeviceScopeGuard>,
-    /// Absent until the immutable Genesis selector is verified from the
-    /// accepted committed-replication carrier.
-    pub roster_witness: Option<VerifiedMlsRecipientRosterWitness>,
-}
-
-/// Serving-layer verified, recipient-Station signed Add attestation and its
-/// independent accepted Genesis selector. Canonical JSON is the exact typed
-/// `MlsAttestAddRequestBody` after signature verification, not a new wire DTO.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerifiedMlsRecipientRosterWitness {
-    pub accepted_genesis_event_ref: EventId,
-    pub signed_attest_add_request_canonical_json: Vec<u8>,
-    /// Present for a same-Station recipient. Remote recipients resolve and
-    /// freeze this closure when their signed proof reaches governance.
-    pub local_attestor_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
-    pub claim_issuer_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
-}
-
-/// Peer-authenticated Add authority proof after the serving layer has verified
-/// both historical Station signatures (claim receipt and attestation).
-/// Persistence still compares every selector with the accepted Commit,
-/// producer-signed Welcome and consumed Add Proposal in one transaction.
-#[derive(Clone, Debug)]
-pub struct VerifiedMlsAddAuthorityAttestation {
-    pub source_station_id: arkret_wire::DidCoreId,
-    pub request: arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody,
-    /// Exact method-native Station resolution used to verify both historical
-    /// signatures at ingress. Governance freezes this with the Add proof.
-    pub attestor_resolution: arkret_models_identity::AuthenticatedServiceResolution,
-    pub claim_issuer_resolution: arkret_models_identity::AuthenticatedServiceResolution,
 }
 
 /// Historical facts selected and cross-checked at one governing read cut.
@@ -1075,11 +1066,7 @@ pub struct MlsRosterAuthorityFacts {
     pub ratchet_tree_ref: arkret_wire::BlobRef,
     pub authority_head_commit_event_ref: EventId,
     pub records: Vec<arkret_models_collaboration::mls_roster_authority::MlsRosterRecord>,
-    /// The original signed private claim proof for each Add record, in the
-    /// same order. It is verified before governance signs a public manifest;
-    /// the claim batch is never included in the public roster response.
-    pub historical_add_proofs:
-        Vec<arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody>,
+
 }
 
 #[derive(Clone, Debug)]
@@ -1420,6 +1407,7 @@ pub enum CommittedReplicaRole {
 /// hosted-member basis and visibility under its own locks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommittedReplica {
+    pub join_admission_receipt_digest: Option<arkret_wire::Hash>,
     /// This Station's own service id; a replica never names it as governance.
     pub local_service_id: arkret_wire::DidCoreId,
     /// The verified remote current authority the source Commit verified under.
@@ -2231,64 +2219,6 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
-    /// Install a historical recipient proof only after the caller verified
-    /// its authenticated source and historical Station signatures. The store
-    /// binds it to frozen accepted facts and returns `Duplicate` only for an
-    /// exact replay; any mismatch is a zero-write refusal.
-    async fn install_mls_add_authority_attestation(
-        &self,
-        verified: &VerifiedMlsAddAuthorityAttestation,
-        issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::mls_roster_authority::MlsAttestAddResponseBody,
-    > {
-        let _ = (verified, issuer);
-        Err(crate::PersistenceError::Conflict(
-            "unsupported_feature: MLS Add authority ingress is unavailable".to_owned(),
-        ))
-    }
-
-    /// Original signed recipient proof, including acknowledged rows. Replays
-    /// reuse these bytes even after claim expiry or Station key rotation.
-    async fn mls_recipient_attestation(
-        &self,
-        commit: &EventId,
-        welcome: &arkret_wire::MlsWelcomeDeliveryId,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody>,
-    > {
-        let _ = (commit, welcome);
-        Err(crate::PersistenceError::Internal(
-            "recipient attestation store unavailable".into(),
-        ))
-    }
-
-    async fn pending_mls_recipient_attestations(
-        &self,
-        limit: usize,
-    ) -> PersistenceResult<
-        Vec<arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody>,
-    > {
-        let _ = limit;
-        Err(crate::PersistenceError::Internal(
-            "recipient attestation outbox unavailable".into(),
-        ))
-    }
-
-    /// Acknowledge only the exact canonical request digest that governance
-    /// reports installed. A different digest never retires the durable proof.
-    async fn acknowledge_mls_recipient_attestation(
-        &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody,
-        digest: &arkret_wire::Hash,
-        at: DateTime<Utc>,
-    ) -> PersistenceResult<()> {
-        let _ = (request, digest, at);
-        Err(crate::PersistenceError::Internal(
-            "recipient attestation acknowledgement unavailable".into(),
-        ))
-    }
-
     /// Evaluate current and target-cut membership, history and policy in one
     /// repeatable-read transaction. `source_peer` additionally requires the
     /// peer's replication right at that cut. Caller-bearing requests must
@@ -3013,6 +2943,21 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         event_id: &arkret_wire::EventId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
+
+    async fn compensation_activation(
+        &self, realm: &arkret_wire::RealmId, join: &arkret_wire::RealmCommitId,
+    ) -> PersistenceResult<Option<MembershipCompensationActivation>>;
+
+    async fn accepted_compensation(
+        &self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>>;
+
+    async fn commit_compensation(
+        &self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        source: &MembershipCompensationExecutorSource,
+        local: &arkret_wire::DidCoreId,
+        signer: MembershipCompensationSigner<'_>, operation: &arkret_wire::OperationId,
+    ) -> PersistenceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome>;
 
     async fn committed_event_by_commit_id(
         &self,

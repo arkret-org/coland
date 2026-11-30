@@ -47,6 +47,56 @@ struct Binding {
     commit_event_ref: String,
 }
 
+/// Recover an ordinary winning Add independently of the request's age. The
+/// source Commit, current member generation and local endpoint share this cut.
+pub(super) async fn ordinary_winner(
+    conn: &mut AsyncPgConnection, package_id: &str,
+    command: &arkret_models_crypto::KeyPackagesConsumeRequestBody,
+) -> PersistenceResult<bool> {
+    let receipt = &command.recipient_durable_receipt;
+    let row = sql_query("SELECT jsonb_build_object('outcome',l.outcome,'commit',c.commit_json) AS payload
+        FROM peer_keypackage_claims l
+        JOIN keypackage_claim_welcome_bindings b USING (source_id,claim_request_id)
+        JOIN canonical_events e ON e.envelope->>'event_id'=b.commit_event_ref
+        JOIN realm_commits c ON c.event_pk=e.pk
+        WHERE l.keypackage_id=$1 AND b.claim_id=$2 AND b.welcome_id=$3 AND b.welcome_digest=$4
+          AND e.kind='ak.mls.commit' AND e.state='committed' AND l.key_package_use='single_use'")
+        .bind::<Text,_>(package_id).bind::<Text,_>(command.claim_id.as_str())
+        .bind::<Text,_>(receipt.welcome_ref.as_str()).bind::<Text,_>(receipt.welcome_digest.as_str())
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(row) = row else { return Ok(false) };
+    let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
+        serde_json::from_value(row.payload["outcome"].clone()).map_err(PersistenceError::database)?;
+    outcome.validate_shape().map_err(|_| conflict("invalid stored winning outcome"))?;
+    let claim = outcome.claims.iter().find(|c| c.claim_id == command.claim_id.as_str())
+        .ok_or_else(|| conflict("winning claim is absent"))?;
+    let proof = &claim.claim_attestation;
+    let Some(generation) = &proof.target_membership_commit_id else { return Ok(false) };
+    let source: arkret_wire::RealmCommit = serde_json::from_value(row.payload["commit"].clone())
+        .map_err(PersistenceError::database)?;
+    if source.realm_id != proof.intended_realm_id || source.committed_at >= proof.expires_at
+        || proof.mls_group_id != receipt.mls_group_id || proof.keypackage_ref != receipt.keypackage_ref
+        || !matches!(proof.effective_scope, arkret_wire::ScopeRef::Realm { .. }) {
+        return Err(conflict("consume does not bind a timely original Add"));
+    }
+    let station = &outcome.claim_receipt.destination_id;
+    let endpoints = crate::mls_keypackage_claim_endpoints::prepare(conn, &outcome, None, station, &[]).await?;
+    if endpoints.is_empty() { return Err(denied("missing original consume endpoint")); }
+    let mut realms = vec![proof.intended_realm_id.clone()];
+    realms.extend(endpoints.iter().map(|e| e.realm().clone()));
+    realms.sort();
+    realms.dedup();
+    for realm in realms {
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &realm).await?;
+    }
+    for endpoint in endpoints {
+        endpoint.require_current(conn).await?;
+    }
+    crate::mls_keypackage_claim_admission::require_current_generation(conn, &proof.intended_realm_id,
+        &proof.actor_id, generation, station, true).await?;
+    Ok(true)
+}
+
 pub(crate) async fn consume(
     pool: &PgPool,
     input: AppletDeviceKeyPackageConsume<'_>,
@@ -211,17 +261,30 @@ pub(crate) async fn consume(
             }
             return Ok(MlsKeyPackageConsumption {outcome:KeyPackagesConsumeResponseBody {consume_receipt:stored},record:package});
         }
+        let late_eligible = !reusable && claim.claim_attestation.target_membership_commit_id.is_some();
+        if late_eligible {
+            let proof = &claim.claim_attestation;
+            if accepted.commit.committed_at >= proof.expires_at || proof.effective_scope != *scope
+                || proof.authorization_event_ref != authority.authorization_ref.event_id {
+                return Err(conflict("ordinary consume lacks its original timely winning Add").into());
+            }
+            if let Some(generation) = &proof.target_membership_commit_id {
+                crate::mls_keypackage_claim_admission::require_current_generation(conn,scope.realm_id(),
+                    &authority.actor_id,generation,&authority.governance_service_id,true).await?;
+            }
+        }
         if ledger.state!=if reusable {"last_resort_claimed"} else {"claimed"}
-            || ledger.claim_expires_at_unix_ms.is_none_or(|end|at.timestamp_millis()>=end)
-            || ledger.expires_at<=at.timestamp() || package.lifetime_not_after<=at.timestamp()
+            || (!late_eligible && (ledger.claim_expires_at_unix_ms.is_none_or(|end|at.timestamp_millis()>=end)
+                || ledger.expires_at<=at.timestamp() || package.lifetime_not_after<=at.timestamp()))
             || (!reusable && (package.claimed_by_mls_group_id.as_deref()!=Some(receipt.mls_group_id.as_str()) || package.consumed_at.is_some()
                 || package.claim_expires_at_unix_ms!=ledger.claim_expires_at_unix_ms))
             || (reusable && (package.claimed_by_mls_group_id.is_some() || package.consumed_at.is_some() || package.last_resort_realm_id.as_deref()!=Some(scope.realm_id().as_str()))) {
             return Err(conflict("consume has no live original claim").into());
         }
         if !reusable {
-            let count=sql_query("UPDATE mls_key_packages SET consumed_at=$2 WHERE id=$1 AND consumed_at IS NULL AND claimed_by_mls_group_id=$3 AND claim_expires_at_unix_ms>$4 AND NOT last_resort")
-                .bind::<Text,_>(&package.id).bind::<BigInt,_>(at.timestamp()).bind::<Text,_>(receipt.mls_group_id.as_str()).bind::<BigInt,_>(at.timestamp_millis()).execute(&mut *conn).await?;
+            let count=sql_query("UPDATE mls_key_packages SET consumed_at=$2 WHERE id=$1 AND consumed_at IS NULL AND claimed_by_mls_group_id=$3 AND ($5 OR claim_expires_at_unix_ms>$4) AND NOT last_resort")
+                .bind::<Text,_>(&package.id).bind::<BigInt,_>(at.timestamp()).bind::<Text,_>(receipt.mls_group_id.as_str())
+                .bind::<BigInt,_>(at.timestamp_millis()).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
             if count!=1 {return Err(conflict("consume package CAS changed").into());}
             package.consumed_at=Some(at.timestamp());
         }
@@ -233,15 +296,19 @@ pub(crate) async fn consume(
             return Err(conflict("consume issuer changed the original request").into());
         }
         let value=serde_json::to_value(&signed).map_err(PersistenceError::database)?;
-        let count=sql_query("UPDATE peer_keypackage_claims SET state='consumed',consume_receipt=$3,consume_request_digest=$7,updated_at=$4 WHERE source_id=$1 AND claim_request_id=$2 AND state=$5 AND claim_expires_at_unix_ms>$6")
+        let recorded = sql_query("UPDATE keypackage_claim_welcome_bindings SET consume_receipt=$2
+            WHERE claim_id=$1 AND consume_receipt IS NULL")
+            .bind::<Text,_>(body.claim_id.as_str()).bind::<Jsonb,_>(&value).execute(&mut *conn).await?;
+        if recorded!=1 {return Err(conflict("original per-entry consumption already changed").into());}
+        let count=sql_query("UPDATE peer_keypackage_claims SET state='consumed',consume_receipt=$3,consume_request_digest=$7,updated_at=$4 WHERE source_id=$1 AND claim_request_id=$2 AND state=$5 AND ($8 OR claim_expires_at_unix_ms>$6)")
             .bind::<Text,_>(&binding.source_id).bind::<Text,_>(&binding.claim_request_id).bind::<Jsonb,_>(value).bind::<BigInt,_>(at.timestamp())
-            .bind::<Text,_>(if reusable {"last_resort_claimed"}else{"claimed"}).bind::<BigInt,_>(at.timestamp_millis()).bind::<Text,_>(&digest).execute(&mut *conn).await?;
+            .bind::<Text,_>(if reusable {"last_resort_claimed"}else{"claimed"}).bind::<BigInt,_>(at.timestamp_millis()).bind::<Text,_>(&digest).bind::<Bool,_>(late_eligible).execute(&mut *conn).await?;
         if count!=1 {return Err(conflict("consume ledger CAS changed").into());}
         let final_at=clock(conn).await?;
         if final_at>=authority.expires_at {
             return Err(PersistenceError::Conflict(format!("{}: consume Device expired before finalization",coland_storage::ConflictCode::DeviceUnauthorized)).into());
         }
-        if final_at>=transport_expires_at || ledger.claim_expires_at_unix_ms.is_none_or(|end|final_at.timestamp_millis()>=end) {
+        if final_at>=transport_expires_at || (!late_eligible && ledger.claim_expires_at_unix_ms.is_none_or(|end|final_at.timestamp_millis()>=end)) {
             return Err(denied("consume authority expired before finalization").into());
         }
         Ok(MlsKeyPackageConsumption {outcome:KeyPackagesConsumeResponseBody {consume_receipt:signed},record:package})

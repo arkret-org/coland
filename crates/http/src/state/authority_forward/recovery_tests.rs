@@ -875,6 +875,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     };
     store
         .install_committed_replica(&CommittedReplica {
+            join_admission_receipt_digest: None,
             local_service_id: human.pcr.history.account.station_id.clone(),
             authority: join.authority_commit.expected_authority.clone(),
             historical_commit: None,

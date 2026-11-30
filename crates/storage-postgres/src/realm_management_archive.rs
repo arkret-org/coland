@@ -15,6 +15,10 @@ use crate::{PgAuthorityCommitStore, PgTransactionError, pg_conn};
 
 mod owner_transfer;
 
+// Personal Sidecars stay at their controller. Their embedded Realm id alone
+// never makes their private admission records eligible for a project handoff.
+const REALM_MLS_SCOPE: &str = "t.scope_key::jsonb=jsonb_build_object('kind','realm','realm_id',$1::text)";
+
 // Predicates are static SQL. Every exported row must survive the same scoped
 // query after import; unknown tables, columns and out-of-scope rows are rejected.
 const TABLES: &[(&str, &str)] = &[
@@ -158,9 +162,21 @@ const TABLES: &[(&str, &str)] = &[
         "keypackage_claim_welcome_bindings",
         "EXISTS(SELECT 1 FROM peer_keypackage_claims c JOIN mls_key_packages k ON k.id=c.keypackage_id WHERE k.owner_actor_id#>>'{realm_actor_id,realm_id}'=$1 AND c.source_id=t.source_id AND c.claim_request_id=t.claim_request_id)",
     ),
+    ("mls_recipient_claim_winners", "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_id=t.claim_request_id)"),
+    ("mls_claim_entry_finalities", "EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.governing_realm_id=$1 AND s.source_id=t.source_id AND s.claim_request_id=t.claim_request_id)"),
     ("realm_claim_issuer_histories", "t.realm_id=$1"),
-    ("mls_add_authority_attestations", "t.realm_id=$1"),
-    ("mls_add_authority_attestation_outbox", "t.realm_id=$1"),
+    ("mls_admission_clocks", "t.realm_id=$1"),
+    ("mls_consumed_proposal_provenance", REALM_MLS_SCOPE),
+    ("mls_roster_add_claims", REALM_MLS_SCOPE),
+    ("mls_welcome_provenance", REALM_MLS_SCOPE),
+    ("mls_removed_leaf_origins", REALM_MLS_SCOPE),
+    ("mls_leaf_replacements", REALM_MLS_SCOPE),
+    ("mls_membership_departures", REALM_MLS_SCOPE),
+    ("mls_endpoint_current_bindings", REALM_MLS_SCOPE),
+    ("mls_join_winning_receipts", "t.realm_id=$1"),
+    ("mls_join_activations", "t.realm_id=$1"),
+    ("membership_compensation_evidence",
+     "EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.event_pk AND e.realm_id=$1 AND e.scope_ref->>'kind'='realm' AND e.state='committed')"),
     (
         "mls_welcome_deliveries",
         "t.delivery_json#>>'{recipient_actor_id,realm_actor_id,realm_id}'=$1",
@@ -174,6 +190,16 @@ const TABLES: &[(&str, &str)] = &[
         "t.recipient_device_authorization#>>'{actor_id,realm_actor_id,realm_id}'=$1",
     ),
 ];
+
+fn original_event_column(table: &str) -> Option<&'static str> {
+    match table {
+        "realm_commits" | "content_originals" | "membership_compensation_evidence" => Some("event_pk"),
+        "mls_welcome_deliveries" => Some("commit_event_pk"),
+        "applet_managed_creation_service_sources" => Some("provision_event_pk"),
+        "idempotency_keys" => Some("source_event_pk"),
+        _ => None,
+    }
+}
 
 fn invalid(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::SchemaViolation(format!("Realm management archive: {detail}"))
@@ -240,7 +266,7 @@ pub(crate) async fn require_unfrozen(
     Ok(())
 }
 
-async fn is_frozen(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResult<bool> {
+pub(crate) async fn is_frozen(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResult<bool> {
     let row = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM realm_authorities a JOIN realm_commits c ON c.realm_id=a.realm_id AND c.governance_generation=a.generation JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND e.kind='ak.realm.governance_station.change')) AS value")
         .bind::<Text,_>(realm.as_str()).get_result::<JsonRow>(conn).await.map_err(PersistenceError::database)?;
     Ok(row.value != json!(false))
@@ -380,23 +406,7 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
                 // canonical Realm. It is not part of the portable identity.
                 object.remove("realm_pk");
             }
-            if matches!(
-                *table,
-                "realm_commits"
-                    | "content_originals"
-                    | "mls_welcome_deliveries"
-                    | "applet_managed_creation_service_sources"
-                    | "idempotency_keys"
-            ) {
-                let field = if matches!(*table, "realm_commits" | "content_originals") {
-                    "event_pk"
-                } else if *table == "mls_welcome_deliveries" {
-                    "commit_event_pk"
-                } else if *table == "idempotency_keys" {
-                    "source_event_pk"
-                } else {
-                    "provision_event_pk"
-                };
+            if let Some(field) = original_event_column(table) {
                 let pk = value[field]
                     .as_i64()
                     .ok_or_else(|| invalid("private Commit lacks its original Event"))?;
@@ -652,8 +662,7 @@ impl PgAuthorityCommitStore {
                 for source in tables[*table].as_array().ok_or_else(|| invalid("private domain is not rows"))? {
                     let mut row=source.clone();
                     if *table=="canonical_events" { row["realm_pk"]=json!(realm_pk); }
-                    if matches!(*table,"realm_commits"|"content_originals"|"mls_welcome_deliveries"|"applet_managed_creation_service_sources"|"idempotency_keys") {
-                        let field=if matches!(*table,"realm_commits"|"content_originals") {"event_pk"} else if *table=="mls_welcome_deliveries" {"commit_event_pk"} else if *table=="idempotency_keys" {"source_event_pk"} else {"provision_event_pk"};
+                    if let Some(field) = original_event_column(table) {
                         let id=row[field].as_str().ok_or_else(|| invalid("private Commit Event identity missing"))?;
                         let pk=sql_query("SELECT pk FROM canonical_events WHERE envelope->>'event_id'=$1 AND realm_id=$2")
                             .bind::<Text,_>(id).bind::<Text,_>(manifest.realm_id.as_str()).get_result::<Pk>(&mut *conn).await?.pk;

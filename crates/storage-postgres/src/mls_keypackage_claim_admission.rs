@@ -417,15 +417,23 @@ async fn require_held_join(
 ) -> PersistenceResult<()> {
     let Some(join) = &request.target_membership_commit_id else { return Ok(()) };
     let realm = &request.intended_realm_id;
-    let stream = arkret_wire::CommitStreamRef::Realm { realm_id: realm.clone() };
     let actor = request.target_actor_id.clone()
         .or_else(|| request.target_account_id.clone().map(ActorId::account))
         .or_else(|| request.target_agent_id.clone().map(|id| ActorId::account(
             arkret_wire::AccountId::new(id, request.service_binding.destination_id.clone()))))
         .ok_or_else(|| denied("missing target for held membership"))?;
+    require_current_generation(conn, realm, &actor, join, &request.service_binding.destination_id,
+        request.join_admission_receipt_digest.is_some() || request.leaf_allocation_digest.is_some()).await
+}
+
+pub(super) async fn require_current_generation(
+    conn: &mut AsyncPgConnection, realm: &arkret_wire::RealmId, actor: &ActorId,
+    join: &arkret_wire::RealmCommitId, station: &arkret_wire::DidCoreId, needs_anchor: bool,
+) -> PersistenceResult<()> {
+    let stream = arkret_wire::CommitStreamRef::Realm { realm_id: realm.clone() };
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     let local = sql_query("SELECT EXISTS (SELECT 1 FROM realm_authorities WHERE realm_id=$1 AND service_id=$2) AS present")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(request.service_binding.destination_id.as_str())
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(station.as_str())
         .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if local {
         let matches = sql_query("SELECT EXISTS (SELECT 1 FROM member_state_current_states m JOIN realm_commits c ON c.commit_id=m.current_commit_id WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND c.stream_key=$3 AND c.stream_position=m.current_stream_position AND c.commit_id=$4) AS present")
@@ -437,57 +445,142 @@ async fn require_held_join(
         let anchored = sql_query("SELECT EXISTS (SELECT 1 FROM replica_stream_anchors WHERE stream_key=$1 AND anchor_commit_id IS NOT NULL) AS present")
             .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
             .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
-        if anchored && crate::replica_authorization::current_actor_join_commit(conn, realm, &actor).await?
-            .is_none_or(|commit| commit.commit_id != *join) {
-            return Err(denied("claim does not match the currently anchored join"));
+        if !anchored && needs_anchor {
+            return Err(denied("post-join allocation requires an anchored member replica"));
+        }
+        if anchored {
+            let unavailable = || PersistenceError::Conflict(
+                "temporarily_unavailable: the verified membership cut has not caught up".into(),
+            );
+            let selector = arkret_wire::CurrentSelector::MemberState { actor_id: actor.clone() };
+            let (head, rows) = crate::replica_authorization::exact_current_evidence(conn, &stream, &[selector])
+                .await?.ok_or_else(unavailable)?;
+            let [row] = rows.as_slice() else { return Err(unavailable()); };
+            if row.active_realm_member_revision(realm, actor).is_some_and(|revision| revision.commit_id == *join) {
+                return Ok(());
+            }
+            // A different revision is conclusive only after this cut covers the original J.
+            let covers_join = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits
+                WHERE stream_key=$1 AND commit_id=$2 AND stream_position<=$3) AS present")
+                .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
+                .bind::<Text,_>(join.as_str())
+                .bind::<BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
+                .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+            if !covers_join { return Err(unavailable()); }
+            let arkret_wire::CurrentState::Value { value, .. } = row;
+            let _: arkret_wire::MemberStateValue = serde_json::from_value(value.clone()).map_err(|_| unavailable())?;
+            return Err(denied("the verified membership cut no longer has the claimed join"));
         }
     }
     Ok(())
 }
 
 /// Receipt recovery happens before this gate. Only a new allocation uses these deadlines.
-fn require_first_join_window(admission: &coland_storage::MlsKeyPackageClaimAdmission) -> PersistenceResult<()> {
-    match (&admission.first_join, &admission.request.first_join_evidence) {
-        (None, None) => Ok(()),
-        (Some(allocation), Some(evidence)) => {
-            let assertion = &allocation.bundle.current_assertion;
-            let grant = &allocation.grant;
-            let at = Utc::now();
-            if at < grant.checked_at || at >= grant.expires_at.min(assertion.expires_at)
-                || assertion.current_generation != evidence.reservation.governance_generation
-                || assertion.current_service_id != grant.issuer_station_id
-                || assertion.realm_id != admission.request.intended_realm_id
-                || grant.request_digest.as_str() != arkret_canonical::canonical_sha256(&admission.request).map_err(denied)?
-            {
-                return Err(denied("first join allocation grant has expired or changed"));
-            }
-            Ok(())
-        }
-        _ => Err(denied("first join allocation lacks its verified private request")),
+fn require_reservation_window(admission: &coland_storage::MlsKeyPackageClaimAdmission) -> PersistenceResult<()> {
+    let request = &admission.request;
+    let window = request.mls_join_admission_receipt.as_ref()
+        .map(|receipt| (receipt.issued_at, receipt.commitment.reservation.expires_at))
+        .or_else(|| request.leaf_allocation.as_ref().map(|grant| (grant.issued_at, grant.expires_at)));
+    let at = Utc::now();
+    match (admission.post_join.is_some(), window) {
+        (false, None) => Ok(()),
+        (true, Some((start, end))) if start <= at && at < end => Ok(()),
+        _ => Err(denied("allocation requires a current verified authorization")),
     }
 }
 
-pub(crate) async fn freeze_first_join_allocation(
-    conn: &mut AsyncPgConnection, attempt: &PeerKeyPackageClaimAttempt<'_>,
+async fn freeze_leaf_allocation(
+    conn: &mut AsyncPgConnection,
+    attempt: &PeerKeyPackageClaimAttempt<'_>,
+    grant: &arkret_wire::MlsLeafAllocation,
 ) -> PersistenceResult<()> {
-    let Some(admission) = attempt.admission.as_ref() else { return Ok(()) };
-    let Some(allocation) = &admission.first_join else { return Ok(()) };
-    let evidence = admission.request.first_join_evidence.as_ref().ok_or_else(|| denied("first join reservation missing"))?;
-    let inserted = sql_query("INSERT INTO mls_first_join_allocations
-        (source_id,admission_id,claim_request_id,original_request,governor_grant,authority_bundle,signer_history)
-        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(&attempt.ledger.source_id)
-        .bind::<Text,_>(&evidence.reservation.admission_id)
-        .bind::<Text,_>(&attempt.ledger.claim_request_id)
-        .bind::<Jsonb,_>(serde_json::to_value(&admission.request).map_err(denied)?)
-        .bind::<Jsonb,_>(serde_json::to_value(&allocation.grant).map_err(denied)?)
-        .bind::<Jsonb,_>(serde_json::to_value(&allocation.bundle).map_err(denied)?)
-        .bind::<Jsonb,_>(serde_json::to_value(&allocation.signer_history).map_err(denied)?)
+    let current = crate::mls_group_current_states::held_current_value_in_connection(
+        conn, &grant.effective_scope, None,
+    ).await?.ok_or_else(|| PersistenceError::Conflict("temporarily_unavailable: leaf allocation awaits anchored MLS history".into()))?;
+    let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(
+        attempt.ledger.outcome.clone().ok_or_else(|| denied("missing signed allocation"))?,
+    ).map_err(denied)?;
+    let [record] = outcome.claims.as_slice() else { return Err(denied("expected one package")); };
+    let package = arkret_canonical::base64url_decode(&record.keypackage).map_err(denied)?;
+    if current.genesis_event_ref != grant.genesis_event_ref
+        || arkret_mls::keypackage_ciphersuite_canonical_id(&package).map_err(denied)? != current.cipher_suite.as_str() {
+        return Err(denied("leaf allocation differs from the accepted Genesis or suite"));
+    }
+    let realm = grant.effective_scope.realm_id();
+    let actor = serde_json::to_value(&grant.target.actor_id).map_err(denied)?;
+    let endpoint = serde_json::to_value(&grant.target.endpoint).map_err(denied)?;
+    let stream = arkret_wire::CommitStreamRef::Realm { realm_id: realm.clone() };
+    let anchored = sql_query("SELECT jsonb_build_object('event',e.envelope,'genesis_at',genesis.stream_position,'join_at',j.stream_position) AS payload
+        FROM realm_commits genesis JOIN canonical_events e ON e.pk=genesis.event_pk
+        JOIN realm_commits j ON j.stream_key=genesis.stream_key JOIN canonical_events member ON member.pk=j.event_pk
+        WHERE genesis.stream_key=$1 AND genesis.commit_json->>'event_ref'=$2
+          AND e.kind='ak.mls.genesis' AND e.state='committed' AND j.commit_id=$3 AND member.state='committed'")
+        .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
+        .bind::<Text,_>(grant.genesis_event_ref.as_str()).bind::<Text,_>(grant.target_membership_commit_id.as_str())
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+        .ok_or_else(|| PersistenceError::Conflict("temporarily_unavailable: ordered member and Genesis history unavailable".into()))?.payload;
+    let founder=&anchored["event"];
+    let authority=&founder["payload"]["creator_leaf_authority"];
+    let join_at=anchored["join_at"].as_u64().ok_or_else(||denied("invalid member stream position"))?;
+    let genesis_at=anchored["genesis_at"].as_u64().ok_or_else(||denied("invalid Genesis stream position"))?;
+    let mut latest=(genesis_at>=join_at && founder["actor_id"]==actor && authority["endpoint"]==endpoint
+        && authority["authorization_event_ref"].as_str()==Some(grant.target.authorization_event_ref.as_str()))
+        .then(||arkret_wire::MlsReplacedLeaf {commit_event_ref:grant.genesis_event_ref.clone(),consumed_proposal_ordinal:None});
+    if current.epoch>0 {
+        let complete=attempt.admission.as_ref().and_then(|a|a.post_join.as_ref()).and_then(|a|a.leaf_history.as_ref())
+            .filter(|history|history.cut==current).ok_or_else(||PersistenceError::Conflict("temporarily_unavailable: complete leaf history changed".into()))?;
+        for (_,creation) in complete.creations.iter().filter(|(position,_)|*position>=join_at) {
+            latest=Some(creation.clone());
+        }
+    }
+    if latest!=grant.replaced_leaf || (latest.is_none() && join_at>=genesis_at) {
+        return Err(denied("grant does not match the current generation's prior leaf creation"));
+    }
+    let reference = grant.replaced_leaf.as_ref().map(serde_json::to_value).transpose()
+        .map_err(denied)?.unwrap_or_else(|| serde_json::json!({}));
+    let inserted = sql_query("INSERT INTO mls_leaf_allocations
+        (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,predecessor,
+         source_id,claim_request_id,claim_id,allocation_digest)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(grant.target_membership_commit_id.as_str())
+        .bind::<Jsonb,_>(actor).bind::<Jsonb,_>(endpoint)
+        .bind::<Text,_>(grant.target.authorization_event_ref.as_str()).bind::<Jsonb,_>(reference)
+        .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_id)
+        .bind::<Text,_>(&record.claim_id).bind::<Text,_>(arkret_canonical::canonical_sha256(grant).map_err(denied)?)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if inserted != 1 {
-        return Err(PersistenceError::Conflict("duplicate_conflict: first admission already allocated".into()));
+        return Err(denied("the original allocation already occupies this leaf slot"));
     }
-    require_first_join_window(admission)
+    require_reservation_window(attempt.admission.as_ref().ok_or_else(|| denied("missing allocation"))?)
+}
+
+pub(crate) async fn freeze_post_join_allocation(
+    conn: &mut AsyncPgConnection, attempt: &PeerKeyPackageClaimAttempt<'_>,
+) -> PersistenceResult<()> {
+    let Some(admission) = &attempt.admission else { return Ok(()) };
+    if let Some(grant) = &admission.request.leaf_allocation {
+        return freeze_leaf_allocation(conn, attempt, grant).await;
+    }
+    let Some(receipt) = &admission.request.mls_join_admission_receipt else { return Ok(()) };
+    let r = &receipt.commitment.reservation;
+    let digest = admission.request.join_admission_receipt_digest.as_ref().ok_or_else(||denied("missing winning receipt digest"))?;
+    let join = admission.request.target_membership_commit_id.as_ref().ok_or_else(||denied("missing accepted join"))?;
+    let inserted = sql_query("INSERT INTO mls_post_join_allocations
+        (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,source_id,claim_request_id,receipt_digest)
+        SELECT realm_id,join_commit_id,$4,$5,$6,$7,$8,receipt_digest FROM mls_join_winning_receipts
+        WHERE realm_id=$1 AND join_commit_id=$2 AND receipt_digest=$3 AND recipient_station_id=$9
+        ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(join.as_str()).bind::<Text,_>(digest.as_str())
+        .bind::<Jsonb,_>(serde_json::to_value(&r.target.actor_id).map_err(denied)?)
+        .bind::<Jsonb,_>(serde_json::to_value(&r.target.endpoint).map_err(denied)?)
+        .bind::<Text,_>(r.target.authorization_event_ref.as_str()).bind::<Text,_>(&attempt.ledger.source_id)
+        .bind::<Text,_>(&attempt.ledger.claim_request_id)
+        .bind::<Text,_>(admission.request.service_binding.destination_id.as_str())
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    if inserted != 1 {
+        return Err(denied("post-join allocation requires the unique unused winning receipt"));
+    }
+    require_reservation_window(admission)
 }
 
 pub(crate) async fn require_admission(
@@ -502,7 +595,7 @@ pub(crate) async fn require_admission(
     if request.claim_request_id.as_str() != attempt.ledger.claim_request_id
         || request.service_binding.source_id.as_str() != attempt.ledger.source_id
         || request.mls_group_id.as_str() != attempt.mls_group_id
-        || request.expires_at.timestamp_millis() != attempt.claim_expires_at_unix_ms
+        || request.leaf_allocation.as_ref().map_or(request.expires_at, |g| g.expires_at.min(request.expires_at)).timestamp_millis() != attempt.claim_expires_at_unix_ms
         || arkret_canonical::canonical_sha256(request).map_err(denied)?
             != attempt.ledger.request_digest
     {
@@ -510,7 +603,7 @@ pub(crate) async fn require_admission(
             "claim admission differs from the exact signed command",
         ));
     }
-    require_first_join_window(admission)?;
+    require_reservation_window(admission)?;
     require_held_join(conn, request).await?;
     if let Some(room) = &admission.mimi_room_uri {
         let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody = serde_json::from_value(
@@ -795,17 +888,21 @@ pub(crate) fn finalize_claim_ledger(
     if now >= deadline || now.timestamp() < row.lifetime_not_before || now.timestamp() >= row.lifetime_not_after {
         return Err(denied("claim expired before allocation"));
     }
-    if let Some(allocation) = &admission.first_join {
-        let r = &admission.request.first_join_evidence.as_ref().ok_or_else(||denied("missing reservation"))?.reservation;
+    if let Some(allocation) = &admission.post_join {
+        let target = admission.request.mls_join_admission_receipt.as_ref().map(|r| &r.commitment.reservation.target)
+            .or_else(|| admission.request.leaf_allocation.as_ref().map(|g| &g.target))
+            .ok_or_else(|| denied("missing private allocation"))?;
         let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes,0).map_err(denied)?;
         if row.last_resort || leaf.signature_key.as_slice() != allocation.target_key
-            || r.target.actor_id != record.actor_id || r.target.endpoint != record.claim_attestation.endpoint
-            || record.device_authorize_event_id.as_ref() != Some(&r.target.authorization_event_ref)
+            || target.actor_id != record.actor_id || target.endpoint != record.claim_attestation.endpoint
+            || record.device_authorize_event_id.as_ref() != Some(&target.authorization_event_ref)
             || record.claim_attestation.leaf_signature_key_base64url.as_str() != arkret_canonical::base64url_encode(allocation.target_key)
-            || arkret_mls::keypackage_ciphersuite_canonical_id(&row.key_package_bytes).map_err(denied)? != r.cipher_suite.as_str() {
+            || admission.request.mls_join_admission_receipt.as_ref().is_some_and(|receipt|
+                arkret_mls::keypackage_ciphersuite_canonical_id(&row.key_package_bytes).ok()
+                    != Some(receipt.commitment.reservation.cipher_suite.as_str())) {
             return Err(denied("selected package differs from the authorized first join endpoint"));
         }
-        require_first_join_window(admission)?;
+        require_reservation_window(admission)?;
     }
     let proof = &mut record.claim_attestation;
     if arkret_canonical::sha256_digest(&row.key_package_bytes) != proof.keypackage_ref.as_str(){

@@ -12,7 +12,7 @@ use mls_public_fixture::MlsFixture;
 
 use super::{
     historical_roster_attestor_resolution, mls_public_fixture, ordinary_realm, recipient_actor,
-    signed_add_attestation, welcome,
+    signed_claim_batch, welcome,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -114,7 +114,8 @@ pub async fn add_for_identity(
         delivery,
         claim: None,
         applet_device_scope_guard: None,
-        roster_witness: None,
+        claim_source: None,
+
     };
     let resolution = historical_roster_attestor_resolution();
     assert_eq!(resolution.service_id, recipient.station_id);
@@ -125,36 +126,26 @@ pub async fn add_for_identity(
         .unwrap();
     assert_eq!(&current.value.current_mls_commit_event_ref, base);
     assert_eq!(current.value.epoch, epoch);
-    let genesis = current.value.genesis_event_ref;
-    let original_claim = original.map(|(_, original)| {
-        let proof: arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody =
-            serde_json::from_slice(
-                &original
-                    .roster_witness
-                    .as_ref()
-                    .unwrap()
-                    .signed_attest_add_request_canonical_json,
-            )
-            .unwrap();
-        proof.claim_outcome
-    });
-    let proof = signed_add_attestation(
-        &request,
-        &genesis,
-        &verified,
-        &package,
-        &resolution.service_id,
-        leaf.leaf_signature_key,
-        recipient.authorization_ref.event_id.clone(),
-        original_claim,
+    let original_claim = if let Some((_, original)) = original {
+        let key = original.claim.as_ref().unwrap();
+        #[derive(diesel::QueryableByName)]
+        struct Batch { #[diesel(sql_type = Jsonb)] outcome: serde_json::Value }
+        let stored = diesel::sql_query("SELECT outcome FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3")
+            .bind::<Text,_>(&key.source_id).bind::<Text,_>(&key.claim_request_id).bind::<Text,_>(&key.request_digest)
+            .get_result::<Batch>(&mut *pool.get().await.unwrap()).await.unwrap();
+        Some(serde_json::from_value(stored.outcome).unwrap())
+    } else { None };
+    let batch = signed_claim_batch(
+        &request, &verified, &package, &resolution.service_id, leaf.leaf_signature_key,
+        recipient.authorization_ref.event_id.clone(), original_claim,
     );
-    let receipt = &proof.claim_outcome.claim_receipt;
+    let receipt = &batch.claim_receipt;
     let key = MlsWelcomeClaimLedgerKey {
         source_id: receipt.source_id.to_string(),
         claim_request_id: receipt.claim_request_id.to_string(),
         request_digest: receipt.request_digest.to_string(),
     };
-    let outcome = serde_json::to_value(&proof.claim_outcome).unwrap();
+    let outcome = serde_json::to_value(&batch).unwrap();
     let mut conn = pool.get().await.unwrap();
     if let Some((_, original)) = original {
         assert_eq!(original.claim.as_ref(), Some(&key));
@@ -197,12 +188,10 @@ pub async fn add_for_identity(
         .unwrap();
     }
     verified.claim = Some(key);
-    verified.roster_witness = Some(coland_storage::VerifiedMlsRecipientRosterWitness {
-        claim_issuer_resolution: None,
-        accepted_genesis_event_ref: genesis,
-        signed_attest_add_request_canonical_json: arkret_canonical::canonical_json_bytes(&proof)
-            .unwrap(),
-        local_attestor_resolution: Some(resolution),
+    verified.claim_source = Some(arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+        claim_attestation: batch.claims[0].claim_attestation.clone(),
+        claim_issuer_resolution: resolution,
+        leaf_allocation: None,
     });
     request.authority_commit.welcomes = vec![verified];
     request.authority_commit.recipient_queue_capacity = 10;

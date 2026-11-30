@@ -518,17 +518,12 @@ async fn retain_public_blob(state: &AppState, bytes: &[u8]) -> coland_storage::M
     }
 }
 
-async fn native_add_witness(
+async fn native_claim_source(
     state: &AppState,
     outcome: &KeyPackagesClaimResponseBody,
     welcome: &MlsWelcomeDelivery,
-    genesis: &arkret_wire::EventId,
-    position: u64,
     leaf_key: arkret_wire::Base64UrlString,
-) -> coland_storage::VerifiedMlsRecipientRosterWitness {
-    use arkret_models_collaboration::mls_roster_authority::{
-        MlsAddAuthorityAttestation, MlsAttestAddRequestBody,
-    };
+) -> arkret_models_collaboration::authority_commit::MlsAddClaimSource {
     let mut response = TestClient::get(format!(
         "http://localhost/_arkret/open/services/{}/resolution",
         state.service_core_id()
@@ -544,51 +539,13 @@ async fn native_add_witness(
     assert_eq!(response.status_code, Some(StatusCode::OK), "{body}");
     let resolution: arkret_models_identity::AuthenticatedServiceResolution =
         serde_json::from_str(&body).unwrap();
-    let record = &outcome.claims[0];
-    let mut attestation = MlsAddAuthorityAttestation {
-        attestor_station_id: state.service_core_id(),
-        realm_id: welcome.realm_id.clone(),
-        effective_scope: welcome.effective_scope.clone(),
-        mls_group_id: welcome.effective_scope.canonical_mls_group_id().unwrap(),
-        genesis_event_ref: genesis.clone(),
-        commit_event_ref: welcome.commit_event_ref.clone(),
-        commit_stream_position: position,
-        epoch: 1,
-        welcome_id: welcome.welcome_id.clone(),
-        claim_id: welcome.keypackage_claim_ref.clone(),
-        actor_id: welcome.recipient_actor_id.clone(),
-        endpoint: welcome.recipient_endpoint.clone(),
-        authorization_event_ref: record.device_authorize_event_id.clone().unwrap(),
-        leaf_signature_key_base64url: leaf_key,
-        claim_record_digest: arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(record).unwrap(),
-        )
-        .unwrap(),
-        claim_receipt: outcome.claim_receipt.clone(),
-        claim_authority_ref: None,
-        attested_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
-        signature: outcome.claim_receipt.signature.clone(),
-    };
-    attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &state.notary_signing_key().to_bytes(),
-        state
-            .service_verification_method("notary-key")
-            .unwrap()
-            .as_str(),
-        &attestation.signing_bytes().unwrap(),
-    )
-    .unwrap();
-    let request = MlsAttestAddRequestBody {
-        attestation,
-        claim_outcome: outcome.clone(),
-    };
-    request.validate_claim_binding().unwrap();
-    coland_storage::VerifiedMlsRecipientRosterWitness {
-        accepted_genesis_event_ref: genesis.clone(),
-        signed_attest_add_request_canonical_json: arkret_canonical::canonical_json_bytes(&request)
-            .unwrap(),
-        local_attestor_resolution: Some(resolution),
-        claim_issuer_resolution: None,
+    arkret::verify_keypackage_claim_outcome(outcome, &resolution).unwrap();
+    let proof = &outcome.claims.iter().find(|entry| entry.claim_id == welcome.keypackage_claim_ref.as_str()).unwrap().claim_attestation;
+    assert_eq!(proof.leaf_signature_key_base64url, leaf_key);
+    arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+        claim_attestation: proof.clone(),
+        claim_issuer_resolution: resolution,
+        leaf_allocation: None,
     }
 }
 
@@ -1213,12 +1170,10 @@ async fn mls_lifecycle_body() {
         .into_iter()
         .find(|leaf| leaf.actor_id == bob.actor)
         .unwrap();
-    let roster_witness = native_add_witness(
+    let source = native_claim_source(
         &state,
         &outcome,
         &welcome,
-        &genesis_ref,
-        commit_request.authority_commit.commit.stream_position,
         recipient_leaf.signature_key,
     )
     .await;
@@ -1230,7 +1185,8 @@ async fn mls_lifecycle_body() {
             request_digest: ledger.request_digest.clone(),
         }),
         applet_device_scope_guard: None,
-        roster_witness: Some(roster_witness),
+        claim_source: Some(source),
+
     }];
     commit_request.authority_commit.recipient_queue_capacity = 16;
     let mut commit_request = Box::pin(ordinary_realm::source_request(&pool, commit_request)).await;

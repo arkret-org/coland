@@ -145,6 +145,7 @@ fn committed_replication_payload() -> String {
         PeerAuthoritySubmitRequestBody::CommittedReplication(PeerCommittedReplicationRequestBody {
             branch: CommittedReplicationBranch::CommittedReplication,
             replications: vec![CommittedEventSubmission {
+                join_admission_receipt_digest: None,
                 producer_signer_fact: None,
                 event_submission: arkret_wire::EventAdmissionSubmission::new(event),
                 source_commit,

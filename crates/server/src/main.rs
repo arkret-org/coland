@@ -469,6 +469,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     let _federation_dispatcher = coland_http::routing::federation::outbox::spawn(state.clone());
     // Member Station replica anchors a restart or an unreachable governing
     // Station left pending (`federation.md` section 4.1.1).
+    let _mls_claim_maintenance = coland_http::state::spawn_mls_claim_maintenance(state.clone());
     let _replica_anchor_sweeper = coland_http::state::spawn_pending_anchor_sweeper(state.clone());
     let _applet_completion_sweeper =
         coland_http::state::spawn_pending_applet_completion_sweeper(state.clone());

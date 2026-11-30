@@ -379,6 +379,35 @@ fn commit_event_unit_with_idempotency_impl<'a>(
     })
 }
 
+async fn verify_join_admission(
+    state: &AppState, submission: &EventAdmissionSubmission, producer: &AdmittedProducer,
+) -> ServiceResult<()> {
+    let Some(receipt) = &submission.mls_join_admission_receipt else { return Ok(()) };
+    let reservation = &receipt.commitment.reservation;
+    submission.validate().map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    let history = crate::routing::identity::agents::evidence::fetch_service_resolution(state, &reservation.issuer_station_id, None)
+        .await.map_err(|e| ServiceError::Conflict(format!("revision_unavailable: {e:?}")))?;
+    arkret::verify_mls_join_receipt_signature(receipt, &history)
+        .map_err(|e| ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string()))?;
+    let Some(delegation) = &submission.membership_compensation_delegation else { return Ok(()) };
+    let method = &delegation.proof.verification_method;
+    let key = match producer {
+        AdmittedProducer::Forwarded(source) => arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: arkret_canonical::base64url_decode(source.producer_signer_fact.key.public_key_base64url.as_str())
+                .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
+        },
+        AdmittedProducer::Local(_) => {
+            let account = submission.event.actor_id.as_account_id()
+                .ok_or_else(|| ServiceError::SchemaViolation("conditional delegation needs its original Account author".into()))?;
+            super::authority_producer_validation::account_device_producer_key(state, account, method).await?.0
+        }
+        _ => return Err(ServiceError::SchemaViolation("conditional delegation requires the original Human Device".into())),
+    };
+    let bytes = delegation.signing_bytes().map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    arkret_signatures::Ed25519DetachedJwsVerifier::new().verify_detached_jws(&delegation.proof.jws, &bytes, &key)
+        .map_err(|e| ServiceError::protocol(arkret_wire::ErrorCode::SignatureInvalid, e.to_string()))
+}
+
 async fn prepare_self_event_unit(
     state: &AppState,
     submission: &EventAdmissionSubmission,
@@ -393,6 +422,7 @@ async fn prepare_self_event_unit(
             "a recovery checkpoint requires the native holder at its own Station".into(),
         ));
     }
+    crate::boxed_future(|| verify_join_admission(state, submission, &producer)).await?;
     let event = &submission.event;
     let private_governance = matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. });
     if private_governance
@@ -592,12 +622,6 @@ async fn prepare_self_event_unit(
         super::authority_forward::stage_control_source(state, &transaction, origin_source)
     })
     .await?;
-    if event.kind == arkret_wire::EventKind::MlsCommit {
-        crate::boxed_future(|| {
-            super::authority_mls_unit::attach_local_roster_witnesses(state, &mut transaction)
-        })
-        .await?;
-    }
     let canonical_bytes = arkret_canonical::canonical_json_bytes(
         &event
             .digest_payload()
@@ -681,7 +705,7 @@ async fn prepare_self_event_unit(
         idempotency,
         deliveries: Vec::new(),
         realm_fanout_source: (!private_governance)
-            .then(|| EventAdmissionSubmission::new(submission.event.clone())),
+            .then(|| submission.clone()),
     };
     let realm_organization_proof = crate::boxed_future(|| {
         crate::routing::organizations::prepare_realm_organization_proof(state, event)
@@ -716,13 +740,27 @@ fn commit_prepared_self_event_unit<'a>(
     state: &'a AppState,
     submission: &'a EventAdmissionSubmission,
     prepared: Box<PreparedSelfEventUnit>,
-) -> impl std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a>> {
     let PreparedSelfEventUnit {
         command,
         realm_organization_proof,
         event_approvals,
         projection,
     } = *prepared;
+    if !command.authority_commit.welcomes.is_empty() {
+        return Box::pin(async move {
+            let result=state.persistence().commit_mls_add(*command,realm_organization_proof,event_approvals,state.notary_signing_key()).await;
+            let mut projection=projection;
+            match result {
+                Ok(commit)=>projection.transaction.commit=commit,
+                Err(error)=>{
+                    if let Some(original)=crate::boxed_future(||exact_replay(state,&submission.event)).await? {return Ok(original)}
+                    return super::authority_direct_conversation::relay_direct_conversation_refusal(error);
+                }
+            }
+            Box::pin(finish_self_event_unit(state,submission,projection)).await
+        })
+    }
     let committed: std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -893,6 +931,7 @@ pub(crate) async fn submit_applet_event(
     }
     let submission = EventAdmissionSubmission {
         mls_join_admission_receipt: None,
+        membership_compensation_delegation: None,
         event,
         approval_signatures: None,
     };

@@ -2025,8 +2025,10 @@ async fn consumed_sidecar_agent_scenario(
         let requester_authorize = principal.history.events.iter()
             .find(|event| event.kind == EventKind::DeviceAuthorize).unwrap().event_id.clone();
         let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
-            first_join_evidence: None,
-            first_join_evidence_digest: None,
+            leaf_allocation_digest: None,
+            leaf_allocation: None,
+            mls_join_admission_receipt: None,
+            join_admission_receipt_digest: None,
             target_membership_commit_id: None,
             claim_request_id: request_id.clone(), target_account_id: None, target_actor_id: None,
             requester_account_id: Some(controller.clone()), requester_actor_id: None,
@@ -2096,7 +2098,7 @@ async fn consumed_sidecar_agent_scenario(
         };
         let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
             sign_claim: std::sync::Arc::new(|bytes| ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83;32]), bytes).to_bytes()),
-            first_join: None,
+            post_join: None,
             request: claim_command, requester: None, mimi_room_uri: None, claim_issuer_resolution: None,
         });
         let group_id = scope.canonical_mls_group_id().unwrap();
@@ -2256,11 +2258,10 @@ async fn consumed_sidecar_agent_scenario(
                 request_digest: ledger.request_digest.clone(),
             }),
             applet_device_scope_guard: None,
-            roster_witness: Some(sidecar_readiness::add_witness(
+
+            claim_source: Some(sidecar_readiness::claim_source(
                 claim_outcome,
                 &delivery,
-                &base,
-                request.authority_commit.commit.stream_position,
                 tracker
                     .leaves()
                     .unwrap()
@@ -12024,11 +12025,10 @@ async fn owned_consumer_queue_later_welcome(
             request_digest: ledger.request_digest.clone(),
         }),
         applet_device_scope_guard: None,
-        roster_witness: Some(sidecar_readiness::add_witness(
+
+        claim_source: Some(sidecar_readiness::claim_source(
             claim_outcome,
             &delivery,
-            &base,
-            request.authority_commit.commit.stream_position,
             tracker
                 .leaves()
                 .unwrap()

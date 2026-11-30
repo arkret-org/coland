@@ -1195,6 +1195,7 @@ fn replica(
         CommittedReplicaRole::HeldStream
     };
     CommittedReplica {
+        join_admission_receipt_digest: None,
         producer_signer_fact: request.authority_commit.producer_signer_fact.clone(),
         local_service_id: member_station(),
         authority: governance_authority(unit),
@@ -5174,26 +5175,20 @@ fn replicated_welcome(
         },
         claim: Some(claim),
         applet_device_scope_guard: None,
-        roster_witness: None,
+        claim_source: None,
+
     }
 }
 
 /// A signed fixture handed to storage after the serving layer has verified
 /// both Station signatures and the exact committed-replication provenance.
 /// This PG test checks atomic durability, not historical DID resolution.
-fn recipient_roster_witness(
+fn recipient_claim_source(
     commit: &EventCommitRequest,
-    genesis_ref: &arkret_wire::EventId,
     welcome: &coland_storage::VerifiedMlsWelcome,
     claim_key: &coland_storage::MlsWelcomeClaimLedgerKey,
     authorization_event_ref: &arkret_wire::EventId,
-) -> (
-    coland_storage::VerifiedMlsRecipientRosterWitness,
-    serde_json::Value,
-) {
-    use arkret_models_collaboration::mls_roster_authority::{
-        MlsAddAuthorityAttestation, MlsAttestAddRequestBody,
-    };
+) -> (arkret_models_collaboration::authority_commit::MlsAddClaimSource, serde_json::Value) {
     use arkret_models_crypto::{
         KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody,
         PeerKeyPackageClaimReceipt, PeerKeyPackagesClaimFields,
@@ -5275,57 +5270,31 @@ fn recipient_roster_witness(
         claims: vec![record],
         claim_receipt: receipt.clone(),
     };
-    let mut attestation = MlsAddAuthorityAttestation {
-        attestor_station_id: member_station(),
-        realm_id: delivery.realm_id.clone(),
-        effective_scope: delivery.effective_scope.clone(),
-        mls_group_id: delivery.effective_scope.canonical_mls_group_id().unwrap(),
-        genesis_event_ref: genesis_ref.clone(),
-        commit_event_ref: delivery.commit_event_ref.clone(),
-        commit_stream_position: commit.authority_commit.commit.stream_position,
-        epoch: 1,
-        welcome_id: delivery.welcome_id.clone(),
-        claim_id: delivery.keypackage_claim_ref.clone(),
-        actor_id: delivery.recipient_actor_id.clone(),
-        endpoint: delivery.recipient_endpoint.clone(),
-        authorization_event_ref: authorization_event_ref.clone(),
-        leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(
-            arkret_canonical::base64url_encode([7; 32]),
-        )
-        .unwrap(),
-        claim_record_digest: arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(&outcome.claims[0]).unwrap(),
-        )
-        .unwrap(),
-        claim_receipt: receipt,
-        claim_authority_ref: None,
-        attested_at: at,
-        signature: placeholder(),
+    use arkret_models_identity::{AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
+        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence, normalized_did_document_digest};
+    let did = device_authorization_history::did_web_station(&member_station());
+    let public = ed25519_dalek::SigningKey::from_bytes(&[19;32]).verifying_key();
+    let document = serde_json::from_value(serde_json::json!({
+        "id":did,
+        "verificationMethod":[{"id":verification_method,"type":"Multikey","controller":did,
+            "publicKeyMultibase":arkret_canonical::ed25519_pubkey_to_did_key_multibase(public.as_bytes())}],
+        "assertionMethod":[verification_method],
+        "service":[{"id":format!("{did}#service"),"type":"ArkretService","service_kind":"station","serviceEndpoint":"https://member-station.example/"}]
+    })).unwrap();
+    let digest = normalized_did_document_digest(&document).unwrap();
+    let version = format!("synthetic-jcs-sha256:{}",digest.as_str().trim_start_matches("sha256:"));
+    let history = AuthenticatedServiceResolution {
+        service_id:member_station(),service_kind:"station".into(),normalized_did_document:document,
+        method_history_evidence:ResolutionMethodHistoryEvidence::DidWebDocument {
+            boundary:ResolutionMethodEvidenceBoundary {from_method_history_head:digest.to_string(),to_method_history_head:digest.to_string(),
+                from_version_id:version.clone(),to_version_id:version},
+            evidence:DidBindingEvidenceReceipt {kind:DidBindingEvidenceKind::AkDidBindingEvidenceV1,method:"web".into(),document_digest:digest,method_proofs:vec![]},
+        }
     };
-    attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &[19; 32],
-        &verification_method,
-        &attestation.signing_bytes().unwrap(),
-    )
-    .unwrap();
-    let request = MlsAttestAddRequestBody {
-        attestation,
-        claim_outcome: outcome,
-    };
-    request.validate_claim_binding().unwrap();
-    let json = serde_json::to_value(&request.claim_outcome).unwrap();
-    (
-        coland_storage::VerifiedMlsRecipientRosterWitness {
-            accepted_genesis_event_ref: genesis_ref.clone(),
-            signed_attest_add_request_canonical_json: arkret_canonical::canonical_json_bytes(
-                &request,
-            )
-            .unwrap(),
-            local_attestor_resolution: None,
-            claim_issuer_resolution: None,
-        },
-        json,
-    )
+    let proof = outcome.claims[0].claim_attestation.clone();
+    arkret::verify_keypackage_claim_outcome(&outcome,&history).unwrap();
+    (arkret_models_collaboration::authority_commit::MlsAddClaimSource {claim_attestation:proof,claim_issuer_resolution:history,leaf_allocation:None},
+        serde_json::to_value(outcome).unwrap())
 }
 
 /// The `ak.mls.commit` payload of a Commit over `base` at `previous_epoch`.
@@ -5389,14 +5358,14 @@ async fn queued_welcomes(pool: &PgPool) -> Vec<String> {
         .collect()
 }
 
-async fn recipient_roster_outbox_count(pool: &PgPool) -> i64 {
+async fn recipient_winner_count(pool: &PgPool) -> i64 {
     #[derive(diesel::QueryableByName)]
     struct CountRow {
         #[diesel(sql_type = BigInt)]
         count: i64,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT COUNT(*) AS count FROM mls_add_authority_attestation_outbox")
+    diesel::sql_query("SELECT COUNT(*) AS count FROM mls_recipient_claim_winners")
         .get_result::<CountRow>(&mut *conn)
         .await
         .unwrap()
@@ -5558,7 +5527,7 @@ async fn replicated_welcomes_queue_with_their_commit_replica_or_on_replay() {
 /// Welcome. A conflicting replay or a refused Welcome cannot leave a partial
 /// queue/binding/outbox, and short-lived claim cleanup cannot erase the proof.
 #[tokio::test]
-async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent() {
+async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     use coland_storage::MlsKeyPackageStore as _;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -5612,14 +5581,13 @@ async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent()
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
     let claim = member_claim(&pool, &claim_id, "claimed").await;
     let mut first = replicated_welcome(&commit, &bob, &device.device_id, &claim_id, claim.clone());
-    let (witness, outcome_json) = recipient_roster_witness(
+    let (witness, outcome_json) = recipient_claim_source(
         &commit,
-        &genesis_ref,
         &first,
         &claim,
         &device.authorization_ref.event_id,
     );
-    first.roster_witness = Some(witness.clone());
+    first.claim_source = Some(witness.clone());
     {
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query(
@@ -5649,7 +5617,7 @@ async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent()
             CommittedReplicaOutcome::Duplicate
         );
     }
-    assert_eq!(recipient_roster_outbox_count(&pool).await, 1);
+    assert_eq!(recipient_winner_count(&pool).await, 1);
     assert_eq!(
         queued_welcomes(&pool).await,
         vec![first.delivery.welcome_id.to_string()]
@@ -5670,15 +5638,15 @@ async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent()
             .is_err(),
         "an exact Commit replay cannot change immutable Genesis provenance"
     );
-    assert_eq!(recipient_roster_outbox_count(&pool).await, 1);
+    assert_eq!(recipient_winner_count(&pool).await, 1);
 
     // Same Welcome, different signed historical claim: the frozen row wins.
     let mut conflicting = first.clone();
     let other_auth =
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x46; 32]);
     let (other_witness, _) =
-        recipient_roster_witness(&commit, &genesis_ref, &first, &claim, &other_auth);
-    conflicting.roster_witness = Some(other_witness);
+        recipient_claim_source(&commit, &first, &claim, &other_auth);
+    conflicting.claim_source = Some(other_witness);
     store
         .queue_replicated_welcomes(
             &commit.authority_commit.event,
@@ -5689,7 +5657,7 @@ async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent()
         )
         .await
         .unwrap();
-    assert_eq!(recipient_roster_outbox_count(&pool).await, 1);
+    assert_eq!(recipient_winner_count(&pool).await, 1);
 
     // A fresh claim's malformed witness is rejected *after* queue/binding
     // staging; its nested transaction rolls every such write back.
@@ -5702,7 +5670,7 @@ async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent()
         &refused_claim_id,
         refused_claim,
     );
-    refused.roster_witness = Some(witness);
+    refused.claim_source = Some(witness);
     store
         .queue_replicated_welcomes(
             &commit.authority_commit.event,
@@ -5713,7 +5681,7 @@ async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent()
         )
         .await
         .unwrap();
-    assert_eq!(recipient_roster_outbox_count(&pool).await, 1);
+    assert_eq!(recipient_winner_count(&pool).await, 1);
     assert_eq!(
         queued_welcomes(&pool).await,
         vec![first.delivery.welcome_id.to_string()]
@@ -5726,91 +5694,17 @@ async fn recipient_mls_add_attestation_outbox_is_atomic_durable_and_idempotent()
             .is_none()
     );
 
-    // The claim ledger's normal retention does not own this durable proof.
-    {
-        let mut conn = pool.get().await.unwrap();
-        diesel::sql_query(
-            "DELETE FROM peer_keypackage_claims \
-             WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3",
-        )
-        .bind::<Text, _>(&claim.source_id)
-        .bind::<Text, _>(&claim.claim_request_id)
-        .bind::<Text, _>(&claim.request_digest)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    // A fresh database checkout recovers the exact native winner and claim digest.
+    #[derive(diesel::QueryableByName)]
+    struct Winner {
+        #[diesel(sql_type=Text)] commit_event_ref: String,
+        #[diesel(sql_type=Text)] claim_digest: String,
     }
-    assert_eq!(recipient_roster_outbox_count(&pool).await, 1);
-    let proof: arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody =
-        serde_json::from_slice(
-            &first
-                .roster_witness
-                .as_ref()
-                .unwrap()
-                .signed_attest_add_request_canonical_json,
-        )
-        .unwrap();
-    let frozen = store
-        .mls_recipient_attestation(
-            &proof.attestation.commit_event_ref,
-            &proof.attestation.welcome_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        arkret_canonical::canonical_json_bytes(&frozen).unwrap(),
-        arkret_canonical::canonical_json_bytes(&proof).unwrap()
-    );
-    assert_eq!(
-        store
-            .pending_mls_recipient_attestations(32)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    let wrong_digest = arkret_wire::Hash::new(format!("sha256:{}", "9".repeat(64))).unwrap();
-    assert!(
-        store
-            .acknowledge_mls_recipient_attestation(&proof, &wrong_digest, chrono::Utc::now())
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        store
-            .pending_mls_recipient_attestations(32)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    let digest =
-        arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&proof).unwrap()).unwrap();
-    for _ in 0..2 {
-        store
-            .acknowledge_mls_recipient_attestation(&proof, &digest, chrono::Utc::now())
-            .await
-            .unwrap();
-    }
-    assert!(
-        store
-            .pending_mls_recipient_attestations(32)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        store
-            .mls_recipient_attestation(
-                &proof.attestation.commit_event_ref,
-                &proof.attestation.welcome_id
-            )
-            .await
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(recipient_roster_outbox_count(&pool).await, 1);
+    let mut conn = pool.get().await.unwrap();
+    let actual = diesel::sql_query("SELECT commit_event_ref,claim_digest FROM mls_recipient_claim_winners WHERE claim_id=$1")
+        .bind::<Text,_>(&claim_id).get_result::<Winner>(&mut *conn).await.unwrap();
+    assert_eq!(actual.commit_event_ref, commit.authority_commit.event.event_id.as_str());
+    assert_eq!(actual.claim_digest, arkret_canonical::canonical_sha256(&first.claim_source.as_ref().unwrap().claim_attestation).unwrap());
 }
 
 /// Private source candidates never establish peer obligations. Shared candidates

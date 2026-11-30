@@ -191,6 +191,11 @@ impl PgPersistenceStore {
 
 #[async_trait::async_trait]
 impl EventCommitUnitOfWork for PgPersistenceStore {
+    async fn commit_mls_add(&self, request: coland_storage::EventBatchCommitRequest, sign: &coland_storage::MlsAdmissionCommitSigner<'_>)
+        -> PersistenceResult<arkret_wire::RealmCommit> {
+        self.event_commits.commit_mls_add(request,sign).await
+    }
+
     async fn commit_event(
         &self,
         request: EventCommitRequest,

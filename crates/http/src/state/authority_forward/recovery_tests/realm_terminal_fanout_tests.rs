@@ -191,6 +191,7 @@ async fn install_opening_anchor(
     let tx = &join.authority_commit;
     store
         .install_committed_replica(&CommittedReplica {
+            join_admission_receipt_digest: None,
             local_service_id: receiver.state.service_core_id(),
             authority: tx.expected_authority.clone(),
             historical_commit: None,

@@ -1876,7 +1876,8 @@ fn remote_welcome(
         delivery: welcome(commit, &recipient, &claim_id()),
         claim: None,
         applet_device_scope_guard: None,
-        roster_witness: None,
+        claim_source: None,
+
     }
 }
 
@@ -1938,40 +1939,16 @@ async fn frozen_remote_welcomes(
     .collect()
 }
 
-fn signed_remote_add_attestation(
-    commit: &EventCommitRequest,
-    genesis_ref: &arkret_wire::EventId,
-    welcome: &VerifiedMlsWelcome,
-    keypackage: &arkret_models_crypto::MlsKeyPackageRecord,
-    station: &arkret_wire::DidCoreId,
-    leaf_key: arkret_wire::Base64UrlString,
-) -> arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody {
-    signed_add_attestation(
-        commit,
-        genesis_ref,
-        welcome,
-        keypackage,
-        station,
-        leaf_key,
-        arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [71_u8; 32]),
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-fn signed_add_attestation(
+fn signed_claim_batch(
     commit: &EventCommitRequest,
-    genesis_ref: &arkret_wire::EventId,
     welcome: &VerifiedMlsWelcome,
     keypackage: &arkret_models_crypto::MlsKeyPackageRecord,
     station: &arkret_wire::DidCoreId,
     leaf_key: arkret_wire::Base64UrlString,
     authorization_event_ref: arkret_wire::EventId,
     original_claim: Option<arkret_models_crypto::KeyPackagesClaimResponseBody>,
-) -> arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody {
-    use arkret_models_collaboration::mls_roster_authority::{
-        MlsAddAuthorityAttestation, MlsAttestAddRequestBody,
-    };
+) -> arkret_models_crypto::KeyPackagesClaimResponseBody {
     use arkret_models_crypto::{
         KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody,
         PeerKeyPackageClaimReceipt, PeerKeyPackagesClaimFields,
@@ -2072,47 +2049,7 @@ fn signed_add_attestation(
     assert_eq!(record.claim_id, delivery.keypackage_claim_ref.as_str());
     assert_eq!(record.keypackage, keypackage.keypackage);
     assert_eq!(record.device_authorize_event_id.as_ref(), Some(&authorization_event_ref));
-    let receipt = outcome.claim_receipt.clone();
-    let mut attestation = MlsAddAuthorityAttestation {
-        claim_authority_ref: None,
-        attestor_station_id: delivery
-            .recipient_actor_id
-            .fixed_route_service_id()
-            .expect("fixture recipient is an Account")
-            .clone(),
-        realm_id: delivery.realm_id.clone(),
-        effective_scope: delivery.effective_scope.clone(),
-        mls_group_id: delivery.effective_scope.canonical_mls_group_id().unwrap(),
-        genesis_event_ref: genesis_ref.clone(),
-        commit_event_ref: delivery.commit_event_ref.clone(),
-        commit_stream_position: commit.authority_commit.commit.stream_position,
-        epoch: commit.authority_commit.mls_state.as_ref().unwrap().epoch,
-        welcome_id: delivery.welcome_id.clone(),
-        claim_id: delivery.keypackage_claim_ref.clone(),
-        actor_id: delivery.recipient_actor_id.clone(),
-        endpoint: delivery.recipient_endpoint.clone(),
-        authorization_event_ref,
-        leaf_signature_key_base64url: leaf_key,
-        claim_record_digest: arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(&outcome.claims[0]).unwrap(),
-        )
-        .unwrap(),
-        claim_receipt: receipt,
-        attested_at: at,
-        signature: placeholder(),
-    };
-    attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &[19; 32],
-        &method,
-        &attestation.signing_bytes().unwrap(),
-    )
-    .unwrap();
-    let request = MlsAttestAddRequestBody {
-        attestation,
-        claim_outcome: outcome,
-    };
-    request.validate_claim_binding().unwrap();
-    request
+    outcome
 }
 
 fn historical_roster_attestor_resolution() -> arkret_models_identity::AuthenticatedServiceResolution
@@ -2155,34 +2092,29 @@ fn historical_roster_attestor_resolution() -> arkret_models_identity::Authentica
     }
 }
 
-async fn installed_add_attestation_count(pool: &PgPool) -> i64 {
+async fn installed_add_claim_count(pool: &PgPool) -> i64 {
     #[derive(diesel::QueryableByName)]
     struct Row {
         #[diesel(sql_type = BigInt)]
         count: i64,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT COUNT(*) AS count FROM mls_add_authority_attestations")
+    diesel::sql_query("SELECT COUNT(*) AS count FROM mls_roster_add_claims")
         .get_result::<Row>(&mut *conn)
         .await
         .unwrap()
         .count
 }
 
-async fn frozen_roster_attestor_resolution(pool: &PgPool) -> Vec<u8> {
+async fn frozen_claim_resolution(pool: &PgPool) -> serde_json::Value {
     #[derive(diesel::QueryableByName)]
     struct Row {
-        #[diesel(sql_type = Binary)]
-        attestor_resolution_canonical_json: Vec<u8>,
+        #[diesel(sql_type = Jsonb)]
+        claim_issuer_resolution: serde_json::Value,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "SELECT attestor_resolution_canonical_json FROM mls_add_authority_attestations",
-    )
-    .get_result::<Row>(&mut *conn)
-    .await
-    .unwrap()
-    .attestor_resolution_canonical_json
+    diesel::sql_query("SELECT claim_issuer_resolution FROM mls_roster_add_claims")
+        .get_result::<Row>(&mut *conn).await.unwrap().claim_issuer_resolution
 }
 
 #[tokio::test]
@@ -2295,11 +2227,11 @@ async fn same_station_add_installs_signed_history_atomically() {
         delivery,
         claim: None,
         applet_device_scope_guard: None,
-        roster_witness: None,
+        claim_source: None,
+
     };
-    let proof = signed_add_attestation(
+    let outcome = signed_claim_batch(
         &commit,
-        &genesis_ref,
         &local,
         &package,
         &station,
@@ -2307,7 +2239,7 @@ async fn same_station_add_installs_signed_history_atomically() {
         recipient.authorization_ref.event_id.clone(),
         None,
     );
-    let receipt = &proof.claim_outcome.claim_receipt;
+    let receipt = &outcome.claim_receipt;
     let key = MlsWelcomeClaimLedgerKey {
         source_id: station.to_string(),
         claim_request_id: receipt.claim_request_id.to_string(),
@@ -2323,7 +2255,7 @@ async fn same_station_add_installs_signed_history_atomically() {
     .bind::<Text, _>(&key.source_id)
     .bind::<Text, _>(&key.claim_request_id)
     .bind::<Text, _>(&key.request_digest)
-    .bind::<Jsonb, _>(serde_json::to_value(&proof.claim_outcome).unwrap())
+    .bind::<Jsonb, _>(serde_json::to_value(&outcome).unwrap())
     .bind::<BigInt, _>(receipt.expires_at.timestamp_millis())
     .bind::<BigInt, _>(receipt.expires_at.timestamp())
     .bind::<BigInt, _>(at.timestamp())
@@ -2332,32 +2264,28 @@ async fn same_station_add_installs_signed_history_atomically() {
     .unwrap();
     drop(conn);
     local.claim = Some(key);
-    local.roster_witness = Some(coland_storage::VerifiedMlsRecipientRosterWitness {
-        claim_issuer_resolution: None,
-        accepted_genesis_event_ref: genesis_ref.clone(),
-        signed_attest_add_request_canonical_json: arkret_canonical::canonical_json_bytes(&proof)
-            .unwrap(),
-        local_attestor_resolution: Some(resolution.clone()),
+    local.claim_source = Some(arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+        claim_attestation: outcome.claims[0].claim_attestation.clone(),
+        claim_issuer_resolution: resolution.clone(),
+        leaf_allocation: None,
     });
     commit.authority_commit.welcomes = vec![local.clone()];
     commit.authority_commit.recipient_queue_capacity = 4;
     let mut tampered = commit.clone();
     tampered.authority_commit.welcomes[0]
-        .roster_witness
+        .claim_source
         .as_mut()
         .unwrap()
-        .local_attestor_resolution
-        .as_mut()
-        .unwrap()
+        .claim_issuer_resolution
         .service_kind = "other".to_owned();
-    assert_zero_write_refusal(&pool, &tampered, ConflictCode::DuplicateConflict).await;
-    assert_eq!(installed_add_attestation_count(&pool).await, 0);
+    assert_zero_write_refusal(&pool, &tampered, ConflictCode::SignatureInvalid).await;
+    assert_eq!(installed_add_claim_count(&pool).await, 0);
     uow.commit_event(commit.clone()).await.unwrap();
     assert_eq!(welcome_count(&pool).await, 1);
-    assert_eq!(installed_add_attestation_count(&pool).await, 1);
+    assert_eq!(installed_add_claim_count(&pool).await, 1);
     assert_eq!(
-        frozen_roster_attestor_resolution(&pool).await,
-        arkret_canonical::canonical_json_bytes(&resolution).unwrap(),
+        frozen_claim_resolution(&pool).await,
+        serde_json::json!(resolution),
     );
 }
 
@@ -2467,11 +2395,6 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             package
         })
         .collect::<Vec<_>>();
-    let member_keypackage = packages
-        .iter()
-        .find(|p| p.actor_id == first)
-        .unwrap()
-        .clone();
     let binding =
         MlsGovernanceBindingPayload::realm(realm_id.clone(), Some(genesis_ref.clone()), 0, 1, 0)
             .unwrap();
@@ -2503,6 +2426,18 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             .unwrap();
         mls.seal_welcome(&mut welcome.delivery, draft);
     }
+    for (welcome, package) in welcomes.iter_mut().zip(&packages) {
+        let proposal = commit.authority_commit.mls_state.as_ref().unwrap().consumed_proposals.iter()
+            .find(|p| p.proposal_type == 1 && p.target_after.as_ref().is_some_and(|target| target.actor_id == package.actor_id)).unwrap();
+        let leaf = arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire).unwrap();
+        let batch = signed_claim_batch(&commit, welcome, package, &station, leaf.leaf_signature_key,
+            remote_authorization.clone(), None);
+        arkret::verify_keypackage_claim_outcome(&batch, &attestor).unwrap();
+        welcome.claim_source = Some(arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+            claim_attestation: batch.claims[0].claim_attestation.clone(),
+            claim_issuer_resolution: attestor.clone(), leaf_allocation: None
+        });
+    }
     commit.authority_commit.welcomes = welcomes.clone();
     commit.authority_commit.recipient_queue_capacity = 4;
     uow.commit_event(commit.clone()).await.unwrap();
@@ -2524,35 +2459,6 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
         expected_frozen,
         "the original producer-signed remote delivery is retained independently"
     );
-    let first_welcome = welcomes
-        .iter()
-        .find(|welcome| welcome.delivery.recipient_actor_id == first)
-        .unwrap();
-    let add_proposal = commit
-        .authority_commit
-        .mls_state
-        .as_ref()
-        .unwrap()
-        .consumed_proposals
-        .iter()
-        .find(|proposal| {
-            proposal.proposal_type == 1
-                && proposal
-                    .target_after
-                    .as_ref()
-                    .is_some_and(|leaf| leaf.actor_id == first)
-        })
-        .unwrap();
-    let add_leaf = arkret_mls::verify_add_proposal_leaf(&add_proposal.proposal_wire).unwrap();
-    assert_eq!(add_leaf.actor_id, first);
-    let proof = signed_remote_add_attestation(
-        &commit,
-        &genesis_ref,
-        first_welcome,
-        &member_keypackage,
-        &station,
-        add_leaf.leaf_signature_key,
-    );
     let governance = PgAuthorityCommitStore { pool: pool.clone() };
     let roster_request =
         arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody {
@@ -2568,309 +2474,21 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             )),
             cursor: None,
         };
-    assert!(matches!(
-        governance
-            .mls_roster_authority_read(&roster_request, &station, None)
-            .await
-            .unwrap(),
-        coland_storage::MlsRosterAuthorityRead::RevisionUnavailable
-    ));
-    let verified = coland_storage::VerifiedMlsAddAuthorityAttestation {
-        claim_issuer_resolution: attestor.clone(),
-        source_station_id: arkret_wire::DidCoreId::new(remote_station).unwrap(),
-        request: proof.clone(),
-        attestor_resolution: attestor,
-    };
-    arkret::verify_mls_attest_add_request(
-        &verified.request,
-        &verified.attestor_resolution,
-        &verified.attestor_resolution,
-    )
-    .unwrap();
-    let closure_bytes =
-        arkret_canonical::canonical_json_bytes(&verified.attestor_resolution).unwrap();
-    let closure_roundtrip: arkret_models_identity::AuthenticatedServiceResolution =
-        serde_json::from_slice(&closure_bytes).unwrap();
-    assert_eq!(
-        closure_bytes,
-        arkret_canonical::canonical_json_bytes(&closure_roundtrip).unwrap(),
-        "historical closure must have stable typed canonical bytes"
-    );
-    arkret::verify_mls_attest_add_request(
-        &verified.request,
-        &closure_roundtrip,
-        &closure_roundtrip,
-    )
-    .unwrap();
-    let mut wrong_source = verified.clone();
-    wrong_source.source_station_id = station.clone();
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&wrong_source, &station)
-            .await
-            .is_err()
-    );
-    let mut wrong_resolution = verified.clone();
-    wrong_resolution.attestor_resolution.service_kind = "other".to_owned();
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&wrong_resolution, &station)
-            .await
-            .is_err(),
-        "a non-Station historical closure cannot be installed"
-    );
-    let mut wrong_leaf = verified.clone();
-    wrong_leaf.request.attestation.leaf_signature_key_base64url =
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([8_u8; 32])).unwrap();
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&wrong_leaf, &station)
-            .await
-            .is_err()
-    );
-    let mut wrong_genesis = verified.clone();
-    wrong_genesis.request.attestation.genesis_event_ref =
-        arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [72_u8; 32]);
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&wrong_genesis, &station)
-            .await
-            .is_err()
-    );
-    let fresh_keypackage = arkret_mls::ArkretMlsIdentity::new_test_human_device(
-        first.clone(),
-        match &first_welcome.delivery.recipient_endpoint {
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } => device_id.clone(),
-            _ => unreachable!(),
-        },
-    )
-    .unwrap()
-    .key_package_record()
-    .unwrap();
-    let wrong_keypackage = coland_storage::VerifiedMlsAddAuthorityAttestation {
-        claim_issuer_resolution: verified.claim_issuer_resolution.clone(),
-        source_station_id: verified.source_station_id.clone(),
-        attestor_resolution: verified.attestor_resolution.clone(),
-        request: signed_remote_add_attestation(
-            &commit,
-            &genesis_ref,
-            first_welcome,
-            &fresh_keypackage,
-            &station,
-            verified
-                .request
-                .attestation
-                .leaf_signature_key_base64url
-                .clone(),
-        ),
-    };
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&wrong_keypackage, &station)
-            .await
-            .is_err(),
-        "a newly signed claim for another KeyPackage cannot match the frozen Add"
-    );
-    let unknown_welcome = remote_welcome(&commit, &first);
-    let wrong_welcome = coland_storage::VerifiedMlsAddAuthorityAttestation {
-        claim_issuer_resolution: verified.claim_issuer_resolution.clone(),
-        source_station_id: verified.source_station_id.clone(),
-        attestor_resolution: verified.attestor_resolution.clone(),
-        request: signed_remote_add_attestation(
-            &commit,
-            &genesis_ref,
-            &unknown_welcome,
-            &member_keypackage,
-            &station,
-            verified
-                .request
-                .attestation
-                .leaf_signature_key_base64url
-                .clone(),
-        ),
-    };
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&wrong_welcome, &station)
-            .await
-            .is_err(),
-        "an unaccepted Welcome cannot install an Add proof"
-    );
-    assert_eq!(installed_add_attestation_count(&pool).await, 0);
-    let installed = governance
-        .install_mls_add_authority_attestation(&verified, &station)
-        .await
-        .unwrap();
-    assert_eq!(
-        installed.status,
-        arkret_models_collaboration::mls_roster_authority::MlsAttestAddStatus::Installed
-    );
-    assert_eq!(
-        governance
-            .install_mls_add_authority_attestation(&verified, &station)
-            .await
-            .unwrap()
-            .status,
-        arkret_models_collaboration::mls_roster_authority::MlsAttestAddStatus::Duplicate
-    );
-    assert_eq!(installed_add_attestation_count(&pool).await, 1);
-    let original_resolution = frozen_roster_attestor_resolution(&pool).await;
-    assert_eq!(
-        original_resolution,
-        arkret_canonical::canonical_json_bytes(&verified.attestor_resolution).unwrap(),
-        "ingress freezes the complete verified method-native closure"
-    );
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&wrong_resolution, &station)
-            .await
-            .is_err(),
-        "a replay cannot replace retained evidence with a non-Station closure"
-    );
-    assert_eq!(
-        frozen_roster_attestor_resolution(&pool).await,
-        original_resolution
-    );
-    let second_welcome = welcomes
-        .iter()
-        .find(|w| w.delivery.recipient_actor_id == second)
-        .unwrap();
-    let second_package = packages.iter().find(|p| p.actor_id == second).unwrap();
-    let second_leaf = commit
-        .authority_commit
-        .mls_state
-        .as_ref()
-        .unwrap()
-        .consumed_proposals
-        .iter()
-        .filter(|p| p.proposal_type == 1)
-        .map(|p| arkret_mls::verify_add_proposal_leaf(&p.proposal_wire).unwrap())
-        .find(|leaf| leaf.actor_id == second)
-        .unwrap();
-    let second_verified = coland_storage::VerifiedMlsAddAuthorityAttestation {
-        claim_issuer_resolution: verified.claim_issuer_resolution.clone(),
-        source_station_id: verified.source_station_id.clone(),
-        attestor_resolution: verified.attestor_resolution.clone(),
-        request: signed_remote_add_attestation(
-            &commit,
-            &genesis_ref,
-            second_welcome,
-            second_package,
-            &station,
-            second_leaf.leaf_signature_key,
-        ),
-    };
-    governance
-        .install_mls_add_authority_attestation(&second_verified, &station)
-        .await
-        .unwrap();
-    assert_eq!(installed_add_attestation_count(&pool).await, 2);
-    let roster = governance
-        .mls_roster_authority_read(&roster_request, &station, None)
-        .await
-        .unwrap();
-    let coland_storage::MlsRosterAuthorityRead::Authorized { facts: Some(facts) } = roster else {
-        panic!("complete installed Add history is authorized for the founder")
+    let result = governance.mls_roster_authority_read(&roster_request, &station, None).await.unwrap();
+    let coland_storage::MlsRosterAuthorityRead::Authorized { facts: Some(facts) } = result else {
+        panic!("the complete roster must be immediately readable at the winning cut");
     };
     assert_eq!(facts.records.len(), 3);
-    assert_eq!(facts.historical_add_proofs.len(), 2);
-    assert_eq!(
-        arkret_canonical::canonical_json_bytes(
-            facts
-                .historical_add_proofs
-                .iter()
-                .find(|p| p.attestation.welcome_id == first_welcome.delivery.welcome_id)
-                .unwrap()
-        )
-        .unwrap(),
-        arkret_canonical::canonical_json_bytes(&verified.request).unwrap(),
-        "the private original claim outcome is selected from the same governing cut"
-    );
-    assert_eq!(
-        facts.authority_head_commit_event_ref,
-        commit.authority_commit.event.event_id
-    );
-    assert!(matches!(
-        &facts.records[0],
-        arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Genesis { genesis_event_ref, .. }
-            if genesis_event_ref == &genesis_ref
-    ));
-    let expected_ordinal = commit
-        .authority_commit
-        .mls_state
-        .as_ref()
-        .unwrap()
-        .consumed_proposals
-        .iter()
-        .find(|p| {
-            p.target_after
-                .as_ref()
-                .is_some_and(|leaf| leaf.actor_id == first)
-        })
-        .unwrap()
-        .ordinal;
-    assert!(facts.records.iter().any(|record|matches!(record,
-        arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {commit_event_ref,consumed_proposal_ordinal,attestor_resolution,..}
-        if commit_event_ref==&commit.authority_commit.event.event_id
-            && *consumed_proposal_ordinal==expected_ordinal
-            && arkret_canonical::canonical_json_bytes(attestor_resolution).unwrap()==original_resolution)));
-    let conflicting_replay = coland_storage::VerifiedMlsAddAuthorityAttestation {
-        claim_issuer_resolution: verified.claim_issuer_resolution.clone(),
-        source_station_id: verified.source_station_id.clone(),
-        attestor_resolution: verified.attestor_resolution.clone(),
-        request: signed_remote_add_attestation(
-            &commit,
-            &genesis_ref,
-            first_welcome,
-            &member_keypackage,
-            &station,
-            verified
-                .request
-                .attestation
-                .leaf_signature_key_base64url
-                .clone(),
-        ),
-    };
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&conflicting_replay, &station)
-            .await
-            .is_err(),
-        "same Welcome with a different signed historical claim must not replace the winner"
-    );
-    assert_eq!(installed_add_attestation_count(&pool).await, 2);
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "UPDATE mls_add_authority_attestations SET attestor_resolution_canonical_json=$1",
-    )
-    .bind::<Binary, _>(vec![b'{'])
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    drop(conn);
-    assert!(matches!(
-        governance
-            .mls_roster_authority_read(&roster_request, &station, None)
-            .await
-            .unwrap(),
-        coland_storage::MlsRosterAuthorityRead::RevisionUnavailable
-    ));
-    assert!(
-        governance
-            .install_mls_add_authority_attestation(&verified, &station)
-            .await
-            .is_err(),
-        "a damaged retained closure cannot be replaced by replay"
-    );
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "UPDATE mls_add_authority_attestations SET attestor_resolution_canonical_json=$1",
-    )
-    .bind::<Binary, _>(original_resolution)
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    drop(conn);
+    assert_eq!(facts.authority_head_commit_event_ref, commit.authority_commit.event.event_id);
+    assert!(matches!(&facts.records[0], arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Genesis {genesis_event_ref, ..} if genesis_event_ref == &genesis_ref));
+    for w in &welcomes {
+        let source = w.claim_source.as_ref().unwrap();
+        assert!(facts.records.iter().any(|record| matches!(record,
+            arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Add {commit_event_ref, claim_attestation, claim_issuer_resolution, ..}
+            if commit_event_ref == &commit.authority_commit.event.event_id && claim_attestation == &source.claim_attestation
+                && claim_issuer_resolution == &source.claim_issuer_resolution)));
+    }
+    assert_eq!(installed_add_claim_count(&pool).await, 2);
     assert_eq!(
         payloads
             .iter()
@@ -2950,7 +2568,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     }
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
-        "UPDATE mls_add_authority_attestations SET request_json = request_json - 'attestation' WHERE commit_event_ref = $1",
+        "UPDATE mls_roster_add_claims SET claim_attestation = claim_attestation - 'signature' WHERE commit_event_ref = $1",
     )
     .bind::<Text, _>(commit.authority_commit.event.event_id.as_str())
     .execute(&mut *conn)
@@ -3117,8 +2735,8 @@ async fn mls_complete_retry_footprint(pool: &PgPool) -> serde_json::Value {
         "mls_welcome_provenance",
         "peer_keypackage_claims",
         "keypackage_claim_welcome_bindings",
-        "mls_add_authority_attestations",
-        "mls_add_authority_attestation_outbox",
+        "mls_roster_add_claims",
+        "mls_recipient_claim_winners",
         "blobs",
         "projection_events",
         "federation_outbox",

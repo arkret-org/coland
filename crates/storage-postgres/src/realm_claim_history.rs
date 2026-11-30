@@ -91,14 +91,6 @@ pub(crate) async fn retain(
     if retained.is_none_or(|row| row.payload != original) {
         return Err(invalid("accepted original differs from its claim ledger"));
     }
-    if admission.request.target_actor_id.is_none() {
-        if admission.claim_issuer_resolution.is_some() {
-            return Err(invalid(
-                "ordinary targets cannot carry Realm private history",
-            ));
-        }
-        return Ok(());
-    }
     let resolution = admission
         .claim_issuer_resolution
         .as_ref()
@@ -111,6 +103,14 @@ pub(crate) async fn retain(
             .ok_or_else(|| invalid("claim outcome absent"))?,
     )
     .map_err(invalid)?;
+    arkret::verify_keypackage_claim_outcome(&outcome, resolution).map_err(invalid)?;
+    if admission.request.target_actor_id.is_none() {
+        sql_query("UPDATE keypackage_claim_sources SET claim_issuer_resolution=$3 WHERE source_id=$1 AND claim_request_id=$2")
+            .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_id)
+            .bind::<Jsonb,_>(serde_json::to_value(resolution).map_err(invalid)?)
+            .execute(conn).await.map_err(PersistenceError::database)?;
+        return Ok(());
+    }
     let receipt = &outcome.claim_receipt;
     let authority = receipt
         .claim_authority_ref

@@ -2443,6 +2443,7 @@ CREATE TABLE public.mls_key_packages (
     claimed_at bigint,
     claim_expires_at_unix_ms bigint,
     consumed_at bigint,
+    disposal_proof jsonb CHECK(disposal_proof IS NULL OR jsonb_typeof(disposal_proof)='object'),
     created_at bigint NOT NULL,
     CONSTRAINT mls_key_packages_endpoint_binding_check CHECK (
         (device_id IS NOT NULL AND device_authorize_event_id IS NOT NULL
@@ -2498,6 +2499,7 @@ CREATE TABLE public.keypackage_claim_sources (
     request_digest text NOT NULL,
     request_body jsonb NOT NULL,
     governing_realm_id text,
+    claim_issuer_resolution jsonb,
     PRIMARY KEY (source_id, claim_request_id)
 );
 
@@ -2512,8 +2514,12 @@ CREATE TABLE ordinary_keypackage_claim_sources (
  request_body JSONB NOT NULL CHECK(jsonb_typeof(request_body)='object'),
  authorization_event_pk BIGINT NOT NULL REFERENCES canonical_events(pk),
  authorization_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
- PRIMARY KEY(source_id,claim_request_id)
+ claim_issuer_resolution jsonb,
+ allocation_slot TEXT,
+    PRIMARY KEY(source_id,claim_request_id)
 );
+CREATE INDEX ordinary_keypackage_claim_sources_slot
+ ON ordinary_keypackage_claim_sources(source_id,allocation_slot,recorded_at) WHERE allocation_slot IS NOT NULL;
 CREATE INDEX ordinary_keypackage_claim_sources_actor
  ON ordinary_keypackage_claim_sources(actor_id);
 CREATE INDEX ordinary_keypackage_claim_sources_authorization
@@ -2549,7 +2555,10 @@ CREATE TABLE public.peer_keypackage_claims (
     state text NOT NULL,
     updated_at bigint NOT NULL,
     CONSTRAINT peer_keypackage_claims_key_package_use_check CHECK (key_package_use IN ('single_use', 'last_resort', 'none')),
-    CONSTRAINT peer_keypackage_claims_state_check CHECK (state IN ('claimed', 'consumed', 'claim_failed', 'expired', 'revoked', 'last_resort_claimed')),
+    CONSTRAINT peer_keypackage_claims_state_check CHECK (state IN ('pending', 'unaccepted_expired', 'closed_consumed', 'closed_invalidated', 'closed_mixed', 'claimed', 'consumed', 'claim_failed', 'expired', 'revoked', 'last_resort_claimed')),
+    CONSTRAINT peer_keypackage_claims_pending_check CHECK (state <> 'pending' OR
+        (key_package_use = 'none' AND keypackage_id IS NULL AND outcome IS NULL AND terminal_receipt IS NULL
+         AND consume_receipt IS NULL AND claim_expires_at_unix_ms IS NOT NULL)),
     CONSTRAINT peer_keypackage_claims_deadline_check CHECK (key_package_use = 'none' OR claim_expires_at_unix_ms IS NOT NULL),
     CONSTRAINT peer_keypackage_claims_last_resort_state_check CHECK (state <> 'last_resort_claimed' OR key_package_use = 'last_resort'),
     PRIMARY KEY (source_id, claim_request_id)
@@ -2557,23 +2566,105 @@ CREATE TABLE public.peer_keypackage_claims (
 
 CREATE UNIQUE INDEX peer_keypackage_claims_single_use_keypackage_id_key ON public.peer_keypackage_claims USING btree (keypackage_id) WHERE key_package_use = 'single_use' AND keypackage_id IS NOT NULL;
 
-CREATE TABLE public.mls_first_join_allocations (
-    source_id text NOT NULL,
+CREATE TABLE public.mls_join_winning_receipts (
+    realm_id text NOT NULL,
+    join_commit_id text NOT NULL,
+    recipient_station_id text NOT NULL,
+    receipt_digest text NOT NULL,
+    PRIMARY KEY (realm_id, join_commit_id)
+);
+
+CREATE TABLE public.mls_join_receipt_journals (
+    issuer_station_id text NOT NULL,
+    admission_id text NOT NULL,
+    reservation_request jsonb NOT NULL,
+    reservation_evidence jsonb NOT NULL,
+    issue_request jsonb,
+    issue_evidence jsonb,
+    receipt jsonb,
+    PRIMARY KEY (issuer_station_id, admission_id),
+    CHECK ((issue_request IS NULL) = (receipt IS NULL) AND (issue_evidence IS NULL) = (receipt IS NULL))
+);
+
+CREATE TABLE public.mls_join_receipt_attempts (
+    issuer_station_id text NOT NULL,
     admission_id text NOT NULL,
     claim_request_id text NOT NULL,
-    original_request jsonb NOT NULL,
-    governor_grant jsonb NOT NULL,
-    authority_bundle jsonb NOT NULL,
-    signer_history jsonb NOT NULL,
-    PRIMARY KEY (source_id, admission_id),
+    checked_evidence jsonb NOT NULL,
+    registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (issuer_station_id, claim_request_id),
+    FOREIGN KEY (issuer_station_id, admission_id) REFERENCES public.mls_join_receipt_journals
+);
+
+CREATE TABLE public.mls_join_activations (
+    realm_id text NOT NULL,
+    join_commit_id text NOT NULL,
+    issuer_station_id text NOT NULL,
+    admission_id text NOT NULL,
+    delegation_id text NOT NULL UNIQUE,
+    receipt jsonb NOT NULL,
+    delegation jsonb NOT NULL,
+    PRIMARY KEY (issuer_station_id, admission_id),
+    UNIQUE (realm_id, join_commit_id),
+    FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_receipts
+);
+
+-- One outstanding or winning allocation for this endpoint generation and predecessor.
+CREATE TABLE public.mls_leaf_allocations (
+    realm_id text NOT NULL,
+    join_commit_id text NOT NULL,
+    target_actor_id jsonb NOT NULL,
+    endpoint jsonb NOT NULL,
+    authorization_event_ref text NOT NULL,
+    predecessor jsonb NOT NULL CHECK (jsonb_typeof(predecessor)='object'),
+    source_id text NOT NULL,
+    claim_request_id text NOT NULL,
+    claim_id text NOT NULL UNIQUE,
+    allocation_digest text NOT NULL,
+    PRIMARY KEY (realm_id, join_commit_id, target_actor_id, endpoint, authorization_event_ref, predecessor),
     UNIQUE (source_id, claim_request_id),
-    FOREIGN KEY (source_id, claim_request_id)
-        REFERENCES public.peer_keypackage_claims (source_id, claim_request_id) ON DELETE CASCADE
+    FOREIGN KEY (source_id, claim_request_id) REFERENCES public.peer_keypackage_claims
+);
+
+CREATE TABLE public.mls_post_join_allocations (
+    realm_id text NOT NULL,
+    join_commit_id text NOT NULL,
+    target_actor_id jsonb NOT NULL,
+    endpoint jsonb NOT NULL,
+    authorization_event_ref text NOT NULL,
+    source_id text NOT NULL,
+    claim_request_id text NOT NULL,
+    receipt_digest text NOT NULL,
+    PRIMARY KEY (realm_id, join_commit_id, target_actor_id, endpoint, authorization_event_ref),
+    UNIQUE (source_id, claim_request_id),
+    FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_receipts
 );
 
 -- device-lifecycle.md Â§9.2.3 (decision 0121): the one Welcome binding of one
 -- claim of a ledger row, written by the claim destination in the transaction
 -- that queues the Welcome; consume is checked against it alone.
+-- H records a verified, per-entry G result against the exact signed original.
+-- H records a verified winning Commit even when a frozen Device can no
+-- longer receive its Welcome. This row grants neither delivery nor consume.
+CREATE TABLE mls_recipient_claim_winners (
+    source_id text NOT NULL,
+    claim_request_id text NOT NULL,
+    claim_id text PRIMARY KEY,
+    claim_digest text NOT NULL,
+    commit_event_ref text NOT NULL,
+    FOREIGN KEY (source_id, claim_request_id) REFERENCES public.peer_keypackage_claims
+);
+
+CREATE TABLE mls_claim_entry_finalities (
+    source_id text NOT NULL,
+    claim_request_id text NOT NULL,
+    claim_id text NOT NULL,
+    proof jsonb NOT NULL CHECK (jsonb_typeof(proof)='object'),
+    governance_resolution jsonb NOT NULL,
+    authority_bundle jsonb NOT NULL,
+    PRIMARY KEY (source_id, claim_request_id, claim_id),
+    FOREIGN KEY (source_id, claim_request_id) REFERENCES public.peer_keypackage_claims(source_id,claim_request_id)
+);
 CREATE TABLE public.keypackage_claim_welcome_bindings (
     claim_id text PRIMARY KEY,
     source_id text NOT NULL,
@@ -2581,6 +2672,7 @@ CREATE TABLE public.keypackage_claim_welcome_bindings (
     welcome_id text NOT NULL UNIQUE,
     welcome_digest text NOT NULL,
     commit_event_ref text NOT NULL,
+    consume_receipt jsonb,
     FOREIGN KEY (source_id, claim_request_id)
         REFERENCES public.peer_keypackage_claims (source_id, claim_request_id) ON DELETE CASCADE
 );
@@ -4802,6 +4894,12 @@ CREATE INDEX message_revision_current_states_realm ON message_revision_current_s
 -- `public_state` is the Station-private public RFC 9420 tracker the current
 -- transition was verified into; it holds no member secret and never leaves
 -- the Station.
+CREATE TABLE mls_admission_clocks (
+    realm_id text PRIMARY KEY REFERENCES public.realm_authorities(realm_id),
+    governance_generation bigint NOT NULL CHECK (governance_generation>=0),
+    floor_at timestamptz NOT NULL
+);
+
 -- Admission fences at accepted membership cuts. Only the governing Realm writes them.
 CREATE TABLE mls_membership_departures (
     scope_key text NOT NULL,
@@ -4899,6 +4997,39 @@ CREATE TABLE mls_consumed_proposal_provenance (
     OR (proposal_type=3 AND target_before_actor_id IS NOT NULL AND target_after_actor_id IS NULL)
     OR (proposal_type IN (4,7) AND target_before_actor_id IS NULL AND target_after_actor_id IS NULL))
 );
+CREATE TABLE mls_removed_leaf_origins (
+    scope_key text NOT NULL,
+    origin_event_ref text NOT NULL,
+    origin_signature_key text NOT NULL,
+    removal_event_ref text NOT NULL,
+    removal_ordinal bigint NOT NULL,
+    PRIMARY KEY (scope_key, origin_event_ref, origin_signature_key),
+    UNIQUE (scope_key, removal_event_ref, removal_ordinal)
+);
+
+-- G consumes one authenticated old-leaf creation, including when it was
+-- removed in a prior accepted transition. A failed Add rolls this row back.
+CREATE TABLE mls_leaf_replacements (
+    scope_key text NOT NULL,
+    predecessor jsonb NOT NULL,
+    successor_event_ref text NOT NULL,
+    claim_id text NOT NULL,
+    PRIMARY KEY (scope_key, predecessor),
+    UNIQUE (scope_key, claim_id)
+);
+
+CREATE TABLE mls_roster_add_claims (
+ scope_key TEXT COLLATE "C" NOT NULL,
+ commit_event_ref TEXT NOT NULL,
+ consumed_proposal_ordinal BIGINT NOT NULL,
+ claim_id TEXT NOT NULL,
+ claim_attestation JSONB NOT NULL,
+ claim_issuer_resolution JSONB NOT NULL,
+ PRIMARY KEY (scope_key, claim_id),
+ UNIQUE (scope_key, commit_event_ref, consumed_proposal_ordinal),
+ FOREIGN KEY (scope_key, commit_event_ref, consumed_proposal_ordinal)
+   REFERENCES mls_consumed_proposal_provenance(scope_key, commit_event_ref, consumed_proposal_ordinal)
+);
 CREATE INDEX mls_consumed_proposal_provenance_cut
  ON mls_consumed_proposal_provenance(scope_key,commit_stream_position,consumed_proposal_ordinal);
 
@@ -4921,55 +5052,6 @@ CREATE INDEX mls_welcome_provenance_commit
 -- Governance installs the recipient Station's original signed proof only
 -- after matching one frozen Add Proposal and producer-signed Welcome at the
 -- accepted Commit cut. It outlives the short-lived claim ledger/outbox.
-CREATE TABLE mls_add_authority_attestations (
- attestor_station_id TEXT NOT NULL,
- realm_id TEXT NOT NULL,
- scope_key TEXT COLLATE "C" NOT NULL,
- mls_group_id TEXT NOT NULL,
- genesis_event_ref TEXT NOT NULL,
- commit_event_ref TEXT NOT NULL,
- commit_stream_position BIGINT NOT NULL CHECK(commit_stream_position BETWEEN 1 AND 9007199254740991),
- epoch BIGINT NOT NULL CHECK(epoch BETWEEN 1 AND 9007199254740991),
- welcome_id TEXT NOT NULL PRIMARY KEY,
- claim_id TEXT NOT NULL UNIQUE,
- consumed_proposal_ordinal BIGINT NOT NULL CHECK(consumed_proposal_ordinal BETWEEN 0 AND 9007199254740991),
- attestation_digest TEXT NOT NULL,
- request_json JSONB NOT NULL CHECK(jsonb_typeof(request_json)='object'),
- attestor_resolution_canonical_json BYTEA NOT NULL CHECK(octet_length(attestor_resolution_canonical_json)>0),
- claim_issuer_resolution_canonical_json BYTEA NOT NULL CHECK(octet_length(claim_issuer_resolution_canonical_json)>0),
- installed_at TIMESTAMPTZ NOT NULL,
- UNIQUE(scope_key,commit_event_ref,consumed_proposal_ordinal)
-);
-CREATE INDEX mls_add_authority_attestations_history
- ON mls_add_authority_attestations(scope_key,commit_stream_position,consumed_proposal_ordinal);
-
--- Recipient-Station proof frozen with the replicated Commit and Welcome.
--- This outbox is independent of the short-lived claim ledger and its
--- ON DELETE CASCADE Welcome binding. The full original claim outcome stays
--- Station-private until governance confirms durable attestation install.
-CREATE TABLE mls_add_authority_attestation_outbox (
- attestor_station_id TEXT NOT NULL,
- realm_id TEXT NOT NULL,
- -- Internal index for the attestation's effective_scope (canonical ScopeRef JSON).
- scope_key TEXT COLLATE "C" NOT NULL,
- mls_group_id TEXT NOT NULL,
- genesis_event_ref TEXT NOT NULL,
- commit_event_ref TEXT NOT NULL,
- commit_stream_position BIGINT NOT NULL CHECK(commit_stream_position BETWEEN 1 AND 9007199254740991),
- epoch BIGINT NOT NULL CHECK(epoch BETWEEN 1 AND 9007199254740991),
- welcome_id TEXT NOT NULL,
- claim_id TEXT NOT NULL,
- attestation_digest TEXT NOT NULL,
- request_json JSONB NOT NULL CHECK(jsonb_typeof(request_json)='object'),
- created_at TIMESTAMPTZ NOT NULL,
- acknowledged_at TIMESTAMPTZ,
- PRIMARY KEY(commit_event_ref,welcome_id),
- UNIQUE(claim_id)
-);
-CREATE INDEX mls_add_authority_attestation_outbox_pending
- ON mls_add_authority_attestation_outbox(realm_id,created_at)
- WHERE acknowledged_at IS NULL;
-
 -- A verified scan can hold a postjoin MLS Commit without the prejoin Genesis.
 -- A held Full Genesis binds itself; a later Commit needs its separately signed
 -- committed-replication selector. Neither a target nor a Snapshot infers Genesis.

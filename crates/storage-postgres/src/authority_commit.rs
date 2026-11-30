@@ -22,6 +22,7 @@ use crate::capability_grant_current_states::{
 mod handoff_current;
 mod handoff_replica;
 mod mimi_blob_delivery;
+pub(crate) mod membership_compensation;
 pub(crate) mod replica;
 
 #[derive(Clone)]
@@ -3658,44 +3659,6 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         crate::mls_roster_authority_read::read(&self.pool, request, issuer, source_peer).await
     }
 
-    async fn install_mls_add_authority_attestation(
-        &self,
-        verified: &coland_storage::VerifiedMlsAddAuthorityAttestation,
-        issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::mls_roster_authority::MlsAttestAddResponseBody,
-    > {
-        crate::mls_roster_attest_add::install(&self.pool, verified, issuer).await
-    }
-
-    async fn mls_recipient_attestation(
-        &self,
-        commit: &arkret_wire::EventId,
-        welcome: &arkret_wire::MlsWelcomeDeliveryId,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody>,
-    > {
-        crate::mls_recipient_attestation_outbox::get(&self.pool, commit, welcome).await
-    }
-
-    async fn pending_mls_recipient_attestations(
-        &self,
-        limit: usize,
-    ) -> PersistenceResult<
-        Vec<arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody>,
-    > {
-        crate::mls_recipient_attestation_outbox::pending(&self.pool, limit).await
-    }
-
-    async fn acknowledge_mls_recipient_attestation(
-        &self,
-        request: &arkret_models_collaboration::mls_roster_authority::MlsAttestAddRequestBody,
-        digest: &arkret_wire::Hash,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<()> {
-        crate::mls_recipient_attestation_outbox::acknowledge(&self.pool, request, digest, at).await
-    }
-
     async fn mls_member_group_state_material_read(
         &self,
         request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
@@ -5811,6 +5774,28 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .transpose()
     }
 
+    async fn compensation_activation(&self, realm: &arkret_wire::RealmId, join: &arkret_wire::RealmCommitId)
+        -> PersistenceResult<Option<coland_storage::MembershipCompensationActivation>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        membership_compensation::activation(&mut conn,realm,join).await
+    }
+
+    async fn accepted_compensation(&self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission)
+        -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        membership_compensation::accepted(&mut conn,unit).await
+    }
+
+    async fn commit_compensation(
+        &self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        source: &coland_storage::MembershipCompensationExecutorSource, local: &arkret_wire::DidCoreId,
+        signer: coland_storage::MembershipCompensationSigner<'_>, operation: &arkret_wire::OperationId,
+    ) -> PersistenceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_,PgTransactionError,_>(async |conn| { Box::pin(membership_compensation::commit(conn,unit,source,local,signer,operation)).await })
+            .await.map_err(PgTransactionError::into_persistence)
+    }
+
     async fn committed_event_by_commit_id(
         &self,
         commit_id: &arkret_wire::RealmCommitId,
@@ -7063,6 +7048,7 @@ impl PgAuthorityCommitStore {
                 crate::pcr_private_archive::verify_import(conn, manifest).await?;
             }
             crate::realm_management_archive::verify_import(conn, management).await?;
+            crate::mls_claim_finality::install_handoff_clock(conn, handoff).await?;
 
             let rows = sql_query(
                 REALM_STREAM_HEADS_SQL,

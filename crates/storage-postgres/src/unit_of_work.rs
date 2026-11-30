@@ -2573,7 +2573,14 @@ async fn commit_one_inner(
         return Ok(());
     }
 
-    let prepared_human = if let Some(retained) = &request.forwarded_producer_evidence {
+    let compensation = arkret_models_collaboration::authority_commit::uses_compensation_delegation(event);
+    let prepared_human = if compensation {
+        let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(fact)) = &request.authority_commit.producer_signer_fact else {
+            return Err(PersistenceError::Conflict("membership_compensation_conflict: missing private admission".into()).into());
+        };
+        crate::authority_commit::membership_compensation::require_private_opening(conn,event,&request.authority_commit.commit,fact).await?;
+        None
+    } else if let Some(retained) = &request.forwarded_producer_evidence {
         let core = &retained.evidence.device_projection_attestation.attestation;
         let source = &core.event_authorization;
         if crate::authority_commit::is_exact_accepted_event_replay(
@@ -3153,6 +3160,7 @@ async fn commit_prepared_event_authority(
             )
         })
         .await?;
+        if !arkret_models_collaboration::authority_commit::uses_compensation_delegation(event) {
         crate::boxed_future(|| {
             crate::member_state_admission::admit_member_state_in_connection(
                 conn,
@@ -3173,6 +3181,7 @@ async fn commit_prepared_event_authority(
             )
         })
         .await?;
+        }
         if let Some(review) = management_review.as_ref() {
             crate::agent_management_review::consume_in_connection(
                 conn,
@@ -3218,7 +3227,7 @@ async fn commit_prepared_event_authority(
                 request.self_producer_guard.as_ref(),
             )
             .await?;
-        } else if let Some(fact @ arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_)) = request.authority_commit.producer_signer_fact.as_ref() {
+        } else if let Some(fact @ (arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) = request.authority_commit.producer_signer_fact.as_ref() {
             crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
         } else {
             crate::agent_producer_signer_keys::retain_in_connection(
@@ -3830,7 +3839,7 @@ async fn commit_content_current_states_inner(
     Ok(())
 }
 
-async fn commit_batch_in_connection(
+pub(crate) async fn commit_batch_in_connection(
     conn: &mut AsyncPgConnection,
     mut request: EventBatchCommitRequest,
 ) -> Result<EventCommitOutcome, PgTransactionError> {
@@ -4014,6 +4023,38 @@ async fn commit_batch_in_connection(
 
 #[async_trait::async_trait]
 impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
+    async fn commit_mls_add(&self, mut request: EventBatchCommitRequest, sign: &coland_storage::MlsAdmissionCommitSigner<'_>)
+        -> PersistenceResult<arkret_wire::RealmCommit> {
+        let mut conn=pg_conn(&self.pool).await?;
+        conn.transaction::<_,PgTransactionError,_>(async move |conn| {
+            let [write]=request.events.as_mut_slice() else {return Err(PersistenceError::SchemaViolation("MLS admission requires a single Commit".into()).into())};
+            let candidate=&write.authority_commit;
+            if candidate.event.kind!=arkret_wire::EventKind::MlsCommit || candidate.welcomes.is_empty() {
+                return Err(PersistenceError::SchemaViolation("MLS admission requires actual Add material".into()).into());
+            }
+            advisory_lock(conn,format!("realm-snapshot-capacity:{}",candidate.event.realm_id)).await?;
+            let time=crate::mls_claim_finality::admission_time(conn,&candidate.expected_authority).await?;
+            let original=candidate.commit.clone();
+            let commit=sign(candidate,time)?;
+            if commit.committed_at!=time || commit.event_ref!=original.event_ref || commit.stream_ref!=original.stream_ref
+                || commit.previous_commit_ref!=original.previous_commit_ref || commit.stream_position!=original.stream_position
+                || commit.governance_generation!=original.governance_generation || commit.authority_ref!=original.authority_ref
+                || commit.producer_signer_fact_digest!=original.producer_signer_fact_digest {
+                return Err(PersistenceError::Internal("MLS signer changed the admitted Event cut".into()).into());
+            }
+            if let Some(record)=&mut write.idempotency {
+                let previous=serde_json::to_value(&original).map_err(PersistenceError::database)?;
+                if record.response_body.get("commit")!=Some(&previous) {
+                    return Err(PersistenceError::Internal("MLS response lacks the prepared winning Commit".into()).into());
+                }
+                record.response_body["commit"]=serde_json::to_value(&commit).map_err(PersistenceError::database)?;
+            }
+            write.authority_commit.commit=commit.clone();
+            Box::pin(commit_batch_in_connection(conn,request)).await?;
+            Ok(commit)
+        }).await.map_err(PgTransactionError::into_persistence)
+    }
+
     async fn commit_event(
         &self,
         request: EventCommitRequest,

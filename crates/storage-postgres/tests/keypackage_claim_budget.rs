@@ -38,8 +38,10 @@ fn request(
         realm_id: realm.clone(),
     };
     let mut body = KeyPackagesClaimRequestBody {
-        first_join_evidence: None,
-        first_join_evidence_digest: None,
+        leaf_allocation_digest: None,
+        leaf_allocation: None,
+        mls_join_admission_receipt: None,
+        join_admission_receipt_digest: None,
         target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             [

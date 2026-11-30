@@ -162,109 +162,22 @@ pub(super) async fn rejoined_claim_deadline(
     transaction: &AuthorityCommitTransaction,
     welcome: &coland_storage::VerifiedMlsWelcome,
 ) -> PersistenceResult<Option<chrono::DateTime<chrono::Utc>>> {
-    #[derive(QueryableByName)]
-    struct Rejoin {
-        #[diesel(sql_type = Nullable<Timestamptz>)]
-        joined_at: Option<chrono::DateTime<chrono::Utc>>,
-    }
-    let member = welcome.delivery.recipient_actor_id.to_string();
-    let event = &transaction.event;
-    let rejoin = sql_query(
-        "SELECT (SELECT c.committed_at FROM member_state_current_states m
-        JOIN realm_commits c ON c.commit_id=m.current_commit_id
-        WHERE m.realm_id=$3 AND m.member_id=d.member_id AND m.membership='join'
-        AND m.current_stream_position>d.stream_position) AS joined_at
-        FROM mls_membership_departures d WHERE scope_key=$1 AND member_id=$2
-        ORDER BY stream_position DESC LIMIT 1",
-    )
-    .bind::<Text, _>(scope)
-    .bind::<Text, _>(member)
-    .bind::<Text, _>(event.realm_id.as_str())
-    .get_result::<Rejoin>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    let Some(rejoin) = rejoin else {
+    let actor = welcome.delivery.recipient_actor_id.to_string();
+    let realm = &transaction.event.realm_id;
+    let generation = sql_query("SELECT jsonb_build_object(
+          'departed', EXISTS(SELECT 1 FROM mls_membership_departures WHERE scope_key=$1 AND member_id=$2),
+          'current', (SELECT current_commit_id FROM member_state_current_states
+                      WHERE realm_id=$3 AND member_id=$2 AND membership='join')) AS payload")
+        .bind::<Text,_>(scope).bind::<Text,_>(actor).bind::<Text,_>(realm.as_str())
+        .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let proof = welcome.claim_source.as_ref().map(|s| &s.claim_attestation);
+    let claimed_join = proof.and_then(|p| p.target_membership_commit_id.as_ref());
+    if claimed_join.is_none() && generation.payload["departed"] != true {
         return Ok(None);
-    };
-    let joined_at = rejoin
-        .joined_at
-        .ok_or_else(|| failed_precondition("the Welcome recipient has left"))?;
-    #[derive(QueryableByName)]
-    struct Evidence {
-        #[diesel(sql_type = Jsonb)]
-        request: serde_json::Value,
-        #[diesel(sql_type = Jsonb)]
-        outcome: serde_json::Value,
     }
-    // Each branch holds an original native command and its authenticated result.
-    // The local time of first observation also fences commands pending before rejoin.
-    let claim_ref =
-        serde_json::json!({"claims":[{"claim_id":welcome.delivery.keypackage_claim_ref.as_str()}]});
-    let evidence = sql_query(
-        "WITH sources AS (
-        SELECT s.request_body AS request, c.outcome FROM peer_keypackage_claims c
-        JOIN keypackage_claim_sources s USING(source_id,claim_request_id,request_digest)
-        JOIN keypackage_claim_attempts a USING(source_id,claim_request_id,request_digest)
-        WHERE c.outcome @> $1 AND c.state IN ('claimed','last_resort_claimed') AND a.attempted_at>$2
-        UNION ALL
-        SELECT s.request_body, c.outcome FROM ordinary_keypackage_claim_sources s
-        JOIN peer_keypackage_claims c USING(source_id,claim_request_id,request_digest)
-        WHERE c.outcome @> $1 AND c.state IN ('claimed','last_resort_claimed') AND s.recorded_at>$2
-        UNION ALL
-        SELECT s.request_body, s.result->'claim_outcome' FROM realm_keypackage_claim_sources s
-        WHERE s.result->'claim_outcome' @> $1 AND s.result->>'state'='claimed' AND s.recorded_at>$2
-    ) SELECT DISTINCT request,outcome FROM sources
-      WHERE (request#>>'{requester_authorization,signed_at}')::timestamptz>$2
-      AND (outcome#>>'{claim_receipt,claimed_at}')::timestamptz>$2 LIMIT 2",
-    )
-    .bind::<Jsonb, _>(claim_ref)
-    .bind::<Timestamptz, _>(joined_at)
-    .get_results::<Evidence>(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    let [evidence] = evidence.as_slice() else {
-        return Err(failed_precondition(
-            "the rejoined recipient needs a verified fresh claim",
-        ));
-    };
-    let request: arkret_models_crypto::KeyPackagesClaimRequestBody =
-        serde_json::from_value(evidence.request.clone()).map_err(PersistenceError::database)?;
-    let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
-        serde_json::from_value(evidence.outcome.clone()).map_err(PersistenceError::database)?;
-    use arkret_models_crypto::PeerKeyPackageRequesterAuthorization;
-    let requester = match &request.requester_authorization {
-        PeerKeyPackageRequesterAuthorization::Device { .. } => request
-            .requester_account_id
-            .clone()
-            .map(arkret_wire::ActorId::account),
-        PeerKeyPackageRequesterAuthorization::RealmDevice { .. } => {
-            request.requester_actor_id.clone()
-        }
-        PeerKeyPackageRequesterAuthorization::Agent {
-            requester_agent_id, ..
-        } => Some(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            requester_agent_id.clone(),
-            request.service_binding.source_id.clone(),
-        ))),
-    };
-    if requester.as_ref() != Some(&event.actor_id)
-        || request.effective_scope != event.scope_ref
-        || request.intended_realm_id != event.realm_id
-        || request.mls_group_id
-            != event
-                .scope_ref
-                .canonical_mls_group_id()
-                .map_err(PersistenceError::database)?
-        || request.unsigned_request() != outcome.claim_receipt.request
-        || arkret_canonical::canonical_sha256(&request).map_err(PersistenceError::database)?
-            != outcome.claim_receipt.request_digest.as_str()
-    {
-        return Err(failed_precondition(
-            "the fresh claim has another committer, scope or original request",
-        ));
+    let join = claimed_join.ok_or_else(|| failed_precondition("rejoined recipient needs a claim for its current join"))?;
+    if generation.payload["current"].as_str() != Some(join.as_str()) {
+        return Err(failed_precondition("the claim belongs to a different member generation"));
     }
-    checked_claim_deadline(conn, transaction, welcome, &request, &outcome)
-        .await
-        .map(Some)
+    Ok(proof.map(|p| p.expires_at))
 }

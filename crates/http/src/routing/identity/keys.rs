@@ -986,6 +986,14 @@ async fn peer_keys_query(
             ));
         }
     }
+    if let arkret_models_crypto::PeerKeysRelationshipBasis::MlsJoinReservation { reservation } = &body.relationship_basis {
+        let check = crate::routing::mls::post_join::device_check(state, &body, reservation).await?;
+        return json_ok(arkret_models_crypto::PeerKeysQueryResponseBody {
+            request_id: body.request_id, requester_account_id: body.requester_account_id,
+            requester_actor_id: None, device_keys: Vec::new(), device_generations: Vec::new(),
+            failures: Vec::new(), reservation_check: Some(check),
+        });
+    }
     let mut device_keys = Vec::new();
     let mut device_generations = Vec::new();
     for selector in &body.device_keys {
@@ -1081,6 +1089,7 @@ async fn peer_keys_query(
         }
     }
     let outcome = arkret_models_crypto::PeerKeysQueryResponseBody {
+        reservation_check: None,
         request_id: body.request_id.clone(),
         requester_account_id: body.requester_account_id.clone(),
         requester_actor_id: body.requester_actor_id.clone(),
@@ -1113,6 +1122,7 @@ async fn peer_keys_relationship_authorized(
                 .map_err(|error| AppError::internal(error.to_string()))?;
             Ok(requester_joined && target_joined)
         }
+        arkret_models_crypto::PeerKeysRelationshipBasis::MlsJoinReservation { .. } => Ok(false),
         arkret_models_crypto::PeerKeysRelationshipBasis::Contact {} => {
             let Some(contact) = state
                 .contacts()

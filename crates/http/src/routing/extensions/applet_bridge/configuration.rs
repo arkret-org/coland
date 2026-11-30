@@ -571,6 +571,7 @@ async fn govern(
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let submission = arkret_wire::EventAdmissionSubmission {
         mls_join_admission_receipt: None,
+        membership_compensation_delegation: None,
         event: event.clone(),
         approval_signatures: (!approval_signatures.is_empty()).then_some(approval_signatures),
     };

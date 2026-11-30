@@ -949,7 +949,14 @@ pub(super) async fn install_committed_replica_in_connection(
     {
         return Err(PersistenceError::Conflict("revision_unavailable: paired source slot requires complete registered atomic replication".to_owned()).into());
     }
-    install_registered_replica_in_connection(conn, replica).await
+    let outcome = install_registered_replica_in_connection(conn, replica).await?;
+    if let Some(digest) = &replica.join_admission_receipt_digest {
+        if !matches!(&replica.role, CommittedReplicaRole::OpeningJoin { member_account_id } if member_account_id.station_id == replica.local_service_id) {
+            return Err(invalid("winning receipt requires a hosted joining member").into());
+        }
+        crate::realm_fanout::retain_winning_receipt(conn, &replica.commit, &replica.local_service_id, digest).await?;
+    }
+    Ok(outcome)
 }
 
 pub(super) async fn install_registered_replica_in_connection(

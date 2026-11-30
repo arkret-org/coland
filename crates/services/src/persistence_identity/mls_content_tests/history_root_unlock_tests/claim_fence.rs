@@ -400,6 +400,7 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let method = history.device_verification_method.clone();
     let mut request = KeyPackagesClaimRequestBody {
+        target_membership_commit_id: None,
         claim_request_id: random(),
         target_account_id: Some(account.clone()),
         target_actor_id: None,

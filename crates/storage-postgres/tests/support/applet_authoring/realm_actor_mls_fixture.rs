@@ -647,6 +647,7 @@ fn claim_request_with_lifetime(
         realm_id: authority.realm_id.clone(),
     };
     let mut request = KeyPackagesClaimRequestBody {
+        target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
         ))
@@ -2314,6 +2315,7 @@ async fn human_adds_runtime_to_group_in_authority(
         .clone();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut claim = KeyPackagesClaimRequestBody {
+        target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
         ))

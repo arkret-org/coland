@@ -2717,6 +2717,7 @@ async fn assert_direct_handoff_refused(
         historical_signer_facts_digest: None,
         pcr_private_state_digest: None,
         management_private_state_digest: Some(management.digest().unwrap()),
+        mls_admission_floor_at: None,
         old_authority_signature: old_signature,
         new_authority_acceptance_signature: new_signature,
     };
@@ -3865,6 +3866,7 @@ async fn assert_direct_governance_fixed(
         .unwrap();
         let mut handoff = arkret_wire::RealmAuthorityHandoff {
             management_private_state_digest: Some(manifest.digest().unwrap()),
+            mls_admission_floor_at: None,
             pcr_private_state_digest: None,
             handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0xc8; 32]),
             realm_id: realm.clone(),

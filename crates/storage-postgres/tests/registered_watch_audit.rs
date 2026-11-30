@@ -694,6 +694,7 @@ async fn independent_handoff_preserves_unit_fences_and_frozen_reads_and_rejects_
     let (management, private_bytes) = old.export_management_private_state(&realm).await.unwrap();
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
         management_private_state_digest: Some(management.digest().unwrap()),
+        mls_admission_floor_at: None,
         pcr_private_state_digest: None,
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([63; 32]),
         realm_id: realm.clone(),

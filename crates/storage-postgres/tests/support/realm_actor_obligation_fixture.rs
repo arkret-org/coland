@@ -1113,6 +1113,7 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
     );
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request = KeyPackagesClaimRequestBody {
+        target_membership_commit_id: None,
         claim_request_id: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             rand::random::<[u8; 32]>(),
         ))

@@ -453,6 +453,7 @@ async fn call_current_handoff_scenario() {
         .unwrap();
     let mut handoff = arkret_wire::RealmAuthorityHandoff {
         management_private_state_digest: Some(management.digest().unwrap()),
+        mls_admission_floor_at: None,
         pcr_private_state_digest: None,
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([41; 32]),
         realm_id: realm.clone(),

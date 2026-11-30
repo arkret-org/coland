@@ -298,6 +298,7 @@ impl GovernanceChain {
             RealmAuthorityHandoff {
                 pcr_private_state_digest: None,
                 management_private_state_digest: None,
+                mls_admission_floor_at: None,
                 handoff_id: handoff_id.clone(),
                 realm_id: realm_id.clone(),
                 from_generation: 0,

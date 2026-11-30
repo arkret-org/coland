@@ -2025,6 +2025,7 @@ async fn consumed_sidecar_agent_scenario(
         let requester_authorize = principal.history.events.iter()
             .find(|event| event.kind == EventKind::DeviceAuthorize).unwrap().event_id.clone();
         let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
+            target_membership_commit_id: None,
             claim_request_id: request_id.clone(), target_account_id: None, target_actor_id: None,
             requester_account_id: Some(controller.clone()), requester_actor_id: None,
             intended_realm_id: realm_id.clone(), effective_scope: scope.clone(),

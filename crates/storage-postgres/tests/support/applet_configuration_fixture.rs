@@ -1001,6 +1001,7 @@ async fn activate_fixture_handoff(
         snapshot_ref: snapshot.snapshot_id.clone(),
         pcr_private_state_digest: None,
         management_private_state_digest: Some(manifest.digest().unwrap()),
+        mls_admission_floor_at: None,
         old_authority_signature: snapshot.signature.clone(),
         new_authority_acceptance_signature: snapshot.signature.clone(),
     };

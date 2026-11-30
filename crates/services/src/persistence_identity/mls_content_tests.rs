@@ -471,9 +471,8 @@ async fn independent_mls_leaf_key_binds_to_native_device_and_survives_member_upd
     let forged = ordinary_realm::source_request(&pool, forged).await;
     let error = uow.commit_event(forged.clone()).await.unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("native content recovery inventory"),
+        matches!(&error, coland_storage::PersistenceError::Conflict(message)
+            if message == "failed_precondition: local recovery requires the original native source"),
         "{error}"
     );
     let authority = PgAuthorityCommitStore { pool: pool.clone() };
@@ -1242,9 +1241,8 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     assert!(store.queued_event(&event.event_id).await.unwrap().is_none());
     let absent_root = uow.commit_event(request.clone()).await.unwrap_err();
     assert!(
-        absent_root
-            .to_string()
-            .contains("missing durable root package"),
+        matches!(&absent_root, coland_storage::PersistenceError::Conflict(message)
+            if message == "failed_precondition: original root admission unavailable"),
         "unexpected refusal: {absent_root:?}"
     );
     assert!(
@@ -1309,7 +1307,8 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     );
     let error = uow.commit_event(unknown_request).await.unwrap_err();
     assert!(
-        error.to_string().contains("first-admission index"),
+        matches!(&error, coland_storage::PersistenceError::Conflict(message)
+            if message == "failed_precondition: original root admission unavailable"),
         "{error}"
     );
     assert!(

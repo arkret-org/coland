@@ -228,6 +228,7 @@ pub(crate) async fn finish_root(
             VALUES($1,$2,$3,$4) ON CONFLICT(authorization_event_ref,scope_key) DO NOTHING")
             .bind::<Text,_>(auth.as_str()).bind::<Text,_>(&key).bind::<Text,_>(commit.commit_id.as_str())
             .bind::<Jsonb,_>(json!(result)).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        super::recovery_cleanup::publish(conn, &inventory).await?;
     }
     Ok(())
 }

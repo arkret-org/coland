@@ -446,7 +446,7 @@ pub(crate) async fn current_producer_from_fact_in_connection(
     current_endpoint_in_connection(conn, event, group, actor, endpoint, authorization).await
 }
 
-async fn current_endpoint_in_connection(
+pub(crate) async fn current_endpoint_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     group: &MlsGroupValue,

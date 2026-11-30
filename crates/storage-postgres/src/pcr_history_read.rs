@@ -12,6 +12,8 @@ use horme::{OptionalExtension as _, RunQueryDsl as _};
 use crate::account_content_delivery::DeliveryGuard;
 use crate::{AsyncPgConnection, PgPool};
 
+pub(crate) mod custody;
+
 fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("revision_unavailable: {detail}"))
 }
@@ -29,12 +31,19 @@ pub(crate) fn guarded<T>(
 ) -> HumanPcrHistoryRead<T> {
     HumanPcrHistoryRead::Ready {
         value,
-        guard: Box::new(HistoryGuard {
-            held,
-            checked_at: chrono::Utc::now(),
-            expires_at,
-        }),
+        guard: delivery_guard(held, expires_at),
     }
+}
+
+pub(crate) fn delivery_guard(
+    held: Box<DeliveryGuard>,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> Box<dyn AccountContentDeliveryGuard> {
+    Box::new(HistoryGuard {
+        held,
+        checked_at: chrono::Utc::now(),
+        expires_at,
+    })
 }
 
 #[async_trait::async_trait]
@@ -209,6 +218,19 @@ pub(crate) async fn mls_material(
     })
 }
 
+async fn archive_reader(
+    conn: &mut AsyncPgConnection,
+    reader: &HumanPcrHistoryReader,
+    realm: &arkret_wire::RealmId,
+) -> PersistenceResult<Option<(arkret_wire::RealmId, chrono::DateTime<chrono::Utc>)>> {
+    if own_control_origin(conn, reader, realm).await? {
+        return Ok(Some((realm.clone(), reader.credential_expires_at)));
+    }
+    Ok(custody::resolve(conn, &reader.account_id, realm)
+        .await?
+        .map(|c| (c.owner_pcr, c.expires)))
+}
+
 pub(crate) async fn page(
     pool: &PgPool,
     reader: &HumanPcrHistoryReader,
@@ -221,10 +243,12 @@ pub(crate) async fn page(
     }
 
     let mut held = DeliveryGuard::begin(pool).await?;
-    if !own_control_origin(held.connection(), reader, &request.realm_id).await? {
+    let Some((owner_pcr, custody_expiry)) =
+        archive_reader(held.connection(), reader, &request.realm_id).await?
+    else {
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
-    }
+    };
     if request.stream_ref
         != (CommitStreamRef::Realm {
             realm_id: request.realm_id.clone(),
@@ -238,7 +262,9 @@ pub(crate) async fn page(
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::CurrentStatusRequired);
     }
-    let expires_at = qualify(held.connection(), reader, &request.realm_id, station).await?;
+    let expires_at = qualify(held.connection(), reader, &owner_pcr, station)
+        .await?
+        .min(custody_expiry);
     let value =
         crate::authority_commit::stream_page_in_connection(held.connection(), request).await?;
     if value
@@ -270,28 +296,43 @@ pub(crate) async fn event(
     station: &arkret_wire::DidCoreId,
 ) -> PersistenceResult<HumanPcrHistoryRead<CommittedEventView>> {
     let mut held = DeliveryGuard::begin(pool).await?;
-    let Some(original) =
-        crate::committed_disclosure::accepted_full_event_in_connection(held.connection(), event_id)
-            .await?
+    let token = crate::ids::parse_event_id(event_id.as_str())
+        .ok_or_else(|| unavailable("invalid PCR original identifier"))?;
+    let location = sql_query("SELECT c.stream_ref AS payload FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.id=$1 AND e.state='committed'")
+        .bind::<diesel::sql_types::Binary,_>(token.to_vec()).get_result::<crate::JsonPayloadRow>(held.connection())
+        .await.optional().map_err(PersistenceError::database)?;
+    let Some(location) = location else {
+        held.finish().await?;
+        return Ok(HumanPcrHistoryRead::NotApplicable);
+    };
+    let stream: CommitStreamRef = serde_json::from_value(location.payload).map_err(unavailable)?;
+    if matches!(stream, CommitStreamRef::Sidecar { .. }) {
+        held.finish().await?;
+        return Ok(HumanPcrHistoryRead::NotApplicable);
+    }
+    let realm = stream.realm_id();
+    let Some((owner_pcr, custody_expiry)) =
+        archive_reader(held.connection(), reader, realm).await?
     else {
         held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
-    if matches!(&original.commit.stream_ref, CommitStreamRef::Sidecar { .. })
-        && original.commit.stream_ref.scope_ref() == original.event.scope_ref
-    {
+    if reader.account_status_observation.is_none() {
         held.finish().await?;
-        return Ok(HumanPcrHistoryRead::NotApplicable);
+        return Ok(HumanPcrHistoryRead::CurrentStatusRequired);
     }
-    let realm = original.event.realm_id.clone();
-    if !own_control_origin(held.connection(), reader, &realm).await? {
-        held.finish().await?;
-        return Ok(HumanPcrHistoryRead::NotApplicable);
-    }
-    if original.commit.stream_ref
-        != (CommitStreamRef::Realm {
-            realm_id: realm.clone(),
-        })
+    let expires_at = qualify(held.connection(), reader, &owner_pcr, station)
+        .await?
+        .min(custody_expiry);
+    let original =
+        crate::committed_disclosure::accepted_full_event_in_connection(held.connection(), event_id)
+            .await?
+            .ok_or_else(|| unavailable("PCR original missing from its accepted location"))?;
+    if original.event.realm_id != *realm
+        || original.commit.stream_ref
+            != (CommitStreamRef::Realm {
+                realm_id: realm.clone(),
+            })
         || !matches!(
             original.event.scope_ref,
             ScopeRef::RealmGenesis | ScopeRef::Realm { .. }
@@ -301,11 +342,6 @@ pub(crate) async fn event(
             "PCR archive original has an invalid control scope",
         ));
     }
-    if reader.account_status_observation.is_none() {
-        held.finish().await?;
-        return Ok(HumanPcrHistoryRead::CurrentStatusRequired);
-    }
-    let expires_at = qualify(held.connection(), reader, &realm, station).await?;
     held.probe().await?;
     Ok(HumanPcrHistoryRead::Ready {
         value: CommittedEventView::Full(original),

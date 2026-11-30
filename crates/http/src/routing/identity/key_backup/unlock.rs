@@ -675,7 +675,8 @@ pub(super) fn allows_history_subject(
             history.is_some_and(|h| {
                 matches!(
                     h.source.stream_ref,
-                    arkret_wire::CommitStreamRef::Sidecar { .. }
+                    arkret_wire::CommitStreamRef::Realm { .. }
+                        | arkret_wire::CommitStreamRef::Sidecar { .. }
                 )
             }) && backup_actor_matches(backup, subject)
                 && backup.get("custodian_actor_id") == Some(&json!(caller))

@@ -221,20 +221,41 @@ async fn admit_mls_event_inner(
                 let AdmittedProducer::Local(guard) = &producer else {
                     return Err(failed_precondition("recovery requires its native origin"));
                 };
-                let selector = guard.human_device_selector().ok_or_else(|| {
-                    failed_precondition("local recovery requires its Human Device")
-                })?;
                 let account = event
                     .actor_id
                     .as_account_id()
                     .ok_or_else(|| schema("missing Account"))?;
-                if recovery.replacement.actor_id != event.actor_id
+                let bound = match (&recovery.replacement.endpoint, guard.as_ref()) {
+                    (
+                        MlsWelcomeRecipientEndpoint::AgentRuntime {
+                            verification_method,
+                        },
+                        coland_storage::SelfProducerCommitGuard::Agent {
+                            agent_id,
+                            authorization_ref,
+                            verification_method: method,
+                            ..
+                        },
+                    ) => {
+                        &account.principal_id == agent_id
+                            && method == verification_method
+                            && authorization_ref.event_id == recovery.authorization_event_ref
+                    }
+                    (MlsWelcomeRecipientEndpoint::Device { device_id }, guard) => {
+                        guard.human_device_selector().is_some_and(|selector| {
+                            selector.principal_id == account.principal_id
+                                && selector.station_id == account.station_id
+                                && selector.authorization_ref.event_id
+                                    == recovery.authorization_event_ref
+                                && device_id.as_str() == selector.device_id
+                        })
+                    }
+                    _ => false,
+                };
+                if !bound
+                    || recovery.replacement.actor_id != event.actor_id
                     || event.actual_signer() != &event.actor_id
                     || account.station_id != state.service_core_id()
-                    || account.principal_id != selector.principal_id
-                    || selector.station_id != account.station_id
-                    || selector.authorization_ref.event_id != recovery.authorization_event_ref
-                    || !matches!(&recovery.replacement.endpoint, MlsWelcomeRecipientEndpoint::Device {device_id} if device_id.as_str()==selector.device_id)
                     || !welcomes.is_empty()
                     || !matches!(event.scope_ref, ScopeRef::Realm { .. })
                 {

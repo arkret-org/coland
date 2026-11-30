@@ -2471,7 +2471,6 @@ async fn commit_one_inner(
         event.scope_ref,
         arkret_wire::ScopeRef::Realm { .. }
             | arkret_wire::ScopeRef::RealmControl { .. }
-
             | arkret_wire::ScopeRef::Sidecar { .. }
     ) {
         // Shared writes acquire the Realm cut before controller or Agent producer current.
@@ -2623,7 +2622,6 @@ async fn commit_one_inner(
             arkret_wire::EventKind::MessageCreate
                 | arkret_wire::EventKind::MessageRedact
                 | arkret_wire::EventKind::StrandCreate
-
                 | arkret_wire::EventKind::MlsGenesis
                 | arkret_wire::EventKind::MlsCommit
         ) {
@@ -3026,7 +3024,9 @@ async fn commit_prepared_event_authority(
         .await?
     } else if matches!(
         event.kind,
-        arkret_wire::EventKind::MlsHistoryRequest | arkret_wire::EventKind::MlsHistoryGrant
+        arkret_wire::EventKind::MlsHistoryRequest
+            | arkret_wire::EventKind::MlsHistoryGrant
+            | arkret_wire::EventKind::MlsHistoryRecovery
     ) {
         crate::authority_commit::commit_content_history_in_connection(
             conn,

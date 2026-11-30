@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use arkret_models_collaboration::events_payloads::DeviceAuthorizePayload;
 use arkret_models_crypto::ContentEndpoint;
-use arkret_wire::{ActorId, DeviceId, EventId, MlsWelcomeRecipientEndpoint};
+use arkret_wire::{ActorId, EventId, MlsWelcomeRecipientEndpoint};
 use coland_storage::{PersistenceError, PersistenceResult, RecoveryUnitCommitWrite};
 use diesel::sql_types::{Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
@@ -37,18 +37,15 @@ struct Publication {
 fn check_binding(
     binding: &ContentEndpoint,
     actor: &ActorId,
-    authorizations: &BTreeMap<EventId, DeviceId>,
+    authorizations: &BTreeMap<EventId, MlsWelcomeRecipientEndpoint>,
     new_key: &str,
 ) -> PersistenceResult<()> {
     binding.validate().map_err(unavailable)?;
-    let MlsWelcomeRecipientEndpoint::Device { device_id } = &binding.endpoint else {
-        return Err(unavailable("Human source has another endpoint class"));
-    };
     if &binding.actor_id != actor
-        || authorizations.get(&binding.authorization_event_ref) != Some(device_id)
+        || authorizations.get(&binding.authorization_event_ref) != Some(&binding.endpoint)
     {
         return Err(unavailable(
-            "MLS key has no exact original Human authorization",
+            "MLS key has no exact original endpoint authorization",
         ));
     }
     if binding.signature_key_base64url == new_key {
@@ -97,19 +94,36 @@ pub(super) async fn require_fresh(
         if decode(&payload)? == new_key {
             return Err(reused());
         }
-        authorizations.insert(event.event_id, payload.device_id);
+        authorizations.insert(
+            event.event_id,
+            MlsWelcomeRecipientEndpoint::Device {
+                device_id: payload.device_id,
+            },
+        );
     }
     if authorizations.is_empty() {
         return Err(unavailable("has no original Device authorizations"));
     }
+    check_mls_history(conn, account, &authorizations, &new_key).await
+}
+
+pub(super) async fn check_mls_history(
+    conn: &mut AsyncPgConnection,
+    account: &arkret_wire::AccountId,
+    authorizations: &BTreeMap<EventId, MlsWelcomeRecipientEndpoint>,
+    new_key: &str,
+) -> PersistenceResult<()> {
+    let actor = ActorId::account(account.clone());
+    let actor_json = serde_json::to_value(&actor).map_err(unavailable)?;
     let history = sql_query("SELECT binding AS payload FROM content_endpoint_admission_history WHERE binding->'actor_id'=$1")
         .bind::<Jsonb,_>(&actor_json).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in history {
         let binding: ContentEndpoint = serde_json::from_value(row.payload).map_err(unavailable)?;
-        check_binding(&binding, &actor, &authorizations, &new_key)?;
+        check_binding(&binding, &actor, authorizations, new_key)?;
     }
-    // Controller-owned Agent inventory does not contain this Human's Device keys.
-    let published = sql_query("SELECT p.keypackage_digest,h.publication_digest,h.binding FROM mls_key_packages p LEFT JOIN content_keypackage_signature_history h ON h.keypackage_id=p.id WHERE p.owner_actor_id=$1 AND p.actor_id=$2 FOR SHARE OF p")
+    // An Agent package can be kept under its controller. The original native
+    // authorization identifies the actual publishing Agent and its Station.
+    let published = sql_query("SELECT p.keypackage_digest,h.publication_digest,h.binding FROM mls_key_packages p LEFT JOIN content_keypackage_signature_history h ON h.keypackage_id=p.id WHERE p.actor_id=$2 AND (p.owner_actor_id=$1 OR EXISTS (SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=p.agent_key_authorize_event_id AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$1 AND e.state='committed')) FOR SHARE OF p")
         .bind::<Jsonb,_>(&actor_json).bind::<Text,_>(account.principal_id.as_str())
         .get_results::<Publication>(conn).await.map_err(PersistenceError::database)?;
     for publication in published {
@@ -125,7 +139,7 @@ pub(super) async fn require_fresh(
                 .ok_or_else(|| unavailable("published KeyPackage signing fact is absent"))?,
         )
         .map_err(unavailable)?;
-        check_binding(&binding, &actor, &authorizations, &new_key)?;
+        check_binding(&binding, &actor, authorizations, new_key)?;
     }
     Ok(())
 }

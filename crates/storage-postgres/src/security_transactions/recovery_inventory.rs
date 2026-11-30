@@ -80,24 +80,36 @@ pub(super) async fn read(
     authorization: &EventId,
     reference: &BlobRef,
 ) -> PersistenceResult<HumanPcrHistoryRead<Vec<u8>>> {
+    read_qualified(
+        content_recovery_preparation::qualify(pool, reader, authorization).await?,
+        authorization,
+        reference,
+    )
+    .await
+}
+
+pub(super) async fn read_qualified(
+    qualified: content_recovery_preparation::EpisodeRead,
+    authorization: &EventId,
+    reference: &BlobRef,
+) -> PersistenceResult<HumanPcrHistoryRead<Vec<u8>>> {
     use coland_storage::AccountContentDeliveryGuard as _;
     use content_recovery_preparation::EpisodeRead;
-    let mut episode =
-        match content_recovery_preparation::qualify(pool, reader, authorization).await? {
-            EpisodeRead::NotApplicable => return Ok(HumanPcrHistoryRead::NotApplicable),
-            EpisodeRead::CurrentStatusRequired => {
-                return Ok(HumanPcrHistoryRead::CurrentStatusRequired);
-            }
-            EpisodeRead::Qualified(episode) => episode,
-        };
+    let mut episode = match qualified {
+        EpisodeRead::NotApplicable => return Ok(HumanPcrHistoryRead::NotApplicable),
+        EpisodeRead::CurrentStatusRequired => {
+            return Ok(HumanPcrHistoryRead::CurrentStatusRequired);
+        }
+        EpisodeRead::Qualified(episode) => episode,
+    };
     let value = &episode.value;
-    if value.inventory_blob_ref.as_ref() != Some(reference) {
+    let Some(inventory_ref) = value.inventory_blob_ref.as_ref() else {
         episode.held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
-    }
+    };
     let document = sql_query(DOCUMENT)
         .bind::<Text, _>(authorization.as_str())
-        .bind::<Text, _>(reference.as_str())
+        .bind::<Text, _>(inventory_ref.as_str())
         .get_result::<Document>(episode.held.connection())
         .await
         .optional()
@@ -106,12 +118,27 @@ pub(super) async fn read(
         episode.held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
-    document.verified(&value.replacement, &value.pcr_cut, authorization, reference)?;
+    let inv = document.verified(
+        &value.replacement,
+        &value.pcr_cut,
+        authorization,
+        inventory_ref,
+    )?;
+    let bytes = if reference == inventory_ref {
+        document.canonical_bytes
+    } else if let Some(bytes) =
+        super::recovery_cleanup::read(episode.held.connection(), &inv, reference).await?
+    {
+        bytes
+    } else {
+        episode.held.finish().await?;
+        return Ok(HumanPcrHistoryRead::NotApplicable);
+    };
     episode.held.probe().await?;
     Ok(crate::pcr_history_read::guarded(
         episode.held,
         episode.expires_at,
-        document.canonical_bytes,
+        bytes,
     ))
 }
 
@@ -665,59 +692,86 @@ async fn prepare(
         .actor_id
         .as_account_id()
         .ok_or_else(|| invalid("missing Account"))?;
-    let MlsWelcomeRecipientEndpoint::Device { device_id } = &replacement.endpoint else {
-        return Err(invalid("missing replacement Device"));
-    };
-    // Identity acceptance locks its PCR before its episode. Use the same
-    // order, including across two coordinators and a superseding recovery.
-    crate::pcr_private_authority::lock_holder(conn, account, Some(service)).await?;
+    // Follow the native authorization writer's lock order for either endpoint.
+    match &replacement.endpoint {
+        MlsWelcomeRecipientEndpoint::Device { .. } => {
+            crate::pcr_private_authority::lock_holder(conn, account, Some(service)).await?;
+        }
+        MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
+            if account.station_id != *service {
+                return Ok(false);
+            }
+            crate::agent_current_states::lock_agent_producer_current(
+                conn,
+                cut.stream_ref.realm_id(),
+                &account.principal_id,
+            )
+            .await?;
+        }
+    }
     let pending=sql_query("SELECT to_jsonb(authorization_event_ref) AS payload FROM content_recovery_episodes WHERE authorization_event_ref=$1 AND state='pending' AND security_completed_at IS NULL FOR UPDATE SKIP LOCKED")
         .bind::<Text,_>(authorization.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if pending.is_none() {
         return Ok(false);
     }
-    let current = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
-        conn,
-        account,
-        device_id,
-        chrono::Utc::now(),
-    )
-    .await
-    .map_err(PgTransactionError::into_persistence)?;
-    let Some(current) = current else {
-        return Ok(false);
-    };
-    if current.admission() != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-        || current
-            .authority
-            .authorization
-            .as_ref()
-            .is_none_or(|native| native.event_id != *authorization)
-    {
-        return Ok(false);
-    }
-    let valid_until = current
-        .authority
-        .authorization
-        .as_ref()
-        .and_then(|grant| grant.payload.expires_at.flatten());
-    let realm_id = current.authority.realm_id.clone();
-    let completion =
-        super::content_recovery_source::native_completion(conn, account, device_id, current)
+    let valid_until = match &replacement.endpoint {
+        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+            let current =
+                crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
+                    conn,
+                    account,
+                    device_id,
+                    chrono::Utc::now(),
+                )
+                .await
+                .map_err(PgTransactionError::into_persistence)?;
+            let Some(current) = current else {
+                return Ok(false);
+            };
+            if current.admission() != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
+                || current
+                    .authority
+                    .authorization
+                    .as_ref()
+                    .is_none_or(|native| native.event_id != *authorization)
+            {
+                return Ok(false);
+            }
+            let valid_until = current
+                .authority
+                .authorization
+                .as_ref()
+                .and_then(|grant| grant.payload.expires_at.flatten());
+            let realm_id = current.authority.realm_id.clone();
+            let completion = super::content_recovery_source::native_completion(
+                conn, account, device_id, current,
+            )
             .await?;
-    if completion.device_authorization_event_ref != cut {
-        return Err(invalid("PCR cut differs from signed completion"));
-    }
-    let (authorize, commit) =
-        original_in_scope(conn, authorization, &ScopeRef::Realm { realm_id }).await?;
-    if cut.event_id != *authorization
-        || cut.commit_id != commit.commit_id
-        || cut.stream_position != commit.stream_position
-        || cut.stream_ref != commit.stream_ref
-        || super::content_recovery_preparation::replacement(account, &authorize)? != replacement
-    {
-        return Err(invalid("replacement differs from native PCR unit"));
-    }
+            if completion.device_authorization_event_ref != cut {
+                return Err(invalid("PCR cut differs from signed completion"));
+            }
+            let (authorize, commit) =
+                original_in_scope(conn, authorization, &ScopeRef::Realm { realm_id }).await?;
+            if cut.event_id != *authorization
+                || cut.commit_id != commit.commit_id
+                || cut.stream_position != commit.stream_position
+                || cut.stream_ref != commit.stream_ref
+                || super::content_recovery_preparation::replacement(account, &authorize)?
+                    != replacement
+            {
+                return Err(invalid("replacement differs from native PCR unit"));
+            }
+            valid_until
+        }
+        MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
+            match super::agent_recovery_episode::current(conn, authorization, &cut, &replacement)
+                .await?
+            {
+                None => return Ok(false),
+                Some(until) => until,
+            }
+        }
+    };
     // All prior unfinished cuts contribute obligations, even when today's tree is empty.
     let sources=sql_query(format!("{EPISODES} SELECT jsonb_build_object('kind',s.source_kind,'scope',s.effective_scope,'source',s.source,'parent_cut',p.pcr_cut) AS payload
         FROM episodes e JOIN content_recovery_episodes p ON p.authorization_event_ref=e.id
@@ -766,7 +820,7 @@ async fn prepare(
                     serde_json::from_value(source["event_ref"].clone()).map_err(invalid)?;
                 // Only the durable, non-retryable decision for this exact
                 // frozen submission discharges a forward without admission.
-                let refused=sql_query("SELECT f.terminal_outcome_json AS payload FROM account_device_signer_evidence s JOIN canonical_events e ON e.pk=s.forward_event_pk JOIN authority_forward_attempts f ON f.event_pk=e.pk WHERE s.evidence_ref=$1 AND e.envelope->>'event_id'=$2 AND e.scope_ref=$3 AND (f.original_submission_json->'event'=e.envelope OR f.original_submission_json->'commit_event'=e.envelope) AND f.terminal_outcome_json->>'status'='rejected' AND NOT EXISTS(SELECT 1 FROM realm_commits c WHERE c.event_pk=e.pk)")
+                let refused=sql_query("SELECT f.terminal_outcome_json AS payload FROM canonical_events e JOIN authority_forward_attempts f ON f.event_pk=e.pk JOIN (SELECT forward_event_pk AS event_pk,evidence_ref FROM account_device_signer_evidence UNION ALL SELECT event_pk,evidence_ref FROM agent_origin_forward_evidence) s ON s.event_pk=e.pk WHERE s.evidence_ref=$1 AND e.envelope->>'event_id'=$2 AND e.scope_ref=$3 AND (f.original_submission_json->'event'=e.envelope OR f.original_submission_json->'commit_event'=e.envelope) AND f.terminal_outcome_json->>'status'='rejected' AND NOT EXISTS(SELECT 1 FROM realm_commits c WHERE c.event_pk=e.pk)")
                     .bind::<Text,_>(field(source,"evidence_ref")?).bind::<Text,_>(event.as_str()).bind::<Jsonb,_>(json!(scope))
                     .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
                 if let Some(row) = refused {
@@ -897,6 +951,9 @@ async fn prepare(
         .bind::<Text,_>(authorization.as_str()).bind::<Text,_>(&reference).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if published != 1 {
         return Err(invalid("episode changed during publication"));
+    }
+    if inventory.entries.is_empty() {
+        super::recovery_cleanup::publish(conn, &inventory).await?;
     }
     Ok(true)
 }

@@ -27,6 +27,8 @@ pub(crate) struct BackupWriterAdmission {
     agent_method: Option<arkret_wire::DidUrl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     custodian: Option<arkret_wire::ActorId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custody_provision: Option<arkret_wire::EventId>,
     authorization_event_ref: arkret_wire::EventId,
     source_head: arkret_wire::RealmCommitId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +54,7 @@ impl BackupWriterAdmission {
             signer_device: None,
             agent_method: Some(endpoint.verification_method.clone()),
             custodian: backup.custodian_actor_id.clone(),
+            custody_provision: backup.custody_authorization_ref.clone(),
             authorization_event_ref: endpoint.authorization_ref.event_id.clone(),
             source_head: endpoint.authorization_ref.commit_id.clone(),
             generation: None,
@@ -79,6 +82,7 @@ impl BackupWriterAdmission {
         }
         self.subject = Some(backup.actor_id.clone());
         self.custodian = backup.custodian_actor_id.clone();
+        self.custody_provision = backup.custody_authorization_ref.clone();
         self.verify_retained_envelope(backup)?;
         Ok(self)
     }
@@ -89,6 +93,10 @@ impl BackupWriterAdmission {
     pub(crate) fn agent_custodian(&self) -> Option<&arkret_wire::ActorId> {
         self.agent_method.as_ref()?;
         self.custodian.as_ref()
+    }
+
+    pub(crate) fn profile_custody(&self) -> Option<(&arkret_wire::ActorId, &arkret_wire::EventId)> {
+        self.custodian.as_ref().zip(self.custody_provision.as_ref())
     }
 
     pub(crate) fn authenticates_metadata(
@@ -210,6 +218,7 @@ pub(crate) fn verify_realm_device_backup_signature(
         signer_device: Some(authority.device_id.clone()),
         agent_method: None,
         custodian: None,
+        custody_provision: None,
         authorization_event_ref: authority.authorization_ref.event_id.clone(),
         source_head: authority.authorization_ref.commit_id.clone(),
         generation: Some(authority.current_device_generation_ref),
@@ -367,6 +376,7 @@ pub(crate) async fn verify_human_backup_signature(
         signer_device: Some(authorizer.clone()),
         agent_method: None,
         custodian: None,
+        custody_provision: None,
         authorization_event_ref: authorization.event_id.clone(),
         source_head: cut.authority.authority_commit_id.clone(),
         generation: Some(generation),

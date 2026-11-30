@@ -12,7 +12,7 @@ use coland_storage::{
     PersistenceResult, RecoveryUnitCommitWrite,
 };
 use diesel::sql_query;
-use diesel::sql_types::{Jsonb, Text, Timestamptz, Uuid};
+use diesel::sql_types::{Jsonb, Nullable, Text, Timestamptz, Uuid};
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 
 use crate::account_content_delivery::DeliveryGuard;
@@ -67,11 +67,23 @@ pub(super) async fn retain_in_connection(
     write.validate()?;
     let authorize = &write.commits[1];
     let endpoint = replacement(write.transaction.resource.account_id(), &authorize.event)?;
+    let transaction_id = crate::ids::typed_uuid_part_expect_internal(
+        write.transaction.resource.transaction_id().as_str(),
+    );
+    retain_endpoint(conn, endpoint, &authorize.commit, Some(transaction_id)).await
+}
+
+pub(super) async fn retain_endpoint(
+    conn: &mut AsyncPgConnection,
+    endpoint: ContentEndpoint,
+    commit: &arkret_wire::RealmCommit,
+    transaction_id: Option<uuid::Uuid>,
+) -> PersistenceResult<()> {
     let pcr_cut = CommittedEventRef {
-        event_id: authorize.event.event_id.clone(),
-        commit_id: authorize.commit.commit_id.clone(),
-        stream_ref: authorize.commit.stream_ref.clone(),
-        stream_position: authorize.commit.stream_position,
+        event_id: commit.event_ref.clone(),
+        commit_id: commit.commit_id.clone(),
+        stream_ref: commit.stream_ref.clone(),
+        stream_position: commit.stream_position,
     };
     let value = ContentRecoveryPreparation {
         state: ContentRecoveryPreparationState::Pending,
@@ -80,15 +92,15 @@ pub(super) async fn retain_in_connection(
         inventory_blob_ref: None,
     };
     value
-        .validate_for_authorization(&authorize.event.event_id)
+        .validate_for_authorization(&commit.event_ref)
         .map_err(unavailable)?;
     sql_query("INSERT INTO content_recovery_episodes(authorization_event_ref,transaction_id,actor_id,state,replacement,pcr_cut,inventory_blob_ref,security_completed_at,created_at) VALUES($1,$2,$3,'pending',$4,$5,NULL,NULL,$6)")
-        .bind::<Text,_>(authorize.event.event_id.as_str())
-        .bind::<Uuid,_>(crate::ids::typed_uuid_part_expect_internal(write.transaction.resource.transaction_id().as_str()))
+        .bind::<Text,_>(commit.event_ref.as_str())
+        .bind::<Nullable<Uuid>,_>(transaction_id)
         .bind::<Jsonb,_>(serde_json::to_value(&value.replacement.actor_id).map_err(unavailable)?)
         .bind::<Jsonb,_>(serde_json::to_value(&value.replacement).map_err(unavailable)?)
         .bind::<Jsonb,_>(serde_json::to_value(&value.pcr_cut).map_err(unavailable)?)
-        .bind::<Timestamptz,_>(authorize.commit.committed_at)
+        .bind::<Timestamptz,_>(commit.committed_at)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     super::recovery_census_cut::retain(conn, &value).await
 }
@@ -110,13 +122,21 @@ pub(super) async fn read(
     reader: &HumanPcrHistoryReader,
     authorization: &EventId,
 ) -> PersistenceResult<HumanPcrHistoryRead<ContentRecoveryPreparation>> {
-    Ok(match qualify(pool, reader, authorization).await? {
+    Ok(preparation_result(
+        qualify(pool, reader, authorization).await?,
+    ))
+}
+
+pub(super) fn preparation_result(
+    read: EpisodeRead,
+) -> HumanPcrHistoryRead<ContentRecoveryPreparation> {
+    match read {
         EpisodeRead::NotApplicable => HumanPcrHistoryRead::NotApplicable,
         EpisodeRead::CurrentStatusRequired => HumanPcrHistoryRead::CurrentStatusRequired,
         EpisodeRead::Qualified(episode) => {
             crate::pcr_history_read::guarded(episode.held, episode.expires_at, episode.value)
         }
-    })
+    }
 }
 
 pub(super) async fn qualify(
@@ -160,6 +180,31 @@ pub(super) async fn qualify(
                         })
             });
     if !eligible {
+        let current_device = current.admission()
+            == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
+            && reader.credential_expires_at > now
+            && reader
+                .credential_device_binding
+                .as_ref()
+                .is_some_and(|binding| {
+                    binding.device_id == reader.device_id
+                        && Some(binding.model_generation_ref)
+                            == current.authority.current_generation
+                        && current
+                            .authority
+                            .authorization
+                            .as_ref()
+                            .is_some_and(|a| binding.authorization_event_id == a.event_id)
+                });
+        if current_device {
+            return super::agent_recovery_episode::custodian(
+                held,
+                reader,
+                authorization,
+                &current.authority.realm_id,
+            )
+            .await;
+        }
         held.finish().await?;
         return Ok(EpisodeRead::NotApplicable);
     }
@@ -186,20 +231,41 @@ pub(super) async fn qualify(
     let (event, _) =
         super::content_recovery_source::original(held.connection(), authorization, &realm).await?;
     let endpoint = replacement(&reader.account_id, &event)?;
+    read_bound(
+        held,
+        expires_at,
+        authorization,
+        &endpoint,
+        &source.device_authorization_event_ref,
+        false,
+    )
+    .await
+}
+
+pub(super) async fn read_bound(
+    mut held: Box<DeliveryGuard>,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    authorization: &EventId,
+    endpoint: &ContentEndpoint,
+    cut: &CommittedEventRef,
+    optional: bool,
+) -> PersistenceResult<EpisodeRead> {
     let row = sql_query("SELECT jsonb_build_object('state',state,'replacement',replacement,'pcr_cut',pcr_cut) || CASE WHEN inventory_blob_ref IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('inventory_blob_ref',inventory_blob_ref) END AS payload FROM content_recovery_episodes WHERE authorization_event_ref=$1 AND actor_id=$2 FOR SHARE")
         .bind::<Text,_>(authorization.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(&endpoint.actor_id).map_err(unavailable)?)
-        .get_result::<JsonPayloadRow>(held.connection()).await.optional().map_err(PersistenceError::database)?
-        .ok_or_else(|| unavailable("accepted native episode is absent"))?;
+        .get_result::<JsonPayloadRow>(held.connection()).await.optional().map_err(PersistenceError::database)?;
+    let Some(row) = row else {
+        held.finish().await?;
+        return if optional {
+            Ok(EpisodeRead::NotApplicable)
+        } else {
+            Err(unavailable("accepted native episode is absent"))
+        };
+    };
     let value: ContentRecoveryPreparation =
         serde_json::from_value(row.payload).map_err(unavailable)?;
     value
-        .validate_for_episode(
-            authorization,
-            &endpoint,
-            &source.device_authorization_event_ref,
-            None,
-        )
+        .validate_for_episode(authorization, endpoint, cut, None)
         .map_err(unavailable)?;
     held.probe().await?;
     Ok(EpisodeRead::Qualified(Box::new(QualifiedEpisode {

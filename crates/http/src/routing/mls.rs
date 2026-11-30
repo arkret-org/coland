@@ -276,10 +276,33 @@ async fn read_content_recovery_preparation(
         .param::<String>("authorization_event_ref")
         .and_then(|value| arkret_wire::EventId::new(value).ok())
         .ok_or_else(missing)?;
-    let session = aa
-        .authenticated_session(state, req)
+    let session = aa.authenticated_session(state, req).await.map_err(|_| {
+        tracing::debug!("Content recovery preparation could not authenticate the session");
+        missing()
+    })?;
+    if session.agent_session().is_some() {
+        let input = crate::routing::events::own_agent_operation(
+            state,
+            &session,
+            arkret_wire::ServiceOperationId::SELF_MLS_CONTENT_RECOVERY_RESOURCE_GET_V1,
+        )
         .await
-        .map_err(|_| missing())?;
+        .map_err(|_| {
+            tracing::debug!(
+                "Content recovery preparation could not bind the current Agent endpoint"
+            );
+            missing()
+        })?;
+        return match state
+            .security_transactions()
+            .agent_content_recovery_preparation(&input, &authorization)
+            .await
+            .map_err(|_| unavailable())?
+        {
+            HumanPcrHistoryRead::Ready { value, guard } => guarded_json_ok(value, Some(guard)),
+            _ => Err(missing()),
+        };
+    }
     let mut reader = pcr_history::standard_reader(state, &session)
         .await
         .map_err(|_| missing())?;

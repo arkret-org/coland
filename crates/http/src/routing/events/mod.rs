@@ -39,6 +39,36 @@ pub fn router() -> Router {
         .push(projection_query::protocol_router())
 }
 
+pub(crate) async fn own_agent_operation(
+    state: &crate::state::AppState,
+    session: &SessionRecord,
+    operation: &str,
+) -> Result<coland_storage::AccountContentDeliveryInput, coland_http::error::AppError> {
+    use coland_http::error::AppError;
+    let agent = session
+        .agent_session()
+        .ok_or_else(|| AppError::capability_denied("requires an Agent runtime session"))?;
+    require_agent_session_scope(session, operation)?;
+    let account = &agent.metadata.account_id;
+    if account.station_id != state.service_core_id()
+        || account.principal_id.as_str() != session.actor
+    {
+        return Err(AppError::capability_denied(
+            "requires the current Agent at its home Station",
+        ));
+    }
+    let mut input = coland_storage::AccountContentDeliveryInput::default();
+    sync::bind_agent_delivery_endpoint(
+        state,
+        session,
+        &arkret_wire::ActorId::account(account.clone()),
+        account,
+        &mut input,
+    )
+    .await?;
+    Ok(input)
+}
+
 pub(crate) fn require_agent_session_scope(
     session: &SessionRecord,
     required_scope: &str,

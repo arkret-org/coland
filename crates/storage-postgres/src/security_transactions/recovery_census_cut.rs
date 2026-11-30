@@ -118,7 +118,7 @@ pub(super) async fn retain(
     let actor_json = serde_json::to_value(actor).map_err(unavailable)?;
     let account = actor
         .as_account_id()
-        .ok_or_else(|| unavailable("requires a Human Account"))?;
+        .ok_or_else(|| unavailable("requires a complete Account"))?;
     let account_json = serde_json::to_value(account).map_err(unavailable)?;
     let admissions = sql_query("SELECT jsonb_build_object('admission_key',h.admission_key,'effective_scope',h.effective_scope,'genesis_event_ref',h.genesis_event_ref,'binding',h.binding,'first_source',h.first_source) AS payload FROM content_endpoint_admission_history h WHERE h.binding->'actor_id'=$1")
         .bind::<Jsonb,_>(&actor_json).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -154,17 +154,27 @@ pub(super) async fn retain(
     claims(conn, episode, "incoming_claim", incoming).await?;
     // A source may have been signed before a crash that prevented transport
     // enqueue, a destination outcome, replication or current-tree install.
-    let forwards = sql_query("SELECT jsonb_build_object('evidence_ref',s.evidence_ref,'event',e.envelope) AS payload FROM account_device_signer_evidence s JOIN canonical_events e ON e.pk=s.forward_event_pk WHERE s.principal_id=$1 AND s.station_id=$2 AND e.kind IN ('ak.mls.genesis','ak.mls.commit')")
+    let runtime = matches!(
+        episode.replacement.endpoint,
+        arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+    );
+    let forwards = if runtime {
+        sql_query("SELECT jsonb_build_object('evidence_ref',s.evidence_ref,'event',e.envelope) AS payload FROM agent_origin_forward_evidence s JOIN canonical_events e ON e.pk=s.event_pk WHERE COALESCE(NULLIF(e.envelope->'executed_by','null'::jsonb),e.envelope->'actor_id')=$1 AND e.kind IN ('ak.mls.genesis','ak.mls.commit')")
+            .bind::<Jsonb,_>(&actor_json)
+            .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?
+    } else {
+        sql_query("SELECT jsonb_build_object('evidence_ref',s.evidence_ref,'event',e.envelope) AS payload FROM account_device_signer_evidence s JOIN canonical_events e ON e.pk=s.forward_event_pk WHERE s.principal_id=$1 AND s.station_id=$2 AND e.kind IN ('ak.mls.genesis','ak.mls.commit')")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
-        .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?
+    };
     for row in forwards {
         let event: Event =
             serde_json::from_value(row.payload["event"].clone()).map_err(unavailable)?;
-        let producer = event
-            .account_device_producer()
-            .map_err(unavailable)?
-            .ok_or_else(|| unavailable("forward lacks its original Device producer"))?;
-        if producer.account_id != *account {
+        let device = event.account_device_producer().map_err(unavailable)?;
+        if event.actual_signer() != actor
+            || (runtime && device.is_some())
+            || (!runtime && device.is_none_or(|producer| producer.account_id != *account))
+        {
             return Err(unavailable("forward original belongs to another subject"));
         }
         let key = row.payload["evidence_ref"].clone();

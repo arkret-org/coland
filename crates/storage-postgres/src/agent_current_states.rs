@@ -247,6 +247,7 @@ pub(crate) async fn project_agent_key_in_connection(
             let mut entries = load_key(conn, &event.realm_id, &key).await?;
             entries.push(json!({"tag_id":format!("{}:1",event.event_id),"value":event.payload}));
             write_key(conn, event, commit, &payload.agent_id, &key_id, entries).await?;
+            crate::security_transactions::retain_pairing(conn, event, commit).await?;
             if !payload.supersedes.is_empty() {
                 let audit = json!({
                     "action": arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE,

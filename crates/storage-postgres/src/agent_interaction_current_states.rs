@@ -513,6 +513,28 @@ pub(crate) async fn owned_provenance_in_connection(
     at: chrono::DateTime<chrono::Utc>,
     lock: bool,
 ) -> PersistenceResult<Option<Value>> {
+    owned_provenance(conn, agent, controller, at, lock, false).await
+}
+
+pub(crate) async fn history_custodian_provenance(
+    conn: &mut AsyncPgConnection,
+    agent: &AccountId,
+    controller: &AccountId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<bool> {
+    Ok(owned_provenance(conn, agent, controller, at, true, true)
+        .await?
+        .is_some())
+}
+
+async fn owned_provenance(
+    conn: &mut AsyncPgConnection,
+    agent: &AccountId,
+    controller: &AccountId,
+    at: chrono::DateTime<chrono::Utc>,
+    lock: bool,
+    allow_paused_history: bool,
+) -> PersistenceResult<Option<Value>> {
     let controller = controller.clone();
     let provisions = sql_query(format!("SELECT p.realm_id,p.current_commit_id,p.current_stream_position,p.value,e.envelope,c.commit_json,NULL::text AS scope_set_digest,NULL::jsonb AS accountability_scope FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id AND g.principal_id=$2 AND g.station_id=$3 LEFT JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE p.agent_id=$1{}", if lock { " FOR SHARE OF p" } else { "" }))
         .bind::<Text,_>(agent.principal_id.as_str()).bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(controller.station_id.as_str())
@@ -636,7 +658,7 @@ pub(crate) async fn owned_provenance_in_connection(
         Some(&provision_ref),
     )
     .await?;
-    if expected_status != "active" {
+    if expected_status != "active" && !(allow_paused_history && expected_status == "paused") {
         return Ok(None);
     }
     let rows = sql_query(format!("SELECT a.realm_id,a.current_commit_id,a.current_stream_position,a.value,e.envelope,c.commit_json,a.scope_set_digest,a.accountability_scope FROM identity_accountability_current_states a LEFT JOIN realm_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE a.subject_id=$1 AND a.issuer_id=$2 AND a.realm_id=$3 ORDER BY a.realm_id,a.scope_set_digest{}", if lock { " FOR SHARE OF a" } else { "" }))
@@ -1232,10 +1254,7 @@ pub(crate) async fn project_in_connection(
 /// Public collaboration output is classified from the signed Event, never
 /// from a selector that may have fallen back from a private Sidecar to Realm.
 pub(crate) fn requires_shared_public_mode(event: &Event) -> bool {
-    if !matches!(
-        event.scope_ref,
-        ScopeRef::Realm { .. }
-    ) {
+    if !matches!(event.scope_ref, ScopeRef::Realm { .. }) {
         return false;
     }
     if matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit)

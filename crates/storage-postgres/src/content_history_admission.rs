@@ -107,6 +107,9 @@ pub(crate) async fn require_in_connection(
     match transaction.event.kind {
         EventKind::MlsHistoryRequest => require_request_in_connection(conn, transaction).await,
         EventKind::MlsHistoryGrant => require_grant_in_connection(conn, transaction).await,
+        EventKind::MlsHistoryRecovery => {
+            crate::security_transactions::recovery_checkpoint::accept(conn, transaction).await
+        }
         _ => Ok(()),
     }
 }

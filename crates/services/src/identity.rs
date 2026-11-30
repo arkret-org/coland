@@ -1121,6 +1121,32 @@ pub trait SecurityTransactionPort: Send + Sync {
         .into())
     }
 
+    async fn agent_content_recovery_preparation(
+        &self,
+        _input: &coland_storage::AccountContentDeliveryInput,
+        _authorization: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    > {
+        Err(coland_storage::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        )
+        .into())
+    }
+
+    async fn agent_content_recovery_inventory(
+        &self,
+        _input: &coland_storage::AccountContentDeliveryInput,
+        _authorization: &arkret_wire::EventId,
+        _reference: &arkret_wire::BlobRef,
+        _head: bool,
+    ) -> crate::ServiceResult<coland_storage::HumanPcrHistoryRead<Vec<u8>>> {
+        Err(coland_storage::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        )
+        .into())
+    }
+
     async fn human_content_recovery_preparation(
         &self,
         _reader: &coland_storage::HumanPcrHistoryReader,
@@ -1224,6 +1250,30 @@ impl SecurityTransactionService {
     ) -> crate::ServiceResult<coland_storage::HumanPcrHistoryRead<Vec<u8>>> {
         self.transactions
             .read_content_inventory(reader, authorization, reference)
+            .await
+    }
+
+    pub async fn agent_content_recovery_preparation(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    > {
+        self.transactions
+            .agent_content_recovery_preparation(input, authorization)
+            .await
+    }
+
+    pub async fn agent_content_recovery_inventory(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+        reference: &arkret_wire::BlobRef,
+        head: bool,
+    ) -> crate::ServiceResult<coland_storage::HumanPcrHistoryRead<Vec<u8>>> {
+        self.transactions
+            .agent_content_recovery_inventory(input, authorization, reference, head)
             .await
     }
 
@@ -1415,6 +1465,16 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait KeyBackupPort: Send + Sync {
+    async fn agent_list_page(
+        &self,
+        _reader: coland_storage::AgentBackupListReader<'_>,
+        _agent: &AccountId,
+        _query: &KeyBackupListQuery,
+    ) -> ServiceResult<coland_storage::AgentKeyBackupListPage> {
+        Err(crate::ServiceError::NotFound(
+            "Agent history custody unavailable".into(),
+        ))
+    }
     async fn confirmed_list_page_for_account(
         &self,
         account_id: &AccountId,
@@ -1699,6 +1759,15 @@ impl KeyBackupService {
         self.backups
             .confirmed_list_page_for_account(account_id, query)
             .await
+    }
+
+    pub async fn agent_list_page(
+        &self,
+        reader: coland_storage::AgentBackupListReader<'_>,
+        agent: &AccountId,
+        query: &KeyBackupListQuery,
+    ) -> ServiceResult<coland_storage::AgentKeyBackupListPage> {
+        self.backups.agent_list_page(reader, agent, query).await
     }
 
     pub async fn confirmed_list_page_for_device(

@@ -15,15 +15,20 @@ use super::{
     sql_types,
 };
 
+mod agent_recovery_episode;
+pub(crate) use agent_recovery_episode::runtime_backup_catalog;
 mod content_recovery_preparation;
+pub(crate) use agent_recovery_episode::retain_pairing;
 mod content_recovery_source;
 pub(crate) mod federated_rekey;
 pub(crate) mod local_rekey;
 pub(crate) mod personal_rekey;
-pub(crate) mod rekey_exclusions;
 mod recovery_census_cut;
+pub(crate) mod recovery_checkpoint;
+mod recovery_cleanup;
 mod recovery_inventory;
 mod recovery_unit;
+pub(crate) mod rekey_exclusions;
 mod replacement_freshness;
 mod revoke_unit;
 mod rotation_units;
@@ -641,6 +646,26 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         reference: &arkret_wire::BlobRef,
     ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<Vec<u8>>> {
         recovery_inventory::read(&self.pool, reader, authorization, reference).await
+    }
+
+    async fn agent_content_recovery_preparation(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+    ) -> PersistenceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    > {
+        agent_recovery_episode::preparation(&self.pool, input, authorization).await
+    }
+
+    async fn agent_content_recovery_inventory(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+        reference: &arkret_wire::BlobRef,
+        head: bool,
+    ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<Vec<u8>>> {
+        agent_recovery_episode::inventory(&self.pool, input, authorization, reference, head).await
     }
 
     async fn human_content_recovery_preparation(

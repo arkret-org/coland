@@ -1719,6 +1719,7 @@ pub(crate) async fn commit_owner_transfer_in_connection(
             VerifiedPcrUnit::None,
             prepared,
             Some(source),
+            None,
         )
     })
     .await
@@ -1849,13 +1850,18 @@ pub(crate) async fn commit_verified_agent_provision_in_connection(
 pub(crate) async fn commit_verified_agent_control_in_connection(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
+    custody: Option<&crate::agent_control::ProfileRootCustody>,
 ) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
-    commit_transaction_in_connection_with_device_guard(
-        conn,
-        transaction,
-        VerifiedPcrUnit::AgentControl,
-        None,
-    )
+    crate::boxed_future(|| {
+        commit_transaction_with_device_guard_inner(
+            conn,
+            transaction,
+            VerifiedPcrUnit::AgentControl,
+            None,
+            None,
+            custody,
+        )
+    })
     .await
 }
 
@@ -1924,6 +1930,7 @@ enum VerifiedPcrUnit {
     ManagedScopeProfile,
     ContentHistoryRequest,
     ContentHistoryGrant,
+    ContentHistoryRecovery,
     AgentProvision,
     AgentPcrGenesis,
     OrganizationPcrGenesis,
@@ -2021,7 +2028,14 @@ fn commit_transaction_in_connection_with_device_guard<'a>(
     >,
 > {
     crate::boxed_future(|| {
-        commit_transaction_with_device_guard_inner(conn, transaction, verified_unit, prepared, None)
+        commit_transaction_with_device_guard_inner(
+            conn,
+            transaction,
+            verified_unit,
+            prepared,
+            None,
+            None,
+        )
     })
 }
 
@@ -2031,6 +2045,7 @@ async fn commit_transaction_with_device_guard_inner(
     verified_unit: VerifiedPcrUnit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     owner_transfer_source: Option<&coland_storage::OwnerTransferSuccessorSource>,
+    agent_custody: Option<&crate::agent_control::ProfileRootCustody>,
 ) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
     if verified_unit == VerifiedPcrUnit::RealmActorBackupSeries
         && (transaction.event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
@@ -2049,7 +2064,8 @@ async fn commit_transaction_with_device_guard_inner(
         )
         .into());
     }
-    if transaction.event.kind == arkret_wire::EventKind::MlsHistoryRecovery
+    if (transaction.event.kind == arkret_wire::EventKind::MlsHistoryRecovery
+        && verified_unit != VerifiedPcrUnit::ContentHistoryRecovery)
         || (transaction.event.kind == arkret_wire::EventKind::MlsHistoryGrant
             && verified_unit != VerifiedPcrUnit::ContentHistoryGrant)
         || (transaction.event.kind == arkret_wire::EventKind::MlsHistoryRequest
@@ -2418,8 +2434,10 @@ async fn commit_transaction_with_device_guard_inner(
     })
     .await?;
 
-    crate::boxed_future(|| crate::content_dependencies::commit_in_connection(conn, transaction))
-        .await?;
+    crate::boxed_future(|| {
+        crate::content_dependencies::commit_in_connection(conn, transaction, agent_custody)
+    })
+    .await?;
     Ok(AuthorityCommitWriteOutcome::Committed)
 }
 
@@ -2433,6 +2451,7 @@ pub(crate) async fn commit_content_history_in_connection(
     let unit = match transaction.event.kind {
         arkret_wire::EventKind::MlsHistoryRequest => VerifiedPcrUnit::ContentHistoryRequest,
         arkret_wire::EventKind::MlsHistoryGrant => VerifiedPcrUnit::ContentHistoryGrant,
+        arkret_wire::EventKind::MlsHistoryRecovery => VerifiedPcrUnit::ContentHistoryRecovery,
         _ => {
             return Err(
                 invalid("history unit requires its exact request or grant Event kind").into(),
@@ -6501,6 +6520,15 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::CommittedEventView>>
     {
         crate::pcr_history_read::event(&self.pool, reader, event_id, station).await
+    }
+
+    async fn agent_history_blob(
+        &self,
+        reader: &coland_storage::HumanPcrHistoryReader,
+        realm: Option<&arkret_wire::RealmId>,
+        reference: &arkret_wire::BlobRef,
+    ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<()>> {
+        crate::pcr_history_read::custody::blob(&self.pool, reader, realm, reference).await
     }
 
     async fn read_human_pcr_group_state_material(

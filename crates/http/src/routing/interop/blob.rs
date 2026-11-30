@@ -602,7 +602,35 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
             }
-            let denied = if let Some(session) = session.as_ref() {
+            let mut custody_guard = None;
+            if let Some(session) = session.as_ref()
+                && session.human_device_id().is_some()
+                && session.session_grant.as_ref().is_some_and(|g| {
+                    g.credential_class
+                        == arkret_models_identity::SessionGrantCredentialClass::Standard
+                })
+                && native.is_none()
+                && presign_payload.is_none()
+                && blob.realm_id.as_deref().is_none_or(|realm| {
+                    query_param(req, "realm_id")
+                        .as_deref()
+                        .is_none_or(|requested| requested == realm)
+                })
+            {
+                let requested = query_param(req, "realm_id");
+                let realm = blob.realm_id.as_deref().or(requested.as_deref());
+                match agent_custody_blob_guard(state, session, realm, &blob_ref).await {
+                    Ok(guard) => custody_guard = guard,
+                    Err(_) => {
+                        render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+                        return;
+                    }
+                }
+            }
+            let custody_read = custody_guard.is_some();
+            let denied = if custody_read {
+                false
+            } else if let Some(session) = session.as_ref() {
                 !blob_visible_to_session(
                     state,
                     blob,
@@ -617,7 +645,9 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
             }
-            let delivery_guard = if let Some(native) = native {
+            let delivery_guard = if custody_read {
+                custody_guard
+            } else if let Some(native) = native {
                 let input = coland_storage::AccountContentDeliveryInput {
                     realms: vec![native.metadata.effective_scope.realm_id().clone()],
                     blobs: vec![(
@@ -691,7 +721,9 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             if let Some(block) = classify_presign_blob_block(&blob_value, actor) {
                 let direct_member_e2ee_download = (session.is_some() || native.is_some())
                     && matches!(block, PresignBlobBlock::E2ee);
-                if !direct_member_e2ee_download {
+                if !direct_member_e2ee_download
+                    && !(custody_read && matches!(block, PresignBlobBlock::ActorPrivate))
+                {
                     let error = block.as_error();
                     render_error(
                         res,
@@ -873,6 +905,50 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     }
 }
 
+async fn agent_custody_blob_guard(
+    state: &AppState,
+    session: &SessionRecord,
+    realm: Option<&str>,
+    reference: &str,
+) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, AppError> {
+    use coland_storage::HumanPcrHistoryRead;
+
+    use crate::routing::events::pcr_history;
+    let missing = || AppError::indistinguishable_not_found("not found");
+    let realm = realm.map(RealmId::new).transpose().map_err(|_| missing())?;
+    let reference = BlobRef::new(reference.to_owned()).map_err(|_| missing())?;
+    let mut reader = pcr_history::standard_reader(state, session).await?;
+    let mut read = state
+        .authority_commits()
+        .agent_history_blob(&reader, realm.as_ref(), &reference)
+        .await
+        .map_err(|_| missing())?;
+    if matches!(read, HumanPcrHistoryRead::CurrentStatusRequired) {
+        pcr_history::resolve_current_status(state, session, &mut reader)
+            .await
+            .map_err(|_| missing())?;
+        read = state
+            .authority_commits()
+            .agent_history_blob(&reader, realm.as_ref(), &reference)
+            .await
+            .map_err(|_| missing())?;
+        if matches!(read, HumanPcrHistoryRead::NotApplicable) {
+            return Err(missing());
+        }
+    }
+    match read {
+        HumanPcrHistoryRead::NotApplicable => Ok(None),
+        HumanPcrHistoryRead::Ready { mut guard, .. } => {
+            if guard.prepare_handoff().await {
+                Ok(Some(guard))
+            } else {
+                Err(missing())
+            }
+        }
+        _ => Err(missing()),
+    }
+}
+
 async fn recovery_inventory_get(
     state: &AppState,
     session: &SessionRecord,
@@ -891,9 +967,6 @@ async fn recovery_inventory_get(
     let authorization =
         arkret_wire::EventId::new(blob.storage_key.clone()).map_err(|_| missing())?;
     let reference = BlobRef::new(blob_ref.to_owned()).map_err(|_| missing())?;
-    let mut reader = pcr_history::standard_reader(state, session)
-        .await
-        .map_err(|_| missing())?;
     let unavailable = || {
         crate::app_error!(
             RevisionUnavailable,
@@ -901,17 +974,37 @@ async fn recovery_inventory_get(
         )
     };
     let service = state.security_transactions();
-    let mut result = service
-        .read_content_inventory(&reader, &authorization, &reference)
-        .await
-        .map_err(|_| unavailable())?;
-    if matches!(result, HumanPcrHistoryRead::CurrentStatusRequired) {
-        pcr_history::resolve_current_status(state, session, &mut reader).await?;
-        result = service
+    let result = if session.agent_session().is_some() {
+        let head = req.method() == salvo::http::Method::HEAD;
+        let operation = if head {
+            arkret_wire::ServiceOperationId::SELF_BLOB_RESOURCE_HEAD_V1
+        } else {
+            arkret_wire::ServiceOperationId::SELF_BLOB_RESOURCE_GET_V1
+        };
+        let input = crate::routing::events::own_agent_operation(state, session, operation)
+            .await
+            .map_err(|_| missing())?;
+        service
+            .agent_content_recovery_inventory(&input, &authorization, &reference, head)
+            .await
+            .map_err(|_| unavailable())?
+    } else {
+        let mut reader = pcr_history::standard_reader(state, session)
+            .await
+            .map_err(|_| missing())?;
+        let mut result = service
             .read_content_inventory(&reader, &authorization, &reference)
             .await
             .map_err(|_| unavailable())?;
-    }
+        if matches!(result, HumanPcrHistoryRead::CurrentStatusRequired) {
+            pcr_history::resolve_current_status(state, session, &mut reader).await?;
+            result = service
+                .read_content_inventory(&reader, &authorization, &reference)
+                .await
+                .map_err(|_| unavailable())?;
+        }
+        result
+    };
     let HumanPcrHistoryRead::Ready { value, mut guard } = result else {
         return Err(missing());
     };

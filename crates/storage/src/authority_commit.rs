@@ -3573,6 +3573,16 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
+    /// A protected Blob on the exact Agent PCR under current Human custody.
+    async fn agent_history_blob(
+        &self,
+        _reader: &HumanPcrHistoryReader,
+        _realm: Option<&arkret_wire::RealmId>,
+        _reference: &arkret_wire::BlobRef,
+    ) -> PersistenceResult<HumanPcrHistoryRead<()>> {
+        Ok(HumanPcrHistoryRead::NotApplicable)
+    }
+
     /// Exact public MLS material for the native current Human on its own PCR.
     /// This is not an External Commit or ordinary membership authorization.
     async fn read_human_pcr_group_state_material(

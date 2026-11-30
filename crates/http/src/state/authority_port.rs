@@ -67,6 +67,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         )),
         EventKind::MlsHistoryRequest
         | EventKind::MlsHistoryGrant
+        | EventKind::MlsHistoryRecovery
         | EventKind::RealmActorStatusSet
         | EventKind::RealmActorRecoverySet
         | EventKind::AppletBridgeError

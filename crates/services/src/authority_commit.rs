@@ -2907,6 +2907,18 @@ impl AuthorityCommitApplication {
         Ok(result)
     }
 
+    pub async fn agent_history_blob(
+        &self,
+        reader: &coland_storage::HumanPcrHistoryReader,
+        realm: Option<&arkret_wire::RealmId>,
+        reference: &arkret_wire::BlobRef,
+    ) -> ServiceResult<coland_storage::HumanPcrHistoryRead<()>> {
+        Ok(self
+            .store()
+            .agent_history_blob(reader, realm, reference)
+            .await?)
+    }
+
     /// Public MLS material for the authenticated current Human on its own PCR.
     /// The native store retains the authorization guard through byte delivery.
     pub async fn read_human_pcr_group_state_material(

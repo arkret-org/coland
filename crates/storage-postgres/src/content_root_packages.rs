@@ -19,6 +19,13 @@ pub(crate) struct RootPacket {
 }
 
 impl RootPacket {
+    pub(crate) fn has_profile_custody(
+        &self,
+        custody: &crate::agent_control::ProfileRootCustody,
+    ) -> bool {
+        self.backup.custodian_actor_id.as_ref() == Some(&custody.endpoint.actor_id)
+            && self.backup.custody_authorization_ref.as_ref() == Some(&custody.provision_ref)
+    }
     pub(crate) async fn require_current_recipient(
         &self,
         conn: &mut AsyncPgConnection,
@@ -83,6 +90,7 @@ pub(crate) async fn read_in_connection(
 pub(crate) struct OriginalRootIndex {
     pub actor: ActorId,
     pub agent_custodian: Option<ActorId>,
+    pub profile_custody: Option<(ActorId, arkret_wire::EventId)>,
     pub roots: Vec<(Hash, ContentRootContext)>,
 }
 
@@ -173,6 +181,9 @@ pub(crate) async fn original_index_in_connection(
     Ok(OriginalRootIndex {
         actor,
         agent_custodian: admission.agent_custodian().cloned(),
+        profile_custody: admission
+            .profile_custody()
+            .map(|(actor, source)| (actor.clone(), source.clone())),
         roots,
     })
 }

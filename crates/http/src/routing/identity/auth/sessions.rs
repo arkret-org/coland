@@ -481,6 +481,7 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         operation @ (ServiceOperationId::SelfAccountStreamSubscribeV1
         | ServiceOperationId::SelfCommittedEventResourceGetV1
         | ServiceOperationId::SelfCommittedEventStreamSubscribeV1
+        | ServiceOperationId::SelfMlsContentRecoveryResourceGetV1
         | ServiceOperationId::SelfKeysBackupsReadListV1
         | ServiceOperationId::SelfKeysBackupsResourceReplaceV1
         | ServiceOperationId::SelfBlobResourceGetV1
@@ -1081,6 +1082,11 @@ mod tests {
     fn agent_contact_operations_keep_exact_scope_and_http_boundaries() {
         use arkret_wire::ServiceOperationId;
         for (method, path, operation) in [
+            (
+                "GET",
+                "/_arkret/self/mls/content-recoveries/ak:event:example",
+                ServiceOperationId::SELF_MLS_CONTENT_RECOVERY_RESOURCE_GET_V1,
+            ),
             (
                 "GET",
                 "/_arkret/self/keys/backups",

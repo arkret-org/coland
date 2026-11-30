@@ -564,6 +564,30 @@ pub trait SecurityTransactionStore: Send + Sync {
 
     /// Observe an existing, current-holder-bound native episode. This read
     /// never creates an episode or accepts caller-provided inventory material.
+    async fn agent_content_recovery_preparation(
+        &self,
+        _input: &crate::AccountContentDeliveryInput,
+        _authorization: &arkret_wire::EventId,
+    ) -> PersistenceResult<
+        crate::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    > {
+        Err(crate::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        ))
+    }
+
+    async fn agent_content_recovery_inventory(
+        &self,
+        _input: &crate::AccountContentDeliveryInput,
+        _authorization: &arkret_wire::EventId,
+        _reference: &arkret_wire::BlobRef,
+        _head: bool,
+    ) -> PersistenceResult<crate::HumanPcrHistoryRead<Vec<u8>>> {
+        Err(crate::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        ))
+    }
+
     async fn human_content_recovery_preparation(
         &self,
         _reader: &crate::HumanPcrHistoryReader,

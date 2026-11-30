@@ -333,7 +333,7 @@ pub(crate) async fn prepare(
             (current, endpoint)
         };
         let roots = crate::content_dependencies::local_original_dependencies_in_connection(
-            conn, event, &current, &endpoint,
+            conn, event, &current, &endpoint, None,
         )
         .await?;
         let attested_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());

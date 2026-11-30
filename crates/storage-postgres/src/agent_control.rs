@@ -34,6 +34,13 @@ use crate::{AsyncPgConnection, PgTransactionError, ids};
 
 const WHAT: &str = "Agent control Event";
 
+/// Produced only after the control unit admitted this specific delegated
+/// Profile under the controller and Agent authority locks.
+pub(crate) struct ProfileRootCustody {
+    pub endpoint: arkret_models_crypto::ContentEndpoint,
+    pub provision_ref: arkret_wire::EventId,
+}
+
 #[derive(QueryableByName)]
 struct KnownEventRow {
     #[diesel(sql_type = Jsonb)]
@@ -706,8 +713,65 @@ async fn admit_agent_control_in_connection(
         )
         .await?;
     crate::authority_commit::queue_event_in_connection(conn, event, write.queued_at).await?;
-    match crate::authority_commit::commit_verified_agent_control_in_connection(conn, transaction)
-        .await?
+    let custody = if profile.is_some()
+        && !arkret_event_draft::EventContentEnvelopesExt::event_content_envelopes(event)
+            .map_err(corrupt)?
+            .is_empty()
+    {
+        let (owner_pcr, original, source) =
+            crate::agent_provisioning::declared_agent_provision_in_connection(
+                conn,
+                &event.realm_id,
+            )
+            .await?
+            .ok_or_else(|| precondition("Agent profile has no original provision"))?;
+        if owner_pcr != controller_realm
+            || original.principal_control_realm_id != event.realm_id
+            || original.agent_id != agent.principal_id
+            || original.controller_principal_id != controller.principal_id
+            || original.controller_authorization_ref.as_str() != authorization_ref
+            || &original.history_custody.custodian_actor_id != event.actual_signer()
+            || event.scope_ref
+                != (ScopeRef::Realm {
+                    realm_id: event.realm_id.clone(),
+                })
+        {
+            return Err(precondition(
+                "profile custody differs from the admitted Agent PCR control delegation",
+            ));
+        }
+        let auth = controller_status
+            .authority
+            .authorization
+            .as_ref()
+            .ok_or_else(|| {
+                precondition("profile controller has no current device authorization")
+            })?;
+        let current = crate::content_dependencies::current_group_in_connection(conn, event).await?;
+        let endpoint = crate::content_endpoint_bindings::current_endpoint_in_connection(
+            conn,
+            event,
+            &current.group,
+            event.actual_signer().clone(),
+            arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                device_id: signer.clone(),
+            },
+            auth.event_id.clone(),
+        )
+        .await?;
+        Some(ProfileRootCustody {
+            endpoint,
+            provision_ref: source.event_id,
+        })
+    } else {
+        None
+    };
+    match crate::authority_commit::commit_verified_agent_control_in_connection(
+        conn,
+        transaction,
+        custody.as_ref(),
+    )
+    .await?
     {
         AuthorityCommitWriteOutcome::Committed => {}
         AuthorityCommitWriteOutcome::Duplicate => {

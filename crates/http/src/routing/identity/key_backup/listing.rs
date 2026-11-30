@@ -60,15 +60,18 @@ pub(crate) async fn list_key_backups(
             "native backup role requires its exact native purpose",
         ));
     }
-    if agent_id.into_inner().is_some() {
-        return Err(AppError::not_found("account backups unavailable"));
-    }
+    let agent_id = agent_id
+        .into_inner()
+        .map(arkret_wire::DidCoreId::new)
+        .transpose()
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
     let session = {
         let state = depot.get_typed::<AppState>().expect("state injected");
         aa.authenticated_session(state, req).await?
     };
     list(
         session,
+        agent_id,
         cursor,
         series_id,
         backup_kind,
@@ -77,10 +80,10 @@ pub(crate) async fn list_key_backups(
         arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
     )
     .await
-    .and_then(|Json(page)| {
+    .and_then(|(page, guard)| {
         coland_http::result::guarded_json_ok(
             arkret_models_integration::KeysBackupsListResponseBody::Account(page),
-            None,
+            guard,
         )
     })
 }
@@ -100,6 +103,7 @@ pub(crate) async fn list_key_backups_admin(
     let session = admin.session()?;
     list(
         session,
+        None,
         cursor,
         series_id,
         backup_kind,
@@ -108,6 +112,7 @@ pub(crate) async fn list_key_backups_admin(
         "org.arkret.coland.admin.key_backups.query.list",
     )
     .await
+    .and_then(|(page, _)| json_ok(page))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -115,21 +120,25 @@ pub(crate) async fn list_key_backups_admin(
 /// (the self bearer path or the `RequireAdmin` gate).
 async fn list(
     session: coland_services::identity::SessionIdentityState,
+    agent_id: Option<arkret_wire::DidCoreId>,
     cursor: QueryParam<String, false>,
     series_id: QueryParam<String, false>,
     backup_kind: QueryParam<String, false>,
     limit: QueryParam<u32, false>,
     depot: &mut Depot,
     operation: &str,
-) -> JsonResult<KeysBackupsPage> {
+) -> Result<
+    (
+        KeysBackupsPage,
+        Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
+    ),
+    AppError,
+> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     crate::routing::events::require_agent_session_scope(
         &session,
         arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
     )?;
-    if session.agent_session().is_some() {
-        return Err(AppError::not_found("account backup inventory unavailable"));
-    }
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     let account = actor
@@ -140,7 +149,7 @@ async fn list(
         return Err(AppError::param_invalid("backup page limit must be 1..200"));
     }
     let query = KeyBackupsListQuery {
-        agent_id: None,
+        agent_id,
         series_id: series_id
             .into_inner()
             .map(arkret_wire::BackupSeriesId::new)
@@ -173,22 +182,101 @@ async fn list(
         grant.credential_class
             == arkret_models_identity::SessionGrantCredentialClass::RecoverySession
     });
-    let active_series = if recovery {
+    let missing = || AppError::not_found("account backup inventory unavailable");
+    let runtime;
+    let human;
+    let custody = if session.agent_session().is_some() {
+        if query
+            .agent_id
+            .as_ref()
+            .is_some_and(|id| id != &account.principal_id)
+        {
+            return Err(missing());
+        }
+        runtime = crate::routing::events::own_agent_operation(
+            state,
+            &session,
+            arkret_wire::ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
+        )
+        .await?;
+        Some((
+            coland_storage::AgentBackupListReader::Runtime(&runtime),
+            account.clone(),
+        ))
+    } else if let Some(id) = &query.agent_id {
+        human = crate::routing::events::pcr_history::current_reader(state, &session)
+            .await
+            .map_err(|_| missing())?;
+        Some((
+            coland_storage::AgentBackupListReader::Custodian(&human),
+            arkret_wire::AccountId::new(id.clone(), account.station_id.clone()),
+        ))
+    } else {
+        None
+    };
+    let mut storage_query = StorageQuery {
+        actor_id: custody
+            .as_ref()
+            .map_or_else(
+                || actor.clone(),
+                |(_, agent)| arkret_wire::ActorId::account(agent.clone()),
+            )
+            .to_string(),
+        backup_kind: query.backup_kind.map(|kind| kind.as_str().to_owned()),
+        series_id: query.series_id.as_ref().map(ToString::to_string),
+        after: None,
+        limit: limit + 1,
+    };
+    let first = if let Some((reader, agent)) = &custody {
+        Some(
+            state
+                .key_backups()
+                .agent_list_page(*reader, agent, &storage_query)
+                .await
+                .map_err(|_| missing())?,
+        )
+    } else {
+        None
+    };
+    let active_series = if let Some(page) = &first {
+        page.confirmed.active_series.clone()
+    } else if recovery {
         active_pointers(state, account).await?
     } else {
         active_pointers_for_device(state, account, session.require_human_device_id()).await?
     };
-    let filter = arkret_server::cursor_filter_digest(&json!({
+    let mut filter = json!({
         "operation":operation, "series_id":query.series_id, "backup_kind":query.backup_kind,
         "order":"backup_kind,series_id,series_sequence,backup_id", "active_series":active_series,
-    }))
-    .map_err(invalid_cursor)?;
-    let context = CursorBindingContext::for_account(
-        account,
-        session.require_human_device_id().clone(),
-        filter,
-    )
-    .map_err(invalid_cursor)?;
+    });
+    if let (Some((reader, agent)), Some(page)) = (&custody, &first) {
+        filter["agent_custody"] = json!({"caller":account,"subject":agent,"selector":query.agent_id,"provision":page.provision});
+        match reader {
+            coland_storage::AgentBackupListReader::Custodian(reader) => {
+                filter["device_binding"] = json!(reader.credential_device_binding)
+            }
+            coland_storage::AgentBackupListReader::Runtime(_) => {
+                let metadata = &session.agent_session().ok_or_else(missing)?.metadata;
+                filter["agent_holder"] =
+                    json!({"holder":metadata.holder_binding,"scope":metadata.scope_details});
+            }
+        }
+    }
+    let filter = arkret_server::cursor_filter_digest(&filter).map_err(invalid_cursor)?;
+    let context = if session.agent_session().is_some() {
+        let subject = String::from_utf8(
+            arkret_canonical::canonical_json_bytes(account).map_err(invalid_cursor)?,
+        )
+        .map_err(invalid_cursor)?;
+        CursorBindingContext::new(subject, None, account.station_id.clone(), filter)
+    } else {
+        CursorBindingContext::for_account(
+            account,
+            session.require_human_device_id().clone(),
+            filter,
+        )
+        .map_err(invalid_cursor)?
+    };
     let previous = if let Some(decoded) = &decoded {
         let stored = state.sync().cursor(&decoded.h).await.map_err(internal)?;
         let record = stored
@@ -216,27 +304,40 @@ async fn list(
     } else {
         None
     };
-    let device_id = arkret_wire::DeviceId::new(session.require_human_device_id().clone())
-        .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    let storage_query = StorageQuery {
-        actor_id: actor.to_string(),
-        backup_kind: query.backup_kind.map(|kind| kind.as_str().to_owned()),
-        series_id: query.series_id.as_ref().map(ToString::to_string),
-        after: previous.as_ref().map(|p| p.after.clone()),
-        limit: limit + 1,
-    };
-    let confirmed = if recovery {
+    storage_query.after = previous.as_ref().map(|p| p.after.clone());
+    let mut guard = None;
+    let confirmed = if let (Some((reader, agent)), Some(first)) = (&custody, first) {
+        let page = if storage_query.after.is_some() {
+            first.guard.finish().await.map_err(|_| missing())?;
+            let page = state
+                .key_backups()
+                .agent_list_page(*reader, agent, &storage_query)
+                .await
+                .map_err(|_| missing())?;
+            if page.provision != first.provision {
+                return Err(missing());
+            }
+            page
+        } else {
+            first
+        };
+        guard = Some(page.guard);
+        page.confirmed
+    } else if recovery {
         state
             .key_backups()
             .confirmed_list_page_for_account(account, &storage_query)
             .await
+            .map_err(unavailable)?
     } else {
+        let device_id = arkret_wire::DeviceId::new(session.require_human_device_id().clone())
+            .map_err(|error| AppError::param_invalid(error.to_string()))?;
         state
             .key_backups()
             .confirmed_list_page_for_device(account, &device_id, chrono::Utc::now(), &storage_query)
             .await
-    }
-    .map_err(unavailable)?;
+            .map_err(unavailable)?
+    };
     if confirmed.active_series != active_series {
         return Err(unavailable(
             "KeyBackup PCR cut changed while resolving page cursor",
@@ -307,7 +408,7 @@ async fn list(
         next_cursor,
         has_more,
     };
-    json_ok(result)
+    Ok((result, guard))
 }
 
 /// The account's confirmed `secret_storage` pointer and the PCR head that

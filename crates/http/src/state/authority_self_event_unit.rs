@@ -123,16 +123,15 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
         kind,
         arkret_wire::EventKind::MlsHistoryRequest
             | arkret_wire::EventKind::MlsHistoryGrant
+            | arkret_wire::EventKind::MlsHistoryRecovery
             | arkret_wire::EventKind::RealmActorStatusSet
             | arkret_wire::EventKind::RealmActorRecoverySet
-
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
             | arkret_wire::EventKind::SidecarCreate
             | arkret_wire::EventKind::SidecarMemberState
             | arkret_wire::EventKind::SidecarContextAttach
             | arkret_wire::EventKind::AgentSidecarExchangeControl
-
             | arkret_wire::EventKind::RealmOrganization
             | arkret_wire::EventKind::RealmLink
             | arkret_wire::EventKind::RealmSetDefaultStrand
@@ -387,6 +386,13 @@ async fn prepare_self_event_unit(
     effects: SelfEventUnitEffects,
     idempotency: Option<coland_services::events::IdempotentResponse>,
 ) -> ServiceResult<SelfEventPreparation> {
+    if submission.event.kind == arkret_wire::EventKind::MlsHistoryRecovery
+        && (!matches!(&producer, AdmittedProducer::Local(_)) || producer.is_managed_device())
+    {
+        return Err(ServiceError::Conflict(
+            "a recovery checkpoint requires the native holder at its own Station".into(),
+        ));
+    }
     let event = &submission.event;
     let private_governance = matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. });
     if private_governance

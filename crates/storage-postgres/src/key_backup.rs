@@ -397,6 +397,14 @@ async fn list_page_in_connection(
     conn: &mut crate::AsyncPgConnection,
     query: &coland_storage::KeyBackupListQuery,
 ) -> PersistenceResult<coland_storage::KeyBackupListPage> {
+    list_filtered_page(conn, query, None).await
+}
+
+async fn list_filtered_page(
+    conn: &mut crate::AsyncPgConnection,
+    query: &coland_storage::KeyBackupListQuery,
+    custody: Option<(&arkret_wire::EventId, &arkret_wire::RealmId)>,
+) -> PersistenceResult<coland_storage::KeyBackupListPage> {
     #[derive(QueryableByName)]
     struct PageRow {
         #[diesel(sql_type = diesel::sql_types::BigInt)]
@@ -419,6 +427,12 @@ async fn list_page_in_connection(
             WITH candidates AS MATERIALIZED (
                 SELECT metadata, backup_kind, series_id, series_sequence, id FROM key_backups
                 WHERE actor_id=$1 AND ($2::text IS NULL OR backup_kind=$2) AND ($3::text IS NULL OR series_id=$3)
+                AND ($9::text IS NULL OR (
+                    payload->>'custody_authorization_ref'=$9 AND backup_kind='secret_storage'
+                    AND jsonb_array_length(payload->'contents')>0
+                    AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(payload->'contents') item
+                        WHERE item->>'item_kind' IS DISTINCT FROM 'content_epoch_root'
+                        OR item#>'{root_context,effective_scope}' IS DISTINCT FROM $10::jsonb)))
                 AND ($4::text IS NULL OR (backup_kind COLLATE "C",series_id COLLATE "C",series_sequence,id) >
                      ($4::text COLLATE "C",$5::text COLLATE "C",$6::bigint,$7::uuid))
                 ORDER BY backup_kind COLLATE "C",series_id COLLATE "C",series_sequence,id LIMIT $8
@@ -440,6 +454,8 @@ async fn list_page_in_connection(
         .bind::<diesel::sql_types::BigInt,_>(after.map_or(0, |p| p.series_sequence))
         .bind::<Text,_>(after.map_or("00000000-0000-0000-0000-000000000000", |p| p.backup_id.trim_start_matches("ak:backup:")))
         .bind::<diesel::sql_types::BigInt,_>(i64::from(query.limit))
+        .bind::<Nullable<Text>,_>(custody.map(|(id,_)|id.as_str()))
+        .bind::<Nullable<Jsonb>,_>(custody.map(|(_,realm)|serde_json::json!(arkret_wire::ScopeRef::realm(realm.clone()))))
         .get_result::<PageRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let payloads = serde_json::from_value(row.payloads).map_err(PersistenceError::database)?;
     Ok(coland_storage::KeyBackupListPage {
@@ -449,8 +465,76 @@ async fn list_page_in_connection(
     })
 }
 
+pub(crate) async fn agent_catalog_page(
+    mut held: Box<crate::account_content_delivery::DeliveryGuard>,
+    agent: &arkret_wire::AccountId,
+    realm: &arkret_wire::RealmId,
+    provision: &arkret_wire::EventId,
+    until: chrono::DateTime<chrono::Utc>,
+    query: &coland_storage::KeyBackupListQuery,
+) -> PersistenceResult<coland_storage::AgentKeyBackupListPage> {
+    if query.actor_id != arkret_wire::ActorId::account(agent.clone()).to_string() {
+        return Err(PersistenceError::Conflict(
+            "Agent metadata subject differs".into(),
+        ));
+    }
+    let conn = held.connection();
+    let active_series =
+        crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(conn, agent)
+            .await?
+            .filter(|p| &p.account_id == agent && &p.control_realm_id == realm)
+            .ok_or_else(|| PersistenceError::Conflict("Agent backup pointer unavailable".into()))?;
+    let page = list_filtered_page(conn, query, Some((provision, realm))).await?;
+    held.probe().await?;
+    Ok(coland_storage::AgentKeyBackupListPage {
+        provision: provision.clone(),
+        confirmed: coland_storage::ConfirmedKeyBackupListPage {
+            active_series,
+            page,
+        },
+        guard: crate::pcr_history_read::delivery_guard(held, until),
+    })
+}
+
 #[async_trait]
 impl KeyBackupStore for PgKeyBackupStore {
+    async fn agent_list_page(
+        &self,
+        reader: coland_storage::AgentBackupListReader<'_>,
+        agent: &arkret_wire::AccountId,
+        query: &coland_storage::KeyBackupListQuery,
+    ) -> PersistenceResult<coland_storage::AgentKeyBackupListPage> {
+        let unavailable = || PersistenceError::Conflict("Agent backup history unavailable".into());
+        let reader = match reader {
+            coland_storage::AgentBackupListReader::Runtime(input) => {
+                return crate::security_transactions::runtime_backup_catalog(
+                    &self.pool, input, agent, query,
+                )
+                .await;
+            }
+            coland_storage::AgentBackupListReader::Custodian(reader) => reader,
+        };
+        if reader.account_id == *agent
+            || reader.account_id.station_id != agent.station_id
+            || query.actor_id != arkret_wire::ActorId::account(agent.clone()).to_string()
+        {
+            return Err(unavailable());
+        }
+        let mut held = crate::account_content_delivery::DeliveryGuard::begin(&self.pool).await?;
+        let conn = held.connection();
+        let realm = crate::agent_control::accepted_agent_pcr(conn, agent)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
+        let custody = crate::pcr_history_read::custody::resolve(conn, &reader.account_id, &realm)
+            .await?
+            .filter(|c| &c.agent == agent)
+            .ok_or_else(unavailable)?;
+        let until =
+            crate::pcr_history_read::qualify(conn, reader, &custody.owner_pcr, &agent.station_id)
+                .await?
+                .min(custody.expires);
+        agent_catalog_page(held, agent, &realm, &custody.provision, until, query).await
+    }
     async fn prepare_agent_sidecar_backup(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,

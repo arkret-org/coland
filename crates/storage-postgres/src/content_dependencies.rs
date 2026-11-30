@@ -66,7 +66,9 @@ pub(crate) async fn validate_root_basis(
         || root.cipher_suite != group.cipher_suite.as_str()
         || root.epoch > group.epoch
     {
-        return Err(invalid("content root context differs from its accepted group"));
+        return Err(invalid(
+            "content root context differs from its accepted group",
+        ));
     }
     validate_original_root_basis(conn, root, declaration).await
 }
@@ -199,6 +201,7 @@ pub(crate) async fn local_original_dependencies_in_connection(
     event: &Event,
     current: &NativeContentGroup,
     endpoint: &arkret_models_crypto::ContentEndpoint,
+    agent_custody: Option<&crate::agent_control::ProfileRootCustody>,
 ) -> Result<LocalOriginalDependencies, PgTransactionError> {
     let group = &current.group;
     let carriers = event
@@ -250,12 +253,14 @@ pub(crate) async fn local_original_dependencies_in_connection(
     ) {
         return Err(invalid("private Profile envelope requires its original Account PCR").into());
     }
-    // Agent controller bootstrap requires its separate native qualification;
-    // never reinterpret it as a Human subject while that adapter is absent.
-    if realm.object.purpose == RealmPurpose::AgentControl {
-        return Err(missing("Agent PCR root dependency admission is not yet qualified").into());
+    if (realm.object.purpose == RealmPurpose::AgentControl) != agent_custody.is_some() {
+        return Err(
+            missing("Agent PCR content requires the native delegated Profile admission").into(),
+        );
     }
-    let pcr_actor = if realm.object.purpose == RealmPurpose::PrincipalControl {
+    let pcr_actor = if agent_custody.is_some() {
+        Some(event.actor_id.clone())
+    } else if realm.object.purpose == RealmPurpose::PrincipalControl {
         #[derive(QueryableByName)]
         struct Owner {
             #[diesel(sql_type=Text)]
@@ -279,6 +284,16 @@ pub(crate) async fn local_original_dependencies_in_connection(
     let mut backup_ids = BTreeSet::new();
     let mut required_roots = BTreeMap::new();
     let mut blob_refs = BTreeMap::new();
+    if matches!(
+        realm.object.purpose,
+        RealmPurpose::PrincipalControl | RealmPurpose::AgentControl
+    ) {
+        for blob in arkret_event_draft::pcr_public_blob_dependencies(event)
+            .map_err(|error| invalid(error.to_string()))?
+        {
+            blob_refs.insert(blob.to_string(), blob);
+        }
+    }
     for carrier in &carriers {
         let EncryptedEnvelopeEncryptionContext::EpochContent {
             epoch,
@@ -319,6 +334,16 @@ pub(crate) async fn local_original_dependencies_in_connection(
     let wanted = required_roots.keys().cloned().collect::<Vec<_>>();
     for id in &backup_ids {
         let original = crate::content_root_packages::original_index_in_connection(conn, id).await?;
+        if let Some(custody) = agent_custody
+            && !original
+                .profile_custody
+                .as_ref()
+                .is_some_and(|(actor, source)| {
+                    actor == &custody.endpoint.actor_id && source == &custody.provision_ref
+                })
+        {
+            return Err(invalid("original Agent root belongs to another custody provision").into());
+        }
         if pcr_actor
             .as_ref()
             .is_some_and(|owner| !original.covers_personal_scope(owner, &event.scope_ref))
@@ -339,9 +364,11 @@ pub(crate) async fn local_original_dependencies_in_connection(
                 context,
             )
             .await?;
-            if pcr_actor
-                .as_ref()
-                .is_some_and(|owner| owner != &packet.recipient_subject)
+            let recipient = agent_custody
+                .map(|c| &c.endpoint.actor_id)
+                .or(pcr_actor.as_ref());
+            if recipient.is_some_and(|owner| owner != &packet.recipient_subject)
+                || agent_custody.is_some_and(|c| !packet.has_profile_custody(c))
             {
                 return Err(
                     invalid("root package recipient does not cover this personal scope").into(),
@@ -563,6 +590,7 @@ async fn require_blobs_in_connection(
 pub(crate) async fn commit_in_connection(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
+    agent_custody: Option<&crate::agent_control::ProfileRootCustody>,
 ) -> Result<(), PgTransactionError> {
     let event = &transaction.event;
     let carriers = event
@@ -576,9 +604,17 @@ pub(crate) async fn commit_in_connection(
     }
     let current = current_group_in_connection(conn, event).await?;
     let group = &current.group;
-    let endpoint =
-        crate::content_endpoint_bindings::current_producer_in_connection(conn, transaction, group)
-            .await?;
+    let endpoint = match agent_custody {
+        Some(custody) => custody.endpoint.clone(),
+        None => {
+            crate::content_endpoint_bindings::current_producer_in_connection(
+                conn,
+                transaction,
+                group,
+            )
+            .await?
+        }
+    };
     let foreign = endpoint
         .actor_id
         .as_account_id()
@@ -589,7 +625,8 @@ pub(crate) async fn commit_in_connection(
         if transaction.content_backup_source.is_some() {
             return Err(invalid("same-Station original requires native local root checks").into());
         }
-        local_original_dependencies_in_connection(conn, event, &current, &endpoint).await?
+        local_original_dependencies_in_connection(conn, event, &current, &endpoint, agent_custody)
+            .await?
     };
     let LocalOriginalDependencies {
         roots,
@@ -733,59 +770,9 @@ async fn commit_plain_pcr_coverage(
     ) {
         return Ok(());
     }
-    let mut blobs = BTreeMap::new();
-    match event.kind {
-        EventKind::MlsGenesis => {
-            let payload = event
-                .as_mls_genesis()
-                .map_err(|error| invalid(error.to_string()))?;
-            for reference in [payload.group_info_ref, payload.ratchet_tree_ref] {
-                blobs.insert(reference.to_string(), reference);
-            }
-        }
-        EventKind::MlsCommit => {
-            let payload = event
-                .as_mls_commit()
-                .map_err(|error| invalid(error.to_string()))?;
-            for reference in [
-                payload.group_info_ref().clone(),
-                payload.ratchet_tree_ref().clone(),
-            ] {
-                blobs.insert(reference.to_string(), reference);
-            }
-        }
-        EventKind::ProfileCreate => {
-            if let Some(reference) = event
-                .as_profile_create()
-                .map_err(|error| invalid(error.to_string()))?
-                .object
-                .avatar_blob_ref
-            {
-                let reference = arkret_wire::BlobRef::new(reference.to_string())
-                    .map_err(|error| invalid(error.to_string()))?;
-                blobs.insert(reference.to_string(), reference);
-            }
-        }
-        EventKind::ProfileUpdate => {
-            let payload = event
-                .as_profile_update()
-                .map_err(|error| invalid(error.to_string()))?;
-            for (path, operation) in payload.patch.iter() {
-                let path = arkret_wire::patch::parse_object_path(path)
-                    .map_err(|error| invalid(error.to_string()))?;
-                if path.as_slice() == ["avatar_blob_ref"]
-                    && operation.op() == arkret_wire::patch::PatchOpKind::Set
-                    && let Some(value) = operation.value().filter(|value| !value.is_null())
-                {
-                    let reference: arkret_wire::BlobRef = serde_json::from_value(value.clone())
-                        .map_err(PersistenceError::database)?;
-                    blobs.insert(reference.to_string(), reference);
-                }
-            }
-        }
-        _ => {}
-    }
-    for reference in blobs.values() {
+    let blobs = arkret_event_draft::pcr_public_blob_dependencies(event)
+        .map_err(|error| invalid(error.to_string()))?;
+    for reference in &blobs {
         let present =
             sql_query("SELECT payload FROM blobs WHERE id=$1 AND redacted=false FOR SHARE")
                 .bind::<Text, _>(reference.as_str())
@@ -811,7 +798,7 @@ async fn commit_plain_pcr_coverage(
             stream_position: transaction.commit.stream_position,
         },
         root_refs: vec![],
-        blob_refs: blobs.into_values().collect(),
+        blob_refs: blobs.into_iter().collect(),
     };
     freeze_coverage(conn, transaction, &coverage, true).await
 }

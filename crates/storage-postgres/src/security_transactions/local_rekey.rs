@@ -1,4 +1,4 @@
-//! Atomic admission of a local Human replacement's two RFC transitions.
+//! Atomic admission of a native replacement's two RFC transitions.
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::ContentRecoveryInventory;
 use arkret_wire::{MlsWelcomeRecipientEndpoint, ScopeRef};
@@ -23,6 +23,8 @@ struct Inventory {
     canonical_bytes: Vec<u8>,
     #[diesel(sql_type=Text)]
     blob_ref: String,
+    #[diesel(sql_type=Text)]
+    inventory_digest: String,
 }
 
 pub(super) async fn native_inventory(
@@ -34,35 +36,59 @@ pub(super) async fn native_inventory(
     arkret_wire::RealmId,
     arkret_wire::RealmCommit,
 )> {
+    if r.authorization_event_ref != r.replacement.authorization_event_ref {
+        return Err(invalid("binding has a different replacement authorization"));
+    }
+    replacement_inventory(conn, event, &r.replacement, Some(&r.inventory_digest)).await
+}
+
+pub(super) async fn replacement_inventory(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    replacement: &arkret_models_crypto::ContentEndpoint,
+    expected_digest: Option<&arkret_wire::Hash>,
+) -> PersistenceResult<(
+    ContentRecoveryInventory,
+    arkret_wire::RealmId,
+    arkret_wire::RealmCommit,
+)> {
     let account = event
         .actor_id
         .as_account_id()
-        .ok_or_else(|| invalid("requires a Human"))?;
-    let MlsWelcomeRecipientEndpoint::Device { device_id } = &r.replacement.endpoint else {
-        return Err(invalid("requires a Human Device"));
+        .ok_or_else(|| invalid("requires a native Account"))?;
+    let producer = event.account_device_producer().map_err(invalid)?;
+    let bound = match (&replacement.endpoint, producer) {
+        (MlsWelcomeRecipientEndpoint::Device { device_id }, Some(producer)) => {
+            &producer.account_id == account && &producer.device_id == device_id
+        }
+        (
+            MlsWelcomeRecipientEndpoint::AgentRuntime {
+                verification_method,
+            },
+            None,
+        ) => event
+            .producer_proof
+            .as_ref()
+            .is_some_and(|p| &p.verification_method == verification_method),
+        _ => false,
     };
-    let producer = event
-        .account_device_producer()
-        .map_err(invalid)?
-        .ok_or_else(|| invalid("missing Device signature"))?;
-    if &producer.account_id != account
-        || &producer.device_id != device_id
-        || r.authorization_event_ref != r.replacement.authorization_event_ref
-    {
-        return Err(invalid("Event producer differs from replacement Device"));
+    if !bound {
+        return Err(invalid(
+            "Event producer differs from the native replacement",
+        ));
     }
     if event.actual_signer() != &event.actor_id
         || event.executed_by.is_some()
         || event.authorization_ref.is_some()
-        || r.replacement.actor_id != event.actor_id
+        || replacement.actor_id != event.actor_id
         || !matches!(event.scope_ref, ScopeRef::Realm { .. })
         || !crate::content_recovery_fence::locked_active(conn, &event.actor_id).await?
     {
         return Err(invalid("missing native episode"));
     }
-    let auth = &r.authorization_event_ref;
+    let auth = &replacement.authorization_event_ref;
     let active = sql_query(
-        "SELECT i.canonical_bytes,i.blob_ref
+        "SELECT i.canonical_bytes,i.blob_ref,i.inventory_digest
          FROM content_recovery_episodes e
          JOIN content_recovery_inventory_blobs i ON i.blob_ref=e.inventory_blob_ref
          AND i.authorization_event_ref=e.authorization_event_ref
@@ -71,13 +97,11 @@ pub(super) async fn native_inventory(
          AND e.replacement=$3
          AND e.state='prepared'
          AND e.security_completed_at IS NULL
-         AND i.inventory_digest=$4
          FOR UPDATE OF e",
     )
     .bind::<Text, _>(auth.as_str())
     .bind::<Jsonb, _>(json!(event.actor_id))
-    .bind::<Jsonb, _>(json!(r.replacement))
-    .bind::<Text, _>(r.inventory_digest.as_str())
+    .bind::<Jsonb, _>(json!(replacement))
     .get_result::<Inventory>(&mut *conn)
     .await
     .optional()
@@ -86,10 +110,13 @@ pub(super) async fn native_inventory(
     let inv: ContentRecoveryInventory =
         serde_json::from_slice(&active.canonical_bytes).map_err(invalid)?;
     if inv.actor_id != event.actor_id
-        || inv.replacement != r.replacement
+        || &inv.replacement != replacement
         || &inv.authorization_event_ref != auth
-        || arkret_crypto::content_history::recovery_inventory_digest(&inv).map_err(invalid)?
-            != r.inventory_digest
+        || arkret_crypto::content_history::recovery_inventory_digest(&inv)
+            .map_err(invalid)?
+            .as_str()
+            != active.inventory_digest
+        || expected_digest.is_some_and(|d| d.as_str() != active.inventory_digest)
         || arkret_canonical::canonical_json_bytes(&inv).map_err(invalid)? != active.canonical_bytes
         || active.blob_ref
             != format!(
@@ -99,35 +126,52 @@ pub(super) async fn native_inventory(
     {
         return Err(invalid("private inventory original differs"));
     }
-    let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
-        conn,
-        account,
-        device_id,
-        chrono::Utc::now(),
-    )
-    .await
-    .map_err(crate::PgTransactionError::into_persistence)?
-    .ok_or_else(|| invalid("missing current Device"))?;
-    if cut.admission() != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-        || cut
-            .authority
-            .authorization
-            .as_ref()
-            .is_none_or(|grant| grant.event_id != *auth)
-    {
-        return Err(invalid("replacement no longer current"));
-    }
-    let pcr = cut.authority.realm_id.clone();
-    let completion =
-        content_recovery_source::native_completion(conn, account, device_id, cut).await?;
-    if completion.device_authorization_event_ref != inv.pcr_cut {
-        return Err(invalid("changed native completion"));
-    }
+    inv.validate().map_err(invalid)?;
+    let pcr = inv.pcr_cut.stream_ref.realm_id().clone();
     let (original, authorization_commit) =
         content_recovery_source::original_in_scope(conn, auth, &ScopeRef::realm(pcr.clone()))
             .await?;
-    if content_recovery_preparation::replacement(account, &original)? != r.replacement {
-        return Err(invalid("changed native authorization"));
+    match &replacement.endpoint {
+        MlsWelcomeRecipientEndpoint::AgentRuntime { .. } => {
+            if super::agent_recovery_episode::current(conn, auth, &inv.pcr_cut, replacement)
+                .await?
+                .is_none()
+            {
+                return Err(invalid("replacement native pairing is no longer active"));
+            }
+        }
+        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+            let cut =
+                crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
+                    conn,
+                    account,
+                    device_id,
+                    chrono::Utc::now(),
+                )
+                .await
+                .map_err(crate::PgTransactionError::into_persistence)?
+                .ok_or_else(|| invalid("missing current Device"))?;
+            if cut.admission() != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
+                || cut
+                    .authority
+                    .authorization
+                    .as_ref()
+                    .is_none_or(|grant| grant.event_id != *auth)
+            {
+                return Err(invalid("replacement no longer current"));
+            }
+            if cut.authority.realm_id != pcr {
+                return Err(invalid("replacement differs from the retained PCR"));
+            }
+            let completion =
+                content_recovery_source::native_completion(conn, account, device_id, cut).await?;
+            if completion.device_authorization_event_ref != inv.pcr_cut {
+                return Err(invalid("changed native completion"));
+            }
+            if content_recovery_preparation::replacement(account, &original)? != *replacement {
+                return Err(invalid("changed native authorization"));
+            }
+        }
     }
     Ok((inv, pcr, authorization_commit))
 }
@@ -173,15 +217,25 @@ pub(crate) async fn accept(
         .ok_or_else(|| invalid("missing binding"))?;
     let entry = if native {
         let (inv, pcr, authorization) = native_inventory(conn, event, &recovery).await?;
-        if fact
-            .as_account_device()
-            .is_none_or(|f| f.accepted_at != authorization.committed_at)
-            || a.attested_at < authorization.committed_at
-        {
+        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        let authentic = match fact {
+            HistoricalProducerSignerFact::AccountDevice(f) => {
+                f.accepted_at == authorization.committed_at
+            }
+            HistoricalProducerSignerFact::AgentRuntime(f) => {
+                f.public_key_base64url == recovery.replacement.signature_key_base64url
+                    && f.accepted_at == tx.commit.committed_at
+            }
+            _ => false,
+        };
+        if !authentic || a.attested_at < authorization.committed_at {
             return Err(invalid("changed authorization time"));
         }
         if event.realm_id == pcr {
-            crate::content_endpoint_bindings::home_human_device_producer(conn, tx, None).await?;
+            if fact.as_account_device().is_some() {
+                crate::content_endpoint_bindings::home_human_device_producer(conn, tx, None)
+                    .await?;
+            }
         } else if !crate::scope_access::scope_member_in_connection(
             conn,
             &event.realm_id,
@@ -415,7 +469,7 @@ pub(crate) async fn prepared_pcr_signer(
         return Ok(false);
     }
     let row = sql_query(
-        "SELECT i.canonical_bytes,i.blob_ref
+        "SELECT i.canonical_bytes,i.blob_ref,i.inventory_digest
         FROM content_recovery_episodes e JOIN content_recovery_inventory_blobs i
           ON i.blob_ref=e.inventory_blob_ref AND i.authorization_event_ref=e.authorization_event_ref
         WHERE e.state='prepared' AND e.security_completed_at IS NULL AND e.authorization_event_ref=$1

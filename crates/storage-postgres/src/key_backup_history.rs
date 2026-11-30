@@ -149,10 +149,24 @@ pub(crate) async fn qualify(
     {
         return Err(denied("source or selection"));
     }
-    let (owned_realm, expires) = current_reader(conn, reader).await?;
-    if realm != &owned_realm {
-        return Err(denied("source is outside the original Account PCR"));
-    }
+    let (owned_realm, mut expires) = current_reader(conn, reader).await?;
+    let actor = ActorId::account(reader.account_id.clone());
+    let agent_custody = if realm == &owned_realm {
+        None
+    } else {
+        if !matches!(history.source.stream_ref, CommitStreamRef::Realm { .. }) {
+            return Err(denied("source is outside the original Account PCR"));
+        }
+        let custody = crate::pcr_history_read::custody::resolve(conn, &reader.account_id, realm)
+            .await?
+            .filter(|c| c.owner_pcr == owned_realm)
+            .ok_or_else(|| denied("Agent PCR history unavailable"))?;
+        expires = expires.min(custody.expires);
+        Some(custody)
+    };
+    let pcr_subject = agent_custody
+        .as_ref()
+        .map_or_else(|| actor.clone(), |c| ActorId::account(c.agent.clone()));
     if let CommitStreamRef::Sidecar { sidecar_id, .. } = &history.source.stream_ref {
         let floor = crate::sidecar_authority_cut::controller_floor_in_connection(
             conn,
@@ -177,7 +191,7 @@ pub(crate) async fn qualify(
         || original.commit.stream_position != history.source.stream_position
         || original.event.scope_ref != history.source.stream_ref.scope_ref()
         || (matches!(history.source.stream_ref, CommitStreamRef::Realm { .. })
-            && original.event.actor_id != ActorId::account(reader.account_id.clone()))
+            && original.event.actor_id != pcr_subject)
     {
         return Err(denied("original coordinates or subject"));
     }
@@ -202,7 +216,6 @@ pub(crate) async fn qualify(
     }
     // Mapping is derived from both immutable signed indices and the original
     // Event protection. The caller's alternate backup ID alone grants nothing.
-    let actor = ActorId::account(reader.account_id.clone());
     crate::pcr_recovery_policy_unit::current_policy(conn, &reader.account_id)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
@@ -220,7 +233,8 @@ pub(crate) async fn qualify(
     let packet = crate::content_root_packages::read_in_connection(conn, backup_id, &wanted)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
-    if (matches!(history.source.stream_ref, CommitStreamRef::Realm { .. }) && packet.actor != actor)
+    if (matches!(history.source.stream_ref, CommitStreamRef::Realm { .. })
+        && packet.actor != pcr_subject)
         || packet.recipient_subject != actor
         || history.root_refs.iter().any(|root| {
             !packet.roots.iter().any(|(r, context)| {
@@ -263,7 +277,21 @@ pub(crate) async fn qualify(
     if backup.backup_id != *backup_id {
         return Err(denied("backup identity differs"));
     }
-    if let Some(controller) = &backup.custodian_actor_id {
+    if let Some(custody) = agent_custody {
+        if backup.actor_id != pcr_subject
+            || backup.custodian_actor_id.as_ref() != Some(&actor)
+            || backup.custody_authorization_ref.as_ref() != Some(&custody.provision)
+            || backup.contents.iter().any(|item| {
+                item.root_context
+                    .as_ref()
+                    .is_none_or(|ctx| ctx.effective_scope != original.event.scope_ref)
+            })
+        {
+            return Err(denied(
+                "Agent root block differs from original custody or contains another scope",
+            ));
+        }
+    } else if let Some(controller) = &backup.custodian_actor_id {
         let account = backup
             .actor_id
             .as_account_id()

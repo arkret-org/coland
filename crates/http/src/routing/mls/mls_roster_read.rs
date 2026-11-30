@@ -357,7 +357,10 @@ pub(super) async fn resolve_self_mls_roster_authority(
         MAX_PEER_PAGE_BYTES,
     )
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(|reason| {
+        tracing::warn!(%reason, "MLS roster page transport failed");
+        unavailable()
+    })?;
     match response.status {
         404 => return Err(not_found()),
         400 => return Err(cursor_invalid()),

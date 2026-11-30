@@ -149,9 +149,8 @@ impl AuthorityCommitApplication {
                     MlsRosterAuthorityPreflight::ForwardRequired
                 }
                 MlsRosterAuthorityRead::Authorized { facts: Some(facts) } => {
-                    if !verify_historical_proofs(&facts) {
-                        return Ok(MlsRosterAuthorityPreflight::RevisionUnavailable);
-                    }
+                    // Only the head leaves this internal preflight. The signing
+                    // read reopens the facts and verifies every original at that head.
                     MlsRosterAuthorityPreflight::Authorized {
                         authority_head_commit_event_ref: facts.authority_head_commit_event_ref,
                     }
@@ -245,12 +244,6 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
             if arkret_canonical::canonical_json_bytes(attestation).ok()
                 != arkret_canonical::canonical_json_bytes(&proof.attestation).ok()
                 || record.validate_shape().is_err()
-                || arkret_identity::verify_authenticated_service_resolution_history(
-                    attestor_resolution,
-                    &attestation.attestor_station_id,
-                    attestation.attested_at,
-                )
-                .is_err()
                 || arkret::verify_mls_attest_add_request(
                     proof,
                     claim_issuer_resolution

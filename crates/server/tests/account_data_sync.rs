@@ -281,7 +281,16 @@ async fn account_grant_session_at(
     config.account_authority_url = Some(origin);
     config.register_test_internal_authority_channel("account-data-sync".to_owned());
     let state = coland_test_support::app_state(config);
-    fixture.admit(&state).await.expect("accepted PCR genesis");
+    admit_local_holder(&state, fixture).await;
+    GrantSession {
+        state,
+        token,
+        holder_key,
+    }
+}
+
+async fn admit_local_holder(state: &AppState, fixture: &PcrGenesisFixture) {
+    fixture.admit(state).await.expect("accepted PCR genesis");
     state
         .test_persistence()
         .accounts()
@@ -296,12 +305,7 @@ async fn account_grant_session_at(
             created_at: chrono::Utc::now(),
         })
         .await
-        .expect("seed Account for grant lookup");
-    GrantSession {
-        state,
-        token,
-        holder_key,
-    }
+        .expect("seed local private holder");
 }
 
 /// Exercise the public SDK over TCP against the production router and real PG.
@@ -327,11 +331,10 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
     let session = account_grant_session_at(&fixture, Some(base.clone())).await;
     let persistence = session.state.test_persistence();
     let holder = arkret_wire::ActorId::account(fixture.history.account.clone()).to_string();
-    let other = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        arkret_wire::DidCoreId::new("ak:did_core:web:other.example").unwrap(),
-        fixture.history.account.station_id.clone(),
-    ))
-    .to_string();
+    let other_fixture = PcrGenesisFixture::new(session.state.service_did());
+    admit_local_holder(&session.state, &other_fixture).await;
+    let other = arkret_wire::ActorId::account(other_fixture.history.account.clone()).to_string();
+    assert_ne!(holder, other);
     let now = chrono::Utc::now();
     for (actor, key, tombstone) in [
         (holder.as_str(), "ak.account.invite_delivery", false),

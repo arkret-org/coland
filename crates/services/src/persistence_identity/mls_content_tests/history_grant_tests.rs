@@ -382,25 +382,67 @@ async fn native_history_grants_bind_current_endpoint_exact_request_source_cut_an
         fixture_future(|| uow.commit_event(accepted.clone()))
             .await
             .unwrap();
-        assert_eq!(
-            store
-                .committed_event(&accepted.authority_commit.event.event_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .event,
-            accepted.authority_commit.event
-        );
-        assert_eq!(
-            arkret_crypto::content_history::open_history_key(
-                &valid,
-                &valid.entries[0].selector,
-                hpke.private_key(),
-                &valid.entries[0].sealed_key_base64url
-            )
+        let delivered = store
+            .committed_event(&accepted.authority_commit.event.event_id)
+            .await
             .unwrap()
-            .as_slice(),
-            key.as_ref()
+            .unwrap()
+            .event;
+        assert_eq!(delivered, accepted.authority_commit.event);
+        let grant = delivered.as_mls_history_grant().unwrap();
+        let [entry] = grant.entries.as_slice() else {
+            panic!("expected one granted body key");
+        };
+        let HistoryKeySelector::ContentKey {
+            source_event_ref,
+            content_path,
+        } = &entry.selector
+        else {
+            panic!("expected an individual key for the open epoch");
+        };
+        assert_eq!(content_path, "/payload/encrypted_content");
+        let original = store
+            .committed_event(source_event_ref)
+            .await
+            .unwrap()
+            .unwrap()
+            .event;
+        assert_eq!(original, source.authority_commit.event);
+        let envelope: arkret_models_crypto::EncryptedEnvelope =
+            serde_json::from_value(original.payload["encrypted_content"].clone()).unwrap();
+        let material = arkret_models_crypto::EventContentMaterial::from_original(
+            &original,
+            &envelope,
+            context.clone(),
+            prepared.endpoint.clone(),
+        )
+        .unwrap();
+        let header = envelope
+            .reconstruct_pre_encryption_header(
+                arkret_wire::EncryptedPayloadScheme::EpochContentAead,
+                original.scope_ref.clone(),
+                original.kind.as_str(),
+                arkret_canonical::canonical_json_string(original.actual_signer()).unwrap(),
+                None,
+                material,
+            )
+            .unwrap();
+        let received = arkret_crypto::content_history::open_history_key(
+            &grant,
+            &entry.selector,
+            hpke.private_key(),
+            &entry.sealed_key_base64url,
+        )
+        .unwrap();
+        let plaintext = arkret_crypto::content_history::open_content_from_granted_key(
+            received.as_slice().try_into().unwrap(),
+            &header,
+            &envelope.ciphertext,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&plaintext).unwrap(),
+            json!({"text": "original before history request"})
         );
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("DELETE FROM mls_endpoint_current_bindings WHERE scope_key=$1")

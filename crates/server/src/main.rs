@@ -158,6 +158,32 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
         return run_healthcheck(&raw_args).await;
     }
 
+    if raw_args.get(1).map(String::as_str) == Some("mls-join")
+        && matches!(
+            raw_args.get(2).map(String::as_str),
+            Some("import-delegation" | "certify-terminal")
+        )
+    {
+        let input = raw_args.get(3).context(
+            "usage: coland mls-join <import-delegation|certify-terminal> <private-input.json>",
+        )?;
+        let config = AppConfig::from_values(
+            &coland::process_config::load(&raw_args)?,
+            StartupOverrides {
+                bind: None,
+                first_provisioning: false,
+            },
+        )?;
+        let db = Db::connect(config.database_url.as_deref(), Default::default()).await?;
+        let result = if raw_args[2] == "certify-terminal" {
+            crate::bootstrap::join_delegation::certify(&config, db, input).await?
+        } else {
+            crate::bootstrap::join_delegation::import(&config, db, input).await?
+        };
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(());
+    }
+
     if raw_args.get(1).map(String::as_str) == Some("organization-pcr")
         && matches!(
             raw_args.get(2).map(String::as_str),

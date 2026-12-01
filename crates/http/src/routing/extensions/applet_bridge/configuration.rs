@@ -35,6 +35,7 @@ pub(super) fn service_error(error: coland_services::ServiceError) -> AppError {
     let code = match &error {
         ServiceError::NotFound(_) => ErrorCode::NotFound,
         ServiceError::SchemaViolation(_) => ErrorCode::SchemaViolation,
+        ServiceError::MlsApprovalShortfall(_) => ErrorCode::ClaimRequired,
         ServiceError::UnsupportedEventKind(_) => ErrorCode::UnsupportedEventKind,
         ServiceError::Conflict(_) => error
             .conflict_code()

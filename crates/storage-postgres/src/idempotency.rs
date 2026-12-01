@@ -82,7 +82,11 @@ fn require_mls_source_identity(
 ) -> PersistenceResult<()> {
     if event.kind != arkret_wire::EventKind::MlsCommit
         || &record.authenticated_actor != event.actual_signer()
-        || record.operation_id != arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1
+        || !matches!(
+            record.operation_id.as_str(),
+            arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1
+                | arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1
+        )
     {
         return Err(PersistenceError::SchemaViolation(
             "MLS result namespace differs from its exact source Event".into(),
@@ -202,7 +206,7 @@ impl TryFrom<IdempotencyRow> for IdempotencyRecord {
     }
 }
 
-fn actor_key(actor: &arkret_wire::ActorId) -> PersistenceResult<String> {
+pub(crate) fn actor_key(actor: &arkret_wire::ActorId) -> PersistenceResult<String> {
     actor.canonical_key().map_err(|error| {
         PersistenceError::SchemaViolation(format!("authenticated ActorId is invalid: {error}"))
     })

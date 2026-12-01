@@ -13,6 +13,8 @@ pub(in crate::state) struct MlsRequest {
     actor: ActorId,
     key: String,
     hash: String,
+    operation: &'static str,
+    comparison: Option<String>,
 }
 
 impl MlsRequest {
@@ -24,17 +26,33 @@ impl MlsRequest {
             return Ok(None);
         };
         let bytes = arkret_canonical::canonical_json_bytes(request).map_err(schema)?;
+        let event = &submission.commit_event;
+        let ordinary = matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+            && event.kind == arkret_wire::EventKind::MlsCommit
+            && !event.payload.contains_key("recovery_binding");
+        let comparison = ordinary
+            .then(|| {
+                arkret_models_collaboration::authority_commit::mls_approval_comparison_digest(
+                    submission,
+                )
+            })
+            .transpose()
+            .map_err(schema)?;
         Ok(Some(Self {
+            comparison,
             request: Box::new(request.clone()),
             actor: submission.commit_event.actual_signer().clone(),
+            operation: ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
             key: submission.idempotency_key.as_uuid().to_string(),
             hash: arkret_canonical::sha256_digest(&bytes),
         }))
     }
 
     pub(in crate::state) fn from_forwarded(
-        submission: &arkret_models_collaboration::content_history::PeerMlsCommitSubmission,
+        forward: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        source: &arkret_wire::DidCoreId,
     ) -> ServiceResult<Option<Self>> {
+        let submission = &forward.mls_submission;
         let original =
             SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
                 commit_event: submission.commit_event.clone(),
@@ -44,20 +62,46 @@ impl MlsRequest {
                 recovery_source: None,
             });
         let mut context = Self::from_request(&original)?;
-        if let Some(ctx) = &mut context
-            && submission.recovery_source.is_some()
-        {
-            // The governor's immutable retry identity includes the origin's original signature.
-            ctx.hash = arkret_canonical::sha256_digest(
-                &arkret_canonical::canonical_json_bytes(submission).map_err(schema)?,
-            );
+        if let Some(ctx) = &mut context {
+            if ctx.comparison.is_some() {
+                let static_hash = forward.approval_comparison_digest().map_err(schema)?;
+                ctx.comparison = Some(
+                    arkret_canonical::canonical_sha256(&(source, static_hash)).map_err(schema)?,
+                );
+            }
+            ctx.operation = ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1;
+            let static_bytes =
+                arkret_models_collaboration::authority_commit::authority_forward_retry_bytes(
+                    forward,
+                )
+                .map_err(schema)?;
+            // Include the authenticated origin even when the inner Event is
+            // signed on behalf of another Actor. A probe omits dynamic evidence.
+            let body_hash = arkret_canonical::sha256_digest(static_bytes);
+            ctx.hash = arkret_canonical::canonical_sha256(&(source, body_hash)).map_err(schema)?;
         }
         Ok(context)
     }
 
-    pub(in crate::state) fn approval_signatures(&self) -> Option<&[arkret_wire::ApprovalSignature]> {
+    pub(in crate::state) fn approval_attempt(&self) -> Option<coland_storage::MlsApprovalAttempt> {
+        Some(coland_storage::MlsApprovalAttempt {
+            operation_id: self.operation.to_owned(),
+            idempotency_key: self.key.clone(),
+            request_hash: self.hash.clone(),
+            comparison_hash: self.comparison.clone()?,
+            carries_approvals: self
+                .approval_signatures()
+                .is_some_and(|votes| !votes.is_empty()),
+        })
+    }
+
+    pub(in crate::state) fn approval_signatures(
+        &self,
+    ) -> Option<&[arkret_wire::ApprovalSignature]> {
         match self.request.as_ref() {
-            SelfAuthoritySubmitRequestBody::MlsCommit(submission) => submission.approval_signatures.as_deref(),
+            SelfAuthoritySubmitRequestBody::MlsCommit(submission) => {
+                submission.approval_signatures.as_deref()
+            }
             _ => None,
         }
     }
@@ -66,13 +110,18 @@ impl MlsRequest {
         &self,
         state: &AppState,
     ) -> ServiceResult<Option<SelfAuthoritySubmitResponseBody>> {
+        if let Some(attempt) = self.approval_attempt()
+            && let SelfAuthoritySubmitRequestBody::MlsCommit(submission) = self.request.as_ref()
+            && let Some(problem) = state
+                .authority_commits()
+                .mls_approval_shortfall(&submission.commit_event, &attempt)
+                .await?
+        {
+            return Err(ServiceError::MlsApprovalShortfall(Box::new(problem)));
+        }
         let Some(record) = state
             .jobs()
-            .scoped_idempotency_record(
-                &self.actor,
-                ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-                &self.key,
-            )
+            .scoped_idempotency_record(&self.actor, self.operation, &self.key)
             .await?
         else {
             return Ok(None);
@@ -113,7 +162,7 @@ impl MlsRequest {
         let now = chrono::Utc::now();
         Ok(coland_services::events::IdempotentResponse {
             authenticated_actor: self.actor.clone(),
-            operation_id: ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.to_owned(),
+            operation_id: self.operation.to_owned(),
             key: self.key.clone(),
             request_hash: self.hash.clone(),
             status: 200,

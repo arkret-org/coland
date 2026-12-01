@@ -21,8 +21,8 @@ use crate::capability_grant_current_states::{
 
 mod handoff_current;
 mod handoff_replica;
-mod mimi_blob_delivery;
 pub(crate) mod membership_compensation;
+mod mimi_blob_delivery;
 pub(crate) mod replica;
 
 #[derive(Clone)]
@@ -1583,7 +1583,7 @@ async fn handoff_inventory_in_connection(
     Ok(keyed.into_iter().map(|(_, entry)| entry).collect())
 }
 
-async fn require_forward_private_owner(
+pub(crate) async fn require_forward_private_owner(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<()> {
@@ -5160,6 +5160,14 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
         require_forward_private_owner(conn, event).await?;
+        if let SelfAuthoritySubmitRequestBody::MlsCommit(unit) = submission
+            && let Some(prior) = crate::mls_approval_shortfalls::forwarded_original(
+                conn, event, &unit.idempotency_key
+            ).await?
+            && prior.original != *unit
+        {
+            return Err(forward_original_conflict("MLS attempt differs from the original shortfall").into());
+        }
         queue_event_in_connection(conn, event, at).await?;
         let written = sql_query(
             "INSERT INTO authority_forward_attempts (event_pk,status,reason_code,attempted_at,original_submission_json) \
@@ -5223,10 +5231,8 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         }
         let incoming = serde_json::to_value(request).map_err(PersistenceError::database)?;
         let stable =
-            arkret_models_collaboration::authority_commit::authority_forward_business_bytes(
-                &incoming,
-            )
-            .map_err(invalid)?;
+            arkret_models_collaboration::authority_commit::authority_forward_retry_bytes(&incoming)
+                .map_err(invalid)?;
         let original = serde_json::to_value(&original).map_err(PersistenceError::database)?;
         let event_json = serde_json::to_value(event).map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
@@ -5237,7 +5243,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 .get_result::<Frozen>(&mut *conn).await.optional()?
                 .ok_or_else(||forward_original_conflict("frozen peer request has no exact original"))?;
             if let Some(previous)=frozen.body.as_ref() {
-                let previous_stable=arkret_models_collaboration::authority_commit::authority_forward_business_bytes(previous)
+                let previous_stable=arkret_models_collaboration::authority_commit::authority_forward_retry_bytes(previous)
                     .map_err(invalid)?;
                 if previous_stable!=stable {
                     return Err(forward_original_conflict("forward retry changed its complete stable business body").into());
@@ -5370,6 +5376,64 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
              .execute(&mut *conn).await?;
             Ok(())
         }).await.map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn forwarded_mls_approval_shortfall(
+        &self,
+        event: &arkret_wire::Event,
+        key: &arkret_wire::UuidV7,
+    ) -> PersistenceResult<Option<coland_storage::ForwardMlsApprovalShortfall>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            require_forward_private_owner(conn, event).await?;
+            Ok(crate::mls_approval_shortfalls::forwarded_original(conn, event, key).await?)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn advance_forwarded_mls_supplement(
+        &self,
+        predecessor: &arkret_wire::UuidV7,
+        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            require_forward_private_owner(conn, &request.mls_submission.commit_event).await?;
+            Ok(
+                crate::mls_approval_shortfalls::advance_origin(conn, predecessor, request, at)
+                    .await?,
+            )
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn retain_forwarded_mls_approval_shortfall(
+        &self,
+        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        problem: &arkret_wire::problem_details::Problem,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            require_forward_private_owner(conn, &request.mls_submission.commit_event).await?;
+            Ok(
+                crate::mls_approval_shortfalls::freeze_forwarded_problem(conn, request, problem)
+                    .await?,
+            )
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn mls_approval_shortfall(
+        &self,
+        event: &arkret_wire::Event,
+        attempt: &coland_storage::MlsApprovalAttempt,
+    ) -> PersistenceResult<Option<arkret_wire::problem_details::Problem>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::mls_approval_shortfalls::original(&mut conn, event, attempt).await
     }
 
     async fn finalize_mls_rejection(
@@ -5774,26 +5838,42 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .transpose()
     }
 
-    async fn compensation_activation(&self, realm: &arkret_wire::RealmId, join: &arkret_wire::RealmCommitId)
-        -> PersistenceResult<Option<coland_storage::MembershipCompensationActivation>> {
+    async fn compensation_activation(
+        &self,
+        realm: &arkret_wire::RealmId,
+        join: &arkret_wire::RealmCommitId,
+    ) -> PersistenceResult<Option<coland_storage::MembershipCompensationActivation>> {
         let mut conn = pg_conn(&self.pool).await?;
-        membership_compensation::activation(&mut conn,realm,join).await
+        membership_compensation::activation(&mut conn, realm, join).await
     }
 
-    async fn accepted_compensation(&self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission)
-        -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    async fn accepted_compensation(
+        &self,
+        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+    ) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
         let mut conn = pg_conn(&self.pool).await?;
-        membership_compensation::accepted(&mut conn,unit).await
+        membership_compensation::accepted(&mut conn, unit).await
     }
 
     async fn commit_compensation(
-        &self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
-        source: &coland_storage::MembershipCompensationExecutorSource, local: &arkret_wire::DidCoreId,
-        signer: coland_storage::MembershipCompensationSigner<'_>, operation: &arkret_wire::OperationId,
-    ) -> PersistenceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome> {
+        &self,
+        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        source: &coland_storage::MembershipCompensationExecutorSource,
+        local: &arkret_wire::DidCoreId,
+        signer: coland_storage::MembershipCompensationSigner<'_>,
+        operation: &arkret_wire::OperationId,
+    ) -> PersistenceResult<
+        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+    > {
         let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_,PgTransactionError,_>(async |conn| { Box::pin(membership_compensation::commit(conn,unit,source,local,signer,operation)).await })
-            .await.map_err(PgTransactionError::into_persistence)
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            Box::pin(membership_compensation::commit(
+                conn, unit, source, local, signer, operation,
+            ))
+            .await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn committed_event_by_commit_id(

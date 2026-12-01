@@ -198,6 +198,13 @@ fn render_result<T: Serialize + Send>(res: &mut Response, result: ServiceResult<
 }
 
 pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
+    if let ServiceError::MlsApprovalShortfall(problem) = error {
+        return crate::error::render_problem_envelope(
+            res,
+            crate::error::error_http_status(ErrorCode::ClaimRequired),
+            *problem,
+        );
+    }
     if error.conflict_code() == Some(coland_storage::ConflictCode::SnapshotCapacityExceeded) {
         return crate::error::render_error_with_reason_code(
             res,
@@ -223,6 +230,13 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             }
             Some(coland_storage::ConflictCode::AccountErased) => {
                 return crate::error::render_error_code(ErrorCode::AccountErased, res, detail);
+            }
+            Some(coland_storage::ConflictCode::MembershipCompensationConflict) => {
+                return crate::error::render_error_code(
+                    ErrorCode::MembershipCompensationConflict,
+                    res,
+                    detail,
+                );
             }
             Some(coland_storage::ConflictCode::EventIdDigestMismatch) => {
                 return crate::error::render_error_with_reason_code(
@@ -489,6 +503,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             crate::error::error_http_status(ErrorCode::SchemaViolation),
             ErrorCode::SCHEMA_VIOLATION,
         ),
+        ServiceError::MlsApprovalShortfall(_) => unreachable!("frozen Problem was rendered above"),
         ServiceError::UnsupportedEventKind(_) => (
             crate::error::error_http_status(ErrorCode::UnsupportedEventKind),
             ErrorCode::UNSUPPORTED_EVENT_KIND,
@@ -1234,7 +1249,6 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
                 error.wire_code(),
                 &error.message,
             ),
-
         }
         return;
     }
@@ -1449,11 +1463,7 @@ pub(crate) async fn project_snapshot_guard(
     let denied = || crate::error::AppError::capability_denied("project history is unavailable");
     let basis = snapshot.history_basis.as_ref().ok_or_else(denied)?;
     if basis.account_id != *account
-        || !matches!(
-            basis.stream_ref,
-            arkret_wire::CommitStreamRef::Realm { .. }
-
-        )
+        || !matches!(basis.stream_ref, arkret_wire::CommitStreamRef::Realm { .. })
     {
         return Err(denied());
     }
@@ -2142,6 +2152,12 @@ mod tests {
     async fn precondition_refusals_render_their_registered_identities() {
         use coland_storage::ConflictCode;
         for (code, status, wire_code, reason_code) in [
+            (
+                ConflictCode::MembershipCompensationConflict,
+                StatusCode::CONFLICT,
+                "membership_compensation_conflict",
+                None,
+            ),
             (
                 ConflictCode::EpochMismatch,
                 StatusCode::CONFLICT,

@@ -326,7 +326,27 @@ pub struct MlsWelcomeClaimBinding {
     pub commit_event_ref: String,
 }
 
-pub type ClaimClosureSigner<'a> = dyn Fn(arkret_models_crypto::KeyPackageClaimTerminalState, chrono::DateTime<chrono::Utc>, &arkret_wire::DidCoreId) -> PersistenceResult<arkret_models_crypto::KeyPackageClaimTerminalReceipt> + Send + Sync + 'a;
+/// Verified only through the member-authorized read of the serving governor.
+pub struct JoinReservationRoster {
+    pub cut: arkret_wire::MlsGroupValue,
+    pub manifest: arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
+    pub signing_key: arkret_models_collaboration::mls_roster_authority::MlsRosterSigningKey,
+}
+
+pub struct VerifiedJoinReceiptStage<'a> {
+    pub device_evidence: &'a serde_json::Value,
+    pub roster: Option<&'a JoinReservationRoster>,
+    pub result: &'a arkret_wire::MlsJoinReceiptIssueResponseBody,
+}
+
+pub type ClaimClosureSigner<'a> = dyn Fn(
+        arkret_models_crypto::KeyPackageClaimTerminalState,
+        chrono::DateTime<chrono::Utc>,
+        &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<arkret_models_crypto::KeyPackageClaimTerminalReceipt>
+    + Send
+    + Sync
+    + 'a;
 
 pub type ClaimSigner = dyn Fn(&[u8]) -> [u8; 64] + Send + Sync;
 
@@ -342,7 +362,7 @@ pub struct PostJoinAllocation {
 #[derive(Clone)]
 pub struct VerifiedLeafCreationHistory {
     pub cut: arkret_wire::MlsGroupValue,
-    pub creations: Vec<(u64,arkret_wire::MlsReplacedLeaf)>,
+    pub creations: Vec<(u64, arkret_wire::MlsReplacedLeaf)>,
 }
 
 /// Actual SDK command and any authenticated local native requester. Internal
@@ -888,31 +908,80 @@ pub trait MlsKeyPackageStore: Send + Sync {
         source_id: &str,
         claim_request_id: &str,
     ) -> PersistenceResult<Option<PeerKeyPackageClaimLedgerRecord>>;
-    async fn advance_mls_admission_clocks(&self, governor:&arkret_wire::DidCoreId)->PersistenceResult<()>;
+    async fn advance_mls_admission_clocks(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<()>;
     async fn keypackage_disposal(
-        &self, reference: &arkret_wire::NonEmptyString, owner: &arkret_wire::MlsJoinSigner,
-        issuer: &arkret_wire::DidCoreId, method: &arkret_wire::DidUrl, expires_at: chrono::DateTime<chrono::Utc>,
-        native: Option<&crate::AppletManagedDeviceScopeGuard>, sign: &ClaimSigner,
+        &self,
+        reference: &arkret_wire::NonEmptyString,
+        owner: &arkret_wire::MlsJoinSigner,
+        issuer: &arkret_wire::DidCoreId,
+        method: &arkret_wire::DidUrl,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        native: Option<&crate::AppletManagedDeviceScopeGuard>,
+        sign: &ClaimSigner,
     ) -> PersistenceResult<arkret_wire::KeyPackageDisposalResponseBody>;
-    async fn resumable_claim_batches(&self, after:(&str,&str))->PersistenceResult<Vec<(arkret_models_crypto::KeyPackagesClaimResponseBody, Vec<arkret_wire::KeypackageClaimId>)>>;
-    async fn retain_claim_finality(&self, proof:&arkret_wire::MlsClaimFinalityProof, history:&arkret_models_identity::AuthenticatedServiceResolution, authority:&serde_json::Value)->PersistenceResult<()>;
+    async fn resumable_claim_batches(
+        &self,
+        after: (&str, &str),
+    ) -> PersistenceResult<
+        Vec<(
+            arkret_models_crypto::KeyPackagesClaimResponseBody,
+            Vec<arkret_wire::KeypackageClaimId>,
+        )>,
+    >;
+    async fn retain_claim_finality(
+        &self,
+        proof: &arkret_wire::MlsClaimFinalityProof,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        authority: &serde_json::Value,
+    ) -> PersistenceResult<()>;
     /// Resolve a claim on the current governance cut after HTTP authenticated its issuer.
-    async fn claim_finality(&self, original:&arkret_wire::KeyPackageClaimAttestation, governor:&arkret_wire::DidCoreId,
-        method:&arkret_wire::DidUrl, sign:&ClaimSigner) -> PersistenceResult<arkret_wire::MlsClaimFinalityResponseBody>;
+    async fn claim_finality(
+        &self,
+        original: &arkret_wire::KeyPackageClaimAttestation,
+        governor: &arkret_wire::DidCoreId,
+        method: &arkret_wire::DidUrl,
+        sign: &ClaimSigner,
+    ) -> PersistenceResult<arkret_wire::MlsClaimFinalityResponseBody>;
     /// Freeze a receipt only after checking every original entry under the ledger lock.
-    async fn freeze_claim_closure(&self, source: &str, request: &str, digest: &str, issuer: &arkret_wire::DidCoreId, sign: &ClaimClosureSigner<'_>) -> PersistenceResult<()>;
-    async fn join_receipt_stage(&self, _command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
-        _verified: Option<(&serde_json::Value, &arkret_wire::MlsJoinReceiptIssueResponseBody)>,
+    async fn freeze_claim_closure(
+        &self,
+        source: &str,
+        request: &str,
+        digest: &str,
+        issuer: &arkret_wire::DidCoreId,
+        sign: &ClaimClosureSigner<'_>,
+    ) -> PersistenceResult<()>;
+    async fn join_receipt_stage(
+        &self,
+        _command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
+        _verified: Option<VerifiedJoinReceiptStage<'_>>,
     ) -> PersistenceResult<Option<arkret_wire::MlsJoinReceiptIssueResponseBody>> {
-        Err(crate::PersistenceError::Conflict("join journal unavailable".into()))
+        Err(crate::PersistenceError::Conflict(
+            "join journal unavailable".into(),
+        ))
     }
-    async fn check_join_device(&self, _signer: &arkret_wire::MlsJoinSigner,
-        _issued_at: chrono::DateTime<chrono::Utc>, _expiry: chrono::DateTime<chrono::Utc>,
+    async fn check_join_device(
+        &self,
+        _signer: &arkret_wire::MlsJoinSigner,
+        _issued_at: chrono::DateTime<chrono::Utc>,
+        _expiry: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
-        Err(crate::PersistenceError::Conflict("reservation device unavailable".into()))
+        Err(crate::PersistenceError::Conflict(
+            "reservation device unavailable".into(),
+        ))
     }
-    async fn claim_source_for_add(&self, claim: &arkret_wire::KeypackageClaimId) -> PersistenceResult<Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>;
-    async fn retain_outbound_claim_history(&self, outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody, history: &arkret_models_identity::AuthenticatedServiceResolution) -> PersistenceResult<()>;
+    async fn claim_source_for_add(
+        &self,
+        claim: &arkret_wire::KeypackageClaimId,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>;
+    async fn retain_outbound_claim_history(
+        &self,
+        outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+    ) -> PersistenceResult<()>;
     /// Exact retained original for authenticated governance succession.
     /// A match is not permission to disclose the result.
     async fn peer_claim_original(

@@ -187,35 +187,65 @@ impl PgMlsKeyPackageStore {
 }
 #[async_trait]
 impl MlsKeyPackageStore for PgMlsKeyPackageStore {
-    async fn retain_outbound_claim_history(&self, outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody, history: &arkret_models_identity::AuthenticatedServiceResolution) -> PersistenceResult<()> {
-        arkret::verify_keypackage_claim_outcome(outcome, history).map_err(PersistenceError::database)?;
+    async fn retain_outbound_claim_history(
+        &self,
+        outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+    ) -> PersistenceResult<()> {
+        arkret::verify_keypackage_claim_outcome(outcome, history)
+            .map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
         let receipt = &outcome.claim_receipt;
-        let original = sql_query("UPDATE ordinary_keypackage_claim_sources
+        let original = sql_query(
+            "UPDATE ordinary_keypackage_claim_sources
             SET claim_issuer_resolution=COALESCE(claim_issuer_resolution,$4)
             WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3
-            RETURNING claim_issuer_resolution AS payload")
-            .bind::<Text,_>(receipt.source_id.as_str())
-            .bind::<Text,_>(outcome.claim_request_id.as_str())
-            .bind::<Text,_>(receipt.request_digest.as_str())
-            .bind::<Jsonb,_>(serde_json::to_value(history).map_err(PersistenceError::database)?)
-            .get_result::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?;
-        let frozen = serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
-        arkret::verify_keypackage_claim_outcome(outcome, &frozen).map_err(PersistenceError::database)
+            RETURNING claim_issuer_resolution AS payload",
+        )
+        .bind::<Text, _>(receipt.source_id.as_str())
+        .bind::<Text, _>(outcome.claim_request_id.as_str())
+        .bind::<Text, _>(receipt.request_digest.as_str())
+        .bind::<Jsonb, _>(serde_json::to_value(history).map_err(PersistenceError::database)?)
+        .get_result::<crate::JsonPayloadRow>(&mut conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        let frozen =
+            serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
+        arkret::verify_keypackage_claim_outcome(outcome, &frozen)
+            .map_err(PersistenceError::database)
     }
 
-    async fn advance_mls_admission_clocks(&self, governor:&arkret_wire::DidCoreId)->PersistenceResult<()> {
-        crate::mls_claim_finality::advance(&self.pool,governor).await
+    async fn advance_mls_admission_clocks(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<()> {
+        crate::mls_claim_finality::advance(&self.pool, governor).await
     }
     async fn keypackage_disposal(
-        &self, reference: &arkret_wire::NonEmptyString, owner: &arkret_wire::MlsJoinSigner,
-        issuer: &arkret_wire::DidCoreId, method: &arkret_wire::DidUrl, expires_at: chrono::DateTime<chrono::Utc>,
-        native: Option<&coland_storage::AppletManagedDeviceScopeGuard>, sign: &coland_storage::ClaimSigner,
+        &self,
+        reference: &arkret_wire::NonEmptyString,
+        owner: &arkret_wire::MlsJoinSigner,
+        issuer: &arkret_wire::DidCoreId,
+        method: &arkret_wire::DidUrl,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        native: Option<&coland_storage::AppletManagedDeviceScopeGuard>,
+        sign: &coland_storage::ClaimSigner,
     ) -> PersistenceResult<arkret_wire::KeyPackageDisposalResponseBody> {
-        crate::mls_keypackage_disposal::read(&self.pool,reference,owner,issuer,method,expires_at,native,sign).await
+        crate::mls_keypackage_disposal::read(
+            &self.pool, reference, owner, issuer, method, expires_at, native, sign,
+        )
+        .await
     }
-    async fn resumable_claim_batches(&self, after:(&str,&str))->PersistenceResult<Vec<(arkret_models_crypto::KeyPackagesClaimResponseBody, Vec<arkret_wire::KeypackageClaimId>)>> {
-        let mut conn=pg_conn(&self.pool).await?;
+    async fn resumable_claim_batches(
+        &self,
+        after: (&str, &str),
+    ) -> PersistenceResult<
+        Vec<(
+            arkret_models_crypto::KeyPackagesClaimResponseBody,
+            Vec<arkret_wire::KeypackageClaimId>,
+        )>,
+    > {
+        let mut conn = pg_conn(&self.pool).await?;
         sql_query("SELECT jsonb_build_array(l.outcome,COALESCE((SELECT jsonb_agg(e->'claim_id') FROM jsonb_array_elements(l.outcome->'claims') e
             WHERE NOT EXISTS(SELECT 1 FROM keypackage_claim_welcome_bindings b WHERE b.claim_id=e->>'claim_id' AND b.source_id=l.source_id AND b.claim_request_id=l.claim_request_id)
               AND NOT EXISTS(SELECT 1 FROM mls_claim_entry_finalities f WHERE f.source_id=l.source_id AND f.claim_request_id=l.claim_request_id AND f.claim_id=e->>'claim_id')), '[]'::jsonb))
@@ -226,9 +256,14 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .get_results::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?.into_iter()
             .map(|r|serde_json::from_value(r.payload).map_err(PersistenceError::database)).collect()
     }
-    async fn retain_claim_finality(&self, proof:&arkret_wire::MlsClaimFinalityProof, history:&arkret_models_identity::AuthenticatedServiceResolution, authority:&serde_json::Value)->PersistenceResult<()> {
-        let mut conn=pg_conn(&self.pool).await?;
-        let original=&proof.claim_attestation;
+    async fn retain_claim_finality(
+        &self,
+        proof: &arkret_wire::MlsClaimFinalityProof,
+        history: &arkret_models_identity::AuthenticatedServiceResolution,
+        authority: &serde_json::Value,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool).await?;
+        let original = &proof.claim_attestation;
         sql_query("INSERT INTO mls_claim_entry_finalities(source_id,claim_request_id,claim_id,proof,governance_resolution,authority_bundle)
             SELECT l.source_id,l.claim_request_id,$3,$4,$5,$6 FROM peer_keypackage_claims l CROSS JOIN LATERAL jsonb_array_elements(l.outcome->'claims') e
             WHERE l.source_id=$1 AND l.claim_request_id=$2 AND l.keypackage_id IS NOT NULL AND l.key_package_use='single_use'
@@ -240,43 +275,83 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         Ok(())
     }
 
-    async fn claim_finality(&self, original:&arkret_wire::KeyPackageClaimAttestation, governor:&arkret_wire::DidCoreId,
-        method:&arkret_wire::DidUrl, sign:&coland_storage::ClaimSigner) -> PersistenceResult<arkret_wire::MlsClaimFinalityResponseBody> {
-        crate::mls_claim_finality::read(&self.pool,original,governor,method,sign).await
+    async fn claim_finality(
+        &self,
+        original: &arkret_wire::KeyPackageClaimAttestation,
+        governor: &arkret_wire::DidCoreId,
+        method: &arkret_wire::DidUrl,
+        sign: &coland_storage::ClaimSigner,
+    ) -> PersistenceResult<arkret_wire::MlsClaimFinalityResponseBody> {
+        crate::mls_claim_finality::read(&self.pool, original, governor, method, sign).await
     }
 
-    async fn freeze_claim_closure(&self, source:&str, request:&str, digest:&str, issuer:&arkret_wire::DidCoreId, sign:&coland_storage::ClaimClosureSigner<'_>) -> PersistenceResult<()> {
-        crate::mls_claim_closure::freeze(&self.pool,source,request,digest,issuer,sign).await
+    async fn freeze_claim_closure(
+        &self,
+        source: &str,
+        request: &str,
+        digest: &str,
+        issuer: &arkret_wire::DidCoreId,
+        sign: &coland_storage::ClaimClosureSigner<'_>,
+    ) -> PersistenceResult<()> {
+        crate::mls_claim_closure::freeze(&self.pool, source, request, digest, issuer, sign).await
     }
 
-    async fn join_receipt_stage(&self, command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
-        verified: Option<(&serde_json::Value, &arkret_wire::MlsJoinReceiptIssueResponseBody)>,
+    async fn join_receipt_stage(
+        &self,
+        command: &arkret_wire::MlsJoinReceiptIssueRequestBody,
+        verified: Option<coland_storage::VerifiedJoinReceiptStage<'_>>,
     ) -> PersistenceResult<Option<arkret_wire::MlsJoinReceiptIssueResponseBody>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
             crate::mls_join_receipts::stage(conn, command, verified).await
-        }).await.map_err(crate::PgTransactionError::into_persistence)
+        })
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)
     }
 
-    async fn check_join_device(&self, signer: &arkret_wire::MlsJoinSigner,
-        issued_at: chrono::DateTime<chrono::Utc>, expiry: chrono::DateTime<chrono::Utc>,
+    async fn check_join_device(
+        &self,
+        signer: &arkret_wire::MlsJoinSigner,
+        issued_at: chrono::DateTime<chrono::Utc>,
+        expiry: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
         let denied = || PersistenceError::Conflict("reservation device unavailable".into());
         let account = signer.actor_id.as_account_id().ok_or_else(denied)?;
-        let arkret_wire::MlsWelcomeRecipientEndpoint::Device {device_id} = &signer.endpoint else { return Err(denied()) };
+        let arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } = &signer.endpoint
+        else {
+            return Err(denied());
+        };
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
-            let endpoint = crate::mls_keypackage_claim_endpoints::device(conn, account, device_id, &signer.authorization_event_ref).await?;
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, endpoint.realm()).await?;
+            let endpoint = crate::mls_keypackage_claim_endpoints::device(
+                conn,
+                account,
+                device_id,
+                &signer.authorization_event_ref,
+            )
+            .await?;
+            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, endpoint.realm())
+                .await?;
             endpoint.require_current(conn).await?;
             let checked = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-            if !endpoint.window().permits_at(issued_at) || !endpoint.window().permits_at(checked)
-                || issued_at > checked || checked >= expiry { return Err(denied().into()); }
+            if !endpoint.window().permits_at(issued_at)
+                || !endpoint.window().permits_at(checked)
+                || issued_at > checked
+                || checked >= expiry
+            {
+                return Err(denied().into());
+            }
             Ok(checked)
-        }).await.map_err(crate::PgTransactionError::into_persistence)
+        })
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)
     }
 
-    async fn claim_source_for_add(&self, claim: &arkret_wire::KeypackageClaimId) -> PersistenceResult<Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>> {
+    async fn claim_source_for_add(
+        &self,
+        claim: &arkret_wire::KeypackageClaimId,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::authority_commit::MlsAddClaimSource>>
+    {
         let mut conn = pg_conn(&self.pool).await?;
         let rows = sql_query("WITH sources AS (
             SELECT c.outcome, s.claim_issuer_resolution AS history, s.request_body FROM peer_keypackage_claims c
@@ -294,11 +369,17 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         WHERE item->>'claim_id'=$1 AND history IS NOT NULL LIMIT 2")
             .bind::<Text,_>(claim.as_str()).get_results::<crate::JsonPayloadRow>(&mut conn).await.map_err(PersistenceError::database)?;
         let mut rows = rows.into_iter();
-        let Some(row) = rows.next() else { return Ok(None); };
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
         if rows.next().is_some() {
-            return Err(PersistenceError::Conflict("duplicate_conflict: ambiguous original Add claim".into()));
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: ambiguous original Add claim".into(),
+            ));
         }
-        serde_json::from_value(row.payload).map(Some).map_err(PersistenceError::database)
+        serde_json::from_value(row.payload)
+            .map(Some)
+            .map_err(PersistenceError::database)
     }
 
     async fn realm_claim_source(
@@ -936,7 +1017,8 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             Ok(result) => Ok(result),
             Err(error) => {
                 if let Some(existing) = self.get_peer_claim(&source_id, &claim_request_id).await?
-                    && existing.state != "pending" {
+                    && existing.state != "pending"
+                {
                     Ok(PeerKeyPackageClaimAttemptResult::Existing(Box::new(
                         existing,
                     )))
@@ -1290,7 +1372,9 @@ async fn insert_peer_claim_strict(
     .await
     .map_err(PersistenceError::database)?;
     if written != 1 {
-        return Err(PersistenceError::Conflict("duplicate_conflict: request was finalized concurrently".into()));
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: request was finalized concurrently".into(),
+        ));
     }
     Ok(())
 }

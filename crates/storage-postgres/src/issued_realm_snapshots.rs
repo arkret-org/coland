@@ -38,7 +38,9 @@ fn snapshot_write_error(stage: &'static str, error: horme::Error) -> Persistence
 pub(crate) fn snapshot_transaction_error(error: PgTransactionError) -> PersistenceError {
     match error {
         PgTransactionError::Diesel(error) => snapshot_cut_error(error),
-        PgTransactionError::Storage(error) => error,
+        PgTransactionError::MlsApprovalShortfall(error) | PgTransactionError::Storage(error) => {
+            error
+        }
     }
 }
 
@@ -616,10 +618,7 @@ pub(crate) fn require_observed_cut(
                     ..
                 } = row;
                 (source_stream_ref == &basis.stream_ref
-                    && !matches!(
-                        selector,
-                        arkret_wire::CurrentSelector::Sidecar { .. }
-                    ))
+                    && !matches!(selector, arkret_wire::CurrentSelector::Sidecar { .. }))
                     || (parent.is_some()
                         && (selector == &member || Some(selector) == parent.as_ref()))
             });
@@ -1612,11 +1611,7 @@ async fn stream_history_original(
                 source_stream_ref,
                 ..
             } = row;
-            (source_stream_ref == stream
-                && !matches!(
-                    selector,
-                    CurrentSelector::Sidecar { .. }
-                ))
+            (source_stream_ref == stream && !matches!(selector, CurrentSelector::Sidecar { .. }))
                 || (parent.is_some() && (selector == &member || Some(selector) == parent.as_ref()))
         })
         .cloned()

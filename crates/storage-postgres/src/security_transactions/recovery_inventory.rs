@@ -13,7 +13,7 @@ use arkret_wire::{
 use coland_storage::{
     HumanPcrHistoryRead, HumanPcrHistoryReader, PersistenceError, PersistenceResult,
 };
-use diesel::sql_types::{BigInt, Binary, Jsonb, Nullable, Text};
+use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncConnection as _;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
@@ -536,36 +536,59 @@ async fn claim_commits(
         .bind::<Text,_>(source_id).bind::<Text,_>(request_id).bind::<Text,_>(request_digest)
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(batch) = batch else { return Ok(None) };
-    if batch.payload["history"].is_null() { return Ok(None); }
+    if batch.payload["history"].is_null() {
+        return Ok(None);
+    }
     let history = serde_json::from_value(batch.payload["history"].clone()).map_err(invalid)?;
     let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
         serde_json::from_value(batch.payload["outcome"].clone()).map_err(invalid)?;
     arkret::verify_keypackage_claim_outcome(&outcome, &history).map_err(invalid)?;
     let receipt = &outcome.claim_receipt;
-    if receipt.source_id.as_str() != source_id || receipt.claim_request_id.as_str() != request_id
-        || receipt.request_digest.as_str() != request_digest || &receipt.request.effective_scope != scope {
-        return Err(invalid("signed allocation differs from frozen recovery source"));
+    if receipt.source_id.as_str() != source_id
+        || receipt.claim_request_id.as_str() != request_id
+        || receipt.request_digest.as_str() != request_digest
+        || &receipt.request.effective_scope != scope
+    {
+        return Err(invalid(
+            "signed allocation differs from frozen recovery source",
+        ));
     }
     let key = crate::mls_group_current_states::scope_key(scope)?;
     let mut events = BTreeSet::new();
     for entry in &outcome.claims {
         let proof = &entry.claim_attestation;
         let digest = arkret_canonical::canonical_sha256(proof).map_err(invalid)?;
-        let matched = sql_query("SELECT to_jsonb(commit_event_ref) AS payload FROM mls_roster_add_claims
+        let matched = sql_query(
+            "SELECT to_jsonb(commit_event_ref) AS payload FROM mls_roster_add_claims
             WHERE scope_key=$1 AND claim_id=$2 AND claim_attestation=$3
             UNION SELECT to_jsonb(commit_event_ref) FROM mls_recipient_claim_winners
             WHERE source_id=$4 AND claim_request_id=$5 AND claim_id=$2 AND claim_digest=$6
             UNION SELECT to_jsonb(commit_event_ref) FROM keypackage_claim_welcome_bindings
-            WHERE source_id=$4 AND claim_request_id=$5 AND claim_id=$2")
-            .bind::<Text,_>(&key).bind::<Text,_>(proof.claim_id.as_str()).bind::<Jsonb,_>(json!(proof))
-            .bind::<Text,_>(source_id).bind::<Text,_>(request_id).bind::<Text,_>(&digest)
-            .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if matched.is_empty() { return Ok(None); }
-        let [winner] = matched.as_slice() else {return Err(invalid("conflicting native Add winners"));};
+            WHERE source_id=$4 AND claim_request_id=$5 AND claim_id=$2",
+        )
+        .bind::<Text, _>(&key)
+        .bind::<Text, _>(proof.claim_id.as_str())
+        .bind::<Jsonb, _>(json!(proof))
+        .bind::<Text, _>(source_id)
+        .bind::<Text, _>(request_id)
+        .bind::<Text, _>(&digest)
+        .get_results::<JsonPayloadRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if matched.is_empty() {
+            return Ok(None);
+        }
+        let [winner] = matched.as_slice() else {
+            return Err(invalid("conflicting native Add winners"));
+        };
         let id: EventId = serde_json::from_value(winner.payload.clone()).map_err(invalid)?;
         let (event, commit) = original_in_scope(conn, &id, scope).await?;
-        if event.kind != EventKind::MlsCommit || event.actor_id != proof.requester_actor_id ||
-            commit.committed_at >= proof.expires_at {return Err(invalid("winning Commit differs from signed claim")); }
+        if event.kind != EventKind::MlsCommit
+            || event.actor_id != proof.requester_actor_id
+            || commit.committed_at >= proof.expires_at
+        {
+            return Err(invalid("winning Commit differs from signed claim"));
+        }
         events.insert(id);
     }
     Ok((!events.is_empty()).then(|| events.into_iter().collect()))

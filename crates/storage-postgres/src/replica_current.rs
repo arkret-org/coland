@@ -230,13 +230,31 @@ async fn guard_snapshot_revisions(
                     ));
                 }
             }
-            S::Policy { policy_id } => {
-                crate::policy_current_states::validate_disclosed_shared_policy(
-                    realm_id,
-                    policy_id,
-                    source_stream_ref,
-                    value,
-                )?;
+            S::Policy { .. }
+            | S::PolicyAction {
+                subject: arkret_wire::PolicyActionSelector::RealmAction { .. },
+            } => {
+                match selector {
+                    S::Policy { policy_id } => {
+                        crate::policy_current_states::validate_disclosed_shared_policy(
+                            realm_id,
+                            policy_id,
+                            source_stream_ref,
+                            value,
+                        )?
+                    }
+                    _ => {
+                        if !matches!(source_stream_ref, arkret_wire::CommitStreamRef::Realm { realm_id: source } if source == realm_id)
+                        {
+                            return Err(malformed(
+                                "Realm action policy requires its own Realm stream",
+                            ));
+                        }
+                        let document: arkret_models_collaboration::events_payloads::PolicyActionDocument =
+                            serde_json::from_value(value.clone()).map_err(malformed)?;
+                        document.validate().map_err(malformed)?;
+                    }
+                }
                 let old = diesel::sql_query("SELECT current_commit_id,current_stream_position,source_stream_ref,value FROM replica_authorization_rows WHERE realm_id=$1 AND selector=$2 FOR UPDATE")
                     .bind::<Text,_>(realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(selector).map_err(malformed)?)
                     .get_result::<ExistingCurrent>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -427,12 +445,7 @@ async fn upsert_call_genesis(
     let current: CallStateCurrentValue =
         serde_json::from_value(value.clone()).map_err(malformed)?;
     current.validate().map_err(malformed)?;
-    if source.realm_id() != realm
-        || !matches!(
-            source,
-            arkret_wire::CommitStreamRef::Realm { .. }
-        )
-    {
+    if source.realm_id() != realm || !matches!(source, arkret_wire::CommitStreamRef::Realm { .. }) {
         return Err(malformed(
             "Call replica currently requires a genesis value in its exact Realm",
         ));
@@ -1226,6 +1239,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             // The snapshot has no accepting EventId; keep the exact signed
             // Policy row only in replica_authorization_rows, not a fake current.
             | S::Policy { .. }
+            | S::PolicyAction { subject: arkret_wire::PolicyActionSelector::RealmAction { .. } }
             | S::CapabilityGrant { .. }
             | S::RealmInviteLinkDefinition { .. }
             | S::RealmInviteLinkLifecycle { .. }
@@ -1544,6 +1558,33 @@ pub(crate) async fn advance_in_connection(
             }
         }
         arkret_wire::EventKind::PolicyAction => {
+            use arkret_models_collaboration::events_payloads::{
+                PolicyActionStatePayload, PolicyActionSubject,
+            };
+            let body: PolicyActionStatePayload =
+                serde_json::from_value(payload()?).map_err(malformed)?;
+            if let PolicyActionSubject::Action(action_id) = body.subject().map_err(malformed)? {
+                let entry = arkret_wire::CurrentState::Value {
+                    selector: arkret_wire::CurrentSelector::PolicyAction {
+                        subject: arkret_wire::PolicyActionSelector::RealmAction { action_id },
+                    },
+                    source_stream_ref: commit.stream_ref.clone(),
+                    revision: arkret_wire::CurrentRevision {
+                        commit_id: commit.commit_id.clone(),
+                        stream_position: commit.stream_position,
+                    },
+                    value: serde_json::to_value(body.value).map_err(malformed)?,
+                };
+                guard_snapshot_revisions(conn, &event.realm_id, std::slice::from_ref(&entry))
+                    .await?;
+                crate::replica_authorization::save_row(
+                    conn,
+                    &event.realm_id,
+                    &entry,
+                    commit.committed_at,
+                )
+                .await?;
+            }
             crate::policy_current_states::commit_in_connection(conn, event, commit).await?;
         }
         arkret_wire::EventKind::ModerationDecision
@@ -1865,8 +1906,6 @@ pub(crate) async fn advance_in_connection(
 
     Ok(())
 }
-
-
 
 #[cfg(test)]
 mod current_integrity_tests;
@@ -3989,8 +4028,13 @@ mod tests {
             .await
             .unwrap();
         }
-        let actual:ValueRow = diesel::sql_query("SELECT value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1")
-            .bind::<Text,_>(realm.as_str()).get_result(&mut conn).await.unwrap();
+        let actual: ValueRow = diesel::sql_query(
+            "SELECT value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .get_result(&mut conn)
+        .await
+        .unwrap();
         assert_eq!(actual.value, policy);
         let mut changed_revision = entry.clone();
         let arkret_wire::CurrentState::Value { value, .. } = &mut changed_revision;
@@ -4139,8 +4183,13 @@ mod tests {
         advance_in_connection(&mut conn, &event, &commit)
             .await
             .unwrap();
-        let actual:ValueRow = diesel::sql_query("SELECT value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1")
-            .bind::<Text,_>(realm.as_str()).get_result(&mut conn).await.unwrap();
+        let actual: ValueRow = diesel::sql_query(
+            "SELECT value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .get_result(&mut conn)
+        .await
+        .unwrap();
         assert_eq!(actual.value, json!({"disclosure":"disabled"}));
     }
 }

@@ -54,18 +54,33 @@ struct Source {
 fn allocation_slot(request: &KeyPackagesClaimRequestBody) -> PersistenceResult<Option<String>> {
     let tuple = if let Some(receipt) = &request.mls_join_admission_receipt {
         let reservation = &receipt.commitment.reservation;
-        serde_json::json!(["join", reservation.issuer_station_id, reservation.admission_id])
+        serde_json::json!([
+            "join",
+            reservation.issuer_station_id,
+            reservation.admission_id
+        ])
     } else if let Some(grant) = &request.leaf_allocation {
-        serde_json::json!(["leaf", grant.effective_scope, grant.target_membership_commit_id,
-            grant.target.actor_id, grant.target.endpoint, grant.target.authorization_event_ref, grant.replaced_leaf])
+        serde_json::json!([
+            "leaf",
+            grant.effective_scope,
+            grant.target_membership_commit_id,
+            grant.target.actor_id,
+            grant.target.endpoint,
+            grant.target.authorization_event_ref,
+            grant.replaced_leaf
+        ])
     } else {
         return Ok(None);
     };
-    arkret_canonical::canonical_sha256(&tuple).map(Some).map_err(denied)
+    arkret_canonical::canonical_sha256(&tuple)
+        .map(Some)
+        .map_err(denied)
 }
 
 async fn require_slot_retry(
-    conn: &mut diesel_async::AsyncPgConnection, request: &KeyPackagesClaimRequestBody, slot: &str,
+    conn: &mut diesel_async::AsyncPgConnection,
+    request: &KeyPackagesClaimRequestBody,
+    slot: &str,
 ) -> PersistenceResult<()> {
     let prior = sql_query("SELECT jsonb_build_object('id', s.claim_request_id, 'state', p.state,
             'terminal', p.terminal_receipt, 'attempts', count(*) OVER (),
@@ -76,16 +91,26 @@ async fn require_slot_retry(
         .bind::<Text,_>(request.service_binding.source_id.as_str()).bind::<Text,_>(slot)
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(prior) = prior else { return Ok(()) };
-    if prior.payload["id"].as_str() == Some(request.claim_request_id.as_str()) { return Ok(()) }
+    if prior.payload["id"].as_str() == Some(request.claim_request_id.as_str()) {
+        return Ok(());
+    }
     let terminal = &prior.payload["terminal"];
-    let zero = prior.payload["state"] == "claim_failed" && terminal["terminal_state"] == "never_claimed";
-    let unused = prior.payload["state"] == "unaccepted_expired" && terminal["terminal_state"] == "unaccepted_expired";
+    let zero =
+        prior.payload["state"] == "claim_failed" && terminal["terminal_state"] == "never_claimed";
+    let unused = prior.payload["state"] == "unaccepted_expired"
+        && terminal["terminal_state"] == "unaccepted_expired";
     if !zero && !(unused && request.leaf_allocation.is_some()) {
-        return Err(denied("previous slot attempt has no qualifying terminal receipt"));
+        return Err(denied(
+            "previous slot attempt has no qualifying terminal receipt",
+        ));
     }
     if request.mls_join_admission_receipt.is_some() {
-        let failures = prior.payload["attempts"].as_u64().ok_or_else(|| denied("missing attempt count"))?;
-        let closed = prior.payload["closed_at"].as_i64().ok_or_else(|| denied("missing terminal timestamp"))?;
+        let failures = prior.payload["attempts"]
+            .as_u64()
+            .ok_or_else(|| denied("missing attempt count"))?;
+        let closed = prior.payload["closed_at"]
+            .as_i64()
+            .ok_or_else(|| denied("missing terminal timestamp"))?;
         let wait = 60_i64.saturating_mul(1_i64 << failures.saturating_sub(1).min(56));
         // The ledger timestamp is stored in whole seconds. Round upward to avoid early dispatch.
         if chrono::Utc::now().timestamp() < closed.saturating_add(1).saturating_add(wait) {
@@ -114,8 +139,16 @@ pub(crate) async fn prepare(
         let (endpoint, actor, authorization) = crate::mls_keypackage_claim_endpoints::ordinary_requester(
             conn, request, &station
         ).await?;
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, endpoint.realm()).await?;
-        crate::realm_management_archive::require_unfrozen(conn, endpoint.realm()).await?;
+        let mut realms = vec![endpoint.realm()];
+        if request.mls_join_admission_receipt.is_some() {
+            realms.push(&request.intended_realm_id);
+        }
+        realms.sort_unstable();
+        realms.dedup();
+        for realm in realms {
+            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
+            crate::realm_management_archive::require_unfrozen(conn, realm).await?;
+        }
         let authority = crate::authority_commit::locked_authority(conn, endpoint.realm()).await?
             .ok_or_else(|| denied("PCR authority is absent"))?;
         if authority.service_id != station {
@@ -131,7 +164,7 @@ pub(crate) async fn prepare(
             let r = &receipt.commitment.reservation;
             let registered = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM mls_join_receipt_attempts a
                 JOIN mls_join_receipt_journals j USING(issuer_station_id,admission_id)
-                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_id=$3 AND j.receipt=$4)) AS payload")
+                WHERE a.issuer_station_id=$1 AND a.admission_id=$2 AND a.claim_request_id=$3 AND j.receipt=$4 AND j.compensation_terminal_certificate IS NULL)) AS payload")
                 .bind::<Text,_>(r.issuer_station_id.as_str()).bind::<Text,_>(&r.admission_id)
                 .bind::<Text,_>(request.claim_request_id.as_str()).bind::<Jsonb,_>(serde_json::json!(receipt))
                 .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -159,6 +192,24 @@ pub(crate) async fn prepare(
             || original.authorization_commit_id != authorization.commit_id.as_str()
         {
             return Err(PersistenceError::Conflict("duplicate_conflict: ordinary claim source identity already has another intent".into()).into());
+        }
+        if inserted == 1 && let Some(receipt) = &request.mls_join_admission_receipt {
+            let r = &receipt.commitment.reservation;
+            let join = request.target_membership_commit_id.as_ref().ok_or_else(|| denied("missing membership commit"))?;
+            crate::mls_keypackage_claim_admission::require_current_generation(
+                conn, &r.realm_id, &r.target.actor_id, join, &station, true,
+            ).await?;
+            // C has the signed Event in its own private journal. Bind this
+            // exact original to the accepted J before dispatch becomes possible.
+            let observed = sql_query("SELECT to_jsonb(e.envelope=j.reservation_request->'event') AS payload
+                FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+                JOIN mls_join_receipt_journals j ON j.issuer_station_id=$3 AND j.admission_id=$4
+                WHERE c.realm_id=$1 AND c.commit_id=$2")
+                .bind::<Text,_>(r.realm_id.as_str()).bind::<Text,_>(join.as_str())
+                .bind::<Text,_>(station.as_str()).bind::<Text,_>(&r.admission_id)
+                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+                .ok_or_else(|| PersistenceError::Conflict("temporarily_unavailable: accepted membership original unavailable".into()))?;
+            if observed.payload != true { return Err(denied("membership commit differs from the original signed reservation").into()); }
         }
         // All writer waits happened under the same PCR fence as recovery.
         crate::boxed_future(|| endpoint.require_current(conn)).await?;

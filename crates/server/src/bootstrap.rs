@@ -5,6 +5,7 @@
 //! signing and control secrets remain in a durable SDK `KeyStore`. Configuration
 //! never supplies or pins the resulting DID.
 
+pub mod join_delegation;
 mod operator;
 pub mod organization_hosting;
 pub mod public_base;

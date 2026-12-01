@@ -557,29 +557,64 @@ pub(crate) async fn check_invitation_policy(
     cut_at: chrono::DateTime<chrono::Utc>,
     verified: Option<&coland_storage::VerifiedJoinProofs>,
 ) -> PersistenceResult<()> {
-    let is_knock = event.kind == arkret_wire::EventKind::MemberState && event.payload.get("membership").and_then(serde_json::Value::as_str) == Some("knock");
+    let is_knock = event.kind == arkret_wire::EventKind::MemberState
+        && event
+            .payload
+            .get("membership")
+            .and_then(serde_json::Value::as_str)
+            == Some("knock");
     let realm = &event.realm_id;
     let candidate = crate::member_state_admission::join_policy_candidate(conn, realm).await?;
-    let dependencies = candidate.as_ref().map(parent_membership_dependencies).transpose()?.flatten();
-    let sources = dependencies.as_ref().map(|d| d.sources.as_slice()).unwrap_or_default();
+    let dependencies = candidate
+        .as_ref()
+        .map(parent_membership_dependencies)
+        .transpose()?
+        .flatten();
+    let sources = dependencies
+        .as_ref()
+        .map(|d| d.sources.as_slice())
+        .unwrap_or_default();
     lock_authorities_for_parent_membership(conn, realm, sources, expected).await?;
     advisory_lock(conn, format!("parent-membership:policy:{}", realm.as_str())).await?;
     let current = crate::member_state_admission::join_policy(conn, realm).await?;
-    if candidate != current { return Err(gate_check_failed()); }
-    let rule = crate::member_state_admission::realm_current_value(conn, realm, "realm_join_rule").await?;
-    let restricted = matches!(rule.as_ref().and_then(serde_json::Value::as_str), Some("restricted" | "knock_restricted"));
-    let has_proofs = event.payload.get("gate_proofs").and_then(serde_json::Value::as_array).is_some_and(|v| !v.is_empty());
-    if verified.is_some() != has_proofs { return Err(gate_check_failed()); }
+    if candidate != current {
+        return Err(gate_check_failed());
+    }
+    let rule =
+        crate::member_state_admission::realm_current_value(conn, realm, "realm_join_rule").await?;
+    let restricted = matches!(
+        rule.as_ref().and_then(serde_json::Value::as_str),
+        Some("restricted" | "knock_restricted")
+    );
+    let has_proofs = event
+        .payload
+        .get("gate_proofs")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|v| !v.is_empty());
+    if verified.is_some() != has_proofs {
+        return Err(gate_check_failed());
+    }
     let Some(policy) = current else {
-        return if restricted || has_proofs { Err(gate_check_failed()) } else { Ok(()) };
+        return if restricted || has_proofs {
+            Err(gate_check_failed())
+        } else {
+            Ok(())
+        };
     };
     if let Some(snapshot) = verified
-        && (snapshot.event_digest != arkret_canonical::canonical_sha256(event).map_err(PersistenceError::database)?
-            || snapshot.policy_digest != arkret_canonical::canonical_sha256(&policy).map_err(PersistenceError::database)?) {
+        && (snapshot.event_digest
+            != arkret_canonical::canonical_sha256(event).map_err(PersistenceError::database)?
+            || snapshot.policy_digest
+                != arkret_canonical::canonical_sha256(&policy)
+                    .map_err(PersistenceError::database)?)
+    {
         return Err(gate_check_failed());
     }
     let member = event.actor_id.to_string();
-    let account = event.actor_id.as_account_id().ok_or_else(gate_check_failed)?;
+    let account = event
+        .actor_id
+        .as_account_id()
+        .ok_or_else(gate_check_failed)?;
     let gates = policy["gates"].as_array().ok_or_else(gate_check_failed)?;
     let mut automatic = Vec::new();
     for gate in gates {
@@ -590,17 +625,36 @@ pub(crate) async fn check_invitation_policy(
                     let row = sql_query("SELECT v.value->'did' AS value FROM principal_resolution_current_states v JOIN realm_commits c ON c.commit_id=v.current_commit_id AND c.stream_position=v.current_stream_position WHERE v.principal_id=$1 AND v.station_id=$2 AND c.committed_at <= $3 FOR SHARE OF v")
                         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str()).bind::<diesel::sql_types::Timestamptz,_>(event.created_at)
                         .get_result::<ParentMembershipPolicyRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(gate_check_failed)?;
-                    Some(serde_json::from_value::<arkret_wire::Did>(row.value).map_err(|_|gate_check_failed())?)
-                } else { None };
-                if !coland_domain::reducer::principal_admission_gate_allows(fields,&member,coland_domain::reducer::PrincipalAdmissionSubjectClass::Human,did.as_ref()) { return Err(gate_check_failed()); }
+                    Some(
+                        serde_json::from_value::<arkret_wire::Did>(row.value)
+                            .map_err(|_| gate_check_failed())?,
+                    )
+                } else {
+                    None
+                };
+                if !coland_domain::reducer::principal_admission_gate_allows(
+                    fields,
+                    &member,
+                    coland_domain::reducer::PrincipalAdmissionSubjectClass::Human,
+                    did.as_ref(),
+                ) {
+                    return Err(gate_check_failed());
+                }
             }
             Some("cooldown") => {
-                let interval = gate["min_interval_since_leave"].as_str().and_then(coland_domain::reducer::parse_iso8601_duration).ok_or_else(gate_check_failed)?;
-                let threshold = cut_at.checked_sub_signed(interval).ok_or_else(gate_check_failed)?;
+                let interval = gate["min_interval_since_leave"]
+                    .as_str()
+                    .and_then(coland_domain::reducer::parse_iso8601_duration)
+                    .ok_or_else(gate_check_failed)?;
+                let threshold = cut_at
+                    .checked_sub_signed(interval)
+                    .ok_or_else(gate_check_failed)?;
                 let denied = sql_query("SELECT EXISTS(SELECT 1 FROM realm_commits c JOIN canonical_events e ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.member.state' AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'member_id'=$2 AND e.envelope->'payload'->>'membership'='leave' AND c.committed_at > $3) AS present")
                     .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?).bind::<diesel::sql_types::Timestamptz,_>(threshold)
                     .get_result::<crate::member_state_admission::PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-                if denied.present { return Err(gate_check_failed()); }
+                if denied.present {
+                    return Err(gate_check_failed());
+                }
             }
             Some("parent_membership") => {}
             Some("claim_required" | "challenge_response") => {
@@ -612,14 +666,28 @@ pub(crate) async fn check_invitation_policy(
     }
     let require_parent = if restricted && !is_knock {
         match policy["combinator"].as_str() {
-            Some("all") if automatic.iter().all(|ok| *ok) && (!automatic.is_empty() || dependencies.is_some()) => true,
+            Some("all")
+                if automatic.iter().all(|ok| *ok)
+                    && (!automatic.is_empty() || dependencies.is_some()) =>
+            {
+                true
+            }
             Some("any") if automatic.contains(&true) => false,
             Some("any") if dependencies.is_some() => true,
             _ => return Err(gate_check_failed()),
         }
-    } else { false };
+    } else {
+        false
+    };
     if let Some(dependencies) = dependencies {
-        validate_parent_membership_dependencies(conn, realm, &dependencies, Some(&member), require_parent).await?;
+        validate_parent_membership_dependencies(
+            conn,
+            realm,
+            &dependencies,
+            Some(&member),
+            require_parent,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -660,16 +728,28 @@ async fn prepare_parent_membership_transaction(
         event.kind,
         arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept
     );
-    let knock = event.kind == arkret_wire::EventKind::MemberState && event.payload.get("membership").and_then(serde_json::Value::as_str) == Some("knock");
+    let knock = event.kind == arkret_wire::EventKind::MemberState
+        && event
+            .payload
+            .get("membership")
+            .and_then(serde_json::Value::as_str)
+            == Some("knock");
     if invitation_accept || knock {
-        return check_invitation_policy(conn,event,&request.authority_commit.expected_authority,request.authority_commit.commit.committed_at,request.verified_join_proofs.as_ref()).await;
+        return check_invitation_policy(
+            conn,
+            event,
+            &request.authority_commit.expected_authority,
+            request.authority_commit.commit.committed_at,
+            request.verified_join_proofs.as_ref(),
+        )
+        .await;
     }
     if event.kind != arkret_wire::EventKind::MemberState
-            || event
-                .payload
-                .get("membership")
-                .and_then(serde_json::Value::as_str)
-                != Some("join")
+        || event
+            .payload
+            .get("membership")
+            .and_then(serde_json::Value::as_str)
+            != Some("join")
     {
         if request.parent_membership_admission.is_some() {
             return Err(gate_check_failed());
@@ -2411,6 +2491,12 @@ pub(crate) async fn commit_applet_record(
     Ok(())
 }
 
+#[derive(Default)]
+struct MlsCommitChecks {
+    claim_deadlines: Vec<chrono::DateTime<chrono::Utc>>,
+    missing_approval: Option<PersistenceError>,
+}
+
 /// The existing source-bound owner decides the complete retry identity.
 /// A committed PG unit also preserves its original response bytes, while
 /// rejection finalization remains free to recover a prior terminal outcome.
@@ -2443,7 +2529,7 @@ fn commit_one_in_connection<'a>(
     event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
     outcome: &'a mut EventCommitOutcome,
     audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
-    fresh_claim_deadlines: &'a mut Vec<chrono::DateTime<chrono::Utc>>,
+    mls_checks: &'a mut MlsCommitChecks,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
 {
     // Construct this state machine outside the batch caller's poll frame.
@@ -2454,7 +2540,7 @@ fn commit_one_in_connection<'a>(
         event_approvals,
         outcome,
         audit_unit,
-        fresh_claim_deadlines,
+        mls_checks,
     ))
 }
 
@@ -2480,7 +2566,7 @@ async fn commit_one_inner(
     event_approvals: Option<&coland_storage::EventApprovalCommit>,
     outcome: &mut EventCommitOutcome,
     audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
-    fresh_claim_deadlines: &mut Vec<chrono::DateTime<chrono::Utc>>,
+    mls_checks: &mut MlsCommitChecks,
 ) -> Result<(), PgTransactionError> {
     if request.event.event_id != request.authority_commit.event.event_id.as_str() {
         return Err(PersistenceError::SchemaViolation(
@@ -2573,12 +2659,19 @@ async fn commit_one_inner(
         return Ok(());
     }
 
-    let compensation = arkret_models_collaboration::authority_commit::uses_compensation_delegation(event);
+    let compensation =
+        arkret_models_collaboration::authority_commit::uses_compensation_delegation(event);
     let prepared_human = if compensation {
         let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(fact)) = &request.authority_commit.producer_signer_fact else {
             return Err(PersistenceError::Conflict("membership_compensation_conflict: missing private admission".into()).into());
         };
-        crate::authority_commit::membership_compensation::require_private_opening(conn,event,&request.authority_commit.commit,fact).await?;
+        crate::authority_commit::membership_compensation::require_private_opening(
+            conn,
+            event,
+            &request.authority_commit.commit,
+            fact,
+        )
+        .await?;
         None
     } else if let Some(retained) = &request.forwarded_producer_evidence {
         let core = &retained.evidence.device_projection_attestation.attestation;
@@ -2766,7 +2859,7 @@ async fn commit_one_inner(
         prepared_service,
         service_approvals,
         audit_unit,
-        fresh_claim_deadlines,
+        mls_checks,
     ))
     .await
 }
@@ -2789,7 +2882,7 @@ fn commit_prepared_event<'a>(
     >,
     service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
     audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
-    fresh_claim_deadlines: &'a mut Vec<chrono::DateTime<chrono::Utc>>,
+    mls_checks: &'a mut MlsCommitChecks,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
 {
     Box::pin(commit_prepared_event_inner(
@@ -2802,7 +2895,7 @@ fn commit_prepared_event<'a>(
         prepared_service,
         service_approvals,
         audit_unit,
-        fresh_claim_deadlines,
+        mls_checks,
     ))
 }
 
@@ -2835,7 +2928,7 @@ async fn commit_prepared_event_inner(
     >,
     service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
     audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
-    fresh_claim_deadlines: &mut Vec<chrono::DateTime<chrono::Utc>>,
+    mls_checks: &mut MlsCommitChecks,
 ) -> Result<(), PgTransactionError> {
     // Keep the request and its publication custody alive through both phases.
     // Each phase uses the caller's unchanged transaction and held native cuts.
@@ -2857,7 +2950,7 @@ async fn commit_prepared_event_inner(
             outcome,
             &sources,
             authority_write,
-            fresh_claim_deadlines,
+            mls_checks,
         )
     })
     .await
@@ -3161,26 +3254,26 @@ async fn commit_prepared_event_authority(
         })
         .await?;
         if !arkret_models_collaboration::authority_commit::uses_compensation_delegation(event) {
-        crate::boxed_future(|| {
-            crate::member_state_admission::admit_member_state_in_connection(
-                conn,
-                event,
-                &request.authority_commit.commit,
-                request
-                    .forwarded_producer_evidence
-                    .as_ref()
-                    .map(|verified| {
-                        &verified
-                            .evidence
-                            .device_projection_attestation
-                            .attestation
-                            .account_id
-                    }),
-                management_review.as_ref(),
-                event_approvals,
-            )
-        })
-        .await?;
+            crate::boxed_future(|| {
+                crate::member_state_admission::admit_member_state_in_connection(
+                    conn,
+                    event,
+                    &request.authority_commit.commit,
+                    request
+                        .forwarded_producer_evidence
+                        .as_ref()
+                        .map(|verified| {
+                            &verified
+                                .evidence
+                                .device_projection_attestation
+                                .attestation
+                                .account_id
+                        }),
+                    management_review.as_ref(),
+                    event_approvals,
+                )
+            })
+            .await?;
         }
         if let Some(review) = management_review.as_ref() {
             crate::agent_management_review::consume_in_connection(
@@ -3291,7 +3384,7 @@ async fn commit_prepared_event_effects(
     outcome: &mut EventCommitOutcome,
     sources: &PreparedEventSources<'_>,
     authority_write: AuthorityCommitWriteOutcome,
-    fresh_claim_deadlines: &mut Vec<chrono::DateTime<chrono::Utc>>,
+    mls_checks: &mut MlsCommitChecks,
 ) -> Result<(), PgTransactionError> {
     let event = &request.authority_commit.event;
     let commit = &request.authority_commit.commit;
@@ -3306,6 +3399,7 @@ async fn commit_prepared_event_effects(
                 realm_organization_proof,
                 event_approvals,
                 audit_unit,
+                mls_checks,
             )
         })
         .await?;
@@ -3423,7 +3517,7 @@ async fn commit_prepared_event_effects(
                 .await?;
             }
         }
-        fresh_claim_deadlines.extend(
+        mls_checks.claim_deadlines.extend(
             crate::boxed_future(|| {
                 crate::mls_group_current_states::fresh_claim_deadlines_in_connection(
                     conn,
@@ -3444,6 +3538,7 @@ fn commit_event_current_states_in_connection<'a>(
     realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
     event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
     audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
+    mls_checks: &'a mut MlsCommitChecks,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
 {
     Box::pin(commit_event_current_states_inner(
@@ -3452,6 +3547,7 @@ fn commit_event_current_states_in_connection<'a>(
         realm_organization_proof,
         event_approvals,
         audit_unit,
+        mls_checks,
     ))
 }
 
@@ -3461,6 +3557,7 @@ async fn commit_event_current_states_inner(
     realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
     event_approvals: Option<&coland_storage::EventApprovalCommit>,
     audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
+    mls_checks: &mut MlsCommitChecks,
 ) -> Result<(), PgTransactionError> {
     Box::pin(commit_scope_current_states(
         conn,
@@ -3471,7 +3568,13 @@ async fn commit_event_current_states_inner(
     ))
     .await?;
 
-    Box::pin(commit_object_current_states(conn, request, event_approvals)).await?;
+    Box::pin(commit_object_current_states(
+        conn,
+        request,
+        event_approvals,
+        mls_checks,
+    ))
+    .await?;
 
     Box::pin(commit_content_current_states(
         conn,
@@ -3605,12 +3708,14 @@ fn commit_object_current_states<'a>(
     conn: &'a mut AsyncPgConnection,
     request: &'a EventCommitRequest,
     event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
+    mls_checks: &'a mut MlsCommitChecks,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
 {
     Box::pin(commit_object_current_states_inner(
         conn,
         request,
         event_approvals,
+        mls_checks,
     ))
 }
 
@@ -3618,6 +3723,7 @@ async fn commit_object_current_states_inner(
     conn: &mut AsyncPgConnection,
     request: &EventCommitRequest,
     event_approvals: Option<&coland_storage::EventApprovalCommit>,
+    mls_checks: &mut MlsCommitChecks,
 ) -> Result<(), PgTransactionError> {
     let event = &request.authority_commit.event;
     let commit = &request.authority_commit.commit;
@@ -3642,6 +3748,7 @@ async fn commit_object_current_states_inner(
         conn,
         &request.authority_commit,
         event_approvals,
+        &mut mls_checks.missing_approval,
     )
     .await?;
     Box::pin(
@@ -3885,7 +3992,7 @@ pub(crate) async fn commit_batch_in_connection(
     .await?;
 
     let mut outcome = EventCommitOutcome::default();
-    let mut fresh_claim_deadlines = Vec::new();
+    let mut mls_checks = MlsCommitChecks::default();
     let mut fresh_owner_sources = Vec::new();
     let audit_events = request
         .events
@@ -3931,7 +4038,7 @@ pub(crate) async fn commit_batch_in_connection(
             slot_approvals,
             slot_outcome,
             audit_unit,
-            &mut fresh_claim_deadlines,
+            &mut mls_checks,
         ))
         .await?;
         if let Some((transaction, source, forwarded)) = owner_candidate {
@@ -3984,8 +4091,11 @@ pub(crate) async fn commit_batch_in_connection(
             .await?,
         );
     }
-    crate::mls_group_current_states::require_live_claim_deadlines(conn, &fresh_claim_deadlines)
-        .await?;
+    crate::mls_group_current_states::require_live_claim_deadlines(
+        conn,
+        &mls_checks.claim_deadlines,
+    )
+    .await?;
     let mut owner_author_windows = Vec::with_capacity(fresh_owner_sources.len());
     for (transaction, source, forwarded) in &fresh_owner_sources {
         crate::capability_grant_current_states::require_owner_transfer_source(
@@ -4018,41 +4128,138 @@ pub(crate) async fn commit_batch_in_connection(
         )
         .into());
     }
+    if let Some(shortfall) = mls_checks.missing_approval {
+        return Err(PgTransactionError::MlsApprovalShortfall(shortfall));
+    }
     Ok(outcome)
 }
 
 #[async_trait::async_trait]
 impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
-    async fn commit_mls_add(&self, mut request: EventBatchCommitRequest, sign: &coland_storage::MlsAdmissionCommitSigner<'_>)
-        -> PersistenceResult<arkret_wire::RealmCommit> {
-        let mut conn=pg_conn(&self.pool).await?;
-        conn.transaction::<_,PgTransactionError,_>(async move |conn| {
-            let [write]=request.events.as_mut_slice() else {return Err(PersistenceError::SchemaViolation("MLS admission requires a single Commit".into()).into())};
-            let candidate=&write.authority_commit;
-            if candidate.event.kind!=arkret_wire::EventKind::MlsCommit || candidate.welcomes.is_empty() {
-                return Err(PersistenceError::SchemaViolation("MLS admission requires actual Add material".into()).into());
+    async fn commit_mls_submission(
+        &self,
+        mut request: EventBatchCommitRequest,
+        attempt: Option<coland_storage::MlsApprovalAttempt>,
+        sign: &coland_storage::MlsAdmissionCommitSigner<'_>,
+    ) -> PersistenceResult<coland_storage::MlsSubmissionOutcome> {
+        use coland_storage::MlsSubmissionOutcome;
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            let [write] = request.events.as_mut_slice() else {
+                return Err(PersistenceError::SchemaViolation(
+                    "MLS admission requires one Commit".into(),
+                )
+                .into());
+            };
+            let candidate = &write.authority_commit;
+            let event = candidate.event.clone();
+            if event.kind != arkret_wire::EventKind::MlsCommit
+                || (candidate.welcomes.is_empty() && attempt.is_none())
+            {
+                return Err(PersistenceError::SchemaViolation(
+                    "invalid MLS submission unit".into(),
+                )
+                .into());
             }
-            advisory_lock(conn,format!("realm-snapshot-capacity:{}",candidate.event.realm_id)).await?;
-            let time=crate::mls_claim_finality::admission_time(conn,&candidate.expected_authority).await?;
-            let original=candidate.commit.clone();
-            let commit=sign(candidate,time)?;
-            if commit.committed_at!=time || commit.event_ref!=original.event_ref || commit.stream_ref!=original.stream_ref
-                || commit.previous_commit_ref!=original.previous_commit_ref || commit.stream_position!=original.stream_position
-                || commit.governance_generation!=original.governance_generation || commit.authority_ref!=original.authority_ref
-                || commit.producer_signer_fact_digest!=original.producer_signer_fact_digest {
-                return Err(PersistenceError::Internal("MLS signer changed the admitted Event cut".into()).into());
-            }
-            if let Some(record)=&mut write.idempotency {
-                let previous=serde_json::to_value(&original).map_err(PersistenceError::database)?;
-                if record.response_body.get("commit")!=Some(&previous) {
-                    return Err(PersistenceError::Internal("MLS response lacks the prepared winning Commit".into()).into());
+            advisory_lock(conn, format!("realm-snapshot-capacity:{}", event.realm_id)).await?;
+            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id)
+                .await?;
+            if let Some(identity) = &attempt {
+                let record = write.idempotency.as_ref().ok_or_else(|| {
+                    PersistenceError::Internal(
+                        "MLS approval attempt lacks its complete source identity".into(),
+                    )
+                })?;
+                if record.idempotency_key != identity.idempotency_key
+                    || record.request_hash != identity.request_hash
+                    || record.operation_id != identity.operation_id
+                    || &record.authenticated_actor != event.actual_signer()
+                {
+                    return Err(PersistenceError::Internal(
+                        "MLS approval attempt differs from its source".into(),
+                    )
+                    .into());
                 }
-                record.response_body["commit"]=serde_json::to_value(&commit).map_err(PersistenceError::database)?;
+                if let Some(problem) =
+                    crate::mls_approval_shortfalls::prepare(conn, &event, identity).await?
+                {
+                    return Ok(MlsSubmissionOutcome::MissingApprovals(Box::new(problem)));
+                }
             }
-            write.authority_commit.commit=commit.clone();
-            Box::pin(commit_batch_in_connection(conn,request)).await?;
-            Ok(commit)
-        }).await.map_err(PgTransactionError::into_persistence)
+            let original = candidate.commit.clone();
+            let commit = if candidate.welcomes.is_empty() {
+                original
+            } else {
+                let time =
+                    crate::mls_claim_finality::admission_time(conn, &candidate.expected_authority)
+                        .await?;
+                let commit = sign(candidate, time)?;
+                if commit.committed_at != time
+                    || commit.event_ref != original.event_ref
+                    || commit.stream_ref != original.stream_ref
+                    || commit.previous_commit_ref != original.previous_commit_ref
+                    || commit.stream_position != original.stream_position
+                    || commit.governance_generation != original.governance_generation
+                    || commit.authority_ref != original.authority_ref
+                    || commit.producer_signer_fact_digest != original.producer_signer_fact_digest
+                {
+                    return Err(PersistenceError::Internal(
+                        "MLS signer changed the admitted Event cut".into(),
+                    )
+                    .into());
+                }
+                if let Some(record) = &mut write.idempotency {
+                    let previous =
+                        serde_json::to_value(&original).map_err(PersistenceError::database)?;
+                    if record.response_body.get("commit") != Some(&previous) {
+                        return Err(PersistenceError::Internal(
+                            "MLS response lacks the prepared winning Commit".into(),
+                        )
+                        .into());
+                    }
+                    record.response_body["commit"] =
+                        serde_json::to_value(&commit).map_err(PersistenceError::database)?;
+                }
+                if let Some(votes) = request.event_approvals.as_mut() {
+                    if votes.committed_at != original.committed_at
+                        || votes.event_id != event.event_id
+                        || votes.management_current.is_some()
+                        || votes.carrier_binding.is_some()
+                    {
+                        return Err(PersistenceError::SchemaViolation(
+                            "MLS votes must originate from the exact prepared Event".into(),
+                        )
+                        .into());
+                    }
+                    // Historical keys still attest to each approver's signing
+                    // time. Quorum, age, grant and nonce checks run at the
+                    // actual, locked Commit time in the business savepoint.
+                    votes.committed_at = commit.committed_at;
+                }
+                write.authority_commit.commit = commit.clone();
+                commit
+            };
+
+            // The inner savepoint rolls back the entire Event transaction.
+            // Keep the Realm and attempt locks while retaining a verified shortfall.
+            let result = conn
+                .transaction::<_, PgTransactionError, _>(async move |conn| {
+                    Box::pin(commit_batch_in_connection(conn, request)).await
+                })
+                .await;
+            match (result, attempt) {
+                (Ok(_), _) => Ok(MlsSubmissionOutcome::Accepted(commit)),
+                (Err(PgTransactionError::MlsApprovalShortfall(error)), Some(identity)) => {
+                    let problem =
+                        crate::mls_approval_shortfalls::retain(conn, &event, &identity, error)
+                            .await?;
+                    Ok(MlsSubmissionOutcome::MissingApprovals(Box::new(problem)))
+                }
+                (Err(error), _) => Err(error),
+            }
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn commit_event(

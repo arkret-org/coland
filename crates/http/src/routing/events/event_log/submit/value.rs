@@ -71,6 +71,10 @@ fn guarded_unit_error(error: coland_services::ServiceError) -> SubmitOneError {
     let (status, code) = match &error {
         ServiceError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         ServiceError::SchemaViolation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "schema_violation"),
+        ServiceError::MlsApprovalShortfall(_) => (
+            crate::error::error_http_status(arkret_wire::ErrorCode::ClaimRequired),
+            arkret_wire::ErrorCode::CLAIM_REQUIRED,
+        ),
         ServiceError::UnsupportedEventKind(_) => (
             StatusCode::NOT_IMPLEMENTED,
             arkret_wire::ErrorCode::UNSUPPORTED_EVENT_KIND,

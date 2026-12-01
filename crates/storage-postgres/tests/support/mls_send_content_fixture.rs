@@ -348,7 +348,7 @@ pub async fn prepare(
         &founder_local.history.did,
         founder_local.history.founding_device_signing_seed,
     );
-    let resolution = historical_roster_attestor_resolution();
+    let resolution = historical_claim_issuer_resolution();
     let station_key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
     let station_method = resolution
         .normalized_did_document

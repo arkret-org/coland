@@ -2307,7 +2307,12 @@ async fn realm_fanout_still_owed(
         }
         PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(request) => match &request.unit {
             PeerRegisteredAtomicUnit::AuditPairedEvent(pair) => pair.committed_events.as_slice(),
-            _ => return Err("Realm fanout has an unregistered atomic body".to_owned()),
+            PeerRegisteredAtomicUnit::MembershipCompensation(unit) => {
+                std::slice::from_ref(&unit.committed_event)
+            }
+            PeerRegisteredAtomicUnit::DirectConversationFounding(_) => {
+                return Err("Direct Conversation founding uses its own delivery binding".to_owned());
+            }
         },
         _ => return Err("Realm fanout body has no source-committed events".to_owned()),
     };

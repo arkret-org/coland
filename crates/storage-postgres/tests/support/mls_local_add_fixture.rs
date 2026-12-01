@@ -11,7 +11,7 @@ use diesel_async::RunQueryDsl;
 use mls_public_fixture::MlsFixture;
 
 use super::{
-    historical_roster_attestor_resolution, mls_public_fixture, ordinary_realm, recipient_actor,
+    historical_claim_issuer_resolution, mls_public_fixture, ordinary_realm, recipient_actor,
     signed_claim_batch, welcome,
 };
 
@@ -115,9 +115,8 @@ pub async fn add_for_identity(
         claim: None,
         applet_device_scope_guard: None,
         claim_source: None,
-
     };
-    let resolution = historical_roster_attestor_resolution();
+    let resolution = historical_claim_issuer_resolution();
     assert_eq!(resolution.service_id, recipient.station_id);
     let current = PgMlsGroupCurrentStore { pool: pool.clone() }
         .current(&previous.authority_commit.event.scope_ref)
@@ -129,15 +128,25 @@ pub async fn add_for_identity(
     let original_claim = if let Some((_, original)) = original {
         let key = original.claim.as_ref().unwrap();
         #[derive(diesel::QueryableByName)]
-        struct Batch { #[diesel(sql_type = Jsonb)] outcome: serde_json::Value }
+        struct Batch {
+            #[diesel(sql_type = Jsonb)]
+            outcome: serde_json::Value,
+        }
         let stored = diesel::sql_query("SELECT outcome FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2 AND request_digest=$3")
             .bind::<Text,_>(&key.source_id).bind::<Text,_>(&key.claim_request_id).bind::<Text,_>(&key.request_digest)
             .get_result::<Batch>(&mut *pool.get().await.unwrap()).await.unwrap();
         Some(serde_json::from_value(stored.outcome).unwrap())
-    } else { None };
+    } else {
+        None
+    };
     let batch = signed_claim_batch(
-        &request, &verified, &package, &resolution.service_id, leaf.leaf_signature_key,
-        recipient.authorization_ref.event_id.clone(), original_claim,
+        &request,
+        &verified,
+        &package,
+        &resolution.service_id,
+        leaf.leaf_signature_key,
+        recipient.authorization_ref.event_id.clone(),
+        original_claim,
     );
     let receipt = &batch.claim_receipt;
     let key = MlsWelcomeClaimLedgerKey {
@@ -188,11 +197,13 @@ pub async fn add_for_identity(
         .unwrap();
     }
     verified.claim = Some(key);
-    verified.claim_source = Some(arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-        claim_attestation: batch.claims[0].claim_attestation.clone(),
-        claim_issuer_resolution: resolution,
-        leaf_allocation: None,
-    });
+    verified.claim_source = Some(
+        arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+            claim_attestation: batch.claims[0].claim_attestation.clone(),
+            claim_issuer_resolution: resolution,
+            leaf_allocation: None,
+        },
+    );
     request.authority_commit.welcomes = vec![verified];
     request.authority_commit.recipient_queue_capacity = 10;
     (request, package)

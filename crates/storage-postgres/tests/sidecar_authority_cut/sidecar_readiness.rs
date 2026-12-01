@@ -1,44 +1,5 @@
 //! Signed claim and Add history for the Sidecar readiness storage fixture.
 
-pub(super) fn attestor_resolution() -> arkret_models_identity::AuthenticatedServiceResolution {
-    use arkret_identity::{DidKeyResolver, DidResolver};
-    use arkret_models_identity::{
-        AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-        DidDocument, ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
-    };
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);
-    let multibase =
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(signer.verifying_key().as_bytes());
-    let did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
-    let station = arkret_wire::project_did_to_core_id(&did).unwrap();
-    let document: DidDocument = DidKeyResolver::new().resolve_did(&did).unwrap().document;
-    let digest = arkret_models_identity::normalized_did_document_digest(&document).unwrap();
-    let head = arkret_canonical::sha256_digest(did.as_str().as_bytes());
-    let version = format!(
-        "synthetic-did-sha256:{}",
-        head.trim_start_matches("sha256:")
-    );
-    AuthenticatedServiceResolution {
-        service_id: station,
-        service_kind: "station".to_owned(),
-        normalized_did_document: document,
-        method_history_evidence: ResolutionMethodHistoryEvidence::DidKeyExpansion {
-            boundary: ResolutionMethodEvidenceBoundary {
-                from_method_history_head: head.clone(),
-                to_method_history_head: head,
-                from_version_id: version.clone(),
-                to_version_id: version,
-            },
-            evidence: DidBindingEvidenceReceipt {
-                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                method: "key".to_owned(),
-                document_digest: digest,
-                method_proofs: vec![],
-            },
-        },
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn claim_outcome(
     station_did: &arkret_wire::Did,
@@ -58,9 +19,33 @@ pub(super) fn claim_outcome(
     };
     let expires_at = at + chrono::TimeDelta::milliseconds(3_000_000);
     let kid = format!("{station_did}#authority");
-    let leaf = arkret_mls::author_leaf_from_key_package_bytes(&arkret_canonical::base64url_decode(&package.keypackage).unwrap(), 0).unwrap();
+    let leaf = arkret_mls::author_leaf_from_key_package_bytes(
+        &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
+        0,
+    )
+    .unwrap();
     let record = KeyPackageClaimRecord {
-        claim_attestation: coland_test_support::signed_claim::issue(scope, &arkret_wire::ActorId::account(controller.clone()), &arkret_wire::ActorId::account(agent.clone()), arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: method.clone() }, authorization, request_id, arkret_wire::Hash::new(format!("sha256:{}", "6".repeat(64))).unwrap(), claim_id, package.keypackage_ref.as_str(), arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(leaf.signature_key)).unwrap(), at, expires_at, &kid, &[83;32]),
+        claim_attestation: coland_test_support::signed_claim::issue(
+            scope,
+            &arkret_wire::ActorId::account(controller.clone()),
+            &arkret_wire::ActorId::account(agent.clone()),
+            arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+                verification_method: method.clone(),
+            },
+            authorization,
+            request_id,
+            arkret_wire::Hash::new(format!("sha256:{}", "6".repeat(64))).unwrap(),
+            claim_id,
+            package.keypackage_ref.as_str(),
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                leaf.signature_key,
+            ))
+            .unwrap(),
+            at,
+            expires_at,
+            &kid,
+            &[83; 32],
+        ),
         claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: arkret_wire::ActorId::account(agent.clone()),
@@ -124,7 +109,12 @@ pub(super) fn claim_source(
     resolution: arkret_models_identity::AuthenticatedServiceResolution,
 ) -> arkret_models_collaboration::authority_commit::MlsAddClaimSource {
     arkret::verify_keypackage_claim_outcome(&outcome, &resolution).unwrap();
-    let proof = &outcome.claims.iter().find(|entry| entry.claim_id == delivery.keypackage_claim_ref.as_str()).unwrap().claim_attestation;
+    let proof = &outcome
+        .claims
+        .iter()
+        .find(|entry| entry.claim_id == delivery.keypackage_claim_ref.as_str())
+        .unwrap()
+        .claim_attestation;
     assert_eq!(proof.leaf_signature_key_base64url, leaf_key);
     arkret_models_collaboration::authority_commit::MlsAddClaimSource {
         claim_attestation: proof.clone(),

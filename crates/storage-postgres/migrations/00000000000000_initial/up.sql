@@ -1119,6 +1119,21 @@ FOR EACH ROW EXECUTE FUNCTION public.enforce_canonical_event_immutability();
 -- A forward attempt is local transport state, not an Event admission result.
 -- A local attempt status can be superseded by an exact retry or replica
 -- without changing canonical_events.state. A verified terminal outcome is immutable.
+-- Private governing decisions for attempts that exhausted only the approval gate.
+-- They survive handoff without creating a canonical Event or a winning Commit.
+CREATE TABLE public.mls_approval_shortfalls (
+    realm_id text NOT NULL,
+    event_id text NOT NULL,
+    actor_key text NOT NULL,
+    operation_id text NOT NULL,
+    idempotency_key text NOT NULL,
+    request_hash text NOT NULL,
+    comparison_hash text NOT NULL,
+    problem jsonb NOT NULL,
+    PRIMARY KEY (actor_key, operation_id, idempotency_key)
+);
+CREATE INDEX mls_approval_shortfalls_event ON public.mls_approval_shortfalls (realm_id, event_id);
+
 CREATE TABLE public.authority_forward_attempts (
     -- Local frozen intent and verified governing result; neither is installed state.
     original_submission_json jsonb,
@@ -1139,6 +1154,18 @@ CREATE TABLE public.authority_forward_attempts (
         (status = 'rejected' AND reason_code IS NOT NULL)
         OR (status <> 'rejected' AND reason_code IS NULL)
     )
+);
+
+-- Origin-only. Each separately frozen attempt can recover its own exact Problem.
+CREATE TABLE public.mls_forward_approval_shortfalls (
+    event_pk bigint NOT NULL REFERENCES public.authority_forward_attempts(event_pk) ON DELETE CASCADE,
+    actor_key text NOT NULL,
+    idempotency_key text NOT NULL,
+    original_submission jsonb NOT NULL,
+    peer_request jsonb NOT NULL,
+    problem jsonb NOT NULL,
+    PRIMARY KEY (actor_key, idempotency_key),
+    UNIQUE (event_pk, idempotency_key)
 );
 
 -- Single current write authority per Realm. This row is the write-serialization
@@ -2582,6 +2609,8 @@ CREATE TABLE public.mls_join_receipt_journals (
     issue_request jsonb,
     issue_evidence jsonb,
     receipt jsonb,
+    compensation_delegation jsonb CHECK (compensation_delegation IS NULL OR receipt IS NOT NULL),
+    compensation_terminal_certificate jsonb CHECK (compensation_terminal_certificate IS NULL OR compensation_delegation IS NOT NULL),
     PRIMARY KEY (issuer_station_id, admission_id),
     CHECK ((issue_request IS NULL) = (receipt IS NULL) AND (issue_evidence IS NULL) = (receipt IS NULL))
 );

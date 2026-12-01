@@ -34,6 +34,20 @@ pub(crate) async fn prepare_event_approvals_with_management_current(
         .validate()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     let methods = if let Some(signatures) = &submission.approval_signatures {
+        if submission.event.kind == arkret_wire::EventKind::MlsCommit
+            && signatures.iter().any(|vote| {
+                !matches!(
+                    vote.input.approval_context,
+                    arkret_wire::ApprovalContext::Grant { .. }
+                        | arkret_wire::ApprovalContext::RealmGovernance {}
+                )
+            })
+        {
+            return Err(ServiceError::Conflict(
+                "signature_invalid: approval context is inapplicable to an ordinary MLS Commit"
+                    .into(),
+            ));
+        }
         prepare_approval_methods(state, signatures, at).await?
     } else {
         Vec::new()

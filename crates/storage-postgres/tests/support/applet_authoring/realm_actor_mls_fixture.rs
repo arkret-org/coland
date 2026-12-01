@@ -20,7 +20,6 @@ pub(super) fn enable(package: &mut AppletPackage) {
     package.claimed_profiles.sort();
     package.requested_scopes.extend(
         [
-
             "ak.event.read",
             "ak.mls.commit",
             "ak.mls.genesis",
@@ -210,7 +209,6 @@ async fn business_authority(
         subject: CapabilitySubject::Actor(service_actor.clone()),
         actions: vec![
             "ak.applet.join".into(),
-
             "ak.event.read".into(),
             "ak.message.create".into(),
             "ak.mls.commit".into(),
@@ -219,7 +217,9 @@ async fn business_authority(
             "ak.strand.create".into(),
             "ak.message.redact".into(),
         ],
-        resources: vec![arkret_wire::WireResourceSelector::realm(scope.realm_id().clone())],
+        resources: vec![arkret_wire::WireResourceSelector::realm(
+            scope.realm_id().clone(),
+        )],
         constraints: vec![
             GrantConstraint::applet_authority(
                 package.applet_id.clone(),
@@ -2442,6 +2442,21 @@ async fn human_adds_runtime_to_group_in_authority(
     assert_eq!(claim.claims.len(), 1);
     let original_claim = arkret_canonical::canonical_json_bytes(&claim).unwrap();
     if let Some(next) = next {
+        let outgoing = fixture
+            .state
+            .authority_commits()
+            .current_authority(&fixture.realm)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            claim.claim_receipt.claim_authority_ref.as_ref(),
+            Some(&outgoing.authority_ref)
+        );
+        assert_eq!(
+            claim.claims[0].claim_attestation.claim_authority_ref,
+            claim.claim_receipt.claim_authority_ref
+        );
         assert_eq!(
             claim.claim_receipt.destination_id,
             fixture.state.service_core_id()
@@ -2453,6 +2468,15 @@ async fn human_adds_runtime_to_group_in_authority(
         );
         eprintln!("native MLS: complete handoff after the original claim receipt");
         boxed_step(|| super::realm_native_fixture::handoff_runtime_realm(fixture, next)).await;
+        let incoming = next
+            .state
+            .authority_commits()
+            .current_authority(&fixture.realm)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(incoming.service_id, next.state.service_core_id());
+        assert_ne!(incoming.authority_ref, outgoing.authority_ref);
     }
     let governor = next.unwrap_or(fixture);
     let imported_claim = governor

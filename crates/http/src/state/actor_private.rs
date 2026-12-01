@@ -185,6 +185,9 @@ pub(crate) fn actor_private_refusal(error: ServiceError) -> AppError {
             ),
             _ => AppError::capability_denied(detail.clone()),
         },
+        ServiceError::MlsApprovalShortfall(problem) => {
+            AppError::from_frozen_problem((**problem).clone())
+        }
         ServiceError::NotFound(detail) => AppError::capability_denied(detail.clone()),
         ServiceError::UnsupportedEventKind(detail) => {
             crate::app_error!(UnsupportedEventKind, "{detail}")

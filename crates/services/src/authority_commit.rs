@@ -254,12 +254,31 @@ fn ensure_commit_time_admits_event(
     Ok(())
 }
 
-pub(crate) fn sign_mls_admission_commit(tx:&AuthorityCommitTransaction, at:DateTime<Utc>, key:&SigningKey)->ServiceResult<RealmCommit> {
-    let candidate=&tx.commit;
-    let head=CommitStreamHead { stream_ref:candidate.stream_ref.clone(),
-        stream_position:candidate.stream_position.checked_sub(1).ok_or_else(|| ServiceError::Internal("MLS Add requires an accepted predecessor".into()))?,
-        commit_id:candidate.previous_commit_ref.clone().ok_or_else(|| ServiceError::Internal("MLS Add lacks its predecessor".into()))? };
-    build_signed_event_commit(&tx.event,&tx.expected_authority,Some(&head),candidate.signature.verification_method.clone(),key,at,tx.producer_signer_fact.as_ref())
+pub(crate) fn sign_mls_admission_commit(
+    tx: &AuthorityCommitTransaction,
+    at: DateTime<Utc>,
+    key: &SigningKey,
+) -> ServiceResult<RealmCommit> {
+    let candidate = &tx.commit;
+    let head = CommitStreamHead {
+        stream_ref: candidate.stream_ref.clone(),
+        stream_position: candidate.stream_position.checked_sub(1).ok_or_else(|| {
+            ServiceError::Internal("MLS Add requires an accepted predecessor".into())
+        })?,
+        commit_id: candidate
+            .previous_commit_ref
+            .clone()
+            .ok_or_else(|| ServiceError::Internal("MLS Add lacks its predecessor".into()))?,
+    };
+    build_signed_event_commit(
+        &tx.event,
+        &tx.expected_authority,
+        Some(&head),
+        candidate.signature.verification_method.clone(),
+        key,
+        at,
+        tx.producer_signer_fact.as_ref(),
+    )
 }
 
 fn build_signed_event_commit(
@@ -590,26 +609,49 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn compensation_activation(&self, realm: &arkret_wire::RealmId, join: &arkret_wire::RealmCommitId)
-        -> ServiceResult<Option<coland_storage::MembershipCompensationActivation>> {
-        Ok(self.store().compensation_activation(realm,join).await?)
+    pub async fn compensation_activation(
+        &self,
+        realm: &arkret_wire::RealmId,
+        join: &arkret_wire::RealmCommitId,
+    ) -> ServiceResult<Option<coland_storage::MembershipCompensationActivation>> {
+        Ok(self.store().compensation_activation(realm, join).await?)
     }
 
-    pub async fn accepted_compensation(&self, unit: &MembershipCompensationUnitSubmission)
-        -> ServiceResult<Option<RealmCommit>> {
+    pub async fn accepted_compensation(
+        &self,
+        unit: &MembershipCompensationUnitSubmission,
+    ) -> ServiceResult<Option<RealmCommit>> {
         Ok(self.store().accepted_compensation(unit).await?)
     }
 
     pub async fn commit_compensation(
-        &self, unit: &MembershipCompensationUnitSubmission,
+        &self,
+        unit: &MembershipCompensationUnitSubmission,
         source: &coland_storage::MembershipCompensationExecutorSource,
-        local: &DidCoreId, method: DidUrl, key: &SigningKey, operation: &arkret_wire::OperationId,
+        local: &DidCoreId,
+        method: DidUrl,
+        key: &SigningKey,
+        operation: &arkret_wire::OperationId,
     ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
-        let sign = |authority: &CurrentRealmAuthority, head: Option<&CommitStreamHead>, fact: &HistoricalProducerSignerFact, at| {
-            build_signed_event_commit(&unit.event_submission.event,authority,head,method.clone(),key,at,Some(fact))
-                .map_err(|e| coland_storage::PersistenceError::Internal(e.to_string()))
+        let sign = |authority: &CurrentRealmAuthority,
+                    head: Option<&CommitStreamHead>,
+                    fact: &HistoricalProducerSignerFact,
+                    at| {
+            build_signed_event_commit(
+                &unit.event_submission.event,
+                authority,
+                head,
+                method.clone(),
+                key,
+                at,
+                Some(fact),
+            )
+            .map_err(|e| coland_storage::PersistenceError::Internal(e.to_string()))
         };
-        Ok(self.store().commit_compensation(unit,source,local,&sign,operation).await?)
+        Ok(self
+            .store()
+            .commit_compensation(unit, source, local, &sign, operation)
+            .await?)
     }
 
     pub async fn producer_signer_fact(
@@ -849,6 +891,48 @@ impl AuthorityCommitApplication {
             .retain_forwarded_submission(event, submission, at)
             .await?;
         Ok(())
+    }
+
+    pub async fn forwarded_mls_approval_shortfall(
+        &self,
+        event: &Event,
+        key: &arkret_wire::UuidV7,
+    ) -> ServiceResult<Option<coland_storage::ForwardMlsApprovalShortfall>> {
+        Ok(self
+            .store()
+            .forwarded_mls_approval_shortfall(event, key)
+            .await?)
+    }
+
+    pub async fn advance_forwarded_mls_supplement(
+        &self,
+        predecessor: &arkret_wire::UuidV7,
+        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        at: DateTime<Utc>,
+    ) -> ServiceResult<()> {
+        Ok(self
+            .store()
+            .advance_forwarded_mls_supplement(predecessor, request, at)
+            .await?)
+    }
+
+    pub async fn retain_forwarded_mls_approval_shortfall(
+        &self,
+        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        problem: &arkret_wire::problem_details::Problem,
+    ) -> ServiceResult<()> {
+        Ok(self
+            .store()
+            .retain_forwarded_mls_approval_shortfall(request, problem)
+            .await?)
+    }
+
+    pub async fn mls_approval_shortfall(
+        &self,
+        event: &Event,
+        attempt: &coland_storage::MlsApprovalAttempt,
+    ) -> ServiceResult<Option<arkret_wire::problem_details::Problem>> {
+        Ok(self.store().mls_approval_shortfall(event, attempt).await?)
     }
 
     pub async fn retain_forwarded_outcome(
@@ -3877,7 +3961,8 @@ pub trait AuthorityProtocolPort: Send + Sync {
     }
 
     async fn submit_peer_forward_compensation(
-        &self, peer: &AuthenticatedPeerContext,
+        &self,
+        peer: &AuthenticatedPeerContext,
         request: arkret_models_collaboration::authority_commit::PeerAuthorityForwardCompensationRequestBody,
     ) -> ServiceResult<MembershipCompensationAcceptanceOutcome>;
 

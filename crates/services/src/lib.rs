@@ -30,6 +30,8 @@ pub mod sync;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
+    #[error("approval_required: {}", .0.detail)]
+    MlsApprovalShortfall(Box<arkret_wire::problem_details::Problem>),
     #[error("not found: {0}")]
     NotFound(String),
     #[error("conflict: {0}")]
@@ -62,7 +64,7 @@ impl ServiceError {
     pub fn kind(&self) -> ServiceErrorKind {
         match self {
             Self::NotFound(_) => ServiceErrorKind::NotFound,
-            Self::Conflict(_) => ServiceErrorKind::Conflict,
+            Self::Conflict(_) | Self::MlsApprovalShortfall(_) => ServiceErrorKind::Conflict,
             Self::Database(_) => ServiceErrorKind::Database,
             Self::SchemaViolation(_) => ServiceErrorKind::SchemaViolation,
             Self::Internal(_) => ServiceErrorKind::Internal,
@@ -82,12 +84,13 @@ impl ServiceError {
 
     #[must_use]
     pub fn is_conflict_kind(&self) -> bool {
-        matches!(self, Self::Conflict(_))
+        matches!(self, Self::Conflict(_) | Self::MlsApprovalShortfall(_))
     }
 
     #[must_use]
     pub fn detail(&self) -> &str {
         match self {
+            Self::MlsApprovalShortfall(problem) => &problem.detail,
             Self::NotFound(detail)
             | Self::Conflict(detail)
             | Self::Database(detail)
@@ -110,6 +113,7 @@ impl ServiceError {
     #[must_use]
     pub fn conflict_code(&self) -> Option<coland_storage::ConflictCode> {
         match self {
+            Self::MlsApprovalShortfall(_) => Some(coland_storage::ConflictCode::ApprovalRequired),
             Self::Conflict(detail) => coland_storage::ConflictCode::from_detail(detail),
             _ => None,
         }

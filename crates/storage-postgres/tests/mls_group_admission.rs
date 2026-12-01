@@ -31,8 +31,6 @@ mod pcr_genesis;
     reason = "This integration uses the shared database support without its contract-schema helpers."
 )]
 mod support;
-use coland_test_support::signed_claim;
-
 use arkret_models_crypto::MlsGovernanceBindingPayload;
 use coland_storage::{
     AuthorityCommitStore, ConflictCode, DeviceMessageStore, DeviceRevocationGateSelector,
@@ -44,6 +42,7 @@ use coland_storage_postgres::{
     PgAuthorityCommitStore, PgDeviceMessageStore, PgEventCommitUnitOfWork, PgMlsGroupCurrentStore,
     PgPool,
 };
+use coland_test_support::signed_claim;
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text, Timestamptz};
 use diesel_async::RunQueryDsl;
 use mls_public_fixture::MlsFixture;
@@ -139,7 +138,7 @@ async fn local_station(pool: &PgPool) -> arkret_wire::DidCoreId {
         "INSERT INTO device_inventory_station(singleton,station_id) \
          VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING",
     )
-    .bind::<Text, _>(historical_roster_attestor_resolution().service_id.as_str())
+    .bind::<Text, _>(historical_claim_issuer_resolution().service_id.as_str())
     .execute(&mut *conn)
     .await
     .unwrap();
@@ -1320,7 +1319,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     let station = local_station(&pool).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
     let mut source = pcr_genesis::PcrGenesisFixture::new_with(
-        historical_roster_attestor_resolution()
+        historical_claim_issuer_resolution()
             .normalized_did_document
             .id
             .clone(),
@@ -1342,7 +1341,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
         &pool,
         "mls-welcome-queue",
         &station,
-        &historical_roster_attestor_resolution()
+        &historical_claim_issuer_resolution()
             .normalized_did_document
             .id,
     )
@@ -1592,7 +1591,7 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
     let station = local_station(&pool).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
     let mut source = pcr_genesis::PcrGenesisFixture::new_with(
-        historical_roster_attestor_resolution()
+        historical_claim_issuer_resolution()
             .normalized_did_document
             .id
             .clone(),
@@ -1614,7 +1613,7 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
             &pool,
             "mls-send-gate",
             &station,
-            &historical_roster_attestor_resolution()
+            &historical_claim_issuer_resolution()
                 .normalized_did_document
                 .id,
         ))
@@ -1877,7 +1876,6 @@ fn remote_welcome(
         claim: None,
         applet_device_scope_guard: None,
         claim_source: None,
-
     }
 }
 
@@ -1986,29 +1984,47 @@ fn signed_claim_batch(
         "expires_at": arkret_canonical::format_timestamp_canonical(at + chrono::Duration::hours(1)),
     }))
     .unwrap();
-    let record = KeyPackageClaimRecord {
-        claim_attestation: signed_claim::issue(&delivery.effective_scope, &commit.authority_commit.event.actor_id, &delivery.recipient_actor_id, delivery.recipient_endpoint.clone(), &authorization_event_ref, &claim_request.claim_request_id, arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&claim_request).unwrap()).unwrap(), &delivery.keypackage_claim_ref, keypackage.keypackage_ref.as_str(), leaf_key.clone(), at, at + chrono::Duration::hours(1), &method, &[19;32]),
-        claim_id: delivery.keypackage_claim_ref.to_string(),
-        keypackage_ref: keypackage.keypackage_ref.to_string(),
-        actor_id: delivery.recipient_actor_id.clone(),
-        principal_id: delivery
-            .recipient_actor_id
-            .as_account_id()
-            .unwrap()
-            .principal_id
-            .clone(),
-        device_id: Some(device_id),
-        agent_id: None,
-        agent_verification_method: None,
-        keypackage: keypackage.keypackage.clone(),
-        capabilities: keypackage.capabilities.clone(),
-        device_authorize_event_id: Some(authorization_event_ref.clone()),
-        agent_key_authorize_event_id: None,
-        expires_at: at + chrono::Duration::hours(1),
-        revocation_status: None,
-        last_resort: None,
-    };
-    record.validate_shape().unwrap();
+            let record = KeyPackageClaimRecord {
+                claim_attestation: signed_claim::issue(
+                    &delivery.effective_scope,
+                    &commit.authority_commit.event.actor_id,
+                    &delivery.recipient_actor_id,
+                    delivery.recipient_endpoint.clone(),
+                    &authorization_event_ref,
+                    &claim_request.claim_request_id,
+                    arkret_wire::Hash::new(
+                        arkret_canonical::canonical_sha256(&claim_request).unwrap(),
+                    )
+                    .unwrap(),
+                    &delivery.keypackage_claim_ref,
+                    keypackage.keypackage_ref.as_str(),
+                    leaf_key.clone(),
+                    at,
+                    at + chrono::Duration::hours(1),
+                    &method,
+                    &[19; 32],
+                ),
+                claim_id: delivery.keypackage_claim_ref.to_string(),
+                keypackage_ref: keypackage.keypackage_ref.to_string(),
+                actor_id: delivery.recipient_actor_id.clone(),
+                principal_id: delivery
+                    .recipient_actor_id
+                    .as_account_id()
+                    .unwrap()
+                    .principal_id
+                    .clone(),
+                device_id: Some(device_id),
+                agent_id: None,
+                agent_verification_method: None,
+                keypackage: keypackage.keypackage.clone(),
+                capabilities: keypackage.capabilities.clone(),
+                device_authorize_event_id: Some(authorization_event_ref.clone()),
+                agent_key_authorize_event_id: None,
+                expires_at: at + chrono::Duration::hours(1),
+                revocation_status: None,
+                last_resort: None,
+            };
+            record.validate_shape().unwrap();
             let mut receipt = PeerKeyPackageClaimReceipt {
                 claim_authority_ref: None,
                 claim_request_id: claim_request.claim_request_id.clone(),
@@ -2048,12 +2064,14 @@ fn signed_claim_batch(
     let record = &outcome.claims[0];
     assert_eq!(record.claim_id, delivery.keypackage_claim_ref.as_str());
     assert_eq!(record.keypackage, keypackage.keypackage);
-    assert_eq!(record.device_authorize_event_id.as_ref(), Some(&authorization_event_ref));
+    assert_eq!(
+        record.device_authorize_event_id.as_ref(),
+        Some(&authorization_event_ref)
+    );
     outcome
 }
 
-fn historical_roster_attestor_resolution() -> arkret_models_identity::AuthenticatedServiceResolution
-{
+fn historical_claim_issuer_resolution() -> arkret_models_identity::AuthenticatedServiceResolution {
     use arkret_identity::{DidKeyResolver, DidResolver};
     use arkret_models_identity::{
         AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
@@ -2114,14 +2132,17 @@ async fn frozen_claim_resolution(pool: &PgPool) -> serde_json::Value {
     }
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("SELECT claim_issuer_resolution FROM mls_roster_add_claims")
-        .get_result::<Row>(&mut *conn).await.unwrap().claim_issuer_resolution
+        .get_result::<Row>(&mut *conn)
+        .await
+        .unwrap()
+        .claim_issuer_resolution
 }
 
 #[tokio::test]
 async fn same_station_add_installs_signed_history_atomically() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
-    let resolution = historical_roster_attestor_resolution();
+    let resolution = historical_claim_issuer_resolution();
     let station = resolution.service_id.clone();
     let station_did = resolution.normalized_did_document.id.clone();
     let mut conn = pool.get().await.unwrap();
@@ -2228,7 +2249,6 @@ async fn same_station_add_installs_signed_history_atomically() {
         claim: None,
         applet_device_scope_guard: None,
         claim_source: None,
-
     };
     let outcome = signed_claim_batch(
         &commit,
@@ -2264,11 +2284,13 @@ async fn same_station_add_installs_signed_history_atomically() {
     .unwrap();
     drop(conn);
     local.claim = Some(key);
-    local.claim_source = Some(arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-        claim_attestation: outcome.claims[0].claim_attestation.clone(),
-        claim_issuer_resolution: resolution.clone(),
-        leaf_allocation: None,
-    });
+    local.claim_source = Some(
+        arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+            claim_attestation: outcome.claims[0].claim_attestation.clone(),
+            claim_issuer_resolution: resolution.clone(),
+            leaf_allocation: None,
+        },
+    );
     commit.authority_commit.welcomes = vec![local.clone()];
     commit.authority_commit.recipient_queue_capacity = 4;
     let mut tampered = commit.clone();
@@ -2312,7 +2334,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
         .clone();
     let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let attestor = historical_roster_attestor_resolution();
+    let attestor = historical_claim_issuer_resolution();
     let remote_station_id = attestor.service_id.clone();
     let remote_station = remote_station_id.as_str();
     let other_station = "ak:did_core:web:mls-other-station.example";
@@ -2427,16 +2449,38 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
         mls.seal_welcome(&mut welcome.delivery, draft);
     }
     for (welcome, package) in welcomes.iter_mut().zip(&packages) {
-        let proposal = commit.authority_commit.mls_state.as_ref().unwrap().consumed_proposals.iter()
-            .find(|p| p.proposal_type == 1 && p.target_after.as_ref().is_some_and(|target| target.actor_id == package.actor_id)).unwrap();
+        let proposal = commit
+            .authority_commit
+            .mls_state
+            .as_ref()
+            .unwrap()
+            .consumed_proposals
+            .iter()
+            .find(|p| {
+                p.proposal_type == 1
+                    && p.target_after
+                        .as_ref()
+                        .is_some_and(|target| target.actor_id == package.actor_id)
+            })
+            .unwrap();
         let leaf = arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire).unwrap();
-        let batch = signed_claim_batch(&commit, welcome, package, &station, leaf.leaf_signature_key,
-            remote_authorization.clone(), None);
+        let batch = signed_claim_batch(
+            &commit,
+            welcome,
+            package,
+            &station,
+            leaf.leaf_signature_key,
+            remote_authorization.clone(),
+            None,
+        );
         arkret::verify_keypackage_claim_outcome(&batch, &attestor).unwrap();
-        welcome.claim_source = Some(arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-            claim_attestation: batch.claims[0].claim_attestation.clone(),
-            claim_issuer_resolution: attestor.clone(), leaf_allocation: None
-        });
+        welcome.claim_source = Some(
+            arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+                claim_attestation: batch.claims[0].claim_attestation.clone(),
+                claim_issuer_resolution: attestor.clone(),
+                leaf_allocation: None,
+            },
+        );
     }
     commit.authority_commit.welcomes = welcomes.clone();
     commit.authority_commit.recipient_queue_capacity = 4;
@@ -2474,13 +2518,21 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             )),
             cursor: None,
         };
-    let result = governance.mls_roster_authority_read(&roster_request, &station, None).await.unwrap();
+    let result = governance
+        .mls_roster_authority_read(&roster_request, &station, None)
+        .await
+        .unwrap();
     let coland_storage::MlsRosterAuthorityRead::Authorized { facts: Some(facts) } = result else {
         panic!("the complete roster must be immediately readable at the winning cut");
     };
     assert_eq!(facts.records.len(), 3);
-    assert_eq!(facts.authority_head_commit_event_ref, commit.authority_commit.event.event_id);
-    assert!(matches!(&facts.records[0], arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Genesis {genesis_event_ref, ..} if genesis_event_ref == &genesis_ref));
+    assert_eq!(
+        facts.authority_head_commit_event_ref,
+        commit.authority_commit.event.event_id
+    );
+    assert!(
+        matches!(&facts.records[0], arkret_models_collaboration::mls_roster_authority::MlsRosterRecord::Genesis {genesis_event_ref, ..} if genesis_event_ref == &genesis_ref)
+    );
     for w in &welcomes {
         let source = w.claim_source.as_ref().unwrap();
         assert!(facts.records.iter().any(|record| matches!(record,
@@ -2597,7 +2649,7 @@ async fn mls_retry_base(
     let station = local_station(pool).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
     let source = pcr_genesis::PcrGenesisFixture::new_with(
-        historical_roster_attestor_resolution()
+        historical_claim_issuer_resolution()
             .normalized_did_document
             .id
             .clone(),
@@ -2613,7 +2665,7 @@ async fn mls_retry_base(
         pool,
         seed,
         &station,
-        &historical_roster_attestor_resolution()
+        &historical_claim_issuer_resolution()
             .normalized_did_document
             .id,
     ))
@@ -3369,7 +3421,7 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
         &pool,
         "mls-other-result-realm",
         station,
-        &historical_roster_attestor_resolution()
+        &historical_claim_issuer_resolution()
             .normalized_did_document
             .id,
     ))

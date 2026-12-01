@@ -405,8 +405,10 @@ pub(crate) async fn admit_forwarded_mls(
                 error.to_string(),
             )
         })?;
-    let native_request =
-        super::authority_managed_device::mls::MlsRequest::from_forwarded(&request.mls_submission)?;
+    let native_request = super::authority_managed_device::mls::MlsRequest::from_forwarded(
+        &request,
+        &peer.source_service_id,
+    )?;
     // A replay bypasses today's business gates, never the original source identity.
     if native_request.is_some()
         && event
@@ -463,10 +465,20 @@ pub(crate) async fn admit_forwarded_mls(
     )?;
 
     super::authority_mls_unit::admit_native_mls_event(
-        state,event,&request.mls_submission.welcomes,Some(&request.mls_group_state_material),
-        producer,&key,request.mls_submission.recovery_source,native_request,
-        Some((&peer.source_service_id,request.mls_add_claim_sources.as_deref().unwrap_or_default())),
-    ).await
+        state,
+        event,
+        &request.mls_submission.welcomes,
+        Some(&request.mls_group_state_material),
+        producer,
+        &key,
+        request.mls_submission.recovery_source,
+        native_request,
+        Some((
+            &peer.source_service_id,
+            request.mls_add_claim_sources.as_deref().unwrap_or_default(),
+        )),
+    )
+    .await
 }
 
 /// The attested device key a verified forwarded producer proof verified
@@ -1240,22 +1252,39 @@ async fn forward_claim_sources(
     let mut sources = Vec::new();
     for welcome in &submission.welcomes {
         let recipient = crate::routing::actor_delivery_station(state, &welcome.recipient_actor_id)
-            .await.map_err(|error| temporarily_unavailable(error.message))?;
+            .await
+            .map_err(|error| temporarily_unavailable(error.message))?;
         if &recipient == governance {
             continue;
         }
-        let source = state.persistence().claim_source_for_add(&welcome.keypackage_claim_ref)
-            .await?.ok_or_else(|| ServiceError::protocol(ErrorCode::FailedPrecondition,
-                "the requester has no frozen source for this Welcome"))?;
+        let source = state
+            .persistence()
+            .claim_source_for_add(&welcome.keypackage_claim_ref)
+            .await?
+            .ok_or_else(|| {
+                ServiceError::protocol(
+                    ErrorCode::FailedPrecondition,
+                    "the requester has no frozen source for this Welcome",
+                )
+            })?;
         let proof = &source.claim_attestation;
-        if proof.actor_id != welcome.recipient_actor_id || proof.endpoint != welcome.recipient_endpoint
+        if proof.actor_id != welcome.recipient_actor_id
+            || proof.endpoint != welcome.recipient_endpoint
             || proof.requester_actor_id != submission.commit_event.actor_id
             || proof.effective_scope != submission.commit_event.scope_ref
-            || proof.source_station_id != state.service_core_id() {
-            return Err(ServiceError::protocol(ErrorCode::FailedPrecondition, "the original claim does not bind this Welcome"));
+            || proof.source_station_id != state.service_core_id()
+        {
+            return Err(ServiceError::protocol(
+                ErrorCode::FailedPrecondition,
+                "the original claim does not bind this Welcome",
+            ));
         }
-        arkret::verify_keypackage_claim_attestation(proof, &recipient, &source.claim_issuer_resolution)
-            .map_err(|e|ServiceError::protocol(ErrorCode::SignatureInvalid,e))?;
+        arkret::verify_keypackage_claim_attestation(
+            proof,
+            &recipient,
+            &source.claim_issuer_resolution,
+        )
+        .map_err(|e| ServiceError::protocol(ErrorCode::SignatureInvalid, e))?;
         sources.push(source);
     }
     Ok((!sources.is_empty()).then_some(sources))
@@ -1385,6 +1414,39 @@ pub(crate) async fn recover_forwarded_original(
     let Some(original) = attempt.original_submission.as_ref() else {
         return Ok(None);
     };
+    if let (
+        SelfAuthoritySubmitRequestBody::MlsCommit(active),
+        SelfAuthoritySubmitRequestBody::MlsCommit(next),
+    ) = (original, submission)
+    {
+        validate_recovery_caller(state, session, event).await?;
+        if let Some(saved) = commits
+            .forwarded_mls_approval_shortfall(event, &next.idempotency_key)
+            .await?
+        {
+            if saved.original != *next {
+                return Err(ServiceError::Conflict(
+                    "duplicate_conflict: changed MLS approval attempt".into(),
+                ));
+            }
+            return Err(ServiceError::MlsApprovalShortfall(Box::new(saved.problem)));
+        }
+        if active != next
+            && queued.event == *event
+            && attempt.terminal_outcome.is_none()
+            && next.idempotency_key != active.idempotency_key
+            && next.approval_signatures.is_some()
+            && let Some(saved) = commits
+                .forwarded_mls_approval_shortfall(event, &active.idempotency_key)
+                .await?
+        {
+            return crate::boxed_future(|| {
+                forward_approval_supplement(state, session, active, next, saved)
+            })
+            .await
+            .map(Some);
+        }
+    }
     if original != submission || queued.event != *event {
         return Err(ServiceError::Conflict(
             "duplicate_conflict: forwarding recovery differs from its complete original".into(),
@@ -1392,6 +1454,51 @@ pub(crate) async fn recover_forwarded_original(
     }
     crate::boxed_future(|| recover_matching_attempt(state, session, submission, event, attempt))
         .await
+}
+
+async fn forward_approval_supplement(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    active: &MlsCommitSubmission,
+    next: &MlsCommitSubmission,
+    saved: coland_storage::ForwardMlsApprovalShortfall,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    use arkret_models_collaboration::authority_commit::mls_approval_comparison_digest;
+    if saved.original != *active
+        || mls_approval_comparison_digest(active).map_err(wire_refusal)?
+            != mls_approval_comparison_digest(next).map_err(wire_refusal)?
+    {
+        return Err(ServiceError::Conflict(
+            "duplicate_conflict: MLS supplement changed its frozen candidate".into(),
+        ));
+    }
+    let event = &next.commit_event;
+    require_live_forward(state, event).await?;
+    super::authority_producer_validation::verify_self_event_producer_key(state, session, event)
+        .await?;
+    let authority = state
+        .authority_commits()
+        .current_authority(&event.realm_id)
+        .await?
+        .ok_or_else(|| temporarily_unavailable("MLS supplement has no current governing tenure"))?;
+    let mut forward = saved.forward;
+    forward.mls_submission.idempotency_key = next.idempotency_key;
+    forward
+        .mls_submission
+        .approval_signatures
+        .clone_from(&next.approval_signatures);
+    forward.producer_device_evidence = None;
+    forward.producer_agent_evidence = fresh_producer_agent_evidence(state, event).await?;
+    let mut carrier = PeerAuthoritySubmitRequestBody::AuthorityForwardMls(forward);
+    fresh_device_request(state, &authority.service_id, &mut carrier).await?;
+    let PeerAuthoritySubmitRequestBody::AuthorityForwardMls(forward) = &carrier else {
+        unreachable!()
+    };
+    state
+        .authority_commits()
+        .advance_forwarded_mls_supplement(&active.idempotency_key, forward, crate::wire::now())
+        .await?;
+    send_forward(state, &authority.service_id, carrier, session).await
 }
 
 async fn recover_matching_attempt(
@@ -1590,7 +1697,7 @@ async fn recover_pending_mls_forward(
     .await
     .map_err(temporarily_unavailable)?;
     let response_status = response.status;
-    let outcome = match relay_governance_response(&probe, response) {
+    let outcome = match relay_mls_approval_result(state, &probe, response).await {
         Ok(outcome) => outcome,
         Err(error) if is_original_result_miss(response_status, &error) => {
             // This is a new admission attempt after a conclusive result miss,
@@ -1752,7 +1859,7 @@ async fn send_forward(
         )
         .await
         .map_err(temporarily_unavailable)?;
-        let outcome = relay_governance_response(frozen.as_ref(), response)?;
+        let outcome = relay_mls_approval_result(state, frozen.as_ref(), response).await?;
         if let AuthoritySubmitResponseBody::Accepted { commit, .. } = &outcome {
             governing_accepted = true;
             let mut located =
@@ -1796,6 +1903,11 @@ async fn record_forward_result(
     result: &ServiceResult<AuthoritySubmitResponseBody>,
     governing_accepted: bool,
 ) -> ServiceResult<()> {
+    if matches!(result, Err(ServiceError::MlsApprovalShortfall(_))) {
+        // The authenticated negative already belongs to its exact attempt. A
+        // late response must not overwrite the status of a newer supplement.
+        return Ok(());
+    }
     let (status, reason_code) = if governing_accepted {
         // Materialization failure is operation availability, not an admission rejection.
         (ForwardAttemptStatus::Forwarding, None)
@@ -1911,6 +2023,45 @@ pub(super) fn relayed_refusal(status: u16, body: &[u8]) -> ServiceError {
         Some(reason) => ServiceError::Conflict(format!("{reason}: {}", problem.detail)),
         None => ServiceError::protocol(code, problem.detail),
     }
+}
+
+/// Only an authenticated governing response to the frozen MLS attempt can
+/// authorize a supplement. This also handles a response recovered by probe.
+async fn relay_mls_approval_result(
+    state: &AppState,
+    request: &PeerAuthoritySubmitRequestBody,
+    response: crate::routing::federation::outbox::PeerSubmitResponse,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    if let PeerAuthoritySubmitRequestBody::AuthorityForwardMls(forward) = request
+        && response.status == ErrorCode::ClaimRequired.http_status()
+        && let Ok(problem) =
+            serde_json::from_slice::<arkret_wire::problem_details::Problem>(&response.body)
+        && problem.code() == ErrorCode::CLAIM_REQUIRED
+        && problem.status == response.status
+        && problem
+            .extensions
+            .get("reason_code")
+            .and_then(serde_json::Value::as_str)
+            == Some(arkret_wire::ReasonCode::APPROVAL_REQUIRED)
+        && matches!(
+            forward.mls_submission.commit_event.scope_ref,
+            arkret_wire::ScopeRef::Realm { .. }
+        )
+        && forward
+            .mls_submission
+            .commit_event
+            .as_mls_commit()
+            .map_err(wire_refusal)?
+            .recovery_binding()
+            .is_none()
+    {
+        state
+            .authority_commits()
+            .retain_forwarded_mls_approval_shortfall(forward, &problem)
+            .await?;
+        return Err(ServiceError::MlsApprovalShortfall(Box::new(problem)));
+    }
+    relay_governance_response(request, response)
 }
 
 /// Relay the governance Station's answer to exactly this forward: a typed

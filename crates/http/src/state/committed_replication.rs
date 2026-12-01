@@ -50,6 +50,7 @@ fn temporarily_unavailable(detail: impl std::fmt::Display) -> ServiceError {
 fn rejection_reason(error: ServiceError) -> ServiceResult<String> {
     match &error {
         ServiceError::SchemaViolation(_) => Ok(ErrorCode::SCHEMA_VIOLATION.to_owned()),
+        ServiceError::MlsApprovalShortfall(_) => Err(error),
         ServiceError::UnsupportedEventKind(_) => Ok(ErrorCode::UNSUPPORTED_EVENT_KIND.to_owned()),
         ServiceError::NotFound(_) => Ok(ConflictCode::DependencyMissing.as_str().to_owned()),
         ServiceError::Conflict(detail) => {
@@ -154,13 +155,24 @@ async fn verified_replicated_welcomes(
             continue;
         }
         let preparation: ServiceResult<_> = async {
-            let (claim, record, _, resolution) =
-                super::authority_mls_unit::resolve_claim(state, event, welcome,Some(item.source_commit.committed_at)).await?;
+            let (claim, record, _, resolution) = super::authority_mls_unit::resolve_claim(
+                state,
+                event,
+                welcome,
+                Some(item.source_commit.committed_at),
+            )
+            .await?;
             let guard = super::authority_mls_unit::native_welcome_target(state, welcome).await?;
-            arkret::verify_keypackage_claim_attestation(&record.claim_attestation, &resolution.service_id, &resolution)
-                .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
+            arkret::verify_keypackage_claim_attestation(
+                &record.claim_attestation,
+                &resolution.service_id,
+                &resolution,
+            )
+            .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
             let source = arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-                claim_attestation: record.claim_attestation, claim_issuer_resolution: resolution, leaf_allocation: None,
+                claim_attestation: record.claim_attestation,
+                claim_issuer_resolution: resolution,
+                leaf_allocation: None,
             };
             Ok((claim, guard, source))
         }
@@ -172,7 +184,6 @@ async fn verified_replicated_welcomes(
                     claim: Some(claim),
                     applet_device_scope_guard: guard,
                     claim_source: Some(source),
-
                 });
             }
             Err(error @ (ServiceError::Database(_) | ServiceError::Internal(_))) => {
@@ -195,8 +206,12 @@ async fn prepare_or_replicate_one(
     item.validate()
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let event = &item.event_submission.event;
-    if item.join_admission_receipt_digest.is_some() && hosted_member_join(state, event, &item.source_commit).is_none() {
-        return Err(ServiceError::SchemaViolation("winning receipt digest must be delivered only to the joining member's Station".into()));
+    if item.join_admission_receipt_digest.is_some()
+        && hosted_member_join(state, event, &item.source_commit).is_none()
+    {
+        return Err(ServiceError::SchemaViolation(
+            "winning receipt digest must be delivered only to the joining member's Station".into(),
+        ));
     }
     super::authority_port::refuse_actor_private_event(&event.kind)?;
     let commit = &item.source_commit;
@@ -263,7 +278,8 @@ async fn prepare_or_replicate_one(
                     "duplicate_conflict: original replicated Human source differs".into(),
                 ));
             }
-            if receipt.is_none() && item.join_admission_receipt_digest.is_none()
+            if receipt.is_none()
+                && item.join_admission_receipt_digest.is_none()
                 && welcomes.is_empty()
                 && !matches!(
                     event.kind,
@@ -417,16 +433,33 @@ pub(super) async fn receive_compensation(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
     request: arkret_models_collaboration::authority_commit::MembershipCompensationFederationSubmission,
-) -> ServiceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome> {
-    use arkret_models_collaboration::authority_commit::{AggregateAcceptanceStatus, MembershipCompensationAcceptanceOutcome};
-    request.validate().map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+) -> ServiceResult<
+    arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+> {
+    use arkret_models_collaboration::authority_commit::{
+        AggregateAcceptanceStatus, MembershipCompensationAcceptanceOutcome,
+    };
+    request
+        .validate()
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     let item = &request.committed_event;
-    let (outcome, _) = replicate_one(state, peer, &mut BTreeMap::new(), item, peer.replay_receipt.as_ref()).await?;
+    let (outcome, _) = replicate_one(
+        state,
+        peer,
+        &mut BTreeMap::new(),
+        item,
+        peer.replay_receipt.as_ref(),
+    )
+    .await?;
     let status = match outcome {
         CommittedReplicaOutcome::Stored => AggregateAcceptanceStatus::Committed,
         CommittedReplicaOutcome::Duplicate => AggregateAcceptanceStatus::Duplicate,
     };
-    Ok(MembershipCompensationAcceptanceOutcome { unit_kind: request.unit_kind, status, commit: item.source_commit.clone() })
+    Ok(MembershipCompensationAcceptanceOutcome {
+        unit_kind: request.unit_kind,
+        status,
+        commit: item.source_commit.clone(),
+    })
 }
 
 pub(super) async fn receive_audit_pair(

@@ -40,7 +40,9 @@ fn retention_transaction_error(error: PgTransactionError) -> PersistenceError {
                 error
             }
         }
-        PgTransactionError::Storage(error) => error,
+        PgTransactionError::MlsApprovalShortfall(error) | PgTransactionError::Storage(error) => {
+            error
+        }
     }
 }
 

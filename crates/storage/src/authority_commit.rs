@@ -142,6 +142,14 @@ impl ForwardAttemptStatus {
     }
 }
 
+/// The origin's exact frozen transport and the verified governing Problem.
+#[derive(Clone, Debug)]
+pub struct ForwardMlsApprovalShortfall {
+    pub original: arkret_wire::MlsCommitSubmission,
+    pub forward: arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+    pub problem: arkret_wire::problem_details::Problem,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForwardAttemptRecord {
     /// Exact original submission; this is transport intent, never current state.
@@ -272,12 +280,16 @@ pub enum MembershipCompensationExecutorSource {
     LocalDevice(crate::DeviceRevocationGateSelector),
 }
 
-pub type MembershipCompensationSigner<'a> = &'a (dyn Fn(
+pub type MembershipCompensationSigner<'a> = &'a (
+        dyn Fn(
     &CurrentRealmAuthority,
     Option<&arkret_wire::CommitStreamHead>,
     &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
     DateTime<Utc>,
-) -> PersistenceResult<RealmCommit> + Send + Sync);
+) -> PersistenceResult<RealmCommit>
+            + Send
+            + Sync
+    );
 
 #[derive(Clone, Debug)]
 pub struct MembershipCompensationActivation {
@@ -1066,7 +1078,6 @@ pub struct MlsRosterAuthorityFacts {
     pub ratchet_tree_ref: arkret_wire::BlobRef,
     pub authority_head_commit_event_ref: EventId,
     pub records: Vec<arkret_models_collaboration::mls_roster_authority::MlsRosterRecord>,
-
 }
 
 #[derive(Clone, Debug)]
@@ -2597,6 +2608,35 @@ pub trait AuthorityCommitStore: Send + Sync {
         event_id: &arkret_wire::EventId,
     ) -> PersistenceResult<Option<QueuedEventRecord>>;
 
+    async fn forwarded_mls_approval_shortfall(
+        &self,
+        event: &Event,
+        key: &arkret_wire::UuidV7,
+    ) -> PersistenceResult<Option<ForwardMlsApprovalShortfall>>;
+
+    /// Rotate the active origin journal only from a privately verified governing
+    /// refusal. Preserve its old key for exact replay.
+    async fn advance_forwarded_mls_supplement(
+        &self,
+        predecessor: &arkret_wire::UuidV7,
+        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        at: DateTime<Utc>,
+    ) -> PersistenceResult<()>;
+
+    async fn retain_forwarded_mls_approval_shortfall(
+        &self,
+        request: &arkret_models_collaboration::authority_commit::PeerAuthorityForwardMlsRequestBody,
+        problem: &arkret_wire::problem_details::Problem,
+    ) -> PersistenceResult<()>;
+
+    /// Recover the original per-key lack-of-quorum decision, even if another
+    /// key has since won. A mismatched complete original is a conflict.
+    async fn mls_approval_shortfall(
+        &self,
+        event: &Event,
+        attempt: &crate::MlsApprovalAttempt,
+    ) -> PersistenceResult<Option<arkret_wire::problem_details::Problem>>;
+
     /// Freeze an ordinary MLS Event-level refusal under the same authority
     /// lock as acceptance. Existing acceptance always wins; request failures
     /// must never call this method.
@@ -2945,19 +2985,26 @@ pub trait AuthorityCommitStore: Send + Sync {
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
     async fn compensation_activation(
-        &self, realm: &arkret_wire::RealmId, join: &arkret_wire::RealmCommitId,
+        &self,
+        realm: &arkret_wire::RealmId,
+        join: &arkret_wire::RealmCommitId,
     ) -> PersistenceResult<Option<MembershipCompensationActivation>>;
 
     async fn accepted_compensation(
-        &self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        &self,
+        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
     ) -> PersistenceResult<Option<arkret_wire::RealmCommit>>;
 
     async fn commit_compensation(
-        &self, unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+        &self,
+        unit: &arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
         source: &MembershipCompensationExecutorSource,
         local: &arkret_wire::DidCoreId,
-        signer: MembershipCompensationSigner<'_>, operation: &arkret_wire::OperationId,
-    ) -> PersistenceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome>;
+        signer: MembershipCompensationSigner<'_>,
+        operation: &arkret_wire::OperationId,
+    ) -> PersistenceResult<
+        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+    >;
 
     async fn committed_event_by_commit_id(
         &self,

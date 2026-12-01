@@ -139,7 +139,6 @@ pub struct VerifiedJoinProofs {
     pub satisfied_gates: std::collections::BTreeSet<String>,
 }
 
-
 /// Applet projection mutation committed with a closed Event aggregate.
 #[derive(Clone, Debug)]
 pub struct AppletRecordCommit {
@@ -296,13 +295,39 @@ pub struct EventCommitOutcome {
     pub outbox_inserted: usize,
 }
 
-pub type MlsAdmissionCommitSigner<'a> = dyn Fn(&crate::AuthorityCommitTransaction, chrono::DateTime<chrono::Utc>)
-    -> PersistenceResult<arkret_wire::RealmCommit> + Send + Sync + 'a;
+/// Private retry identity on the governing station. Only the comparison hash
+/// omits approvals and the attempt key. Both hashes bind any static peer source.
+#[derive(Clone, Debug)]
+pub struct MlsApprovalAttempt {
+    pub operation_id: String,
+    pub idempotency_key: String,
+    pub request_hash: String,
+    pub comparison_hash: String,
+    pub carries_approvals: bool,
+}
+
+#[derive(Debug)]
+pub enum MlsSubmissionOutcome {
+    Accepted(arkret_wire::RealmCommit),
+    MissingApprovals(Box<arkret_wire::problem_details::Problem>),
+}
+
+pub type MlsAdmissionCommitSigner<'a> = dyn Fn(
+        &crate::AuthorityCommitTransaction,
+        chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<arkret_wire::RealmCommit>
+    + Send
+    + Sync
+    + 'a;
 
 #[async_trait]
 pub trait EventCommitUnitOfWork: Send + Sync {
-    async fn commit_mls_add(&self, request: EventBatchCommitRequest, sign: &crate::MlsAdmissionCommitSigner<'_>)
-        -> PersistenceResult<arkret_wire::RealmCommit>;
+    async fn commit_mls_submission(
+        &self,
+        request: EventBatchCommitRequest,
+        attempt: Option<MlsApprovalAttempt>,
+        sign: &crate::MlsAdmissionCommitSigner<'_>,
+    ) -> PersistenceResult<MlsSubmissionOutcome>;
 
     async fn commit_event(
         &self,

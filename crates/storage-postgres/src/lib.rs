@@ -145,8 +145,8 @@ mod message_interactions;
 mod message_reactions_current_states;
 mod message_revision_current_states;
 mod mls;
+mod mls_approval_shortfalls;
 mod mls_claim_closure;
-mod mls_keypackage_disposal;
 mod mls_claim_finality;
 mod mls_group_current_states;
 mod mls_group_state_material_read;
@@ -155,6 +155,7 @@ mod mls_keypackage_claim_admission;
 mod mls_keypackage_claim_budget;
 mod mls_keypackage_claim_endpoints;
 mod mls_keypackage_consume;
+mod mls_keypackage_disposal;
 mod mls_keypackage_publication;
 mod mls_keypackage_revocation;
 mod mls_roster_authority_read;
@@ -391,6 +392,9 @@ pub(crate) fn persistence_query_error(error: impl Into<horme::Error>) -> Persist
 }
 
 pub(crate) enum PgTransactionError {
+    /// All other gates passed. The business writes must roll back before the
+    /// governing station can retain this private, supplementable attempt.
+    MlsApprovalShortfall(PersistenceError),
     Storage(PersistenceError),
     Diesel(diesel::result::Error),
 }
@@ -398,7 +402,7 @@ pub(crate) enum PgTransactionError {
 impl PgTransactionError {
     pub(crate) fn into_persistence(self) -> PersistenceError {
         match self {
-            Self::Storage(error) => error,
+            Self::MlsApprovalShortfall(error) | Self::Storage(error) => error,
             Self::Diesel(error) => persistence_query_error(error),
         }
     }
@@ -449,6 +453,5 @@ mod realm_actor_control_source;
 mod realm_actor_creation;
 mod realm_actor_governance;
 mod realm_actor_manager;
-mod realm_actor_mls_route;
 mod realm_actor_owner_control;
 mod realm_actor_recovery;

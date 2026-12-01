@@ -1001,8 +1001,8 @@ pub(crate) async fn verify_foreign_project_history(
     archived: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> Result<LocatedRealmAuthority, crate::error::AppError> {
     let unavailable = || {
-        crate::error::AppError::new(
-            arkret_wire::ErrorCode::TemporarilyUnavailable,
+        crate::app_error!(
+            TemporarilyUnavailable,
             "governing history proof is unavailable",
         )
     };
@@ -1144,8 +1144,8 @@ pub(crate) async fn read_foreign_project_page(
     archived: Option<&arkret_wire::RealmStateSnapshot>,
 ) -> Result<arkret_wire::StreamScanResponseBody, crate::error::AppError> {
     let unavailable = || {
-        crate::error::AppError::new(
-            arkret_wire::ErrorCode::TemporarilyUnavailable,
+        crate::app_error!(
+            TemporarilyUnavailable,
             "governing history proof is unavailable",
         )
     };
@@ -1224,12 +1224,8 @@ async fn post_history_request<T: serde::Serialize>(
     request: &T,
     max_bytes: usize,
 ) -> Result<Vec<u8>, crate::error::AppError> {
-    let unavailable = || {
-        crate::error::AppError::new(
-            arkret_wire::ErrorCode::TemporarilyUnavailable,
-            "governing history is unavailable",
-        )
-    };
+    let unavailable =
+        || crate::app_error!(TemporarilyUnavailable, "governing history is unavailable",);
     let body = arkret_canonical::canonical_json_bytes(request).map_err(|_| unavailable())?;
     let response = crate::routing::federation::outbox::signed_peer_request(
         state,

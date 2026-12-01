@@ -1386,8 +1386,8 @@ impl ProjectSnapshotDelivery {
     ) -> Result<Box<dyn coland_storage::HostedAgentHistoryRead>, crate::error::AppError> {
         let denied = || crate::error::AppError::capability_denied("project history is unavailable");
         let unavailable = || {
-            crate::error::AppError::new(
-                ErrorCode::RealmStateSnapshotUnavailable,
+            crate::app_error!(
+                RealmStateSnapshotUnavailable,
                 "the archived project generation is unavailable",
             )
         };

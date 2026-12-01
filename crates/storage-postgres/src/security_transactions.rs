@@ -16,7 +16,7 @@ use super::{
 };
 
 mod agent_recovery_episode;
-pub(crate) use agent_recovery_episode::runtime_backup_catalog;
+pub(crate) use agent_recovery_episode::{require_grant_read_operation, runtime_backup_catalog};
 mod content_recovery_preparation;
 pub(crate) use agent_recovery_episode::retain_pairing;
 mod content_recovery_source;

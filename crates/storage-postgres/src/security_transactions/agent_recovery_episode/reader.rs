@@ -71,6 +71,55 @@ struct QualifiedRuntime {
     scope: Scope,
 }
 
+fn permits_recovery_operation(
+    ceiling: &arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
+    station: &arkret_wire::DidCoreId,
+    realm: &arkret_wire::RealmId,
+    operation: &str,
+) -> bool {
+    ceiling.actions.iter().any(|op| op == operation)
+        && ceiling.resources.iter().any(|r| {
+            r.service_id.as_ref().is_none_or(|id| id == station)
+                && r.realm_id.as_ref().is_none_or(|id| id == realm)
+                && r.schema_ref.is_none()
+                && r.resource_ref.is_none()
+                && match r.kind {
+                    AgentKeyScopeResourceKind::Operation => {
+                        r.operation.as_deref() == Some(operation)
+                    }
+                    AgentKeyScopeResourceKind::Service => {
+                        r.service_id.as_ref() == Some(station)
+                            && r.operation.as_deref().is_none_or(|op| op == operation)
+                    }
+                    _ => false,
+                }
+        })
+}
+
+/// Issuing a grant rechecks the current replacement key's explicit read
+/// operation and all its constraints, even though the recipient is offline.
+pub(crate) fn require_grant_read_operation(
+    key: &arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
+    account: &arkret_wire::AccountId,
+    realm: &arkret_wire::RealmId,
+) -> PersistenceResult<()> {
+    let operation = ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1;
+    let scope = Scope {
+        actor: ActorId::account(account.clone()),
+        target: WireResourceSelector::realm(realm.clone()),
+        operation,
+        constraints: key.constraints.clone(),
+    };
+    if !permits_recovery_operation(key, &account.station_id, realm, operation)
+        || !scope.permits(Utc::now())
+    {
+        return Err(unavailable(
+            "current Agent key does not authorize the addressed history read",
+        ));
+    }
+    Ok(())
+}
+
 async fn qualify_runtime(
     pool: &crate::PgPool,
     input: &AccountContentDeliveryInput,
@@ -183,27 +232,7 @@ async fn qualify_runtime(
         constraints: Vec::new(),
     };
     for ceiling in [&key.agent_key_scope, &provision] {
-        if !ceiling.actions.iter().any(|op| op == operation)
-            || !ceiling.resources.iter().any(|r| {
-                r.service_id
-                    .as_ref()
-                    .is_none_or(|id| id == &owner.station_id)
-                    && r.realm_id
-                        .as_ref()
-                        .is_none_or(|id| id == &runtime.pcr_realm_id)
-                    && r.schema_ref.is_none()
-                    && r.resource_ref.is_none()
-                    && match r.kind {
-                        AgentKeyScopeResourceKind::Operation => {
-                            r.operation.as_deref() == Some(operation)
-                        }
-                        AgentKeyScopeResourceKind::Service => {
-                            r.service_id.as_ref() == Some(&owner.station_id)
-                                && r.operation.as_deref().is_none_or(|op| op == operation)
-                        }
-                        _ => false,
-                    }
-            })
+        if !permits_recovery_operation(ceiling, &owner.station_id, &runtime.pcr_realm_id, operation)
         {
             tracing::debug!("Agent recovery read outside the accepted operation or resource scope");
             held.finish().await?;
@@ -418,3 +447,35 @@ pub(in super::super) async fn group_material(
 
 mod history;
 pub(in super::super) use history::{history_event, history_page};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_grant_requires_the_replacement_keys_read_operation_at_its_own_pcr() {
+        let agent = arkret_wire::AccountId::new(
+            "ak:did_core:web:agent.example".parse().unwrap(),
+            "ak:did_core:web:station.example".parse().unwrap(),
+        );
+        let pcr =
+            arkret_wire::RealmId::new("ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru")
+                .unwrap();
+        let other =
+            arkret_wire::RealmId::new("ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5")
+                .unwrap();
+        let read = ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1;
+        let mut key: arkret_models_collaboration::events_payloads::agent::AgentKeyScope = serde_json::from_value(serde_json::json!({
+            "actions":[read],"resources":[{"kind":"operation","operation":read,"realm_id":pcr,"service_id":agent.station_id}]
+        })).unwrap();
+        require_grant_read_operation(&key, &agent, &pcr).unwrap();
+        assert!(require_grant_read_operation(&key, &agent, &other).is_err());
+        let foreign = arkret_wire::AccountId::new(
+            agent.principal_id.clone(),
+            "ak:did_core:web:other.example".parse().unwrap(),
+        );
+        assert!(require_grant_read_operation(&key, &foreign, &pcr).is_err());
+        key.actions.clear();
+        assert!(require_grant_read_operation(&key, &agent, &pcr).is_err());
+    }
+}

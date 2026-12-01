@@ -173,5 +173,5 @@ pub(super) async fn current(
 mod custody;
 mod reader;
 pub(super) use custody::custodian;
-pub(crate) use reader::runtime_backup_catalog;
 pub(super) use reader::{group_material, history_event, history_page, inventory, preparation};
+pub(crate) use reader::{require_grant_read_operation, runtime_backup_catalog};

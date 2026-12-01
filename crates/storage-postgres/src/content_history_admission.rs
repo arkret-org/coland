@@ -42,7 +42,7 @@ pub(crate) async fn own_agent_recipient(
         || event.actor_id != endpoint.actor_id
         || event.kind != EventKind::MlsHistoryRequest
         || crate::pcr_private_authority::accepted_governance(conn, &event.realm_id).await?
-            != arkret_wire::GenesisGovernance::Agent(agent)
+            != arkret_wire::GenesisGovernance::Agent(agent.clone())
     {
         return Err(refused("history request differs from its own Agent PCR"));
     }
@@ -62,6 +62,21 @@ pub(crate) async fn own_agent_recipient(
     {
         return Err(refused("history request has no replaced native PCR leaf"));
     }
+    let authorization = crate::committed_disclosure::accepted_full_event_in_connection(
+        conn,
+        &endpoint.authorization_event_ref,
+    )
+    .await?
+    .ok_or_else(|| refused("private history authorization original missing"))?;
+    let key = authorization
+        .event
+        .as_agent_key_authorize()
+        .map_err(|e| refused(e.to_string()))?;
+    crate::security_transactions::require_grant_read_operation(
+        &key.agent_key_scope,
+        &agent,
+        &realm,
+    )?;
     crate::security_transactions::recovery_checkpoint::verify_replacement_signature(
         event, endpoint,
     )?;

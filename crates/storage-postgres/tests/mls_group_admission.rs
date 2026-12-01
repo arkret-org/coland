@@ -42,7 +42,7 @@ use coland_storage_postgres::{
     PgAuthorityCommitStore, PgDeviceMessageStore, PgEventCommitUnitOfWork, PgMlsGroupCurrentStore,
     PgPool,
 };
-use coland_test_support::signed_claim;
+use coland_test_support::signed_claim::{self, historical_claim_issuer_resolution};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text, Timestamptz};
 use diesel_async::RunQueryDsl;
 #[path = "support/join_material_receipt.rs"]
@@ -2363,45 +2363,6 @@ fn signed_claim_batch(
         Some(&authorization_event_ref)
     );
     outcome
-}
-
-fn historical_claim_issuer_resolution() -> arkret_models_identity::AuthenticatedServiceResolution {
-    use arkret_identity::{DidKeyResolver, DidResolver};
-    use arkret_models_identity::{
-        AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-        DidDocument, ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
-    };
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
-    let multibase =
-        arkret_canonical::ed25519_pubkey_to_did_key_multibase(signer.verifying_key().as_bytes());
-    let did = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
-    let station = arkret_wire::project_did_to_core_id(&did).unwrap();
-    let document: DidDocument = DidKeyResolver::new().resolve_did(&did).unwrap().document;
-    let digest = arkret_models_identity::normalized_did_document_digest(&document).unwrap();
-    let head = arkret_canonical::sha256_digest(did.as_str().as_bytes());
-    let version = format!(
-        "synthetic-did-sha256:{}",
-        head.trim_start_matches("sha256:")
-    );
-    AuthenticatedServiceResolution {
-        service_id: station,
-        service_kind: "station".to_owned(),
-        normalized_did_document: document,
-        method_history_evidence: ResolutionMethodHistoryEvidence::DidKeyExpansion {
-            boundary: ResolutionMethodEvidenceBoundary {
-                from_method_history_head: head.clone(),
-                to_method_history_head: head,
-                from_version_id: version.clone(),
-                to_version_id: version,
-            },
-            evidence: DidBindingEvidenceReceipt {
-                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                method: "key".to_owned(),
-                document_digest: digest,
-                method_proofs: vec![],
-            },
-        },
-    }
 }
 
 async fn installed_add_claim_count(pool: &PgPool) -> i64 {

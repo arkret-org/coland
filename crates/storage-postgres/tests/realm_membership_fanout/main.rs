@@ -5149,10 +5149,18 @@ fn recipient_claim_source(
     };
     let delivery = &welcome.delivery;
     let at = commit.authority_commit.commit.committed_at;
-    let verification_method = format!(
-        "{}#station-key-1",
-        device_authorization_history::did_web_station(&member_station())
+    let history = signed_claim::historical_claim_issuer_resolution();
+    assert_eq!(
+        &history.service_id,
+        &delivery
+            .recipient_actor_id
+            .as_account_id()
+            .unwrap()
+            .station_id
     );
+    let did = &history.normalized_did_document.id;
+    let multibase = did.as_str().strip_prefix("did:key:").unwrap();
+    let verification_method = format!("{did}#{multibase}");
     let placeholder = || KeyOperationSignature {
         kid: arkret_wire::NonEmptyString::new(verification_method.clone()).unwrap(),
         signature_algorithm: Some(arkret_wire::NonEmptyString::new("Ed25519").unwrap()),
@@ -5220,7 +5228,7 @@ fn recipient_claim_source(
         )
         .unwrap(),
         source_id: STATION.parse().unwrap(),
-        destination_id: member_station(),
+        destination_id: history.service_id.clone(),
         claim_authority_ref: None,
         request,
         claimed_at: at,
@@ -5237,44 +5245,6 @@ fn recipient_claim_source(
         claim_request_id: receipt.claim_request_id.clone(),
         claims: vec![record],
         claim_receipt: receipt.clone(),
-    };
-    use arkret_models_identity::{
-        AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
-        normalized_did_document_digest,
-    };
-    let did = device_authorization_history::did_web_station(&member_station());
-    let public = ed25519_dalek::SigningKey::from_bytes(&[19; 32]).verifying_key();
-    let document = serde_json::from_value(serde_json::json!({
-        "id":did,
-        "verificationMethod":[{"id":verification_method,"type":"Multikey","controller":did,
-            "publicKeyMultibase":arkret_canonical::ed25519_pubkey_to_did_key_multibase(public.as_bytes())}],
-        "assertionMethod":[verification_method],
-        "service":[{"id":format!("{did}#service"),"type":"ArkretService","service_kind":"station","serviceEndpoint":"https://member-station.example/"}]
-    })).unwrap();
-    let digest = normalized_did_document_digest(&document).unwrap();
-    let version = format!(
-        "synthetic-jcs-sha256:{}",
-        digest.as_str().trim_start_matches("sha256:")
-    );
-    let history = AuthenticatedServiceResolution {
-        service_id: member_station(),
-        service_kind: "station".into(),
-        normalized_did_document: document,
-        method_history_evidence: ResolutionMethodHistoryEvidence::DidWebDocument {
-            boundary: ResolutionMethodEvidenceBoundary {
-                from_method_history_head: digest.to_string(),
-                to_method_history_head: digest.to_string(),
-                from_version_id: version.clone(),
-                to_version_id: version,
-            },
-            evidence: DidBindingEvidenceReceipt {
-                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                method: "web".into(),
-                document_digest: digest,
-                method_proofs: vec![],
-            },
-        },
     };
     let proof = outcome.claims[0].claim_attestation.clone();
     arkret::verify_keypackage_claim_outcome(&outcome, &history).unwrap();
@@ -5520,6 +5490,7 @@ async fn replicated_welcomes_queue_with_their_commit_replica_or_on_replay() {
 #[tokio::test]
 async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     use coland_storage::MlsKeyPackageStore as _;
+    let issuer = signed_claim::historical_claim_issuer_resolution();
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -5528,29 +5499,31 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         diesel::sql_query(
             "INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)",
         )
-        .bind::<Text, _>(MEMBER_STATION)
+        .bind::<Text, _>(issuer.service_id.as_str())
         .execute(&mut *conn)
         .await
         .unwrap();
     }
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let fixture = pcr_genesis::PcrGenesisFixture::new(
-        device_authorization_history::did_web_station(&member_station()),
-    );
+    let fixture = pcr_genesis::PcrGenesisFixture::new(issuer.normalized_did_document.id.clone());
     fixture.register_private_owner(&persistence).await.unwrap();
     let device = fixture.admit_founding_device(&persistence).await.unwrap();
     let bob = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         device.principal_id.clone(),
-        member_station(),
+        issuer.service_id.clone(),
     ));
     let genesis_governor = TestDatabase::lease().await;
     let genesis_pool = genesis_governor.pool();
     let unit = heap_future(|| admit(&genesis_pool, "roster-outbox", "public")).await;
     let last = unit.transactions.last().unwrap();
     let realm_id = last.event.realm_id.clone();
+    let member_replica = |request: &EventCommitRequest, opens_stream| CommittedReplica {
+        local_service_id: issuer.service_id.clone(),
+        ..replica(&unit, request, opens_stream)
+    };
     let join = membership_request(last, bob.clone(), &bob, "join");
     store
-        .install_committed_replica(&replica(&unit, &join, true))
+        .install_committed_replica(&member_replica(&join, true))
         .await
         .unwrap();
     anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &bob)]).await;
@@ -5565,7 +5538,7 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         last.commit.committed_at,
     ));
     store
-        .install_committed_replica(&replica(&unit, &commit, false))
+        .install_committed_replica(&member_replica(&commit, false))
         .await
         .unwrap();
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
@@ -5725,7 +5698,7 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     drop(conn);
     let leave = membership_request(&commit.authority_commit, bob.clone(), &bob, "leave");
     store
-        .install_committed_replica(&replica(&unit, &leave, false))
+        .install_committed_replica(&member_replica(&leave, false))
         .await
         .unwrap();
     for _ in 0..2 {

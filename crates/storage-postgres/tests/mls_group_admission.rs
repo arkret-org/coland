@@ -45,6 +45,8 @@ use coland_storage_postgres::{
 use coland_test_support::signed_claim;
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text, Timestamptz};
 use diesel_async::RunQueryDsl;
+#[path = "support/join_material_receipt.rs"]
+mod join_material_receipt;
 use mls_public_fixture::MlsFixture;
 
 // Complete large Future construction before polling on the default stack.
@@ -823,26 +825,87 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
     );
     uow.commit_event(genesis.clone()).await.unwrap();
     let genesis_ref = genesis.authority_commit.event.event_id.clone();
-    let remote_station =
-        arkret_wire::DidCoreId::new("ak:did_core:web:mls-material-member.example").unwrap();
-    let bob = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        arkret_wire::DidCoreId::new("ak:did_core:web:mls-material-bob.example").unwrap(),
-        remote_station.clone(),
-    ));
-    let mut join = ordinary_realm::next_request_for_actor(
-        &genesis.authority_commit,
-        arkret_wire::EventKind::MemberState,
-        bob.clone(),
-        serde_json::json!({
-            "realm_id": realm_id,
-            "member_id": bob,
-            "membership": "join",
-            "reason": "MLS material target-cut fixture",
-        }),
-        at,
+    let home_database = TestDatabase::lease().await;
+    let home = home_database.pool();
+    let remote_station = local_station(&home).await;
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(home.clone());
+    let mut target_history = pcr_genesis::PcrGenesisFixture::new_with(
+        historical_claim_issuer_resolution()
+            .normalized_did_document
+            .id,
+        device_authorization_history::DeviceHistoryFixtureOptions {
+            local_id: "material-target".into(),
+            root_seed: [122; 32],
+            next_root_seed: [123; 32],
+            founding_device_signing_seed: [124; 32],
+            ..Default::default()
+        },
     );
-    join.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
-        join.authority_commit.event.clone(),
+    target_history
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
+    let endpoint = target_history
+        .admit_founding_device(&persistence)
+        .await
+        .unwrap();
+    let bob = recipient_actor(&endpoint);
+    assert_eq!(bob.as_account_id().unwrap().station_id, remote_station);
+    let event = device_authorization_history::sign_event(
+        ordinary_realm::event_for_actor(
+            arkret_wire::EventKind::MemberState,
+            realm_scope(&realm_id),
+            bob.clone(),
+            serde_json::json!({"realm_id":realm_id,"member_id":bob,"membership":"join"}),
+            at,
+        ),
+        target_history.history.device_verification_method.clone(),
+        target_history.history.founding_device_signing_seed,
+    );
+    let mut join = Box::pin(ordinary_realm::source_request(
+        &home,
+        ordinary_realm::request_for_event(&genesis.authority_commit, event, at),
+    ))
+    .await;
+    let group = PgMlsGroupCurrentStore { pool: pool.clone() }
+        .current(&realm_scope(&realm_id))
+        .await
+        .unwrap()
+        .unwrap();
+    let founder_history = ordinary_realm::human_profile::fixture(&station, "ordinary-founder");
+    let signer = |tx: &coland_storage::AuthorityCommitTransaction, method| {
+        let fact = tx
+            .producer_signer_fact
+            .as_ref()
+            .unwrap()
+            .as_account_device()
+            .unwrap();
+        arkret_wire::MlsJoinSigner {
+            actor_id: fact.actor.clone(),
+            endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                device_id: fact.device_id.clone(),
+            },
+            authorization_event_ref: fact.key.authorization_ref.event_id.clone(),
+            verification_method: method,
+        }
+    };
+    join.realm_fanout_source = Some(join_material_receipt::signed_submission(
+        &join.authority_commit,
+        &group.value,
+        (
+            signer(
+                &join.authority_commit,
+                target_history.history.device_verification_method,
+            ),
+            target_history.history.founding_device_signing_seed,
+        ),
+        (
+            signer(
+                unit.transactions.last().unwrap(),
+                founder_history.history.device_verification_method,
+            ),
+            founder_history.history.founding_device_signing_seed,
+        ),
     ));
     uow.commit_event(join.clone()).await.unwrap();
     let target = mls.with_installation(

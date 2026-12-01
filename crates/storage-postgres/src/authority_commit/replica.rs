@@ -17,6 +17,8 @@
 //! Commit whose Event no hosted member may hold in full is kept as a
 //! continuity-only chain node without Event bytes.
 
+pub(crate) mod own_terminal;
+
 use arkret_models_crypto::MlsCommitPayload;
 use coland_storage::{
     CommittedChainNode, CommittedReplica, CommittedReplicaOutcome, CommittedReplicaRole,
@@ -447,7 +449,7 @@ pub(super) async fn hosts_joined_member(
     stream: &arkret_wire::CommitStreamRef,
     local_service_id: &arkret_wire::DidCoreId,
 ) -> Result<bool, PgTransactionError> {
-    hosted_member_basis(conn, stream, local_service_id, true).await
+    hosted_member_basis(conn, stream, local_service_id, true, None, i64::MAX).await
 }
 
 /// Repeatable-read callers already own a consistent snapshot. Row locks here
@@ -457,7 +459,7 @@ pub(super) async fn hosts_joined_member_in_snapshot(
     stream: &arkret_wire::CommitStreamRef,
     local_service_id: &arkret_wire::DidCoreId,
 ) -> Result<bool, PgTransactionError> {
-    hosted_member_basis(conn, stream, local_service_id, false).await
+    hosted_member_basis(conn, stream, local_service_id, false, None, i64::MAX).await
 }
 
 async fn hosted_member_basis(
@@ -465,11 +467,13 @@ async fn hosted_member_basis(
     stream: &arkret_wire::CommitStreamRef,
     local_service_id: &arkret_wire::DidCoreId,
     lock_rows: bool,
+    except: Option<&arkret_wire::ActorId>,
+    through: i64,
 ) -> Result<bool, PgTransactionError> {
     let lock = if lock_rows { " FOR SHARE" } else { "" };
     let rows = match stream {
-        arkret_wire::CommitStreamRef::Realm { realm_id } => sql_query(format!("SELECT member_id FROM member_state_current_states WHERE realm_id=$1 AND membership='join'{lock}"))
-            .bind::<Text, _>(realm_id.as_str()).load::<MemberIdRow>(&mut *conn).await?,
+        arkret_wire::CommitStreamRef::Realm { realm_id } => sql_query(format!("SELECT member_id FROM member_state_current_states WHERE realm_id=$1 AND membership='join' AND current_stream_position<=$2{lock}"))
+            .bind::<Text, _>(realm_id.as_str()).bind::<BigInt,_>(through).load::<MemberIdRow>(&mut *conn).await?,
         arkret_wire::CommitStreamRef::Sidecar { .. } => return Ok(false),
         _ => return Ok(false),
     };
@@ -478,7 +482,7 @@ async fn hosted_member_basis(
             serde_json::from_str(&row.member_id).map_err(|error| {
                 PersistenceError::Internal(format!("replica member identity is malformed: {error}"))
             })?;
-        if member.fixed_route_service_id() == Some(local_service_id) {
+        if except != Some(&member) && member.fixed_route_service_id() == Some(local_service_id) {
             return Ok(true);
         }
     }
@@ -1106,8 +1110,30 @@ async fn peer_recipient_basis_digest(
 pub(super) async fn install_committed_peer_replica_in_connection(
     conn: &mut AsyncPgConnection,
     replica: &CommittedReplica,
-    receipt: &coland_storage::IdempotencyRecord,
+    receipt: Option<&coland_storage::IdempotencyRecord>,
 ) -> Result<(CommittedReplicaOutcome, bool), PgTransactionError> {
+    if receipt.is_none() && !matches!(replica.role, CommittedReplicaRole::OwnLeave) {
+        let outcome = install_committed_replica_in_connection(conn, replica).await?;
+        return Ok((outcome, outcome == CommittedReplicaOutcome::Stored));
+    }
+    require_replica_governance_eligibility(conn, &replica.event).await?;
+    record_remote_authority_in_connection(conn, &replica.authority, &replica.local_service_id)
+        .await?;
+    require_current_replica_authority(
+        conn,
+        &replica.authority,
+        &replica.commit,
+        replica.historical_commit.as_ref(),
+    )
+    .await?;
+    let custody = own_terminal::receive(conn, replica).await?;
+    let Some(receipt) = receipt else {
+        if let Some(outcome) = custody {
+            return Ok((outcome, false));
+        }
+        let outcome = install_committed_replica_in_connection(conn, replica).await?;
+        return Ok((outcome, outcome == CommittedReplicaOutcome::Stored));
+    };
     let actor_key = receipt
         .authenticated_actor
         .canonical_key()
@@ -1128,19 +1154,10 @@ pub(super) async fn install_committed_peer_replica_in_connection(
             "peer receipt belongs to another current origin",
         ));
     }
-    require_replica_governance_eligibility(conn, &replica.event).await?;
-    record_remote_authority_in_connection(conn, &replica.authority, &replica.local_service_id)
-        .await?;
-    require_current_replica_authority(
-        conn,
-        &replica.authority,
-        &replica.commit,
-        replica.historical_commit.as_ref(),
-    )
-    .await?;
     let opening = matches!(&replica.role, CommittedReplicaRole::OpeningJoin { member_account_id }
         if member_account_id.station_id == replica.local_service_id);
-    if !opening
+    if custody.is_none()
+        && !opening
         && !hosts_joined_member(conn, &replica.commit.stream_ref, &replica.local_service_id).await?
         && !crate::account_stream_scan::peer_replication_right_at_in_connection(
             conn,
@@ -1182,6 +1199,8 @@ pub(super) async fn install_committed_peer_replica_in_connection(
         }
         if cached.response_body.get("signature_digest")
             == receipt.response_body.get("signature_digest")
+            && (cached.response_body.get("own_terminal_custody") == Some(&Value::Bool(true)))
+                == custody.is_some()
             && cached.response_body.get("key_state_digest")
                 == receipt.response_body.get("key_state_digest")
             && cached
@@ -1201,7 +1220,10 @@ pub(super) async fn install_committed_peer_replica_in_connection(
             return Ok((outcome, false));
         }
     }
-    let outcome = install_committed_replica_in_connection(conn, replica).await?;
+    let outcome = match custody {
+        Some(value) => value,
+        None => install_committed_replica_in_connection(conn, replica).await?,
+    };
     if cached.is_none() {
         let mut original = receipt.clone();
         let wire = match outcome {
@@ -1213,6 +1235,9 @@ pub(super) async fn install_committed_peer_replica_in_connection(
         original.response_body["outcome"] =
             serde_json::to_value(wire).map_err(PersistenceError::database)?;
         original.response_body["realm_id"] = serde_json::json!(replica.event.realm_id);
+        if custody.is_some() {
+            original.response_body["own_terminal_custody"] = Value::Bool(true);
+        }
         crate::idempotency::record_idempotency_in_connection(conn, &original).await?;
         // A later item in this exact ordered request may change its Realm's
         // basis. Advance all earlier item receipts to that same post-item cut
@@ -1225,7 +1250,10 @@ pub(super) async fn install_committed_peer_replica_in_connection(
             .bind::<Jsonb,_>(&receipt.response_body["key_state_digest"])
             .bind::<Timestamptz,_>(receipt.created_at).execute(&mut *conn).await?;
     }
-    Ok((outcome, outcome == CommittedReplicaOutcome::Stored))
+    Ok((
+        outcome,
+        custody.is_none() && outcome == CommittedReplicaOutcome::Stored,
+    ))
 }
 
 /// Queue the re-verified Welcomes of a Commit this Station already holds as
@@ -1392,10 +1420,29 @@ async fn install_replica_commit_in_connection(
     let Some(member_account_id) = opening else {
         return store_held_successor(conn, replica, &key, head.as_ref(), anchor).await;
     };
+    let member = arkret_wire::ActorId::account(member_account_id.clone()).to_string();
+    let fence = sql_query("SELECT EXISTS (SELECT 1 FROM own_membership_terminal_originals WHERE stream_key=$1 AND member_id=$2 AND stream_position >= $3) AS present")
+        .bind::<Text,_>(&key).bind::<Text,_>(&member).bind::<BigInt,_>(to_i64(commit.stream_position,"opening position")?)
+        .get_result::<own_terminal::Flag>(conn).await?;
+    if fence.present {
+        return Err(conflict(
+            ConflictCode::CapabilityDenied,
+            "opening superseded by a verified own departure",
+        ));
+    }
+    let retired_head = if anchor.is_none()
+        && let Some(held) = head.as_ref()
+    {
+        sql_query("SELECT EXISTS(SELECT 1 FROM own_membership_terminal_originals WHERE stream_key=$1 AND retired_join_commit_id=$2) AS present")
+            .bind::<Text,_>(&key).bind::<Text,_>(held.commit_id.as_str()).get_result::<own_terminal::Flag>(conn).await?.present
+            && commit.stream_position > held.stream_position
+    } else {
+        false
+    };
     let member_account_id =
         serde_json::to_value(member_account_id).map_err(PersistenceError::database)?;
     match (&head, anchor) {
-        (None, None) => {
+        (_, None) if head.is_none() || retired_head => {
             store_replica_rows(conn, event, commit, &key, replica.received_at).await?;
             sql_query(
                 "INSERT INTO replica_stream_anchors \

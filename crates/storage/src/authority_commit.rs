@@ -1391,6 +1391,8 @@ pub enum AcceptedDeviceAuthorizationOutcome {
 /// stream it does not govern (`federation.md` §4.1.1).
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommittedReplicaRole {
+    /// Verified ordinary Human leave received on the authenticated peer rail.
+    OwnLeave,
     /// A hosted member's own verified join (its `ak.member.state{join}` or
     /// its directed `ak.invite.accept`). While no hosted member is joined it
     /// opens the held stream -- or re-opens the stream this Station still
@@ -2317,7 +2319,7 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn install_committed_peer_replica(
         &self,
         replica: &CommittedReplica,
-        receipt: &crate::IdempotencyRecord,
+        receipt: Option<&crate::IdempotencyRecord>,
     ) -> PersistenceResult<(CommittedReplicaOutcome, bool)>;
 
     /// Queue, in one transaction, the re-verified Welcomes of a Commit this
@@ -2353,6 +2355,16 @@ pub trait AuthorityCommitStore: Send + Sync {
             CommitStreamRef::Realm { realm_id } => self.replica_stream_anchor(realm_id).await,
             _ => Ok(None),
         }
+    }
+
+    /// Check held coordinates and whether an own leave still requires replica installation.
+    async fn can_confirm_own_membership_submission(
+        &self,
+        _commit: &arkret_wire::RealmCommit,
+        _actor: &arkret_wire::ActorId,
+        _is_leave: bool,
+    ) -> PersistenceResult<bool> {
+        Ok(false)
     }
 
     /// Private write-recovery eligibility for an original accepted Human own

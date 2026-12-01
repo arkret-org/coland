@@ -3657,7 +3657,7 @@ async fn assert_direct_replica_governance_fixed(
         direct_transfer_refused(&error);
         assert_eq!(governance_footprint(member_pool).await, before);
         let error = member
-            .install_committed_peer_replica(&replica, &receipt)
+            .install_committed_peer_replica(&replica, Some(&receipt))
             .await
             .unwrap_err();
         direct_transfer_refused(&error);

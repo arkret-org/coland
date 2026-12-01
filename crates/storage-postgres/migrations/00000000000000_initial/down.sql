@@ -1,3 +1,5 @@
+DROP FUNCTION IF EXISTS own_terminal_covers_commit(bigint,jsonb);
+DROP TABLE IF EXISTS public.own_membership_terminal_originals;
 DROP TABLE IF EXISTS public.mls_join_receipt_attempts;
 DROP TABLE IF EXISTS public.mls_join_receipt_journals;
 DROP TABLE IF EXISTS public.mls_leaf_allocations;

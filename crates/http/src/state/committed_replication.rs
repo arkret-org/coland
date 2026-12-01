@@ -333,10 +333,6 @@ async fn prepare_or_replicate_one(
     // An unlocked head can advance after the duplicate lookup and wrongly
     // reject the same Commit concurrently delivered by another peer request.
     // Receipt verification still checks every signature and Event binding.
-    let role = hosted_member_join(state, event, commit)
-        .map_or(CommittedReplicaRole::HeldStream, |member_account_id| {
-            CommittedReplicaRole::OpeningJoin { member_account_id }
-        });
     verify_committed_event_receipt_with_source(
         state.persistence(),
         event,
@@ -351,6 +347,34 @@ async fn prepare_or_replicate_one(
         item.producer_signer_fact.as_ref(),
     )
     .await?;
+    let role = if let Some(member_account_id) = hosted_member_join(state, event, commit) {
+        CommittedReplicaRole::OpeningJoin { member_account_id }
+    } else if deferred.is_none()
+        && super::authority_forward::own_membership::ordinary_action(event)
+            == Some(MembershipPayloadState::Leave)
+        && event
+            .actor_id
+            .as_account_id()
+            .is_some_and(|a| a.station_id == state.service_core_id())
+        && item.event_submission == arkret_wire::EventAdmissionSubmission::new(event.clone())
+        && item.join_admission_receipt_digest.is_none()
+        && item.genesis_event_ref.is_none()
+        && item.welcomes.is_none()
+        && item.producer_signer_fact.is_some()
+        && matches!(
+            arkret_wire::GenesisGovernance::from_genesis(&located.bundle.genesis_event)
+                .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
+            arkret_wire::GenesisGovernance::Collaboration
+        )
+        && super::authority_forward::own_membership::original_signer_bound(
+            state, located, event, commit,
+        )
+        .await?
+    {
+        CommittedReplicaRole::OwnLeave
+    } else {
+        CommittedReplicaRole::HeldStream
+    };
     let replica = CommittedReplica {
         join_admission_receipt_digest: item.join_admission_receipt_digest.clone(),
         local_service_id: state.service_core_id(),
@@ -375,18 +399,10 @@ async fn prepare_or_replicate_one(
         deferred.push(replica);
         return Ok((CommittedReplicaOutcome::Stored, false));
     }
-    let (outcome, fresh) = if let Some(receipt) = receipt {
-        state
-            .authority_commits()
-            .install_committed_peer_replica(&replica, receipt)
-            .await?
-    } else {
-        let outcome = state
-            .authority_commits()
-            .install_committed_replica(&replica)
-            .await?;
-        (outcome, matches!(outcome, CommittedReplicaOutcome::Stored))
-    };
+    let (outcome, fresh) = state
+        .authority_commits()
+        .install_committed_peer_replica(&replica, receipt)
+        .await?;
     if fresh {
         crate::routing::events::notify::dispatch_committed_event_notifications(state, event).await;
     }

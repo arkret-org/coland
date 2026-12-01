@@ -1351,6 +1351,30 @@ CREATE TABLE public.replica_stream_anchors (
     )
 );
 
+-- Exact origin-only terminal custody. These rows have no replica or history read surface.
+CREATE TABLE public.own_membership_terminal_originals (
+    realm_id text NOT NULL,
+    stream_key text NOT NULL,
+    stream_position bigint NOT NULL CHECK (stream_position BETWEEN 0 AND 9007199254740991),
+    member_id text NOT NULL,
+    event_pk bigint NOT NULL UNIQUE REFERENCES public.authority_forward_attempts(event_pk),
+    event_json jsonb NOT NULL,
+    commit_id text NOT NULL UNIQUE,
+    commit_json jsonb NOT NULL,
+    producer_signer_fact jsonb NOT NULL,
+    retired_join_commit_id text REFERENCES public.realm_commits(commit_id),
+    PRIMARY KEY (stream_key, stream_position)
+);
+CREATE INDEX own_membership_terminal_member ON public.own_membership_terminal_originals
+    (stream_key, member_id, stream_position);
+
+CREATE FUNCTION own_terminal_covers_commit(source_pk bigint, recipient_actor jsonb)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (SELECT 1 FROM realm_commits c JOIN own_membership_terminal_originals t
+        ON t.stream_key=c.stream_key AND t.stream_position>c.stream_position
+        WHERE c.event_pk=source_pk AND t.event_json->'actor_id'=recipient_actor)
+$$;
+
 -- Planned old/new double-signed handoffs only. Consecutive generations are a
 -- CHECK, so a gap cannot be introduced by an unplanned election.
 CREATE TABLE public.realm_authority_handoffs (

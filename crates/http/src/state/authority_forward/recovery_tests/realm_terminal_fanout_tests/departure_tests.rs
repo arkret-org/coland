@@ -284,7 +284,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         );
         // This positive only asserts the origin live gate; governing capability
         // admission of this candidate is deliberately not claimed.
-        super::super::require_live_forward(&receiver.state, &ordinary)
+        super::super::require_live_forward(&receiver.state, &ordinary, None)
             .await
             .unwrap();
     } else {

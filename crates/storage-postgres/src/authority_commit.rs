@@ -4433,7 +4433,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn install_committed_peer_replica(
         &self,
         replica: &coland_storage::CommittedReplica,
-        receipt: &coland_storage::IdempotencyRecord,
+        receipt: Option<&coland_storage::IdempotencyRecord>,
     ) -> PersistenceResult<(coland_storage::CommittedReplicaOutcome, bool)> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -4497,6 +4497,71 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         replica::replica_anchor_for_stream_in_connection(&mut conn, stream)
             .await
             .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn can_confirm_own_membership_submission(
+        &self,
+        commit: &arkret_wire::RealmCommit,
+        actor: &arkret_wire::ActorId,
+        is_leave: bool,
+    ) -> PersistenceResult<bool> {
+        #[derive(QueryableByName)]
+        struct ResultCut {
+            #[diesel(sql_type = Bool)]
+            conflict: bool,
+            #[diesel(sql_type = Bool)]
+            requires_replica: bool,
+        }
+        let mut conn = pg_conn(&self.pool).await?;
+        let row = sql_query(
+            "WITH held AS (
+                SELECT stream_position, commit_id, previous_commit_ref FROM realm_commits
+                WHERE stream_key=$1 AND stream_position BETWEEN $2-1 AND LEAST($2::numeric+1,9223372036854775807)::bigint
+                UNION ALL
+                SELECT stream_position,commit_id,commit_json->>'previous_commit_ref'
+                FROM own_membership_terminal_originals WHERE stream_key=$1 AND stream_position BETWEEN $2-1 AND LEAST($2::numeric+1,9223372036854775807)::bigint
+                UNION ALL
+                SELECT (f.terminal_outcome_json->'commit'->>'stream_position')::bigint,
+                       f.terminal_outcome_json->'commit'->>'commit_id',
+                       f.terminal_outcome_json->'commit'->>'previous_commit_ref'
+                FROM authority_forward_attempts f JOIN canonical_events e ON e.pk=f.event_pk
+                WHERE e.realm_id=$8 AND f.terminal_outcome_json->'commit'->'stream_ref'=$1::text::jsonb)
+             SELECT EXISTS (SELECT 1 FROM held c WHERE
+                ((c.stream_position=$2 AND c.commit_id<>$3) OR
+                 (c.stream_position=$2-1 AND c.commit_id IS DISTINCT FROM $4) OR
+                 (c.stream_position-1=$2 AND c.previous_commit_ref IS DISTINCT FROM $3))) AS conflict,
+             EXISTS (SELECT 1 FROM replica_stream_anchors a
+                LEFT JOIN member_state_current_states m ON m.realm_id=a.realm_id AND m.member_id=$5
+                LEFT JOIN LATERAL (
+                    SELECT CASE WHEN e.kind='ak.member.state' THEN e.envelope->'payload'->>'membership'
+                                ELSE 'join' END AS membership
+                    FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk
+                    WHERE c.stream_key=a.stream_key AND c.stream_position<$2 AND e.state='committed'
+                      AND ((e.kind='ak.member.state' AND e.envelope->'payload'->'member_id'=$7)
+                        OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND e.envelope->'actor_id'=$7))
+                    ORDER BY c.stream_position DESC LIMIT 1) prior ON true
+                WHERE a.stream_key=$1 AND (
+                    (a.anchor_commit_id IS NULL AND a.member_account_id=$6) OR
+                    (a.anchor_commit_id IS NOT NULL AND (
+                       (m.member_id IS NULL AND a.member_account_id=$6) OR
+                       (m.membership='join' AND m.current_stream_position<$2) OR
+                       ((m.current_commit_id=$3 OR EXISTS (SELECT 1 FROM realm_commits c WHERE c.commit_id=$3))
+                           AND prior.membership IS DISTINCT FROM 'knock'))))) AS requires_replica")
+            .bind::<Text,_>(stream_key(&commit.stream_ref)?)
+            .bind::<BigInt,_>(to_i64(commit.stream_position, "membership result position")?)
+            .bind::<Text,_>(commit.commit_id.as_str())
+            .bind::<Nullable<Text>,_>(commit.previous_commit_ref.as_ref().map(|id|id.as_str()))
+            .bind::<Text,_>(actor.to_string())
+            .bind::<Jsonb,_>(serde_json::to_value(actor.as_account_id()).map_err(PersistenceError::database)?)
+            .bind::<Jsonb,_>(serde_json::to_value(actor).map_err(PersistenceError::database)?)
+            .bind::<Text,_>(commit.realm_id.as_str())
+            .get_result::<ResultCut>(&mut conn).await.map_err(PersistenceError::database)?;
+        if row.conflict {
+            return Err(PersistenceError::Conflict(
+                "fork_quarantine: conflicting own membership result".into(),
+            ));
+        }
+        Ok(!is_leave || !row.requires_replica)
     }
 
     async fn accepted_own_leave_bound_result(
@@ -4608,11 +4673,11 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                    AND a.member_account_id->>'station_id'=$7::jsonb->>'station_id' AND a.anchor_commit_id IS NOT NULL \
                    AND opening.realm_id=c.realm_id AND opening.stream_key=c.stream_key AND opening.stream_ref=c.stream_ref \
                    AND opening.stream_position<=jc.stream_position \
-                   AND oe.envelope->'actor_id'=jsonb_build_object('kind','account','account_id',a.member_account_id) \
-                   AND ((oe.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND c.stream_ref->>'kind'='realm') \
+                   AND ((oe.kind IN ('ak.invite.accept','ak.realm_invite_link.accept') AND c.stream_ref->>'kind'='realm' \
+                       AND oe.envelope->'actor_id'=jsonb_build_object('kind','account','account_id',a.member_account_id)) \
                      OR (oe.kind='ak.member.state' \
                        AND oe.envelope->'payload'->>'membership'='join' \
-                       AND oe.envelope->'payload'->'member_id'=oe.envelope->'actor_id')) \
+                       AND oe.envelope->'payload'->'member_id'=jsonb_build_object('kind','account','account_id',a.member_account_id))) \
                    AND jc.realm_id=c.realm_id AND jc.stream_key=c.stream_key AND jc.stream_ref=c.stream_ref \
                    AND jc.stream_position<c.stream_position \
                    AND f.original_submission_json IS NOT NULL AND f.terminal_outcome_json->'commit' IS NOT NULL \
@@ -4634,14 +4699,14 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             let join_commit: arkret_wire::RealmCommit = decode_json(row.join_commit_json, "bound leave opening Commit")?;
             let SelfAuthoritySubmitRequestBody::Event(submitted) = submission else { return Ok(false); };
             if held_event != *event || held_commit != *commit || accepted != *commit || submitted.event != *event
-                || join_event.actor_id != actor || join_event.realm_id != event.realm_id
+                || join_event.realm_id != event.realm_id
                 || join_event.scope_ref != event.scope_ref || join_commit.event_ref != join_event.event_id
                 || join_commit.stream_ref != stream
             { return Ok(false); }
             let member: arkret_wire::MemberStateValue = decode_json(row.member_value, "bound leave effective membership")?;
             if member != (arkret_wire::MemberStateValue { membership: arkret_wire::MembershipState::Leave, joined_at: None }) { return Ok(false); }
             let own_join = match join_event.kind {
-                arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept => true,
+                arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept => join_event.actor_id == actor,
                 arkret_wire::EventKind::MemberState => {
                     let value: MembershipPayload = serde_json::from_value(serde_json::to_value(&join_event.payload)
                         .map_err(PersistenceError::database)?).map_err(invalid)?;

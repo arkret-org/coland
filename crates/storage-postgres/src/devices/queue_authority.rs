@@ -86,6 +86,23 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
     {
         return Ok(());
     }
+    if welcome.recipient_actor_id.as_account_id().is_some() {
+        let actor = serde_json::json!(welcome.recipient_actor_id);
+        crate::authority_commit::replica::own_terminal::lock_recipient(
+            conn,
+            &welcome.realm_id,
+            &welcome.recipient_actor_id,
+        )
+        .await?;
+        let closed = sql_query("SELECT to_jsonb(own_terminal_covers_commit($1,$2)) AS payload")
+            .bind::<BigInt, _>(commit_event_pk)
+            .bind::<Jsonb, _>(actor)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn)
+            .await?;
+        if closed.payload == true {
+            return Ok(());
+        }
+    }
     let delivery_json = serde_json::to_value(welcome).map_err(PersistenceError::database)?;
     let existing = sql_query(
         "SELECT delivery_json FROM mls_welcome_deliveries WHERE welcome_id=$1 FOR UPDATE",

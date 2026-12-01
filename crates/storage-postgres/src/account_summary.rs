@@ -153,8 +153,10 @@ pub(crate) async fn publish_realm_account_summary_in_connection(
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<()> {
     let members = diesel::sql_query(
-        "SELECT member_id,membership FROM member_state_current_states \
-         WHERE realm_id=$1 ORDER BY member_id COLLATE \"C\"",
+        "SELECT m.member_id,m.membership FROM member_state_current_states m \
+         WHERE m.realm_id=$1 AND NOT EXISTS (SELECT 1 FROM replica_stream_anchors a \
+             WHERE a.realm_id=m.realm_id AND a.anchor_commit_id IS NULL AND a.join_commit_id=m.current_commit_id) \
+         ORDER BY m.member_id COLLATE \"C\"",
     )
     .bind::<Text, _>(realm_id.as_str())
     .load::<MemberRow>(&mut *conn)

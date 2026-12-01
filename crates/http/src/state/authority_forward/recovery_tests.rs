@@ -2258,13 +2258,22 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
 #[tokio::test]
 async fn accepted_own_leave_returns_original_bound_result_after_terminal_membership_and_keeps_reads_closed()
  {
-    accepted_own_leave_scenario().await;
+    accepted_own_leave_scenario(None).await;
+}
+
+#[tokio::test]
+async fn own_terminal_custody_closes_only_the_old_opening_in_both_arrival_orders() {
+    for opened in [false, true] {
+        accepted_own_leave_scenario(Some(opened)).await;
+    }
 }
 
 // Run the complete large fixture on the same default-stack Tokio thread.
 #[inline(never)]
-fn accepted_own_leave_scenario() -> std::pin::Pin<Box<impl std::future::Future<Output = ()>>> {
-    scenario_future(|| async {
+fn accepted_own_leave_scenario(
+    pending: Option<bool>,
+) -> std::pin::Pin<Box<impl std::future::Future<Output = ()>>> {
+    scenario_future(move || async move {
         let listener = registered_tls_peer();
         let base = format!("https://{}/", listener.listener.local_addr().unwrap());
         let (governor_state, governor_pool, _governor_lease) = station_with_webvh(base.clone());
@@ -2470,6 +2479,153 @@ fn accepted_own_leave_scenario() -> std::pin::Pin<Box<impl std::future::Future<O
         let realm = &join.authority_commit.event.realm_id;
         let event = &join.authority_commit.event;
         let commit = &join.authority_commit.commit;
+        if let Some(opened) = pending {
+            let opening = CommittedReplica {
+                local_service_id: origin.service_core_id(),
+                authority: join.authority_commit.expected_authority.clone(),
+                historical_commit: None,
+                event: event.clone(),
+                commit: commit.clone(),
+                producer_signer_fact: join.authority_commit.producer_signer_fact.clone(),
+                genesis_event_ref: None,
+                join_admission_receipt_digest: None,
+                role: CommittedReplicaRole::OpeningJoin {
+                    member_account_id: human.pcr.history.account.clone(),
+                },
+                received_at: commit.committed_at,
+                welcomes: vec![],
+            };
+            if opened {
+                store.install_committed_replica(&opening).await.unwrap();
+            }
+            let mut terminal = scenario_future(|| {
+                foreign_request(
+                    &origin,
+                    &human,
+                    &governor,
+                    &join.authority_commit,
+                    EventKind::MemberState,
+                    serde_json::json!({"realm_id":realm,"member_id":actor,"membership":"leave"}),
+                )
+            })
+            .await;
+            seal_service_commit(&mut terminal.authority_commit.commit, &governor_state);
+            scenario_future(|| async { uow.commit_event(terminal.clone()).await })
+                .await
+                .unwrap();
+            let ev = &terminal.authority_commit.event;
+            let lc = &terminal.authority_commit.commit;
+            let replica = CommittedReplica {
+                event: ev.clone(),
+                commit: lc.clone(),
+                role: CommittedReplicaRole::OwnLeave,
+                producer_signer_fact: terminal.authority_commit.producer_signer_fact.clone(),
+                ..opening.clone()
+            };
+            // A genuine signed terminal alone cannot grant a new receiver custody.
+            assert!(
+                store
+                    .install_committed_peer_replica(&replica, None)
+                    .await
+                    .is_err()
+            );
+            let original = EventAdmissionSubmission::new(ev.clone());
+            let business = SelfAuthoritySubmitRequestBody::Event(original.clone());
+            store.queue_event(ev, lc.committed_at).await.unwrap();
+            store
+                .retain_forwarded_submission(ev, &business, lc.committed_at)
+                .await
+                .unwrap();
+            let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
+                arkret_models_collaboration::authority_commit::PeerAuthorityForwardEventRequestBody {
+                    branch: arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
+                    event_submission: original,
+                    producer_device_evidence: Some(terminal.forwarded_producer_evidence.as_ref().unwrap().evidence.clone()),
+                    producer_agent_evidence: None, successor_device_evidence: None, mls_group_state_material: None, content_backup_sources: None,
+                });
+            store
+                .freeze_forwarded_peer_request(ev, &forward, None, lc.committed_at)
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .install_committed_peer_replica(&replica, None)
+                    .await
+                    .unwrap(),
+                (coland_storage::CommittedReplicaOutcome::Stored, false)
+            );
+            let reopened = PgAuthorityCommitStore {
+                pool: origin_pool.clone(),
+            };
+            assert_eq!(
+                reopened
+                    .install_committed_peer_replica(&replica, None)
+                    .await
+                    .unwrap(),
+                (coland_storage::CommittedReplicaOutcome::Duplicate, false)
+            );
+            assert!(
+                reopened
+                    .committed_event_by_commit_id(&lc.commit_id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                reopened
+                    .replica_anchor_for_stream(&lc.stream_ref)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            if opened {
+                assert_eq!(
+                    reopened.install_committed_replica(&opening).await.unwrap(),
+                    coland_storage::CommittedReplicaOutcome::Duplicate
+                );
+            } else {
+                assert!(reopened.install_committed_replica(&opening).await.is_err());
+            }
+            assert!(
+                reopened
+                    .replica_anchor_for_stream(&lc.stream_ref)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let mut newer = scenario_future(|| {
+                foreign_request(
+                    &origin,
+                    &human,
+                    &governor,
+                    &terminal.authority_commit,
+                    EventKind::MemberState,
+                    serde_json::json!({"realm_id":realm,"member_id":actor,"membership":"join"}),
+                )
+            })
+            .await;
+            seal_service_commit(&mut newer.authority_commit.commit, &governor_state);
+            scenario_future(|| async { uow.commit_event(newer.clone()).await })
+                .await
+                .unwrap();
+            let new_join = CommittedReplica {
+                event: newer.authority_commit.event.clone(),
+                commit: newer.authority_commit.commit.clone(),
+                producer_signer_fact: newer.authority_commit.producer_signer_fact.clone(),
+                ..opening
+            };
+            reopened.install_committed_replica(&new_join).await.unwrap();
+            assert_eq!(
+                reopened
+                    .replica_anchor_for_stream(&lc.stream_ref)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .join_commit,
+                new_join.commit
+            );
+            return;
+        }
         let key =
             ed25519_dalek::SigningKey::from_bytes(&historical_human::station_authority_seed());
         let route =

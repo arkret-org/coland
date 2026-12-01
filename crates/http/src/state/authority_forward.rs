@@ -34,6 +34,7 @@ use coland_storage::{ConflictCode, ForwardAttemptStatus, ForwardedProducerDevice
 
 use super::AppState;
 
+pub(super) mod own_membership;
 pub(super) mod owner_transfer;
 
 fn temporarily_unavailable(detail: impl std::fmt::Display) -> ServiceError {
@@ -1006,7 +1007,11 @@ fn require_federated_scope(event: &Event) -> ServiceResult<()> {
     Ok(())
 }
 
-async fn require_live_forward(state: &AppState, event: &arkret_wire::Event) -> ServiceResult<()> {
+async fn require_live_forward(
+    state: &AppState,
+    event: &arkret_wire::Event,
+    own_context: Option<(&coland_services::identity::SessionIdentityState, &DidCoreId)>,
+) -> ServiceResult<()> {
     require_federated_scope(event)?;
     super::authority_self_event_unit::require_governance_change_eligibility(state, event).await?;
     state
@@ -1033,6 +1038,25 @@ async fn require_live_forward(state: &AppState, event: &arkret_wire::Event) -> S
             .await?
             == Some(false)
         {
+            if let Some((session, governor)) = own_context
+                && own_membership::action(event, session).is_some()
+            {
+                let located = crate::routing::realm_join::resolve_verified_authority_of_service(
+                    state,
+                    &event.realm_id,
+                    governor,
+                )
+                .await
+                .map_err(|error| temporarily_unavailable(error.message))?;
+                if matches!(
+                    arkret_wire::GenesisGovernance::from_genesis(&located.bundle.genesis_event)
+                        .map_err(wire_refusal)?,
+                    arkret_wire::GenesisGovernance::Collaboration
+                ) {
+                    // This is a request to G, not a write based on the old replica.
+                    continue;
+                }
+            }
             return Err(ServiceError::protocol(
                 ErrorCode::FailedPrecondition,
                 "held stream has no live hosted-member authority",
@@ -1190,7 +1214,12 @@ async fn forward_self_event_inner(
     submission: EventAdmissionSubmission,
     session: Option<&coland_services::identity::SessionIdentityState>,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    require_live_forward(state, &submission.event).await?;
+    require_live_forward(
+        state,
+        &submission.event,
+        session.map(|caller| (caller, governance)),
+    )
+    .await?;
     // Device admission and Genesis material are preflight gates.  In
     // particular, a revoked/pending/fenced producer must leave no queued
     // Event behind at the forwarding Station.
@@ -1228,7 +1257,7 @@ async fn forward_self_event_inner(
         )
     })?;
     validate_recovery_caller(state, session, &submission.event).await?;
-    require_live_forward(state, &submission.event).await?;
+    require_live_forward(state, &submission.event, Some((session, governance))).await?;
     // Retain the producer's exact signed Event before any forwarding attempt.
     // A transport failure leaves this row queued for an exact replay or a
     // later committed replica; neither path makes it visible as accepted.
@@ -1298,7 +1327,7 @@ pub(super) async fn forward_self_mls(
     submission: MlsCommitSubmission,
     session: &coland_services::identity::SessionIdentityState,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    require_live_forward(state, &submission.commit_event).await?;
+    require_live_forward(state, &submission.commit_event, None).await?;
     // Match ordinary forwarding: the live device gate precedes every durable
     // forwarding effect, including the local queued Event.
     let public = forwarded_mls_public_material(state, &submission.commit_event)
@@ -1371,7 +1400,7 @@ pub(super) async fn forward_self_mls(
         fresh_producer_agent_evidence(state, &submission.commit_event).await?;
     let mut request = PeerAuthoritySubmitRequestBody::AuthorityForwardMls(request);
     fresh_device_request(state, governance, &mut request).await?;
-    require_live_forward(state, &submission.commit_event).await?;
+    require_live_forward(state, &submission.commit_event, None).await?;
 
     state
         .authority_commits()
@@ -1473,7 +1502,7 @@ async fn forward_approval_supplement(
         ));
     }
     let event = &next.commit_event;
-    require_live_forward(state, event).await?;
+    require_live_forward(state, event, None).await?;
     super::authority_producer_validation::verify_self_event_producer_key(state, session, event)
         .await?;
     let authority = state
@@ -1544,6 +1573,24 @@ async fn recover_matching_attempt(
         .map_err(|e| temporarily_unavailable(e.message))?
     };
     validate_recovery_caller(state, session, event).await?;
+
+    if let Some(request) = attempt.peer_request.as_deref()
+        && own_membership::action(event, session).is_some()
+        && matches!(
+            arkret_wire::GenesisGovernance::from_genesis(&located.bundle.genesis_event)
+                .map_err(wire_refusal)?,
+            arkret_wire::GenesisGovernance::Collaboration
+        )
+    {
+        if let Some(commit) = attempt.accepted_commit() {
+            if own_membership::confirm(state, session, request, commit, &located).await? {
+                return Ok(attempt.terminal_outcome.clone());
+            }
+        } else {
+            // Re-admit the same frozen business request with fresh device evidence.
+            return Ok(None);
+        }
+    }
 
     if attempt.accepted_commit().is_none() {
         let stream = arkret_wire::CommitStreamRef::from_scope(
@@ -1706,7 +1753,7 @@ async fn recover_pending_mls_forward(
                 state, session, event,
             )
             .await?;
-            require_live_forward(state, event).await?;
+            require_live_forward(state, event, None).await?;
             let mut fresh = forward.clone();
             fresh.producer_agent_evidence = fresh_producer_agent_evidence(state, event).await?;
             fresh.producer_device_evidence = None;
@@ -1831,7 +1878,7 @@ async fn send_forward(
     let mut governing_accepted = false;
     let result = async {
         validate_recovery_caller(state, session, event).await?;
-        require_live_forward(state, event).await?;
+        require_live_forward(state, event, Some((session, governance))).await?;
         if forwarded_device(&request).is_some() {
             state.persistence().retain_forward_request(&request).await?;
         }
@@ -1870,6 +1917,10 @@ async fn send_forward(
                 .retain_forwarded_outcome(event, &outcome, crate::wire::now())
                 .await?;
             validate_recovery_caller(state, session, event).await?;
+
+            if own_membership::confirm(state, session, frozen.as_ref(), commit, &located).await? {
+                return Ok(outcome);
+            }
 
             super::replica_anchor::ensure_forwarded_target(
                 state,

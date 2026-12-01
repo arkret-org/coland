@@ -864,12 +864,14 @@ async fn peer_intervals(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
     peer: &DidCoreId,
+    pending_opening: Option<&str>,
 ) -> PersistenceResult<(Vec<PeerInterval>, Vec<ActorId>)> {
     let rows = sql_query(
         "SELECT member_id, membership, current_commit_id, current_stream_position \
-         FROM member_state_current_states WHERE realm_id=$1 ORDER BY member_id",
+         FROM member_state_current_states WHERE realm_id=$1 AND current_commit_id IS DISTINCT FROM $2 ORDER BY member_id",
     )
     .bind::<Text, _>(realm_id.as_str())
+    .bind::<diesel::sql_types::Nullable<Text>, _>(pending_opening)
     .load::<HostedMemberRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -944,7 +946,7 @@ async fn peer_stream_intervals(
 ) -> PersistenceResult<(Vec<PeerInterval>, Vec<ActorId>)> {
     match stream {
         CommitStreamRef::RealmControl { .. } => Ok((Vec::new(), Vec::new())),
-        CommitStreamRef::Realm { realm_id } => peer_intervals(conn, realm_id, peer).await,
+        CommitStreamRef::Realm { realm_id } => peer_intervals(conn, realm_id, peer, None).await,
         _ => Ok((Vec::new(), Vec::new())),
     }
 }
@@ -958,6 +960,18 @@ pub(crate) async fn peer_replication_right_at_in_connection(
     position: u64,
 ) -> PersistenceResult<bool> {
     let (intervals, _) = peer_stream_intervals(conn, stream, peer).await?;
+    Ok(intervals.iter().any(|interval| interval.covers(position)))
+}
+
+/// A pending opening does not create an independently anchored interval.
+pub(crate) async fn peer_has_independent_interval(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    peer: &DidCoreId,
+    position: u64,
+    pending_opening: Option<&str>,
+) -> PersistenceResult<bool> {
+    let (intervals, _) = peer_intervals(conn, realm, peer, pending_opening).await?;
     Ok(intervals.iter().any(|interval| interval.covers(position)))
 }
 

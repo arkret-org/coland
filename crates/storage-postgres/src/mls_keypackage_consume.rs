@@ -85,11 +85,12 @@ pub(super) async fn ordinary_winner(
         .find(|c| c.claim_id == command.claim_id.as_str())
         .ok_or_else(|| conflict("winning claim is absent"))?;
     let proof = &claim.claim_attestation;
-    let Some(generation) = &proof.target_membership_commit_id else {
-        return Ok(false);
-    };
     let source: arkret_wire::RealmCommit = serde_json::from_value(row.payload["commit"].clone())
         .map_err(PersistenceError::database)?;
+    let Some(generation) = &proof.target_membership_commit_id else {
+        require_live_recipient(conn, &source, &proof.actor_id).await?;
+        return Ok(false);
+    };
     if source.realm_id != proof.intended_realm_id
         || source.committed_at >= proof.expires_at
         || proof.mls_group_id != receipt.mls_group_id
@@ -111,6 +112,7 @@ pub(super) async fn ordinary_winner(
     for realm in realms {
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &realm).await?;
     }
+    require_live_recipient(conn, &source, &proof.actor_id).await?;
     for endpoint in endpoints {
         endpoint.require_current(conn).await?;
     }
@@ -124,6 +126,31 @@ pub(super) async fn ordinary_winner(
     )
     .await?;
     Ok(true)
+}
+
+async fn require_live_recipient(
+    conn: &mut AsyncPgConnection,
+    source: &arkret_wire::RealmCommit,
+    actor: &arkret_wire::ActorId,
+) -> PersistenceResult<()> {
+    if actor.as_account_id().is_none() {
+        return Ok(());
+    }
+    crate::authority_commit::replica::own_terminal::lock_recipient(conn, &source.realm_id, actor)
+        .await?;
+    let closed = sql_query(
+        "SELECT to_jsonb(own_terminal_covers_commit(event_pk,$2)) AS payload
+        FROM realm_commits WHERE commit_id=$1",
+    )
+    .bind::<Text, _>(source.commit_id.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(actor))
+    .get_result::<JsonPayloadRow>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if closed.payload == true {
+        return Err(conflict("winning Add belongs to an ended membership"));
+    }
+    Ok(())
 }
 
 pub(crate) async fn consume(

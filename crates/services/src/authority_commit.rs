@@ -2321,7 +2321,7 @@ impl AuthorityCommitApplication {
     pub async fn install_committed_peer_replica(
         &self,
         replica: &coland_storage::CommittedReplica,
-        receipt: &coland_storage::IdempotencyRecord,
+        receipt: Option<&coland_storage::IdempotencyRecord>,
     ) -> ServiceResult<(coland_storage::CommittedReplicaOutcome, bool)> {
         Ok(self
             .store()
@@ -2385,6 +2385,18 @@ impl AuthorityCommitApplication {
         stream: &arkret_wire::CommitStreamRef,
     ) -> ServiceResult<Option<coland_storage::ReplicaStreamAnchor>> {
         Ok(self.store().replica_anchor_for_stream(stream).await?)
+    }
+
+    pub async fn can_confirm_own_membership_submission(
+        &self,
+        commit: &arkret_wire::RealmCommit,
+        actor: &arkret_wire::ActorId,
+        is_leave: bool,
+    ) -> ServiceResult<bool> {
+        Ok(self
+            .store()
+            .can_confirm_own_membership_submission(commit, actor, is_leave)
+            .await?)
     }
 
     pub async fn accepted_own_leave_bound_result(

@@ -82,6 +82,28 @@ async fn permanently_invalidated(
     conn: &mut AsyncPgConnection,
     proof: &arkret_wire::KeyPackageClaimAttestation,
 ) -> PersistenceResult<bool> {
+    let closed = sql_query(
+        "SELECT EXISTS(SELECT 1 FROM mls_recipient_claim_winners w
+        JOIN canonical_events e ON e.envelope->>'event_id'=w.commit_event_ref
+        WHERE w.claim_id=$1 AND own_terminal_covers_commit(e.pk,$2)
+        UNION ALL SELECT 1 FROM realm_commits j WHERE j.commit_id=$3 AND j.realm_id=$4
+        AND own_terminal_covers_commit(j.event_pk,$2)) AS present",
+    )
+    .bind::<Text, _>(proof.claim_id.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(proof.actor_id))
+    .bind::<Nullable<Text>, _>(
+        proof
+            .target_membership_commit_id
+            .as_ref()
+            .map(|j| j.as_str()),
+    )
+    .bind::<Text, _>(proof.intended_realm_id.as_str())
+    .get_result::<Presence>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if closed.present {
+        return Ok(true);
+    }
     // A later, accepted departure on this same authoritative stream ends exactly J.
     // A missing current row or incomplete replica supplies no such fact.
     if let Some(join) = &proof.target_membership_commit_id {

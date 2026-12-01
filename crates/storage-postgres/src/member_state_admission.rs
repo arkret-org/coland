@@ -728,6 +728,11 @@ async fn admit_member_state(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
     )
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if payload.membership == MembershipPayloadState::Knock && payload.reason.is_some() {
+        return Err(PersistenceError::SchemaViolation(
+            "an application to knock cannot carry free text".to_owned(),
+        ));
+    }
     if payload
         .realm_id
         .as_ref()

@@ -341,6 +341,7 @@ async fn accepted_controller(
 async fn pending_agent_handshake_reads(
     pool: &coland_storage_postgres::PgPool,
     principal: &std::sync::Arc<pcr_genesis::PcrGenesisFixture>,
+    project: &coland_storage::AuthorityCommitTransaction,
     head: &coland_storage::AuthorityCommitTransaction,
     sidecar: &SidecarId,
     sidecar_genesis: &arkret_wire::EventId,
@@ -352,6 +353,7 @@ async fn pending_agent_handshake_reads(
 ) {
     let pool = pool.clone();
     let principal = principal.clone();
+    let project = project.clone();
     let head = head.clone();
     let sidecar = sidecar.clone();
     let sidecar_genesis = sidecar_genesis.clone();
@@ -500,8 +502,7 @@ async fn pending_agent_handshake_reads(
                 .as_mut()
                 .unwrap()
                 .public_blobs = vec![public_blob(&info), public_blob(&tree)];
-            source_candidate(pool, &mut genesis).await;
-            let genesis = ordinary_realm::source_request(pool, genesis).await;
+            let genesis = ordinary_realm::source_pcr_request(pool, genesis).await;
             uow.commit_event(genesis.clone()).await.unwrap();
             let accepted_bindings = group.verified_leaf_bindings().unwrap();
             let update_binding = binding(Some(genesis.authority_commit.event.event_id.clone()), 0, 1);
@@ -552,8 +553,7 @@ async fn pending_agent_handshake_reads(
                 .unwrap()
                 .unwrap()
                 .value;
-            source_candidate(pool, &mut commit).await;
-            let commit = ordinary_realm::source_request(pool, commit).await;
+            let commit = ordinary_realm::source_pcr_request(pool, commit).await;
             uow.commit_event(commit.clone()).await.unwrap();
             group
                 .install_accepted_commit(
@@ -566,10 +566,10 @@ async fn pending_agent_handshake_reads(
                 .unwrap();
             group.install_verified_leaf_bindings(accepted_bindings).unwrap();
             let strand = ordinary_realm::next_request(
-                head,
+                &project,
                 EventKind::StrandCreate,
                 &controller.principal_id,
-                serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
+                serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":project.event.realm_id,
                     "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
                     "metadata":{"title":"Pending Sidecar source"},"state":"active","created_by":actor,
                     "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
@@ -586,8 +586,7 @@ async fn pending_agent_handshake_reads(
                 }),
                 &commit.authority_commit,
             );
-            source_candidate(pool, &mut context).await;
-            let context = ordinary_realm::source_request(pool, context).await;
+            let context = ordinary_realm::source_pcr_request(pool, context).await;
             uow.commit_event(context.clone()).await.unwrap();
             (group, tracker, genesis, commit, context, info, tree)
         })
@@ -1236,6 +1235,7 @@ async fn pending_sidecar_handshake_scenario() {
     Box::pin(pending_agent_handshake_reads(
         &pool,
         &principal,
+        parent,
         &join.authority_commit,
         &sidecar,
         &create.authority_commit.event.event_id,
@@ -1769,7 +1769,7 @@ async fn consumed_sidecar_agent_scenario(
 ) {
     use coland_storage::AgentControlAdmissionWrite;
     eprintln!("[2135-stage] consumed_scenario_poll_started=1");
-    let (database, resolution, principal, create, agent_did, agent, genesis,
+    let (database, resolution, principal, project, create, agent_did, agent, genesis,
         key_event, key_commit, join, delegation, station_did, historical_station, content_scope) = fixture_step(fixture_future(move || async move {
         let database = TestDatabase::lease().await;
         let pool = database.pool();
@@ -1799,17 +1799,7 @@ async fn consumed_sidecar_agent_scenario(
             .await
             .unwrap();
         let parent = realm.transactions.last().unwrap();
-        let create = ordinary_realm::next_request(
-            parent,
-            EventKind::SidecarCreate,
-            &controller.principal_id,
-            serde_json::json!({}),
-            parent.commit.committed_at,
-        );
-        let create = ordinary_realm::source_request(&pool, create).await;
-        fixture_commit_step(&pool, create.clone()).await.unwrap();
-        let realm_id = &create.authority_commit.event.realm_id;
-        let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
+        let realm_id = &principal.unit.transactions[0].event.realm_id;
         let content_scope = Some({
             let mut scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
                 serde_json::from_value(serde_json::json!({
@@ -1828,6 +1818,12 @@ async fn consumed_sidecar_agent_scenario(
         let (agent, genesis, provision_ref) = fixture_future(|| provision_owned_agent_with_did_and_scope(
             &pool, &principal, agent_did.clone(), content_scope.as_ref(),
         )).await;
+        // Provision advanced the controller PCR. Create the private Sidecar at
+        // its actual head, retaining the ordinary project only as the locator.
+        let create = ordinary_realm::private_create(&pool, parent, controller).await;
+        let create = ordinary_realm::source_pcr_request(&pool, create).await;
+        fixture_commit_step(&pool, create.clone()).await.unwrap();
+        let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
         let no_key = read(&pool, realm_id, &sidecar, controller)
             .await
             .unwrap()
@@ -1875,18 +1871,19 @@ async fn consumed_sidecar_agent_scenario(
             .unwrap();
         assert!(not_joined.desired_agent_ids.is_empty());
         assert_eq!(not_joined.participant_authority_digest, no_key.participant_authority_digest);
-        let join = ordinary_realm::next_request(
-            &create.authority_commit,
-            EventKind::MemberState,
-            &controller.principal_id,
-            serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
-                "agent_controller_binding": {"controller_account_id":controller,
-                    "controller_membership_generation_ref":parent.event.event_id}}),
-            key_commit.committed_at + chrono::TimeDelta::milliseconds(1),
-        );
-        let join = ordinary_realm::source_request(&pool, join).await;
+        let scope = arkret_wire::ScopeRef::Sidecar {realm_id: realm_id.clone(), sidecar_id: sidecar.clone()};
+        let at = key_commit.committed_at.max(create.authority_commit.commit.committed_at) + chrono::TimeDelta::milliseconds(1);
+        let signed = device_authorization_history::sign_event(
+            ordinary_realm::event_for_actor(EventKind::SidecarMemberState, scope.clone(), arkret_wire::ActorId::account(controller.clone()),
+                serde_json::json!({"agent_account_id":agent,"membership":"join"}), at),
+            principal.history.device_verification_method.clone(), principal.history.founding_device_signing_seed);
+        let mut join = ordinary_realm::request_for_event(&create.authority_commit, signed, at);
+        join.authority_commit.commit.stream_ref = arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap();
+        join.authority_commit.commit.stream_position = 0;
+        join.authority_commit.commit.previous_commit_ref = None;
+        let join = ordinary_realm::source_pcr_request(&pool, join).await;
         fixture_commit_step(&pool, join.clone()).await.unwrap();
-        (database, resolution, principal, create, agent_did, agent, genesis,
+        (database, resolution, principal, parent.clone(), create, agent_did, agent, genesis,
             key_event, key_commit, join, delegation, station_did, historical_station, content_scope)
     }))
         .await;
@@ -1900,6 +1897,7 @@ async fn consumed_sidecar_agent_scenario(
         pending_agent_handshake_reads(
             &pool,
             &principal,
+            &project,
             &join.authority_commit,
             &sidecar,
             &create.authority_commit.event.event_id,
@@ -2286,8 +2284,7 @@ async fn consumed_sidecar_agent_scenario(
             )),
         }];
         request.authority_commit.recipient_queue_capacity = 8;
-        source_candidate(&pool, &mut request).await;
-        let request = ordinary_realm::source_request(&pool, request).await;
+        let request = ordinary_realm::source_pcr_request(&pool, request).await;
         fixture_commit_step(&pool, request.clone()).await.unwrap();
         let accepted = arkret_wire::CommittedEventFullView {
             event: request.authority_commit.event.clone(),

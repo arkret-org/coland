@@ -577,7 +577,7 @@ async fn pending_agent_handshake_reads(
             );
             let strand = ordinary_realm::source_request(pool, strand).await;
             uow.commit_event(strand.clone()).await.unwrap();
-            let mut context = make_request(
+            let context = make_request(
                 EventKind::SidecarContextAttach,
                 serde_json::json!({
                     "sidecar_id":sidecar,

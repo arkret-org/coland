@@ -63,6 +63,50 @@ pub(super) async fn lock_delivery_order_in_transaction(
     Ok(())
 }
 
+/// Retain the exact historical identity after verified, permanent loss of
+/// delivery rights. No current Device binding may replace the old one.
+pub(crate) async fn record_invalidated_replica(
+    conn: &mut AsyncPgConnection,
+    verified: &coland_storage::VerifiedMlsWelcome,
+    event_pk: i64,
+    at: chrono::DateTime<Utc>,
+) -> Result<(), PgTransactionError> {
+    let delivery = &verified.delivery;
+    delivery
+        .validate_shape()
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    let proof = &verified
+        .claim_source
+        .as_ref()
+        .ok_or_else(|| {
+            PersistenceError::SchemaViolation("missing historical Welcome claim".into())
+        })?
+        .claim_attestation;
+    let (kind, device, method) = match &delivery.recipient_endpoint {
+        MlsWelcomeRecipientEndpoint::Device { device_id } => {
+            ("device", Some(device_id.as_str()), None)
+        }
+        MlsWelcomeRecipientEndpoint::AgentRuntime {
+            verification_method,
+        } => ("agent_runtime", None, Some(verification_method.as_str())),
+    };
+    lock_delivery_order_in_transaction(conn).await?;
+    // The claim binding is checked under the H ledger lock before reaching
+    // this first insert. A colliding Welcome ID or claim aborts its savepoint.
+    sql_query("INSERT INTO mls_welcome_deliveries (welcome_id, realm_id, commit_event_pk, recipient,
+          recipient_endpoint_kind, recipient_device_id, recipient_verification_method, recipient_authorization_event_ref,
+          keypackage_claim_ref, target_membership_commit_id, delivery_json, state, queued_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'invalidated',$12)")
+        .bind::<Text,_>(delivery.welcome_id.as_str()).bind::<Text,_>(delivery.realm_id.as_str())
+        .bind::<BigInt,_>(event_pk).bind::<Text,_>(queue_subject(&delivery.recipient_actor_id)?)
+        .bind::<Text,_>(kind).bind::<Nullable<Text>,_>(device).bind::<Nullable<Text>,_>(method)
+        .bind::<Text,_>(proof.authorization_event_ref.as_str()).bind::<Text,_>(proof.claim_id.as_str())
+        .bind::<Nullable<Text>,_>(proof.target_membership_commit_id.as_ref().map(|id| id.as_str()))
+        .bind::<Jsonb,_>(serde_json::json!(delivery)).bind::<Timestamptz,_>(at)
+        .execute(conn).await?;
+    Ok(())
+}
+
 /// Enqueue the original signed Welcome on the caller's accepted MLS Commit
 /// transaction. The outbox row is also the recipient queue row: it gets the
 /// same durable position sequence used by ordinary device messages.
@@ -93,21 +137,12 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
         return Ok(());
     }
     if welcome.recipient_actor_id.as_account_id().is_some() {
-        let actor = serde_json::json!(welcome.recipient_actor_id);
         crate::authority_commit::replica::own_terminal::lock_recipient(
             conn,
             &welcome.realm_id,
             &welcome.recipient_actor_id,
         )
         .await?;
-        let closed = sql_query("SELECT to_jsonb(own_terminal_covers_commit($1,$2)) AS payload")
-            .bind::<BigInt, _>(commit_event_pk)
-            .bind::<Jsonb, _>(actor)
-            .get_result::<crate::JsonPayloadRow>(&mut *conn)
-            .await?;
-        if closed.payload == true {
-            return Ok(());
-        }
     }
     let delivery_json = serde_json::to_value(welcome).map_err(PersistenceError::database)?;
     let existing = sql_query(
@@ -374,7 +409,7 @@ async fn insert_mls_welcome(
          (welcome_id, realm_id, commit_event_pk, recipient, recipient_endpoint_kind, \
           recipient_device_id, recipient_verification_method, recipient_authorization_event_ref, \
           recipient_device_authorization, keypackage_claim_ref, delivery_json, state, queued_at, target_membership_commit_id, position) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN EXISTS (
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN own_terminal_covers_commit($3,$11::jsonb->'recipient_actor_id') OR EXISTS (
             SELECT 1 FROM realm_commits original JOIN member_state_current_states m
               ON m.realm_id=original.realm_id AND m.member_id=$13 AND m.current_stream_position>original.stream_position
               AND m.membership IN ('leave','ban','join')

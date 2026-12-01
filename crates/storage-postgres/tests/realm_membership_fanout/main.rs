@@ -5534,12 +5534,11 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         .unwrap();
     }
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let device = pcr_genesis::PcrGenesisFixture::new(
+    let mut fixture = pcr_genesis::PcrGenesisFixture::new(
         device_authorization_history::did_web_station(&member_station()),
-    )
-    .admit_founding_device(&persistence)
-    .await
-    .unwrap();
+    );
+    fixture.register_private_owner(&persistence).await.unwrap();
+    let device = fixture.admit_founding_device(&persistence).await.unwrap();
     let bob = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         device.principal_id.clone(),
         member_station(),
@@ -5705,6 +5704,67 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         arkret_canonical::canonical_sha256(&first.claim_source.as_ref().unwrap().claim_attestation)
             .unwrap()
     );
+    drop(conn);
+
+    // H installed the Add but first receives a second exact Welcome only
+    // after the recipient's signed departure. Neither replay revives it.
+    let late_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
+    let late_key = member_claim(&pool, &late_id, "claimed").await;
+    let mut late = replicated_welcome(&commit, &bob, &device.device_id, &late_id, late_key.clone());
+    let (source, outcome) = recipient_claim_source(
+        &commit,
+        &late,
+        &late_key,
+        &device.authorization_ref.event_id,
+    );
+    late.claim_source = Some(source);
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query("UPDATE peer_keypackage_claims SET outcome=$1 WHERE source_id=$2 AND claim_request_id=$3 AND request_digest=$4")
+        .bind::<Jsonb,_>(outcome).bind::<Text,_>(&late_key.source_id).bind::<Text,_>(&late_key.claim_request_id)
+        .bind::<Text,_>(&late_key.request_digest).execute(&mut *conn).await.unwrap();
+    drop(conn);
+    let leave = membership_request(&commit.authority_commit, bob.clone(), &bob, "leave");
+    store
+        .install_committed_replica(&replica(&unit, &leave, false))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        store
+            .queue_replicated_welcomes(
+                &commit.authority_commit.event,
+                &commit.authority_commit.commit,
+                Some(&genesis_ref),
+                std::slice::from_ref(&late),
+                commit.authority_commit.commit.committed_at,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(recipient_winner_count(&pool).await, 2);
+    #[derive(diesel::QueryableByName)]
+    struct Original {
+        #[diesel(sql_type=Jsonb)]
+        delivery_json: serde_json::Value,
+        #[diesel(sql_type=Text)]
+        state: String,
+    }
+    let mut conn = pool.get().await.unwrap();
+    let original = diesel::sql_query(
+        "SELECT delivery_json,state FROM mls_welcome_deliveries WHERE keypackage_claim_ref=$1",
+    )
+    .bind::<Text, _>(&late_id)
+    .get_result::<Original>(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(original.delivery_json, serde_json::json!(late.delivery));
+    assert_eq!(original.state, "invalidated");
+    drop(conn);
+    let binding = coland_storage_postgres::PgMlsKeyPackageStore { pool: pool.clone() }
+        .get_claim_welcome_binding(&late_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.welcome_id, late.delivery.welcome_id.to_string());
 }
 
 /// Private source candidates never establish peer obligations. Shared candidates

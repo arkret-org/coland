@@ -958,13 +958,6 @@ async fn queue_one_replicated_welcome(
             "a replicated Welcome names another Commit".to_owned(),
         ));
     }
-    require_joined_recipient(
-        conn,
-        &event.realm_id,
-        &event.scope_ref,
-        &delivery.recipient_actor_id,
-    )
-    .await?;
     let source = welcome
         .claim_source
         .as_ref()
@@ -1038,7 +1031,6 @@ async fn queue_one_replicated_welcome(
         bind_claim_welcome_in_connection(conn, claim, delivery).await?;
         return Ok(());
     }
-    require_native_welcome_target(conn, welcome).await?;
     if is_frozen_recovery_claim(conn, welcome, claim, &proof.authorization_event_ref).await? {
         // The governor accepted this Add while its claim was live. Reconcile
         // the winning original without creating a Welcome delivery or an ACK
@@ -1046,6 +1038,16 @@ async fn queue_one_replicated_welcome(
         require_live_claim(conn, claim, Some(commit.committed_at), true).await?;
         return Ok(());
     }
+    // Only irreversible facts about this exact original close a late delivery.
+    // Missing replica evidence is evaluated when reading the recipient queue.
+    if crate::mls_claim_closure::permanently_invalidated(conn, proof).await? {
+        require_live_claim(conn, claim, Some(commit.committed_at), true).await?;
+        crate::devices::record_invalidated_replica(conn, welcome, event_pk, at)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
+        return bind_claim_welcome_in_connection(conn, claim, delivery).await;
+    }
+    require_native_welcome_target(conn, welcome).await?;
     require_live_claim(conn, claim, Some(commit.committed_at), false).await?;
     crate::devices::enqueue_mls_welcome_in_connection(conn, welcome, event_pk, at, None)
         .await

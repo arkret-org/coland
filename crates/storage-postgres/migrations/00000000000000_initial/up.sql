@@ -1478,7 +1478,7 @@ CREATE TABLE public.mls_welcome_deliveries (
     ),
     CONSTRAINT mls_welcome_deliveries_endpoint_fields CHECK (
         (recipient_endpoint_kind = 'device' AND recipient_device_id IS NOT NULL
-            AND recipient_verification_method IS NULL AND recipient_device_authorization IS NOT NULL)
+            AND recipient_verification_method IS NULL AND (recipient_device_authorization IS NOT NULL OR state='invalidated'))
         OR (recipient_endpoint_kind = 'agent_runtime' AND recipient_device_id IS NULL
             AND recipient_verification_method IS NOT NULL AND recipient_device_authorization IS NULL)
     )

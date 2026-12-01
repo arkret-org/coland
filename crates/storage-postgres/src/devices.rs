@@ -4,6 +4,7 @@ mod welcome_visibility;
 
 pub(crate) use queue_authority::{
     enqueue_mls_welcome_in_connection, invalidate_previous_membership_welcomes,
+    record_invalidated_replica,
 };
 
 use super::{

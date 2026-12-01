@@ -66,7 +66,7 @@ pub(crate) async fn entry_state(
     }
     // The exact old endpoint can never receive this ciphertext again. Retain the
     // independent consume receipt, even when revocation ended the ACK obligation.
-    if facts["delivery"] == "queued" {
+    if matches!(facts["delivery"].as_str(), Some("queued" | "deferred")) {
         sql_query("UPDATE mls_welcome_deliveries SET state='invalidated' WHERE keypackage_claim_ref=$1 AND welcome_id=$2 AND state IN ('queued','deferred')")
             .bind::<Text,_>(proof.claim_id.as_str()).bind::<Nullable<Text>,_>(facts["welcome"].as_str())
             .execute(conn).await.map_err(PersistenceError::database)?;
@@ -78,7 +78,7 @@ pub(crate) async fn entry_state(
     }))
 }
 
-async fn permanently_invalidated(
+pub(crate) async fn permanently_invalidated(
     conn: &mut AsyncPgConnection,
     proof: &arkret_wire::KeyPackageClaimAttestation,
 ) -> PersistenceResult<bool> {
@@ -86,6 +86,13 @@ async fn permanently_invalidated(
         "SELECT EXISTS(SELECT 1 FROM mls_recipient_claim_winners w
         JOIN canonical_events e ON e.envelope->>'event_id'=w.commit_event_ref
         WHERE w.claim_id=$1 AND own_terminal_covers_commit(e.pk,$2)
+        UNION ALL SELECT 1 FROM mls_recipient_claim_winners w
+        JOIN canonical_events e ON e.envelope->>'event_id'=w.commit_event_ref
+        JOIN realm_commits original ON original.event_pk=e.pk
+        JOIN realm_commits later ON later.stream_key=original.stream_key AND later.stream_position>original.stream_position
+        JOIN canonical_events le ON le.pk=later.event_pk
+        WHERE w.claim_id=$1 AND le.state='committed' AND le.kind='ak.member.state'
+          AND le.envelope#>'{payload,member_id}'=$2 AND le.envelope#>>'{payload,membership}' IN ('join','leave','ban')
         UNION ALL SELECT 1 FROM realm_commits j WHERE j.commit_id=$3 AND j.realm_id=$4
         AND own_terminal_covers_commit(j.event_pk,$2)) AS present",
     )

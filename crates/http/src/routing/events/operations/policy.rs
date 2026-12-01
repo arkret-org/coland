@@ -278,7 +278,6 @@ async fn validate_agent_operation_membership(
     reason = "focused policy tests stay adjacent to the public policy entry point"
 )]
 mod tests {
-    use coland_storage_postgres::Db;
 
     use super::*;
 

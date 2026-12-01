@@ -255,12 +255,12 @@ async fn confirm_governors(
     for row in rows {
         let realm = serde_json::from_value(row.payload["realm"].clone()).map_err(invalid)?;
         let governor = serde_json::from_value(row.payload["service"].clone()).map_err(invalid)?;
-        if !remote.heads.contains_key(&realm) {
-            let assertion = materials.governor_head(&realm, &governor).await?;
-            if assertion.realm_id != realm || assertion.current_service_id != governor {
+        if let std::collections::btree_map::Entry::Vacant(slot) = remote.heads.entry(realm) {
+            let assertion = materials.governor_head(slot.key(), &governor).await?;
+            if &assertion.realm_id != slot.key() || assertion.current_service_id != governor {
                 return Err(invalid("governor changed during confirmation"));
             }
-            remote.heads.insert(realm, assertion);
+            slot.insert(assertion);
         }
         let scope = serde_json::from_value(row.payload["scope"].clone()).map_err(invalid)?;
         if let Some(request) = missing_publication(pool, &scope).await?
@@ -338,8 +338,7 @@ async fn entry(
     pcr_cut: &CommittedEventRef,
     conn: &mut AsyncPgConnection,
     service: &DidCoreId,
-    scope: ScopeRef,
-    genesis: EventId,
+    (scope, genesis): (ScopeRef, EventId),
     replacement: &ContentEndpoint,
 ) -> PersistenceResult<Option<ContentRecoveryInventoryEntry>> {
     let realm = scope
@@ -892,18 +891,9 @@ async fn prepare(
         return Ok(false);
     }
     let mut entries = Vec::new();
-    for (scope, genesis) in groups.into_values() {
-        let Some(entry) = entry(
-            remote,
-            materials,
-            &cut,
-            conn,
-            service,
-            scope,
-            genesis,
-            &replacement,
-        )
-        .await?
+    for group in groups.into_values() {
+        let Some(entry) =
+            entry(remote, materials, &cut, conn, service, group, &replacement).await?
         else {
             return Ok(false);
         };

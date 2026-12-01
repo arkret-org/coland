@@ -426,17 +426,11 @@ impl PersistenceHandle {
     }
     pub async fn keypackage_disposal(
         &self,
-        reference: &arkret_wire::NonEmptyString,
-        owner: &arkret_wire::MlsJoinSigner,
-        issuer: &arkret_wire::DidCoreId,
-        method: &arkret_wire::DidUrl,
-        expires_at: chrono::DateTime<chrono::Utc>,
-        native: Option<&coland_storage::AppletManagedDeviceScopeGuard>,
-        sign: &coland_storage::ClaimSigner,
+        request: coland_storage::KeyPackageDisposalRead<'_>,
     ) -> PersistenceResult<arkret_wire::KeyPackageDisposalResponseBody> {
         self.persistence
             .mls_key_packages()
-            .keypackage_disposal(reference, owner, issuer, method, expires_at, native, sign)
+            .keypackage_disposal(request)
             .await
     }
     pub async fn resumable_claim_batches(
@@ -870,8 +864,6 @@ impl PersistenceHandle {
             .open_directed_invites_for_invitee(invitee, realm_id)
             .await
     }
-
-    /// Invite results, optionally across all Realms, at one committed cut.
 
     pub async fn join_policy(
         &self,

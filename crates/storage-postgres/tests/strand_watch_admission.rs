@@ -465,30 +465,6 @@ async fn watch_projection_fault_rolls_back_event_commit_and_outbox() {
     ));
 }
 
-fn scoped_request(
-    previous: &coland_storage::AuthorityCommitTransaction,
-    scope: arkret_wire::ScopeRef,
-    kind: arkret_wire::EventKind,
-    payload: Value,
-    at: chrono::DateTime<chrono::Utc>,
-) -> EventCommitRequest {
-    let event = ordinary_realm::event_for_actor(
-        kind,
-        scope.clone(),
-        previous.event.actor_id.clone(),
-        payload,
-        at,
-    );
-    let stream = arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap();
-    let mut request = ordinary_realm::request_for_event(previous, event, at);
-    if previous.commit.stream_ref != stream {
-        request.authority_commit.commit.stream_position = 0;
-        request.authority_commit.commit.previous_commit_ref = None;
-    }
-    request.authority_commit.commit.stream_ref = stream;
-    request
-}
-
 #[tokio::test]
 async fn original_author_does_not_replace_the_full_watcher_selector_when_current_is_lost() {
     let database = TestDatabase::lease().await;

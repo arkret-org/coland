@@ -16,8 +16,8 @@
 //!   exact Commit. A recipient on this Station names a live claim of this Station's claim ledger
 //!   whose destination-signed receipt binds the requester, target, Realm, group, endpoint and
 //!   KeyPackage (device-lifecycle.md claim ledger rules), and its claimed KeyPackage is exactly one
-//!   leaf the Commit adds. For a remote recipient G verifies H's signed per-package proof
-//!   against the frozen issuer resolution and the RFC leaf. G can accept while H is offline.
+//!   leaf the Commit adds. For a remote recipient G verifies H's signed per-package proof against
+//!   the frozen issuer resolution and the RFC leaf. G can accept while H is offline.
 //!
 //! The accepting transaction then re-decides everything that can change
 //! concurrently at one cut: same-cut authorization, the current group the
@@ -267,7 +267,7 @@ async fn admit_mls_event_inner(
                 None
             };
             match prepare_commit(state, event, group_state_material, recovery_source).await? {
-                PreparedCommit::Ready(installation, added_leaves) => (installation, added_leaves),
+                PreparedCommit::Ready(installation, added_leaves) => (*installation, added_leaves),
                 PreparedCommit::KeyAccessRefused(added_leaves) => {
                     // A malformed or unsealed Welcome is a request refusal,
                     // never a durable Event-level rejection.
@@ -659,7 +659,7 @@ async fn stage_mls_public_blob(
 /// scope's current group, whose resulting GroupContext binding is the
 /// payload binding and names the current base, epoch and key-access revision.
 enum PreparedCommit {
-    Ready(MlsStateInstallation, Vec<MlsPublicEndpointLeaf>),
+    Ready(Box<MlsStateInstallation>, Vec<MlsPublicEndpointLeaf>),
     KeyAccessRefused(Vec<MlsPublicEndpointLeaf>),
 }
 
@@ -669,7 +669,7 @@ async fn verify_commit(
     event: &Event,
 ) -> ServiceResult<(MlsStateInstallation, Vec<MlsPublicEndpointLeaf>)> {
     match prepare_commit(state, event, None, None).await? {
-        PreparedCommit::Ready(installation, leaves) => Ok((installation, leaves)),
+        PreparedCommit::Ready(installation, leaves) => Ok((*installation, leaves)),
         PreparedCommit::KeyAccessRefused(_) => Err(binding_mismatch(
             "the Commit does not cover the current key-access revision",
         )),
@@ -915,7 +915,7 @@ async fn prepare_commit(
         stage_mls_public_blob(state, payload.ratchet_tree_ref(), tree).await?,
     ];
     Ok(PreparedCommit::Ready(
-        MlsStateInstallation {
+        Box::new(MlsStateInstallation {
             recovery_source,
             effective_scope: event.scope_ref.clone(),
             base: Some(MlsInstalledBase {
@@ -929,7 +929,7 @@ async fn prepare_commit(
             member_principals,
             consumed_proposals,
             public_blobs,
-        },
+        }),
         if external.is_some() {
             Vec::new()
         } else {

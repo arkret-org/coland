@@ -753,7 +753,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
     let ordinary_device_join = match event.kind {
         arkret_wire::EventKind::MemberState => {
             event.payload.get("membership").and_then(|s| s.as_str()) == Some("join")
-                && event.payload.get("agent_controller_binding").is_none()
+                && !event.payload.contains_key("agent_controller_binding")
                 && event
                     .payload
                     .get("member_id")

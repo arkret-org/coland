@@ -8,7 +8,7 @@
 //! hot Realm's history or the number of Realms. A sequential scan of either
 //! table fails the matrix outright.
 
-use diesel::sql_types::{Array, BigInt, Json, Jsonb, Text};
+use diesel::sql_types::{Array, BigInt, Json, Text};
 use diesel_async::SimpleAsyncConnection;
 use horme::RunQueryDsl;
 use serde_json::Value;

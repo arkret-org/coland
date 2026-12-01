@@ -308,7 +308,7 @@ pub struct MlsApprovalAttempt {
 
 #[derive(Debug)]
 pub enum MlsSubmissionOutcome {
-    Accepted(arkret_wire::RealmCommit),
+    Accepted(Box<arkret_wire::RealmCommit>),
     MissingApprovals(Box<arkret_wire::problem_details::Problem>),
 }
 

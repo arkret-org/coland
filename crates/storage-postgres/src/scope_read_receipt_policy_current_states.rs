@@ -155,16 +155,16 @@ mod tests {
                 stream_position: 1,
             };
             let value = serde_json::json!({"disclosure":if i==0 {"required"} else {"disabled"}});
-            install(&mut conn, &realm, scope, &stream, &revision, &value, at)
+            install(&mut conn, realm, scope, &stream, &revision, &value, at)
                 .await
                 .unwrap();
-            install(&mut conn, &realm, scope, &stream, &revision, &value, at)
+            install(&mut conn, realm, scope, &stream, &revision, &value, at)
                 .await
                 .unwrap();
             assert!(
                 install(
                     &mut conn,
-                    &realm,
+                    realm,
                     scope,
                     &stream,
                     &revision,
@@ -179,12 +179,12 @@ mod tests {
                 stream_position: 9_007_199_254_740_992,
             };
             assert!(matches!(
-                install(&mut conn, &realm, scope, &stream, &overflow, &value, at).await,
+                install(&mut conn, realm, scope, &stream, &overflow, &value, at).await,
                 Err(PersistenceError::SchemaViolation(_))
             ));
             let other = arkret_wire::CommitStreamRef::from_scope(&scopes[1 - i], None).unwrap();
             assert!(matches!(
-                install(&mut conn, &realm, scope, &other, &revision, &value, at).await,
+                install(&mut conn, realm, scope, &other, &revision, &value, at).await,
                 Err(PersistenceError::SchemaViolation(_))
             ));
             for invalid in [
@@ -193,7 +193,7 @@ mod tests {
                 serde_json::json!({"scope_overrides_allowed":false}),
             ] {
                 assert!(matches!(
-                    install(&mut conn, &realm, scope, &stream, &revision, &invalid, at).await,
+                    install(&mut conn, realm, scope, &stream, &revision, &invalid, at).await,
                     Err(PersistenceError::SchemaViolation(_))
                 ));
             }

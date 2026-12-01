@@ -70,8 +70,8 @@ async fn current(
     let realm = crate::morph_projection_reads::human_realm_in_connection(conn, owner).await?;
     crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &realm).await?;
-    if let Some(sidecar) = sidecar {
-        if crate::sidecar_access::controller_account_in_connection(conn, &realm, sidecar)
+    if let Some(sidecar) = sidecar
+        && (crate::sidecar_access::controller_account_in_connection(conn, &realm, sidecar)
             .await?
             .as_ref()
             != Some(owner)
@@ -88,10 +88,9 @@ async fn current(
                 conn, &realm, sidecar, &custodian,
             )
             .await?
-            .is_none()
-        {
-            return Err(denied());
-        }
+            .is_none())
+    {
+        return Err(denied());
     }
     crate::agent_current_states::lock_agent_producer_current(
         conn,

@@ -1400,7 +1400,7 @@ pub(crate) async fn media_service_anchor_for_account(
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 value.validate().map_err(PersistenceError::database)?;
                 return Ok(MediaServiceAnchorRead::Anchored {
-                    value, revision: revision.clone(), generation, realm_head: head,
+                    value, revision: revision.clone(), generation, realm_head: Box::new(head),
                 });
             }
             MemberCut::Member { generation, realm_head } => (generation, realm_head.ok_or_else(unavailable)?),
@@ -1432,7 +1432,7 @@ pub(crate) async fn media_service_anchor_for_account(
         let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
         value.validate().map_err(PersistenceError::database)?;
-        Ok(MediaServiceAnchorRead::Anchored { value,revision,generation,realm_head })
+        Ok(MediaServiceAnchorRead::Anchored { value,revision,generation,realm_head: Box::new(realm_head) })
 
     })
     .await

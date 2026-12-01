@@ -111,7 +111,7 @@ pub enum MediaServiceAnchorRead {
         value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue,
         revision: arkret_wire::CurrentRevision,
         generation: u64,
-        realm_head: arkret_wire::CommitStreamHead,
+        realm_head: Box<arkret_wire::CommitStreamHead>,
     },
 }
 
@@ -275,8 +275,8 @@ impl DirectConversationReplicaCut {
 /// Signs the exact material proved at an issuance cut. It runs inside that
 /// cut, so it must be synchronous and must not read other state.
 pub enum MembershipCompensationExecutorSource {
-    Station(arkret_models_identity::AuthenticatedServiceResolution),
-    ForwardedDevice(arkret_models_identity::ForwardAccountDeviceSignerEvidence),
+    Station(Box<arkret_models_identity::AuthenticatedServiceResolution>),
+    ForwardedDevice(Box<arkret_models_identity::ForwardAccountDeviceSignerEvidence>),
     LocalDevice(crate::DeviceRevocationGateSelector),
 }
 

@@ -24,10 +24,6 @@ mod scope_custody_receipt;
 #[path = "../support/sidecar_agent.rs"]
 mod sidecar_agent;
 mod sidecar_exchange_controls;
-#[expect(
-    dead_code,
-    reason = "This integration binary uses only its subset of the shared readiness fixture."
-)]
 mod sidecar_readiness;
 
 #[path = "../support/agent_scope_custody.rs"]
@@ -12720,7 +12716,7 @@ async fn build_native_reply_preparation_fixture(
         .await
         .unwrap()
     );
-    let mut effective_scope = arkret_wire::ScopeRef::Realm {
+    let _effective_scope = arkret_wire::ScopeRef::Realm {
         realm_id: realm.clone(),
     };
     let at = head.commit.committed_at + chrono::TimeDelta::milliseconds(1);

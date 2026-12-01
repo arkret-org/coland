@@ -193,11 +193,7 @@ async fn scope_member_at_cut(
     } else {
         crate::member_state_admission::snapshot_membership(conn, realm, actor).await?
     };
-    if membership != "join" {
-        return Ok(false);
-    }
-
-    Ok(true)
+    Ok(membership == "join")
 }
 
 pub(crate) async fn ensure_scope_target(

@@ -4267,7 +4267,7 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                 })
                 .await;
             match (result, attempt) {
-                (Ok(_), _) => Ok(MlsSubmissionOutcome::Accepted(commit)),
+                (Ok(_), _) => Ok(MlsSubmissionOutcome::Accepted(Box::new(commit))),
                 (Err(PgTransactionError::MlsApprovalShortfall(error)), Some(identity)) => {
                     let problem =
                         crate::mls_approval_shortfalls::retain(conn, &event, &identity, error)

@@ -4846,7 +4846,7 @@ fn relation_snapshot_base(
         .await;
         let unit = unit_with_plaintext_service(pool).await;
         let creator = creator_account(&unit);
-        let realm_id = unit.transactions[0].event.realm_id.clone();
+        let _realm_id = unit.transactions[0].event.realm_id.clone();
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         store
             .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
@@ -4890,10 +4890,10 @@ fn relation_snapshot_fixture(
     base: RelationSnapshotBase,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RelationSnapshotFixture> + '_>> {
     Box::pin(async move {
-        use arkret_wire::{EventKind, ScopeRef, StrandId};
+        use arkret_wire::{EventKind, StrandId};
         let RelationSnapshotBase { unit, bob, public } = base;
         let creator = creator_account(&unit);
-        let realm_id = unit.transactions[0].event.realm_id.clone();
+        let _realm_id = unit.transactions[0].event.realm_id.clone();
         let public_id = StrandId::from_event_id(&public.authority_commit.event.event_id);
         let public_payload = serde_json::to_value(&public.authority_commit.event.payload).unwrap();
         let uow = PgEventCommitUnitOfWork::new(pool.clone());

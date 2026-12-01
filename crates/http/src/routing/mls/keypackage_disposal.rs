@@ -53,15 +53,15 @@ pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<ser
         .map_err(|error| AppError::internal(error.to_string()))?;
     let result: KeyPackageDisposalResponseBody = state
         .persistence()
-        .keypackage_disposal(
-            &request.keypackage_ref,
-            &owner,
-            &state.service_core_id(),
-            &method,
+        .keypackage_disposal(coland_storage::KeyPackageDisposalRead {
+            reference: &request.keypackage_ref,
+            owner: &owner,
+            issuer: &state.service_core_id(),
+            method: &method,
             expires_at,
-            native.as_ref(),
-            &move |bytes| key.sign(bytes).to_bytes(),
-        )
+            native: native.as_ref(),
+            sign: &move |bytes| key.sign(bytes).to_bytes(),
+        })
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
     json_ok(serde_json::to_value(result).map_err(|e| AppError::internal(e.to_string()))?)

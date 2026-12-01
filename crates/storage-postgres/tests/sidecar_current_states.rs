@@ -11,10 +11,7 @@ mod ordinary_realm;
 use std::future::Future;
 use std::pin::Pin;
 
-use coland_storage::{
-    AuthorityCommitStore, ConflictCode, EventBatchCommitRequest, EventCommitRequest,
-    EventCommitUnitOfWork,
-};
+use coland_storage::{AuthorityCommitStore, ConflictCode, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};
 use diesel::sql_types::{BigInt, Jsonb, Text};

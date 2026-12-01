@@ -350,6 +350,16 @@ pub type ClaimClosureSigner<'a> = dyn Fn(
 
 pub type ClaimSigner = dyn Fn(&[u8]) -> [u8; 64] + Send + Sync;
 
+pub struct KeyPackageDisposalRead<'a> {
+    pub reference: &'a arkret_wire::NonEmptyString,
+    pub owner: &'a arkret_wire::MlsJoinSigner,
+    pub issuer: &'a arkret_wire::DidCoreId,
+    pub method: &'a arkret_wire::DidUrl,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub native: Option<&'a crate::AppletManagedDeviceScopeGuard>,
+    pub sign: &'a ClaimSigner,
+}
+
 /// Private evidence for one issuer-side allocation. The response and discovery
 /// bundle were verified together by the caller before entering storage.
 #[derive(Clone)]
@@ -914,13 +924,7 @@ pub trait MlsKeyPackageStore: Send + Sync {
     ) -> PersistenceResult<()>;
     async fn keypackage_disposal(
         &self,
-        reference: &arkret_wire::NonEmptyString,
-        owner: &arkret_wire::MlsJoinSigner,
-        issuer: &arkret_wire::DidCoreId,
-        method: &arkret_wire::DidUrl,
-        expires_at: chrono::DateTime<chrono::Utc>,
-        native: Option<&crate::AppletManagedDeviceScopeGuard>,
-        sign: &ClaimSigner,
+        request: KeyPackageDisposalRead<'_>,
     ) -> PersistenceResult<arkret_wire::KeyPackageDisposalResponseBody>;
     async fn resumable_claim_batches(
         &self,

@@ -2755,7 +2755,7 @@ mod tests {
 
     #[test]
     fn reaction_active_metadata_follows_visible_targets_without_fetching_old_adds() {
-        let (bob, mut material, mut facts) = joined_fixture();
+        let (bob, mut material, facts) = joined_fixture();
         let floored = MessageId::from_event_id(&event_id(0x33));
         let reactions = row(
             CurrentSelector::MessageReactions {
@@ -2978,7 +2978,7 @@ mod tests {
         use arkret_models_collaboration::objects::space::Space;
         let (founder, mut material, facts) = fixture();
         let space_id = arkret_wire::SpaceId::from_event_id(&event_id(0x66));
-        let mut space = Space::new(
+        let space = Space::new(
             space_id.clone(),
             realm_id(),
             "board",
@@ -3131,7 +3131,7 @@ mod tests {
                         "actions":["ak.typing.broadcast"]}],"default_effect":"allow",
                     "created_by":ActorId::account(caller.clone()),
                     "created_at":"2026-10-05T12:00:00.000Z"});
-            let mut policy = row(CurrentSelector::Policy { policy_id }, 1, value);
+            let policy = row(CurrentSelector::Policy { policy_id }, 1, value);
             material.current_state_entries.push(policy.clone());
             let disclosed = disclose_to_account(material.clone(), &caller, &facts).unwrap();
             assert!(disclosed.current_state_entries.contains(&policy));

@@ -551,6 +551,33 @@ pub(super) fn backup_revision_stale(detail: &str) -> AppError {
         .with_reason_code(arkret_wire::ReasonCode::BACKUP_REVISION_STALE)
 }
 
+/// Route only an exactly bound cross-subject packet to the history authorization transaction.
+pub(super) fn allows_history_subject(
+    backup: &Value,
+    caller: &arkret_wire::ActorId,
+    history: Option<&arkret_models_crypto::ContentHistoryBackupAccess>,
+    subject: Option<&arkret_wire::ActorId>,
+    provision: Option<&arkret_wire::EventId>,
+) -> bool {
+    match (subject, provision) {
+        (None, None) => {
+            backup.get("custodian_actor_id").is_none() && backup_actor_matches(backup, caller)
+        }
+        (Some(subject), Some(provision)) => {
+            history.is_some_and(|h| {
+                matches!(
+                    h.source.stream_ref,
+                    arkret_wire::CommitStreamRef::Realm { .. }
+                        | arkret_wire::CommitStreamRef::Sidecar { .. }
+                )
+            }) && backup_actor_matches(backup, subject)
+                && backup.get("custodian_actor_id") == Some(&json!(caller))
+                && backup.get("custody_authorization_ref") == Some(&json!(provision))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::{Signer as _, SigningKey, Verifier as _};
@@ -656,32 +683,5 @@ mod tests {
             device,
             &format!("{did}#other")
         ));
-    }
-}
-
-/// Route only an exactly bound cross-subject packet to the history authorization transaction.
-pub(super) fn allows_history_subject(
-    backup: &Value,
-    caller: &arkret_wire::ActorId,
-    history: Option<&arkret_models_crypto::ContentHistoryBackupAccess>,
-    subject: Option<&arkret_wire::ActorId>,
-    provision: Option<&arkret_wire::EventId>,
-) -> bool {
-    match (subject, provision) {
-        (None, None) => {
-            backup.get("custodian_actor_id").is_none() && backup_actor_matches(backup, caller)
-        }
-        (Some(subject), Some(provision)) => {
-            history.is_some_and(|h| {
-                matches!(
-                    h.source.stream_ref,
-                    arkret_wire::CommitStreamRef::Realm { .. }
-                        | arkret_wire::CommitStreamRef::Sidecar { .. }
-                )
-            }) && backup_actor_matches(backup, subject)
-                && backup.get("custodian_actor_id") == Some(&json!(caller))
-                && backup.get("custody_authorization_ref") == Some(&json!(provision))
-        }
-        _ => false,
     }
 }

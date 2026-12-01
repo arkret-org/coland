@@ -485,7 +485,8 @@ pub(crate) async fn event_visible_to_session(
             // The genesis and reanchor anchors remain visible to current
             // members. Other history follows the signed scope and join cut;
             // no legacy Seal closure may widen it.
-            let realm_visible = if is_governance_replay_input(record) {
+
+            if is_governance_replay_input(record) {
                 crate::routing::realm_has_member(state, &realm_id, &session_actor.to_string()).await
             } else {
                 realm_event_visible_to_session(
@@ -496,8 +497,7 @@ pub(crate) async fn event_visible_to_session(
                     Some(session),
                 )
                 .await
-            };
-            realm_visible
+            }
         }
         None => false,
     }

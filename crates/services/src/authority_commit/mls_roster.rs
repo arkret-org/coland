@@ -237,20 +237,21 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
             proposal_wire_base64url,
             ..
         } = record
-        {
-            if !claims.insert(claim_attestation.claim_id.as_str())
+            && (!claims.insert(claim_attestation.claim_id.as_str())
                 || record.validate_shape().is_err()
-                || arkret::verify_mls_claim_add_proposal(proposal_wire_base64url, claim_attestation)
-                    .is_err()
+                || arkret::verify_mls_claim_add_proposal(
+                    proposal_wire_base64url,
+                    claim_attestation,
+                )
+                .is_err()
                 || arkret::verify_keypackage_claim_attestation(
                     claim_attestation,
                     &claim_attestation.issuer_station_id,
                     claim_issuer_resolution,
                 )
-                .is_err()
-            {
-                return false;
-            }
+                .is_err())
+        {
+            return false;
         }
     }
     true

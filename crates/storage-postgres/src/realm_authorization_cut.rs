@@ -3779,7 +3779,7 @@ impl RealmAuthorizationCut {
                 )))
             };
         }
-        let resource = self.timeline_target(event, target.strand_id.clone());
+        let resource = self.timeline_target(target.strand_id.clone());
         let mut facts = OperationFacts {
             strand_id: Some(target.strand_id.to_string()),
 
@@ -4142,14 +4142,8 @@ impl RealmAuthorizationCut {
         .await
     }
 
-    fn timeline_target(
-        &self,
-        event: &arkret_wire::Event,
-        strand: StrandId,
-    ) -> WireResourceSelector {
-        match &event.scope_ref {
-            _ => WireResourceSelector::strand(self.realm_id.clone(), strand),
-        }
+    fn timeline_target(&self, strand: StrandId) -> WireResourceSelector {
+        WireResourceSelector::strand(self.realm_id.clone(), strand)
     }
 
     fn current_event_target(
@@ -4171,7 +4165,7 @@ impl RealmAuthorizationCut {
                         "failed_precondition: reaction target Strand is unavailable".into(),
                     )
                 })?;
-            return Ok(self.timeline_target(event, strand));
+            return Ok(self.timeline_target(strand));
         }
         Ok(target)
     }
@@ -4180,9 +4174,7 @@ impl RealmAuthorizationCut {
         &self,
         event: &arkret_wire::Event,
     ) -> (WireResourceSelector, OperationFacts) {
-        let realm = match &event.scope_ref {
-            _ => WireResourceSelector::realm(self.realm_id.clone()),
-        };
+        let realm = WireResourceSelector::realm(self.realm_id.clone());
         let kind = event.kind.as_str();
         let family = kind
             .strip_prefix("ak.")
@@ -4370,7 +4362,7 @@ impl RealmAuthorizationCut {
                 .as_deref()
                 .and_then(|value| value.parse::<StrandId>().ok())
             {
-                return (self.timeline_target(event, strand_id), facts);
+                return (self.timeline_target(strand_id), facts);
             }
         }
         (realm, facts)

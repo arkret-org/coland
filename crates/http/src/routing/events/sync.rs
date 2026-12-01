@@ -35,8 +35,6 @@ pub(crate) use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub(crate) use bytes::Bytes;
 pub(crate) use chrono::{DateTime, Utc};
 #[cfg(test)]
-pub(crate) use coland_domain::reducer::ProjectionState;
-#[cfg(test)]
 pub(crate) use coland_services::events::ProjectedEvent;
 pub(crate) use coland_services::identity::SessionIdentityState;
 pub(crate) use coland_services::sync::CursorState;
@@ -156,7 +154,7 @@ pub(crate) async fn bind_agent_delivery_endpoint(
         let (_, current) =
             crate::routing::identity::current_signer_evidence::current_agent_endpoint_key(
                 state,
-                &actor,
+                actor,
                 verification_method,
             )
             .await

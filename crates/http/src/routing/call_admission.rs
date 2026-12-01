@@ -547,9 +547,7 @@ pub(crate) async fn fresh_admission(
             .map_err(unavailable)?
             .ok_or_else(|| unavailable("holder Call scope is unavailable"))?;
         if current.scope_ref != request.invitation.scope_ref || matches!(current.lifecycle,arkret_models_collaboration::events_payloads::call::CallLifecycleState::Ended|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Missed|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Cancelled|arkret_models_collaboration::events_payloads::call::CallLifecycleState::Failed) {return Err(AppError::capability_denied("holder Call scope or lifecycle changed"));}
-        let resource = match &current.scope_ref {
-            _ => current.scope_ref.realm_id().as_str(),
-        };
+        let resource = current.scope_ref.realm_id().as_str();
         for action in [
             Some(arkret_wire::CapabilityActionId::CALL_JOIN),
             request.desired_media.as_ref().and_then(|m| {

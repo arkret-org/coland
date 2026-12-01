@@ -1,24 +1,24 @@
 //! Read one original publication at H under the same row lock as allocation.
 use arkret_wire::{
-    ClaimFinalityPending, DidCoreId, DidUrl, KeyOperationSignature, KeyPackageDisposalProof,
-    KeyPackageDisposalResponseBody as Response, MlsJoinSigner, MlsWelcomeRecipientEndpoint,
-    NonEmptyString,
+    ClaimFinalityPending, KeyOperationSignature, KeyPackageDisposalProof,
+    KeyPackageDisposalResponseBody as Response, MlsWelcomeRecipientEndpoint, NonEmptyString,
 };
-use coland_storage::{AppletManagedDeviceScopeGuard, ClaimSigner};
 
 use crate::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn read(
     pool: &PgPool,
-    reference: &NonEmptyString,
-    owner: &MlsJoinSigner,
-    issuer: &DidCoreId,
-    method: &DidUrl,
-    expires_at: chrono::DateTime<Utc>,
-    native: Option<&AppletManagedDeviceScopeGuard>,
-    sign: &ClaimSigner,
+    request: coland_storage::KeyPackageDisposalRead<'_>,
 ) -> PersistenceResult<Response> {
+    let coland_storage::KeyPackageDisposalRead {
+        reference,
+        owner,
+        issuer,
+        method,
+        expires_at,
+        native,
+        sign,
+    } = request;
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_,PgTransactionError,_>(async |conn| {
         let pending = Response::Pending {pending: ClaimFinalityPending};

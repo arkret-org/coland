@@ -190,11 +190,11 @@ pub(super) async fn peer(
         return Ok(original);
     }
     let source = match (&core.executor_id, request.producer_device_evidence) {
-        (ActorId::Service { service_id }, None) => {
-            MembershipCompensationExecutorSource::Station(station_history(state, service_id).await?)
-        }
+        (ActorId::Service { service_id }, None) => MembershipCompensationExecutorSource::Station(
+            Box::new(station_history(state, service_id).await?),
+        ),
         (ActorId::Account { .. }, Some(device)) => {
-            MembershipCompensationExecutorSource::ForwardedDevice(device)
+            MembershipCompensationExecutorSource::ForwardedDevice(Box::new(device))
         }
         _ => return Err(invalid("invalid compensation executor source")),
     };

@@ -804,7 +804,7 @@ fn commit_prepared_self_event_unit<'a>(
             let mut projection = projection;
             match result {
                 Ok(coland_storage::MlsSubmissionOutcome::Accepted(commit)) => {
-                    projection.transaction.commit = commit
+                    projection.transaction.commit = *commit
                 }
                 Ok(coland_storage::MlsSubmissionOutcome::MissingApprovals(problem)) => {
                     return Err(ServiceError::MlsApprovalShortfall(problem));

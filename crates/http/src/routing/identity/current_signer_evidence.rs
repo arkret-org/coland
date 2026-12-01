@@ -424,10 +424,9 @@ async fn exact_visible_committed_event(
         signer_query_diagnostic("exact_visibility", "coordinate_mismatch");
         return false;
     }
-    if record.event.kind == arkret_wire::EventKind::RealmCreate
-        || record.event.scope_ref == arkret_wire::ScopeRef::RealmGenesis
-    {
-        if record.event.event_id != realm_id.event_id()
+    if (record.event.kind == arkret_wire::EventKind::RealmCreate
+        || record.event.scope_ref == arkret_wire::ScopeRef::RealmGenesis)
+        && (record.event.event_id != realm_id.event_id()
             || record.event.kind != arkret_wire::EventKind::RealmCreate
             || record.event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
             || record.commit.stream_ref
@@ -441,10 +440,9 @@ async fn exact_visible_committed_event(
                 arkret_wire::GenesisGovernance::from_genesis(&record.event),
                 Ok(arkret_wire::GenesisGovernance::Collaboration
                     | arkret_wire::GenesisGovernance::DirectConversation(_))
-            )
-        {
-            return false;
-        }
+            ))
+    {
+        return false;
     }
     if record.event.kind == arkret_wire::EventKind::RealmCreate
         || arkret_models_collaboration::authority_commit::uses_compensation_delegation(

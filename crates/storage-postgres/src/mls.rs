@@ -223,18 +223,9 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     }
     async fn keypackage_disposal(
         &self,
-        reference: &arkret_wire::NonEmptyString,
-        owner: &arkret_wire::MlsJoinSigner,
-        issuer: &arkret_wire::DidCoreId,
-        method: &arkret_wire::DidUrl,
-        expires_at: chrono::DateTime<chrono::Utc>,
-        native: Option<&coland_storage::AppletManagedDeviceScopeGuard>,
-        sign: &coland_storage::ClaimSigner,
+        request: coland_storage::KeyPackageDisposalRead<'_>,
     ) -> PersistenceResult<arkret_wire::KeyPackageDisposalResponseBody> {
-        crate::mls_keypackage_disposal::read(
-            &self.pool, reference, owner, issuer, method, expires_at, native, sign,
-        )
-        .await
+        crate::mls_keypackage_disposal::read(&self.pool, request).await
     }
     async fn resumable_claim_batches(
         &self,
@@ -869,11 +860,9 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     &attempt.ledger.claim_request_id,
                 )
                 .await?
-                {
-                    if existing.state != "pending" || existing.request_digest != attempt.ledger.request_digest {
+                    && (existing.state != "pending" || existing.request_digest != attempt.ledger.request_digest) {
                         return Ok(PeerKeyPackageClaimAttemptResult::Existing(Box::new(existing)));
                     }
-                }
                 crate::boxed_future(|| crate::mls_keypackage_claim_admission::require_admission(conn, &attempt)).await?;
                 let Some(candidate)=claim_candidate(conn,attempt.keypackage_id,attempt.mls_group_id,Some(attempt.claim_expires_at_unix_ms),attempt.applet_device_scope_guard.as_ref()).await? else {
                     return Ok(PeerKeyPackageClaimAttemptResult::KeyPackageUnavailable);

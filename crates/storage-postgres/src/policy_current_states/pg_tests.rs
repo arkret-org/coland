@@ -1,5 +1,4 @@
 //! Imported accepted-history fixtures exercise the real PostgreSQL CAS boundary.
-use arkret_event_draft::EventPayloadExt as _;
 use diesel::sql_types::{Binary, Nullable};
 use serde_json::json;
 

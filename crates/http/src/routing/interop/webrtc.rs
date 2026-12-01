@@ -541,16 +541,10 @@ async fn handle_rtc_token_with_original(
     )
     .await?;
 
-    let call_scope = &call_cells
-        .accepted
-        .as_ref()
-        .ok_or_else(|| {
-            crate::app_error!(TemporarilyUnavailable, "accepted Call scope is unavailable")
-        })?
-        .scope_ref;
-    let resource = match call_scope {
-        _ => body.realm_id.as_str(),
-    };
+    call_cells.accepted.as_ref().ok_or_else(|| {
+        crate::app_error!(TemporarilyUnavailable, "accepted Call scope is unavailable")
+    })?;
+    let resource = body.realm_id.as_str();
     if !crate::authz::authorize(
         state,
         body.realm_id.as_str(),

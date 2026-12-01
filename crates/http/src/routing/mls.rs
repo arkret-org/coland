@@ -3794,7 +3794,7 @@ async fn consume_keypackages(
             }),
         )
         .await
-        .map_err(|error| mls_keypackage_upload::service_error(error.into()))?
+        .map_err(mls_keypackage_upload::service_error)?
     else {
         let winner = state
             .mls_key_packages()

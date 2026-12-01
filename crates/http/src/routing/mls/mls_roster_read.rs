@@ -301,7 +301,7 @@ async fn member_page(
     let local = state.service_core_id();
     let (request, selected_governance) = match state
         .authority_commits()
-        .mls_member_roster_selector(&member_request, &local)
+        .mls_member_roster_selector(member_request, &local)
         .await
         .map_err(internal_read_error)?
     {
@@ -342,7 +342,7 @@ async fn member_page(
             .await
             .map_err(|_| unavailable())?;
         let recoveries = recovery_proofs(state, &page, &request, &authority.service_id).await?;
-        recheck_self_cut(state, &member_request, &request, &authority).await?;
+        recheck_self_cut(state, member_request, &request, &authority).await?;
         return project_member_page(
             page,
             &request,
@@ -406,7 +406,7 @@ async fn member_page(
         return Err(unavailable());
     }
     let recoveries = recovery_proofs(state, &page, &request, &authority.service_id).await?;
-    recheck_self_cut(state, &member_request, &request, &authority).await?;
+    recheck_self_cut(state, member_request, &request, &authority).await?;
     project_member_page(
         page,
         &request,

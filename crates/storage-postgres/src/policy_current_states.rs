@@ -1342,9 +1342,7 @@ pub(crate) async fn admit_in_connection(
                         "Policy document Realm differs from its accepting Realm",
                     ));
                 }
-                return Ok(Some(match &event.scope_ref {
-                    _ => WireResourceSelector::realm(event.realm_id.clone()),
-                }));
+                return Ok(Some(WireResourceSelector::realm(event.realm_id.clone())));
             }
             Err(refused(
                 "Recovery Policy is admitted through its dedicated PCR unit",

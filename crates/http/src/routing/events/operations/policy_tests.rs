@@ -7,7 +7,6 @@ use super::*;
 
 const ALICE_DID: &str = "did:webvh:z6mkalice:alice.example";
 const ALICE_CORE_ID: &str = "ak:did_core:webvh:z6mkalice";
-const BOB_CORE_ID: &str = "ak:did_core:web:bob.example";
 const AGENT_CORE_ID: &str = "ak:did_core:webvh:z6mkfixtureagent";
 /// The Agent's own DID. `controller_authorization_ref` is a DID URL on the
 /// Agent document, so it must project back to `AGENT_CORE_ID`.
@@ -256,30 +255,6 @@ fn device_authorize_rejects_signature_from_wrong_device_key() {
             ),
         ),
         Err("device_authorize_device_signature_invalid")
-    );
-}
-
-fn insert_joined_realm_member(
-    state: &AppState,
-    realm_id: &arkret_identifiers::RealmId,
-    actor_id: &str,
-) {
-    let now = chrono::Utc::now();
-    state.test_projection().lock().members.insert(
-        (realm_id.to_string(), fixture_actor(actor_id).to_string()),
-        coland_domain::reducer::ColandMembershipState {
-            member: fixture_actor(actor_id).to_string(),
-            realm_id: realm_id.to_string(),
-            state: "join".to_owned(),
-            role: "member".to_owned(),
-            membership_event_ref: Some(
-                "ak:event:AT41F_H8VlBMeU1YjfZKP1IwxWus1cykljb2DVv43LvY".to_owned(),
-            ),
-            invited_at: None,
-            joined_at: now,
-            updated_at: now,
-            reason: None,
-        },
     );
 }
 

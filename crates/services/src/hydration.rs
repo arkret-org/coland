@@ -134,9 +134,7 @@ fn replay_hydration_record_with_commit(
             .with_committed_ref(reference)
             .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))?;
     }
-    let effect = match operation.event_kind {
-        _ => proj.apply(&operation, hydration_hlc),
-    };
+    let effect = proj.apply(&operation, hydration_hlc);
     if let coland_domain::reducer::ProjectionEffect::Rejected { reason } = effect {
         return Err(coland_storage::PersistenceError::Internal(format!(
             "{projection_name} projection event {} failed deterministic hydration: {reason}",

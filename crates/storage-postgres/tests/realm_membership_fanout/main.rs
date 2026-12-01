@@ -138,54 +138,6 @@ const MEMBER_STATION: &str = "ak:did_core:web:member-station.example";
 
 /// Refresh the fixture's held stream from the governor's actual current cut.
 /// This uses the existing trusted-caller PG snapshot shape, not an HTTP proof.
-async fn refresh_qualified_member_stream(
-    governor: &PgAuthorityCommitStore,
-    member: &PgAuthorityCommitStore,
-    realm: &arkret_wire::RealmId,
-    account: &arkret_wire::AccountId,
-    opening: &arkret_wire::RealmCommit,
-    expected_head: &arkret_wire::RealmCommit,
-) {
-    assert_eq!(opening.stream_ref, expected_head.stream_ref);
-    let material = governor
-        .member_station_bootstrap_material(realm, account, &opening.commit_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let snapshot_head = material
-        .visible_stream_heads
-        .iter()
-        .find(|head| head.stream_ref == opening.stream_ref)
-        .unwrap()
-        .clone();
-    assert_eq!(
-        snapshot_head,
-        arkret_wire::CommitStreamHead {
-            stream_ref: expected_head.stream_ref.clone(),
-            commit_id: expected_head.commit_id.clone(),
-            stream_position: expected_head.stream_position,
-        }
-    );
-    let snapshot = bootstrap_snapshot_from_material(&material);
-    assert_bootstrap_join_floor(&snapshot, opening);
-    member
-        .install_replica_anchor(&ReplicaAnchorInstall {
-            realm_id: realm.clone(),
-            genesis_original: coland_test_support::member_bootstrap::genesis_original(
-                governor, realm,
-            )
-            .await,
-            join_commit_id: opening.commit_id.clone(),
-            governance_generation: material.governance_generation,
-            snapshot_head,
-            visible_stream_heads: material.visible_stream_heads,
-            current_state_entries: material.current_state_entries,
-            verified_snapshot: snapshot,
-        })
-        .await
-        .unwrap();
-}
-
 fn member_station() -> arkret_wire::DidCoreId {
     arkret_wire::DidCoreId::new(MEMBER_STATION).unwrap()
 }

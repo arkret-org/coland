@@ -773,9 +773,7 @@ fn scope_resources(scope: &ScopeRef) -> Vec<PolicyResourceSelector> {
 }
 fn scope_operation(context: &ReadContext) -> ReadOperation {
     let scope = &context.endpoint.effective_scope;
-    let target = match scope {
-        _ => WireResourceSelector::realm(scope.realm_id().clone()),
-    };
+    let target = WireResourceSelector::realm(scope.realm_id().clone());
     ReadOperation {
         action: CapabilityActionId::EventRead,
         targets: vec![target],

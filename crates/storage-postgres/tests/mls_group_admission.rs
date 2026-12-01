@@ -35,7 +35,7 @@ use arkret_models_crypto::MlsGovernanceBindingPayload;
 use coland_storage::{
     AuthorityCommitStore, ConflictCode, DeviceMessageStore, DeviceRevocationGateSelector,
     EventCommitRequest, EventCommitUnitOfWork, MlsGroupCurrentStore, MlsKeyPackageStore,
-    MlsWelcomeClaimLedgerKey, RecipientQueueSelector, VerifiedMlsWelcome,
+    RecipientQueueSelector, VerifiedMlsWelcome,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{
@@ -1418,8 +1418,6 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             .id,
     )
     .await;
-    let realm_id = discussion.realm_id();
-    let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
     let (join_request, genesis) = Box::pin(join_before_mls_genesis(
@@ -2388,7 +2386,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     let mut members = Vec::new();
     let mut head = discussion.head.clone();
     for seed in [116u8, 118] {
-        let mut source = pcr_genesis::PcrGenesisFixture::new_with(
+        let source = pcr_genesis::PcrGenesisFixture::new_with(
             attestor.normalized_did_document.id.clone(),
             device_authorization_history::DeviceHistoryFixtureOptions {
                 local_id: format!("remote-welcome-{seed}"),
@@ -2733,7 +2731,7 @@ async fn mls_retry_base(
 ) -> (EventCommitRequest, RetryTarget, MlsFixture) {
     let station = local_station(pool).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let mut source = pcr_genesis::PcrGenesisFixture::new_with(
+    let source = pcr_genesis::PcrGenesisFixture::new_with(
         historical_claim_issuer_resolution()
             .normalized_did_document
             .id
@@ -3549,7 +3547,7 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
             .id,
     ))
     .await;
-    join(&pool, &other.head, &recipient_actor(&recipient)).await;
+    join(&pool, &other.head, &recipient_actor(&recipient.selector)).await;
     let other_genesis = Box::new(
         mls.with_installation(
             ordinary_realm::next_request(
@@ -3701,9 +3699,12 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
             }
             "wrong_actor" => {
                 changed["tables"]["idempotency_keys"][index]["authenticated_actor"] =
-                    serde_json::json!(recipient_actor(&recipient));
-                changed["tables"]["idempotency_keys"][index]["actor_key"] =
-                    serde_json::json!(recipient_actor(&recipient).canonical_key().unwrap());
+                    serde_json::json!(recipient_actor(&recipient.selector));
+                changed["tables"]["idempotency_keys"][index]["actor_key"] = serde_json::json!(
+                    recipient_actor(&recipient.selector)
+                        .canonical_key()
+                        .unwrap()
+                );
             }
             _ => {
                 changed["tables"]["idempotency_keys"][index]["response_body"]["reason_code"] =

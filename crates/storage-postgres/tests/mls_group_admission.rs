@@ -521,123 +521,49 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
     }
     let database = TestDatabase::lease().await;
     let pool = database.pool();
-    let discussion = ordinary_realm::open_discussion(&pool, "mls-proposal-provenance").await;
-    let realm_id = discussion.realm_id();
-    let founder = discussion
-        .head
-        .authority_commit
-        .event
-        .actor_id
-        .signing_principal_id()
-        .clone();
-    let at = discussion.committed_at();
+    let (genesis, target, mls) = Box::pin(mls_retry_base(&pool, "mls-proposal-provenance")).await;
+    let realm_id = genesis.authority_commit.event.realm_id.clone();
+    let at = genesis.authority_commit.commit.committed_at;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
-    let genesis = mls.with_installation(
-        ordinary_realm::next_request(
-            &discussion.head.authority_commit,
-            arkret_wire::EventKind::MlsGenesis,
-            &founder,
-            mls.genesis_payload(&realm_id, at),
-            at,
-        ),
-        None,
+    let first = Box::pin(mls_retry_commit(
+        &pool,
+        &mls,
+        &genesis,
+        &target,
+        &claim_id(),
         0,
-    );
-    uow.commit_event(genesis.clone()).await.unwrap();
-    let genesis_ref = genesis.authority_commit.event.event_id.clone();
-    let recipient_source = pcr_genesis::PcrGenesisFixture::new_with(
-        device_authorization_history::did_web_station(&ordinary_realm::station()),
-        device_authorization_history::DeviceHistoryFixtureOptions {
-            local_id: "mls-provenance-member".into(),
-            founding_device_signing_seed: [109; 32],
-            ..Default::default()
-        },
-    );
-    let selector = recipient_source
-        .admit_founding_device(&coland_storage_postgres::PgPersistenceStore::new(
-            pool.clone(),
-        ))
-        .await
-        .unwrap();
-    let actor = recipient_actor(&selector);
-    join(&pool, &genesis, &actor).await;
-    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-        actor.clone(),
-        recipient_source.history.founding_device_id.clone(),
-        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-            ed25519_dalek::SigningKey::from_bytes(
-                &recipient_source.history.founding_device_signing_seed,
-            ),
-        ),
-    )
-    .unwrap();
-    let claimed = || {
-        let mut package = identity.key_package_record().unwrap();
-        package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
-        package.claim_id = Some(claim_id());
-        package
-    };
-    let mut group = mls.accepted_private_group(&genesis_ref).await;
-    let mut tracker = mls.tracker(&genesis_ref);
-    let binding =
-        MlsGovernanceBindingPayload::realm(realm_id.clone(), Some(genesis_ref.clone()), 0, 1, 0)
-            .unwrap();
-    let first_package = claimed();
-    let added = group
-        .add_member_with_governance_binding(&first_package, &binding)
-        .unwrap();
-    let first_proposals = mls_public_fixture::consume(&mut tracker, &added.commit);
-    mls.register_package(
-        &first_package,
-        &first_proposals,
-        &selector.authorization_ref.event_id,
-    );
-    let first = mls.transition(
-        &genesis.authority_commit,
-        group,
-        tracker,
-        added.commit,
-        binding,
-        &genesis_ref,
-        first_proposals.clone(),
-        at,
-    );
+    ))
+    .await;
     uow.commit_event(first.clone()).await.unwrap();
     let first_ref = first.authority_commit.event.event_id.clone();
+    let first_proposals = &first
+        .authority_commit
+        .mls_state
+        .as_ref()
+        .unwrap()
+        .consumed_proposals;
     let leaf = first_proposals
         .iter()
         .find_map(|p| p.target_after.as_ref())
-        .unwrap()
-        .clone();
-
-    let mut group = mls.accepted_private_group(&first_ref).await;
-    let mut tracker = mls.tracker(&first_ref);
-    let binding =
-        MlsGovernanceBindingPayload::realm(realm_id.clone(), Some(first_ref.clone()), 1, 2, 0)
-            .unwrap();
-    let replacement_package = claimed();
-    let replaced = group
-        .replace_member_endpoint(&replacement_package, &actor, Some(&binding))
         .unwrap();
-    let replacement_proposals = mls_public_fixture::consume(&mut tracker, &replaced.commit);
-    mls.register_package(
-        &replacement_package,
-        &replacement_proposals,
-        &selector.authorization_ref.event_id,
-    );
-    assert_eq!(replacement_proposals[0].target_after.as_ref(), Some(&leaf));
-    assert_eq!(replacement_proposals[2].target_before.as_ref(), Some(&leaf));
-    let replacement = mls.transition(
-        &first.authority_commit,
-        group,
-        tracker,
-        replaced.commit,
-        binding,
-        &first_ref,
-        replacement_proposals.clone(),
-        at,
-    );
+
+    let replacement = Box::pin(mls_retry_commit(
+        &pool,
+        &mls,
+        &first,
+        &target,
+        &claim_id(),
+        0,
+    ))
+    .await;
+    let replacement_proposals = &replacement
+        .authority_commit
+        .mls_state
+        .as_ref()
+        .unwrap()
+        .consumed_proposals;
+    assert_eq!(replacement_proposals[0].target_after.as_ref(), Some(leaf));
+    assert_eq!(replacement_proposals[2].target_before.as_ref(), Some(leaf));
     uow.commit_event(replacement.clone()).await.unwrap();
     let replacement_ref = replacement.authority_commit.event.event_id.clone();
 
@@ -670,7 +596,7 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
             .collect::<Vec<_>>(),
         first_proposals
             .iter()
-            .chain(&replacement_proposals)
+            .chain(replacement_proposals)
             .map(|p| p.proposal_wire.as_slice())
             .collect::<Vec<_>>()
     );
@@ -720,7 +646,18 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
     let binding =
         MlsGovernanceBindingPayload::realm(realm_id.clone(), Some(first_ref.clone()), 1, 2, 0)
             .unwrap();
-    let stale_package = claimed();
+    let actor = recipient_actor(&target.selector);
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        actor.clone(),
+        arkret_wire::DeviceId::new(&target.selector.device_id).unwrap(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
+            ed25519_dalek::SigningKey::from_bytes(&target.seed),
+        ),
+    )
+    .unwrap();
+    let mut stale_package = identity.key_package_record().unwrap();
+    stale_package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
+    stale_package.claim_id = Some(claim_id());
     let replaced = group
         .replace_member_endpoint(&stale_package, &actor, Some(&binding))
         .unwrap();
@@ -1312,6 +1249,137 @@ async fn realm_mls_material_read_rejects_target_retention_and_redaction() {
 /// whole Commit back; a reused claim is `duplicate_conflict`; the queued
 /// Welcome is read and ACKed only by its exact endpoint and becomes
 /// unreadable once that endpoint's device is revoked.
+async fn signed_member_join(
+    governor: &PgPool,
+    home: &PgPool,
+    head: &EventCommitRequest,
+    source: &pcr_genesis::PcrGenesisFixture,
+    recipient: &DeviceRevocationGateSelector,
+) -> EventCommitRequest {
+    let at = head.authority_commit.commit.committed_at;
+    let realm_id = head.authority_commit.event.realm_id.clone();
+    let uow = PgEventCommitUnitOfWork::new(governor.clone());
+    let actor = recipient_actor(recipient);
+    let join_event = device_authorization_history::sign_event(
+        ordinary_realm::event_for_actor(
+            arkret_wire::EventKind::MemberState,
+            head.authority_commit.event.scope_ref.clone(),
+            actor.clone(),
+            serde_json::json!({"realm_id":realm_id,"member_id":actor,"membership":"join"}),
+            at,
+        ),
+        source.history.device_verification_method.clone(),
+        source.history.founding_device_signing_seed,
+    );
+    let join_request = Box::pin(ordinary_realm::source_request(
+        home,
+        ordinary_realm::request_for_event(&head.authority_commit, join_event, at),
+    ))
+    .await;
+    uow.commit_event(join_request.clone()).await.unwrap();
+    join_request
+}
+
+async fn join_before_mls_genesis(
+    pool: &PgPool,
+    discussion: &ordinary_realm::Discussion,
+    mls: &MlsFixture,
+    source: &pcr_genesis::PcrGenesisFixture,
+    recipient: &DeviceRevocationGateSelector,
+) -> (EventCommitRequest, EventCommitRequest) {
+    let join_request = Box::pin(signed_member_join(
+        pool,
+        pool,
+        &discussion.head,
+        source,
+        recipient,
+    ))
+    .await;
+    let at = discussion.committed_at();
+    let realm_id = discussion.realm_id();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let genesis_request = ordinary_realm::next_request_for_actor(
+        &join_request.authority_commit,
+        arkret_wire::EventKind::MlsGenesis,
+        discussion.head.authority_commit.event.actor_id.clone(),
+        mls.genesis_payload(&realm_id, at),
+        at,
+    );
+    let genesis = mls.with_installation(
+        Box::pin(ordinary_realm::source_request(pool, genesis_request)).await,
+        None,
+        0,
+    );
+    uow.commit_event(genesis.clone()).await.unwrap();
+
+    (join_request, genesis)
+}
+
+fn signed_device_allocation(
+    genesis: &EventCommitRequest,
+    join: &arkret_wire::RealmCommitId,
+    recipient: &DeviceRevocationGateSelector,
+    method: &arkret_wire::DidUrl,
+    seed: [u8; 32],
+    replaced_leaf: Option<arkret_wire::MlsReplacedLeaf>,
+) -> arkret_wire::MlsLeafAllocation {
+    let at = genesis.authority_commit.commit.committed_at;
+    let actor = recipient_actor(recipient);
+    let committer = genesis
+        .authority_commit
+        .producer_signer_fact
+        .as_ref()
+        .unwrap()
+        .as_account_device()
+        .unwrap();
+    let target_device = arkret_wire::DeviceId::new(&recipient.device_id).unwrap();
+    let mut grant = arkret_wire::MlsLeafAllocation {
+        nonce: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
+        ))
+        .unwrap(),
+        genesis_event_ref: genesis.authority_commit.event.event_id.clone(),
+        target_membership_commit_id: join.clone(),
+        effective_scope: genesis.authority_commit.event.scope_ref.clone(),
+        mls_group_id: genesis
+            .authority_commit
+            .event
+            .scope_ref
+            .canonical_mls_group_id()
+            .unwrap(),
+        target: arkret_wire::MlsJoinSigner {
+            actor_id: actor.clone(),
+            endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                device_id: target_device.clone(),
+            },
+            authorization_event_ref: recipient.authorization_ref.event_id.clone(),
+            verification_method: method.clone(),
+        },
+        committer: arkret_wire::MlsJoinSigner {
+            actor_id: committer.actor.clone(),
+            endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                device_id: committer.device_id.clone(),
+            },
+            authorization_event_ref: committer.key.authorization_ref.event_id.clone(),
+            verification_method: committer.verification_method.clone(),
+        },
+        issued_at: at,
+        expires_at: at + chrono::Duration::minutes(5),
+        replaced_leaf,
+        maintenance_authority_event_ref: None,
+        signature: None,
+    };
+    grant.signature = Some(
+        arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &seed,
+            method.as_str(),
+            &grant.signing_bytes().unwrap(),
+        )
+        .unwrap(),
+    );
+    grant
+}
+
 #[tokio::test]
 async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated() {
     let database = TestDatabase::lease().await;
@@ -1354,38 +1422,15 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
-    let actor = recipient_actor(&recipient);
-    let join_event = device_authorization_history::sign_event(
-        ordinary_realm::event_for_actor(
-            arkret_wire::EventKind::MemberState,
-            discussion.head.authority_commit.event.scope_ref.clone(),
-            actor.clone(),
-            serde_json::json!({"realm_id":realm_id,"member_id":actor,"membership":"join"}),
-            at,
-        ),
-        source.history.device_verification_method.clone(),
-        [112; 32],
-    );
-    let join_request = Box::pin(ordinary_realm::source_request(
+    let (join_request, genesis) = Box::pin(join_before_mls_genesis(
         &pool,
-        ordinary_realm::request_for_event(&discussion.head.authority_commit, join_event, at),
+        &discussion,
+        &mls,
+        &source,
+        &recipient,
     ))
     .await;
-    uow.commit_event(join_request.clone()).await.unwrap();
-    let genesis_request = ordinary_realm::next_request_for_actor(
-        &join_request.authority_commit,
-        arkret_wire::EventKind::MlsGenesis,
-        discussion.head.authority_commit.event.actor_id.clone(),
-        mls.genesis_payload(&realm_id, at),
-        at,
-    );
-    let genesis = mls.with_installation(
-        Box::pin(ordinary_realm::source_request(&pool, genesis_request)).await,
-        None,
-        0,
-    );
-    uow.commit_event(genesis.clone()).await.unwrap();
-
+    let actor = recipient_actor(&recipient);
     let first_claim = claim_id();
     let (mut stale, _) = Box::pin(mls_local_add_fixture::add(
         &pool,
@@ -1401,13 +1446,6 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     stale.authority_commit.recipient_queue_capacity = 1;
     assert_zero_write_refusal(&pool, &stale, ConflictCode::FailedPrecondition).await;
 
-    let committer = genesis
-        .authority_commit
-        .producer_signer_fact
-        .as_ref()
-        .unwrap()
-        .as_account_device()
-        .unwrap();
     let target_device = arkret_wire::DeviceId::new(&recipient.device_id).unwrap();
     let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
         actor.clone(),
@@ -1418,51 +1456,14 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     )
     .unwrap();
     let allocate = |replaced_leaf| {
-        let mut grant = arkret_wire::MlsLeafAllocation {
-            nonce: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
-            ))
-            .unwrap(),
-            genesis_event_ref: genesis.authority_commit.event.event_id.clone(),
-            target_membership_commit_id: join_request.authority_commit.commit.commit_id.clone(),
-            effective_scope: genesis.authority_commit.event.scope_ref.clone(),
-            mls_group_id: genesis
-                .authority_commit
-                .event
-                .scope_ref
-                .canonical_mls_group_id()
-                .unwrap(),
-            target: arkret_wire::MlsJoinSigner {
-                actor_id: actor.clone(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
-                    device_id: target_device.clone(),
-                },
-                authorization_event_ref: recipient.authorization_ref.event_id.clone(),
-                verification_method: source.history.device_verification_method.clone(),
-            },
-            committer: arkret_wire::MlsJoinSigner {
-                actor_id: committer.actor.clone(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
-                    device_id: committer.device_id.clone(),
-                },
-                authorization_event_ref: committer.key.authorization_ref.event_id.clone(),
-                verification_method: committer.verification_method.clone(),
-            },
-            issued_at: at,
-            expires_at: at + chrono::Duration::minutes(5),
+        signed_device_allocation(
+            &genesis,
+            &join_request.authority_commit.commit.commit_id,
+            &recipient,
+            &source.history.device_verification_method,
+            source.history.founding_device_signing_seed,
             replaced_leaf,
-            maintenance_authority_event_ref: None,
-            signature: None,
-        };
-        grant.signature = Some(
-            arkret_signatures::keypackages::sign_keypackage_signing_input(
-                &[112; 32],
-                source.history.device_verification_method.as_str(),
-                &grant.signing_bytes().unwrap(),
-            )
-            .unwrap(),
-        );
-        grant
+        )
     };
     let grant = allocate(None);
     let (mut commit, first_package) = Box::pin(mls_local_add_fixture::add_for_identity(
@@ -1748,18 +1749,6 @@ async fn grant_message_create(
 /// Admit the two actual Device endpoints before freezing this send cut.
 /// Keeping the finite enrollment phase separate also keeps its large Add
 /// return values and UOW temporaries out of the parent test's poll frame.
-async fn admit_send_gate_endpoints(
-    pool: &PgPool,
-    mls: &MlsFixture,
-    previous: Box<EventCommitRequest>,
-    endpoints: [(&DeviceRevocationGateSelector, [u8; 32]); 2],
-) -> Box<mls_send_content_fixture::Enrolled> {
-    Box::pin(mls_send_content_fixture::enroll(
-        pool, mls, previous, endpoints,
-    ))
-    .await
-}
-
 /// encryption-and-audit.md §2.5.2 and §2.4.1: the send gate decides the
 /// actual signer's endpoint authorization at the cut it reads the current
 /// `mls_group`. A revoked device's ciphertext -- even frozen at a stale epoch
@@ -1788,6 +1777,7 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
             ..Default::default()
         },
     );
+    source.register_private_owner(&persistence).await.unwrap();
     let revoked = Box::pin(source.admit_founding_device(&persistence))
         .await
         .expect("accepted founding device");
@@ -1819,27 +1809,40 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
     let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let groups = PgMlsGroupCurrentStore { pool: pool.clone() };
-    Box::pin(join(&pool, &discussion.head, &recipient_actor(&revoked))).await;
+    let join = Box::pin(signed_member_join(
+        &pool,
+        &pool,
+        &discussion.head,
+        &source,
+        &revoked,
+    ))
+    .await;
     let grant = Box::new(
         Box::pin(grant_message_create(
             &pool,
-            &discussion.head.authority_commit,
+            &join.authority_commit,
             &recipient_actor(&revoked),
         ))
         .await,
     );
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
-    let genesis = Box::new(mls.with_installation(
-        ordinary_realm::next_request(
-            &grant.authority_commit,
-            arkret_wire::EventKind::MlsGenesis,
-            &founder,
-            mls.genesis_payload(&realm_id, at),
-            at,
+    let genesis = Box::new(
+        mls.with_installation(
+            Box::pin(ordinary_realm::source_request(
+                &pool,
+                ordinary_realm::next_request(
+                    &grant.authority_commit,
+                    arkret_wire::EventKind::MlsGenesis,
+                    &founder,
+                    mls.genesis_payload(&realm_id, at),
+                    at,
+                ),
+            ))
+            .await,
+            None,
+            0,
         ),
-        None,
-        0,
-    ));
+    );
     Box::pin(uow.commit_event((*genesis).clone()))
         .await
         .unwrap();
@@ -1859,13 +1862,35 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
     // PCR acceptance and business membership do not put a Device in the MLS
     // tree. Accept both real Adds, complete signed claims and Welcomes
     // before freezing the revocation cut; no endpoint row is injected.
-    let enrolled = Box::pin(admit_send_gate_endpoints(
+    let allocate = |selector, method, seed| {
+        signed_device_allocation(
+            &genesis,
+            &join.authority_commit.commit.commit_id,
+            selector,
+            method,
+            seed,
+            None,
+        )
+    };
+    let enrolled = Box::pin(mls_send_content_fixture::enroll(
         &pool,
         &mls,
         commit,
         [
-            (&revoked, source.history.founding_device_signing_seed),
-            (&active, [43; 32]),
+            (
+                &revoked,
+                source.history.founding_device_signing_seed,
+                allocate(
+                    &revoked,
+                    &source.history.device_verification_method,
+                    source.history.founding_device_signing_seed,
+                ),
+            ),
+            (
+                &active,
+                [43; 32],
+                allocate(&active, &active_device.verification_method, [43; 32]),
+            ),
         ],
     ))
     .await;
@@ -2351,157 +2376,17 @@ async fn same_station_add_installs_signed_history_atomically() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let resolution = historical_claim_issuer_resolution();
-    let station = resolution.service_id.clone();
-    let station_did = resolution.normalized_did_document.id.clone();
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)")
-        .bind::<Text, _>(station.as_str())
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    drop(conn);
-    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let recipient_source = pcr_genesis::PcrGenesisFixture::new_with(
-        station_did.clone(),
-        device_authorization_history::DeviceHistoryFixtureOptions {
-            founding_device_signing_seed: [110; 32],
-            ..Default::default()
-        },
-    );
-    let recipient = recipient_source
-        .admit_founding_device(&persistence)
-        .await
-        .unwrap();
-    let discussion = ordinary_realm::open_discussion_for_station(
+    let (genesis, target, mls) = Box::pin(mls_retry_base(&pool, "mls-local-signed-history")).await;
+    let commit = Box::pin(mls_retry_commit(
         &pool,
-        "mls-local-signed-history",
-        &station,
-        &station_did,
-    )
-    .await;
-    let realm_id = discussion.realm_id();
-    let founder = discussion
-        .head
-        .authority_commit
-        .event
-        .actor_id
-        .signing_principal_id()
-        .clone();
-    let at = discussion.committed_at();
-    join(&pool, &discussion.head, &recipient_actor(&recipient)).await;
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
-    let genesis = mls.with_installation(
-        ordinary_realm::next_request(
-            &discussion.head.authority_commit,
-            arkret_wire::EventKind::MlsGenesis,
-            &founder,
-            mls.genesis_payload(&realm_id, at),
-            at,
-        ),
-        None,
+        &mls,
+        &genesis,
+        &target,
+        &claim_id(),
         0,
-    );
-    uow.commit_event(genesis.clone()).await.unwrap();
-    let genesis_ref = genesis.authority_commit.event.event_id.clone();
-    let claim_id = claim_id();
-    let actor = recipient_actor(&recipient);
-    let device_id = arkret_wire::DeviceId::new(recipient.device_id.clone()).unwrap();
-    let mut group = mls.accepted_private_group(&genesis_ref).await;
-    let mut tracker = mls.tracker(&genesis_ref);
-    let member_identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-        actor.clone(),
-        device_id,
-        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-            ed25519_dalek::SigningKey::from_bytes(
-                &recipient_source.history.founding_device_signing_seed,
-            ),
-        ),
-    )
-    .unwrap();
-    let mut package = member_identity.key_package_record().unwrap();
-    package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
-    package.claim_id = Some(claim_id.clone());
-    let binding =
-        MlsGovernanceBindingPayload::realm(realm_id.clone(), Some(genesis_ref.clone()), 0, 1, 0)
-            .unwrap();
-    let added = group
-        .add_member_with_governance_binding(&package, &binding)
-        .unwrap();
-    let proposals = mls_public_fixture::consume(&mut tracker, &added.commit);
-    mls.register_package(&package, &proposals, &recipient.authorization_ref.event_id);
-    let mut commit = mls.transition(
-        &genesis.authority_commit,
-        group,
-        tracker,
-        added.commit,
-        binding,
-        &genesis_ref,
-        proposals,
-        at,
-    );
-    let mut delivery = welcome(&commit, &recipient, &claim_id);
-    mls.seal_welcome(&mut delivery, &added.welcome);
-    let parsed = arkret_mls::verify_add_proposal_leaf(
-        &commit
-            .authority_commit
-            .mls_state
-            .as_ref()
-            .unwrap()
-            .consumed_proposals[0]
-            .proposal_wire,
-    )
-    .unwrap();
-    let mut local = VerifiedMlsWelcome {
-        delivery,
-        claim: None,
-        applet_device_scope_guard: None,
-        claim_source: None,
-    };
-    let outcome = signed_claim_batch(
-        &commit,
-        &local,
-        &package,
-        &station,
-        parsed.leaf_signature_key,
-        recipient.authorization_ref.event_id.clone(),
-        None,
-        None,
-    );
-    let receipt = &outcome.claim_receipt;
-    let key = MlsWelcomeClaimLedgerKey {
-        source_id: station.to_string(),
-        claim_request_id: receipt.claim_request_id.to_string(),
-        request_digest: receipt.request_digest.to_string(),
-    };
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "INSERT INTO peer_keypackage_claims \
-         (source_id,claim_request_id,request_digest,key_package_use,keypackage_id,outcome, \
-          terminal_receipt,consume_receipt,claim_expires_at_unix_ms,expires_at,state,updated_at) \
-         VALUES ($1,$2,$3,'single_use',NULL,$4,NULL,NULL,$5,$6,'claimed',$7)",
-    )
-    .bind::<Text, _>(&key.source_id)
-    .bind::<Text, _>(&key.claim_request_id)
-    .bind::<Text, _>(&key.request_digest)
-    .bind::<Jsonb, _>(serde_json::to_value(&outcome).unwrap())
-    .bind::<BigInt, _>(receipt.expires_at.timestamp_millis())
-    .bind::<BigInt, _>(receipt.expires_at.timestamp())
-    .bind::<BigInt, _>(at.timestamp())
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    drop(conn);
-    local.claim = Some(key);
-    local.claim_source = Some(
-        arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-            claim_attestation: outcome.claims[0].claim_attestation.clone(),
-            claim_issuer_resolution: resolution.clone(),
-            leaf_allocation: None,
-        },
-    );
-    commit.authority_commit.welcomes = vec![local.clone()];
-    commit.authority_commit.recipient_queue_capacity = 4;
+    ))
+    .await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mut tampered = commit.clone();
     tampered.authority_commit.welcomes[0]
         .claim_source
@@ -2553,23 +2438,49 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             arkret_wire::DidCoreId::new(station).unwrap(),
         ))
     };
-    let (first, second, bystander) = (
-        member("mls-remote-first", remote_station),
-        member("mls-remote-second", remote_station),
-        member("mls-remote-bystander", other_station),
-    );
-    for joined in [&first, &second, &bystander] {
-        join(&pool, &discussion.head, joined).await;
+    let bystander = member("mls-remote-bystander", other_station);
+    join(&pool, &discussion.head, &bystander).await;
+    let home_db = TestDatabase::lease().await;
+    let home = home_db.pool();
+    assert_eq!(local_station(&home).await, remote_station_id);
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(home.clone());
+    let mut members = Vec::new();
+    let mut head = discussion.head.clone();
+    for seed in [116u8, 118] {
+        let mut source = pcr_genesis::PcrGenesisFixture::new_with(
+            attestor.normalized_did_document.id.clone(),
+            device_authorization_history::DeviceHistoryFixtureOptions {
+                local_id: format!("remote-welcome-{seed}"),
+                root_seed: [seed; 32],
+                next_root_seed: [seed + 1; 32],
+                founding_device_signing_seed: [seed; 32],
+                ..Default::default()
+            },
+        );
+        source.register_private_owner(&persistence).await.unwrap();
+        let selector = source.admit_founding_device(&persistence).await.unwrap();
+        head = Box::pin(signed_member_join(&pool, &home, &head, &source, &selector)).await;
+        members.push((
+            selector,
+            source.history.device_verification_method,
+            [seed; 32],
+            head.authority_commit.commit.commit_id.clone(),
+        ));
     }
+    let first = recipient_actor(&members[0].0);
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
     let genesis = mls.with_installation(
-        ordinary_realm::next_request(
-            &discussion.head.authority_commit,
-            arkret_wire::EventKind::MlsGenesis,
-            &founder,
-            mls.genesis_payload(&realm_id, at),
-            at,
-        ),
+        Box::pin(ordinary_realm::source_request(
+            &pool,
+            ordinary_realm::next_request(
+                &head.authority_commit,
+                arkret_wire::EventKind::MlsGenesis,
+                &founder,
+                mls.genesis_payload(&realm_id, at),
+                at,
+            ),
+        ))
+        .await,
         None,
         0,
     );
@@ -2600,10 +2511,21 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     assert!(frozen_remote_welcomes(&pool, &stranger).await.is_empty());
 
     let mut commit = add().await;
-    let mut welcomes = vec![
-        remote_welcome(&commit, &first),
-        remote_welcome(&commit, &second),
-    ];
+    let mut welcomes: Vec<_> = members
+        .iter()
+        .map(|(selector, ..)| VerifiedMlsWelcome {
+            delivery: welcome(&commit, selector, &claim_id()),
+            claim: None,
+            applet_device_scope_guard: None,
+            claim_source: None,
+        })
+        .collect();
+    let member_for = |actor: &arkret_wire::ActorId| {
+        members
+            .iter()
+            .find(|(selector, ..)| recipient_actor(selector) == *actor)
+            .unwrap()
+    };
     welcomes.sort_by(|left, right| left.delivery.welcome_id.cmp(&right.delivery.welcome_id));
     let mut group = mls.accepted_private_group(&genesis_ref).await;
     let mut tracker = mls.tracker(&genesis_ref);
@@ -2633,10 +2555,12 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
         .add_members_with_governance_binding(&packages, &binding)
         .unwrap();
     let proposals = mls_public_fixture::consume(&mut tracker, &added.commit);
-    let remote_authorization =
-        arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [71; 32]);
     for package in &packages {
-        mls.register_package(package, &proposals, &remote_authorization);
+        mls.register_package(
+            package,
+            &proposals,
+            &member_for(&package.actor_id).0.authorization_ref.event_id,
+        );
     }
     commit = mls.transition(
         &genesis.authority_commit,
@@ -2673,22 +2597,24 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             })
             .unwrap();
         let leaf = arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire).unwrap();
+        let (selector, method, seed, join) = member_for(&package.actor_id);
+        let allocation = signed_device_allocation(&genesis, join, selector, method, *seed, None);
         let batch = signed_claim_batch(
             &commit,
             welcome,
             package,
             &station,
             leaf.leaf_signature_key,
-            remote_authorization.clone(),
+            selector.authorization_ref.event_id.clone(),
             None,
-            None,
+            Some(&allocation),
         );
         arkret::verify_keypackage_claim_outcome(&batch, &attestor).unwrap();
         welcome.claim_source = Some(
             arkret_models_collaboration::authority_commit::MlsAddClaimSource {
                 claim_attestation: batch.claims[0].claim_attestation.clone(),
                 claim_issuer_resolution: attestor.clone(),
-                leaf_allocation: None,
+                leaf_allocation: Some(Box::new(allocation)),
             },
         );
     }
@@ -2852,13 +2778,21 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
 // These tests exercise the ordinary Self/Peer shared PG unit over real RFC
 // transitions, signed Welcomes and signed local claim/history originals. The
 // fixture supplies the claim-service port; it does not claim HTTP coverage.
+struct RetryTarget {
+    selector: DeviceRevocationGateSelector,
+    join: arkret_wire::RealmCommitId,
+    genesis: EventCommitRequest,
+    method: arkret_wire::DidUrl,
+    seed: [u8; 32],
+}
+
 async fn mls_retry_base(
     pool: &PgPool,
     seed: &str,
-) -> (EventCommitRequest, DeviceRevocationGateSelector, MlsFixture) {
+) -> (EventCommitRequest, RetryTarget, MlsFixture) {
     let station = local_station(pool).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let source = pcr_genesis::PcrGenesisFixture::new_with(
+    let mut source = pcr_genesis::PcrGenesisFixture::new_with(
         historical_claim_issuer_resolution()
             .normalized_did_document
             .id
@@ -2868,6 +2802,7 @@ async fn mls_retry_base(
             ..Default::default()
         },
     );
+    source.register_private_owner(&persistence).await.unwrap();
     let recipient = Box::pin(source.admit_founding_device(&persistence))
         .await
         .unwrap();
@@ -2880,41 +2815,78 @@ async fn mls_retry_base(
             .id,
     ))
     .await;
-    join(pool, &discussion.head, &recipient_actor(&recipient)).await;
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
-    let genesis = mls.with_installation(
-        ordinary_realm::next_request(
-            &discussion.head.authority_commit,
-            arkret_wire::EventKind::MlsGenesis,
-            discussion
-                .head
-                .authority_commit
-                .event
-                .actor_id
-                .signing_principal_id(),
-            mls.genesis_payload(&discussion.realm_id(), discussion.committed_at()),
-            discussion.committed_at(),
-        ),
-        None,
-        0,
-    );
-    PgEventCommitUnitOfWork::new(pool.clone())
-        .commit_event(genesis.clone())
-        .await
-        .unwrap();
-    (genesis, recipient, mls)
+    let (join, genesis) = Box::pin(join_before_mls_genesis(
+        pool,
+        &discussion,
+        &mls,
+        &source,
+        &recipient,
+    ))
+    .await;
+    let target = RetryTarget {
+        selector: recipient,
+        join: join.authority_commit.commit.commit_id,
+        genesis: genesis.clone(),
+        method: source.history.device_verification_method,
+        seed: source.history.founding_device_signing_seed,
+    };
+    (genesis, target, mls)
 }
 
 async fn mls_retry_commit(
     pool: &PgPool,
     mls: &MlsFixture,
     previous: &EventCommitRequest,
-    recipient: &DeviceRevocationGateSelector,
+    target: &RetryTarget,
     claim_id: &str,
     revision: u64,
 ) -> EventCommitRequest {
-    let (request, _) = Box::pin(mls_local_add_fixture::add(
-        pool, mls, previous, recipient, [112; 32], claim_id, revision, None,
+    let recipient = &target.selector;
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        recipient_actor(recipient),
+        arkret_wire::DeviceId::new(&recipient.device_id).unwrap(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
+            ed25519_dalek::SigningKey::from_bytes(&target.seed),
+        ),
+    )
+    .unwrap();
+    let replaced = previous
+        .authority_commit
+        .mls_state
+        .as_ref()
+        .unwrap()
+        .consumed_proposals
+        .iter()
+        .find(|proposal| {
+            proposal.proposal_type == 1
+                && proposal
+                    .target_after
+                    .as_ref()
+                    .is_some_and(|leaf| leaf.actor_id == recipient_actor(recipient))
+        })
+        .map(|proposal| arkret_wire::MlsReplacedLeaf {
+            commit_event_ref: previous.authority_commit.event.event_id.clone(),
+            consumed_proposal_ordinal: Some(proposal.ordinal),
+        });
+    let grant = signed_device_allocation(
+        &target.genesis,
+        &target.join,
+        recipient,
+        &target.method,
+        target.seed,
+        replaced,
+    );
+    let (request, _) = Box::pin(mls_local_add_fixture::add_for_identity(
+        pool,
+        mls,
+        previous,
+        recipient,
+        &identity,
+        claim_id,
+        revision,
+        None,
+        Some(&grant),
     ))
     .await;
     assert!(request.self_producer_guard.is_none());

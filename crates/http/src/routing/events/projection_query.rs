@@ -734,8 +734,7 @@ async fn list_relation_projections(
 ) -> JsonResult<RelationEdgeList> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    let session_actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
+    crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     let from_ref = coland_http::util::query_param(req, "from_ref")
         .map(|value| parse_relation_endpoint_query(&value))
         .transpose()?;

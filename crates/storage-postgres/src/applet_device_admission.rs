@@ -5,9 +5,7 @@ use arkret_models_collaboration::governance::grant_constraint::{
 use arkret_models_collaboration::governance::membership_invite::{
     MembershipPayload, MembershipPayloadState,
 };
-use arkret_models_collaboration::governance::operation_wire::{
-    AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
-};
+use arkret_models_collaboration::governance::operation_wire::AppletPolicyOperation;
 use arkret_wire::{ActorId, CapabilityActionId, Event, EventKind, GrantId, PolicyEffect, ScopeRef};
 use coland_storage::{AppletManagedDeviceScopeGuard, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text};
@@ -466,16 +464,6 @@ struct BusinessBasis {
     sources: Vec<arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
 }
 
-/// Pure current source preparation for private review; no quota or vote is spent.
-async fn business_basis(
-    conn: &mut AsyncPgConnection,
-    event: &Event,
-    guard: &AppletManagedDeviceScopeGuard,
-    at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<BusinessBasis> {
-    business_basis_source(conn, event, Source::Local(guard), at).await
-}
-
 async fn business_basis_source(
     conn: &mut AsyncPgConnection,
     event: &Event,
@@ -586,15 +574,6 @@ async fn business_basis_source(
         root,
         sources,
     })
-}
-
-pub(crate) async fn require_business_binding(
-    conn: &mut AsyncPgConnection,
-    event: &Event,
-    guard: &AppletManagedDeviceScopeGuard,
-    at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<()> {
-    business_basis(conn, event, guard, at).await.map(|_| ())
 }
 
 /// Spend the original Service ancestor paths alongside the ordinary domain unit.

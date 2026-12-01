@@ -461,6 +461,7 @@ async fn read_management_policy_domains_at_cut(
 /// Resolve immutable object governance scope from its accepted creation, not a
 /// service-local hint. The current revision must still have a committed source;
 /// the immutable Realm binding must equal the whole creation carrier.
+#[cfg(test)]
 pub(crate) async fn authorization_object_scope_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,

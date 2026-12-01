@@ -10,8 +10,7 @@ use arkret_models_integration::{
     AppletInstallEffectiveStatus, AppletInstallResponseBody, AppletPackage,
 };
 use arkret_wire::{
-    ActorId, AppletId, DidCoreId, Event, GrantId, Hash, RealmId, ResourceMatchScope, ScopeRef,
-    WireResourceSelector,
+    ActorId, AppletId, DidCoreId, Event, GrantId, Hash, RealmId, ScopeRef, WireResourceSelector,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

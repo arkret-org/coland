@@ -1082,7 +1082,7 @@ async fn fixture_native_archived_head(
         .unwrap();
     let expected = initial.value().unwrap().clone();
     assert_eq!(expected.items.len(), 1);
-    let mut transitions = vec![
+    let transitions = vec![
         (EventKind::RealmArchive, EventKind::RealmRestore, json!({})),
         (EventKind::RealmFreeze, EventKind::RealmUnfreeze, json!({})),
     ];

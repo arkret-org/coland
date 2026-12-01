@@ -2375,7 +2375,7 @@ impl RealmAuthorizationCut {
         controller: &Self,
         caller: &ActorId,
     ) -> PersistenceResult<(WireResourceSelector, OperationFacts)> {
-        let mut target = WireResourceSelector::strand(self.realm_id.clone(), strand.clone());
+        let target = WireResourceSelector::strand(self.realm_id.clone(), strand.clone());
         let actual_scope = confirmed_resource_scope(conn, &self.realm_id, &target)
             .await?
             .ok_or_else(|| capability_denied("native reply Strand source is unavailable"))?;

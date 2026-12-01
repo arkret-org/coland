@@ -8,7 +8,6 @@ mod ordinary_realm;
 use arkret_wire::{ActorId, CommitStreamRef, EventKind, RealmId, RealmStreamPage};
 use coland_http::config::AppConfig;
 use coland_http::service;
-use coland_storage::AuthorityCommitTransaction;
 use coland_test_support::AppStateTestExt as _;
 use salvo::http::StatusCode;
 use salvo::test::{ResponseExt, TestClient};

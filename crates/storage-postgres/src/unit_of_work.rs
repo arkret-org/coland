@@ -2963,7 +2963,6 @@ async fn commit_prepared_event_authority(
     sources: &PreparedEventSources<'_>,
 ) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
     let event_approvals = sources.event_approvals;
-    let audit_unit = sources.audit_unit;
     let prepared_human = &sources.prepared_human;
     let prepared_service = &sources.prepared_service;
     let service_approvals = &sources.service_approvals;

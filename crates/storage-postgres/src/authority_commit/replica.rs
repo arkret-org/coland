@@ -508,7 +508,7 @@ pub(super) async fn bootstrap_readers_in_connection(
     }
     let scope = serde_json::to_value(stream).map_err(PersistenceError::database)?;
     let lock = if lock_rows { " FOR SHARE OF m" } else { "" };
-    let mut rows =
+    let rows =
         match stream {
             arkret_wire::CommitStreamRef::Realm { realm_id } => sql_query(format!(
                 "SELECT m.member_id,c.commit_json,e.envelope FROM member_state_current_states m \

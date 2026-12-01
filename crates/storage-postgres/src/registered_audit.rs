@@ -17,7 +17,7 @@ use coland_storage::{
 };
 use diesel::sql_query;
 use diesel::sql_types::{Binary, Jsonb, Text};
-use diesel_async::{AsyncConnection, AsyncPgConnection};
+use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 use serde_json::Value;
 

@@ -40,22 +40,7 @@ pub(super) fn validate_realm_lifecycle_write_gate(
 ///
 /// The executing principal is an accepted envelope fact. Payload `actor_id`
 /// fields name targets and must never participate in authorization.
+#[cfg(test)]
 pub(super) fn policy_operation_sender(operation: &Operation) -> Option<&arkret_wire::ActorId> {
     Some(&operation.context.sender)
-}
-
-pub(super) fn policy_realm_member_joined(
-    state: &AppState,
-    realm_id: &str,
-    actor: &arkret_wire::ActorId,
-) -> bool {
-    {
-        let projection = state.projections().snapshot();
-        {
-            projection
-                .member(realm_id, &actor.to_string())
-                .map(|membership| membership.state == "join")
-        }
-    }
-    .unwrap_or(false)
 }

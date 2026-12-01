@@ -5,8 +5,8 @@
 //! governance Station in the guarded Event unit, extended with the public
 //! group transition and the recipient queue writes.
 //!
-//! Before the transaction this Station verifies, from the exact Event bytes
-//! and nothing a producer asserts separately:
+//! Before the transaction this Station verifies the signed Event and its
+//! private submission evidence:
 //!
 //! - the RFC 9420 public transition. A Genesis is its GroupInfo and ratchet tree Blobs at epoch 0
 //!   with only the creator's leaf; a Commit is one member-sent `PublicMessage` processed by the
@@ -16,9 +16,8 @@
 //!   exact Commit. A recipient on this Station names a live claim of this Station's claim ledger
 //!   whose destination-signed receipt binds the requester, target, Realm, group, endpoint and
 //!   KeyPackage (device-lifecycle.md claim ledger rules), and its claimed KeyPackage is exactly one
-//!   leaf the Commit adds. A recipient another Station hosts owns one added leaf of its own; its
-//!   claim is that Station's, which re-verifies it when the Welcome arrives with the Commit's
-//!   committed replication (§2.2).
+//!   leaf the Commit adds. For a remote recipient G verifies H's signed per-package proof
+//!   against the frozen issuer resolution and the RFC leaf. G can accept while H is offline.
 //!
 //! The accepting transaction then re-decides everything that can change
 //! concurrently at one cut: same-cut authorization, the current group the
@@ -949,13 +948,10 @@ fn installed_leaf(leaf: MlsPublicEndpointLeaf) -> MlsProposalLeafProvenance {
 
 /// Every Welcome, and exactly one per leaf the Commit adds.
 ///
-/// A recipient this Station hosts has its claim resolved in the local ledger
-/// and its claimed KeyPackage matched to the exact added leaf. A recipient
-/// another Station hosts is that Station's claim (encryption-and-audit.md
-/// §2.2 "跨站 recipient"): everything but the claim is verified here -- the
-/// producer proof, the exact Commit binding and one added leaf of the
-/// recipient -- and its Account Station re-verifies the claim when the
-/// Welcome arrives with the Commit's committed replication.
+/// Match the producer-signed Welcome to its Commit and the issuer-signed
+/// claim to the added RFC leaf. The accepting Station uses the frozen proof
+/// from the forwarding Station or its own source ledger. A local recipient
+/// also requires its live claim and current endpoint authorization.
 async fn verify_welcomes(
     state: &AppState,
     event: &Event,

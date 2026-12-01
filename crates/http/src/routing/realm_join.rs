@@ -14,7 +14,6 @@ use arkret_wire::{
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use salvo::prelude::*;
-use serde_json::Value;
 
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;

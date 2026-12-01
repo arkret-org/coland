@@ -142,7 +142,7 @@ pub(crate) async fn publish_basis(
             &event.realm_id,
         )
         .await?;
-    let mut resources = vec![PolicyResourceSelector {
+    let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
         realm_id: Some(event.realm_id.clone()),
         resource_ref: Some(event.realm_id.to_string()),

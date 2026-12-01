@@ -763,7 +763,7 @@ async fn operation_context(
 }
 
 fn scope_resources(scope: &ScopeRef) -> Vec<PolicyResourceSelector> {
-    let mut resources = vec![PolicyResourceSelector {
+    let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
         realm_id: Some(scope.realm_id().clone()),
         resource_ref: Some(scope.realm_id().to_string()),

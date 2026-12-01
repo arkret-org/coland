@@ -397,8 +397,6 @@ impl ProjectionState {
     }
 }
 
-/// The `relation` object a `relation_create_payload` carries.
-
 /// The `ak.schema.patch.v1` document an `ak.relation.update` carries. It is the
 /// only expression of change the payload schema admits.
 fn relation_update_patch(payload: &Value) -> Option<&serde_json::Map<String, Value>> {

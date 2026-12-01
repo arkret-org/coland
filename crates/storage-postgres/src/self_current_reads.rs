@@ -718,15 +718,8 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         }
         ExactCurrentStateSelector::Relation(selector) => selector,
         ExactCurrentStateSelector::ModerationState(selector) => {
-            return moderation_state_read(
-                conn,
-                &request.realm_id,
-                generation,
-                head,
-                &caller,
-                selector,
-            )
-            .await;
+            return moderation_state_read(conn, &request.realm_id, generation, head, selector)
+                .await;
         }
     };
     let domain_key = arkret_canonical::canonical_json_string(&selector.primary_conflict_domain)
@@ -1071,7 +1064,6 @@ async fn moderation_state_read(
     realm_id: &RealmId,
     generation: u64,
     head: CommitStreamHead,
-    caller: &ActorId,
     selector: &ModerationStateExactCurrentSelector,
 ) -> Result<SelfExactCurrentRead<ExactCurrentStateReadResponseBody>, PgTransactionError> {
     let Some(row) = sql_query(MODERATION_CURRENT_SQL)

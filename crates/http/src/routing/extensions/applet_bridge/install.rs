@@ -14,9 +14,7 @@ use arkret_models_integration::{
     AppletRegistrationEpochEvidence, AppletScopeRejection, AppletWireNamespaces, DeniedScope,
     E2eeEffect, NamespaceConflict, PlannedEvent, ScopeGrant, WidgetEffect,
 };
-use arkret_wire::{
-    ActorId, CapabilityActionId, Event, ResourceMatchScope, ScopeRef, WireResourceSelector,
-};
+use arkret_wire::{ActorId, CapabilityActionId, Event, ScopeRef, WireResourceSelector};
 use coland_http::error::AppError;
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use salvo::http::StatusCode;

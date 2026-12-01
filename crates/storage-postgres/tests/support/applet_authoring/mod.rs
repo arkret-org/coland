@@ -364,7 +364,7 @@ impl Fixture {
     }
 
     fn admin_event(&self, kind: EventKind, scope: ScopeRef, payload: Value) -> Event {
-        let mut event = arkret_wire::test_support::raw_event_at(
+        let event = arkret_wire::test_support::raw_event_at(
             kind.as_str(),
             scope,
             self.pcr.history.account.principal_id.clone(),

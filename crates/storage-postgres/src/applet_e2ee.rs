@@ -39,7 +39,7 @@ pub(crate) async fn require_install_policy(
             scope.realm_id(),
         )
         .await?;
-    let mut resources = vec![PolicyResourceSelector {
+    let resources = vec![PolicyResourceSelector {
         kind: PolicyResourceKind::Realm,
         realm_id: Some(scope.realm_id().clone()),
         resource_ref: Some(scope.realm_id().to_string()),

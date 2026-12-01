@@ -1730,7 +1730,7 @@ async fn acquire_remote_watch_delivery(
             ));
         }
     }
-    let mut facts = coland_storage::OperationFacts {
+    let facts = coland_storage::OperationFacts {
         strand_id: Some(request.strand_id.to_string()),
         object_kind: Some("strand".to_owned()),
         ..Default::default()

@@ -351,11 +351,7 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
     );
 
     let store = PgDeviceMessageStore { pool: pool.clone() };
-    for (label, recipient) in [
-        ("unaccepted", &unaccepted),
-        ("superseded", &superseded),
-        ("foreign", &foreign),
-    ] {
+    for (label, recipient) in [("unaccepted", &unaccepted), ("superseded", &superseded)] {
         let envelope = test_device_message_envelope(&founding, recipient, Utc::now());
         let outcome = store
             .commit_batch(batch(label, message(&founding, recipient, envelope)))
@@ -365,6 +361,19 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
             "{label} recipient authorization must not be queued: {outcome:?}"
         );
     }
+    // A device addressed at another Station has no active local account.
+    // The ordinary per-target outcome must remain undelivered on exact replay.
+    let envelope = test_device_message_envelope(&founding, &foreign, Utc::now());
+    let foreign_batch = batch("foreign", message(&founding, &foreign, envelope));
+    let undelivered = std::collections::BTreeMap::from([("foreign:message".to_owned(), false)]);
+    assert_eq!(
+        store.commit_batch(foreign_batch.clone()).await.unwrap(),
+        DeviceMessageBatchCommitOutcome::Stored(undelivered.clone())
+    );
+    assert_eq!(
+        store.commit_batch(foreign_batch).await.unwrap(),
+        DeviceMessageBatchCommitOutcome::Duplicate(undelivered)
+    );
     assert_eq!(queue_row_count(&pool).await, 0);
 
     // The accepted selector itself is queued: the refusals above are the
@@ -375,7 +384,8 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
             .commit_batch(batch("accepted", message(&founding, &founding, envelope)))
             .await
             .unwrap(),
-        DeviceMessageBatchCommitOutcome::Stored(_)
+        DeviceMessageBatchCommitOutcome::Stored(ref outcomes)
+            if outcomes.get("accepted:message") == Some(&true)
     ));
     assert_eq!(queue_row_count(&pool).await, 1);
 }

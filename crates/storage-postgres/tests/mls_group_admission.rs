@@ -1486,6 +1486,26 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     );
 
     mls_device_revoke_fixture::accept_revoke(&pool, &source, &recipient, &second_device).await;
+    #[derive(diesel::QueryableByName)]
+    struct InvalidatedWelcome {
+        #[diesel(sql_type = Jsonb)]
+        delivery_json: serde_json::Value,
+    }
+    let mut conn = pool.get().await.unwrap();
+    let retained = diesel::sql_query(
+        "SELECT delivery_json FROM mls_welcome_deliveries WHERE welcome_id=$1 \
+         AND keypackage_claim_ref=$2 AND state='invalidated' AND delivered_at IS NULL",
+    )
+    .bind::<Text, _>(queued.welcome_id.as_str())
+    .bind::<Text, _>(&first_claim)
+    .get_result::<InvalidatedWelcome>(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        retained.delivery_json,
+        serde_json::to_value(queued).unwrap()
+    );
+    drop(conn);
     assert!(
         queue
             .list_recipient_deliveries(&endpoint(&recipient), 0, 10)

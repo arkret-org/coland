@@ -1467,11 +1467,11 @@ CREATE TABLE public.mls_welcome_deliveries (
     keypackage_claim_ref text NOT NULL UNIQUE,
     position bigint NOT NULL DEFAULT nextval('public.recipient_delivery_position_seq'),
     delivery_json jsonb NOT NULL,
-    state text DEFAULT 'queued' NOT NULL CHECK (state IN ('queued', 'delivered')),
+    state text DEFAULT 'queued' NOT NULL CHECK (state IN ('queued', 'delivered', 'invalidated')),
     queued_at timestamptz DEFAULT now() NOT NULL,
     delivered_at timestamptz,
     CONSTRAINT mls_welcome_deliveries_state_fields CHECK (
-        (state = 'queued' AND delivered_at IS NULL)
+        (state IN ('queued', 'invalidated') AND delivered_at IS NULL)
         OR (state = 'delivered' AND delivered_at IS NOT NULL)
     ),
     CONSTRAINT mls_welcome_deliveries_endpoint_fields CHECK (

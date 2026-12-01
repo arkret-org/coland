@@ -61,13 +61,13 @@ pub(crate) async fn entry_state(
             .then_some(Terminal::UnacceptedExpired));
         }
     }
-    if !permanently_invalidated(conn, proof).await? {
+    if facts["delivery"] != "invalidated" && !permanently_invalidated(conn, proof).await? {
         return Ok(None);
     }
     // The exact old endpoint can never receive this ciphertext again. Retain the
     // independent consume receipt, even when revocation ended the ACK obligation.
     if facts["delivery"] == "queued" {
-        sql_query("DELETE FROM mls_welcome_deliveries WHERE keypackage_claim_ref=$1 AND welcome_id=$2 AND state='queued'")
+        sql_query("UPDATE mls_welcome_deliveries SET state='invalidated' WHERE keypackage_claim_ref=$1 AND welcome_id=$2 AND state='queued'")
             .bind::<Text,_>(proof.claim_id.as_str()).bind::<Nullable<Text>,_>(facts["welcome"].as_str())
             .execute(conn).await.map_err(PersistenceError::database)?;
     }

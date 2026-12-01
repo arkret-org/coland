@@ -159,7 +159,7 @@ pub(crate) fn validate_read_marker_payload(operation: &Operation) -> Result<(), 
                 return Err("read marker read_scope.track_name requires kind strand");
             }
         }
-        "view" | "message" | "morph" => {
+        "message" | "morph" => {
             return Err("read marker read_scope.kind is receipt-only");
         }
         "strand_discussion" | "strand_synthesis" => {
@@ -309,47 +309,6 @@ pub(crate) fn validate_morph_create_payload(operation: &Operation) -> Result<(),
     }
     if let Some(metadata) = object.get("metadata").and_then(Value::as_object) {
         reject_morph_metadata_business_fields(metadata)?;
-    }
-    Ok(())
-}
-
-/// Current-v1 View definitions removed presentation-local write policy and
-/// make lifecycle timestamps reducer-owned. Admission rejects the retired
-/// fields instead of silently preserving them in generic JSON maps.
-pub(crate) fn validate_view_payload(operation: &Operation) -> Result<(), &'static str> {
-    fn contains_retired_field(value: &Value) -> bool {
-        match value {
-            Value::Object(fields) => fields.iter().any(|(key, value)| {
-                matches!(
-                    key.as_str(),
-                    "selection_policy"
-                        | "page_size"
-                        | "active_strand_count_enforcement"
-                        | "state_changed_at"
-                ) || contains_retired_field(value)
-            }),
-            Value::Array(values) => values.iter().any(contains_retired_field),
-            _ => false,
-        }
-    }
-
-    for field in ["object", "definition", "patch"] {
-        if let Some(value) = operation.payload.get(field) {
-            if value.get("visibility").and_then(Value::as_str) == Some("private") {
-                return Err("private_view_requires_account_data");
-            }
-            if contains_retired_field(value) {
-                return Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
-            }
-            if let Some(state) = value.get("state")
-                && !matches!(state.as_str(), Some("active" | "tombstoned"))
-            {
-                return Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
-            }
-        }
-    }
-    if operation.payload.get("visibility").and_then(Value::as_str) == Some("private") {
-        return Err("private_view_requires_account_data");
     }
     Ok(())
 }

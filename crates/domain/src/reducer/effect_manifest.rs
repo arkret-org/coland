@@ -932,25 +932,4 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         reducer_input: true,
         slot: CacheSlot::Shared(apply_durable_fact_dispatch),
     },
-    EffectRegistration {
-        kind: arkret_wire::CapabilityActionId::VIEW_CREATE,
-        owner: EventEffectOwnership::TypedStateWriter,
-        scope: EventWireScope::DurableEvent,
-        reducer_input: true,
-        slot: CacheSlot::FailClosed,
-    },
-    EffectRegistration {
-        kind: arkret_wire::CapabilityActionId::VIEW_RECONCILE,
-        owner: EventEffectOwnership::TypedStateWriter,
-        scope: EventWireScope::DurableEvent,
-        reducer_input: true,
-        slot: CacheSlot::FailClosed,
-    },
-    EffectRegistration {
-        kind: arkret_wire::CapabilityActionId::VIEW_UPDATE,
-        owner: EventEffectOwnership::TypedStateWriter,
-        scope: EventWireScope::DurableEvent,
-        reducer_input: true,
-        slot: CacheSlot::FailClosed,
-    },
 ];

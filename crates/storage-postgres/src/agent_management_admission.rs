@@ -242,7 +242,6 @@ pub(crate) fn event_content_resources(
         "space_id",
         "circle_id",
         "relation_id",
-        "view_id",
         "morph_id",
         "actor_profile_id",
         "blob_ref",
@@ -340,9 +339,6 @@ pub(crate) fn content_capability_targets(
         } else if let Ok(id) = reference.parse::<arkret_wire::RelationId>() {
             target.kind = Kind::Relation;
             target.relation_id = Some(id);
-        } else if let Ok(id) = reference.parse::<arkret_wire::ViewId>() {
-            target.kind = Kind::View;
-            target.view_id = Some(id);
         } else if let Ok(id) = reference.parse::<arkret_wire::MorphId>() {
             target.kind = Kind::Morph;
             target.morph_id = Some(id);
@@ -404,7 +400,6 @@ pub(crate) fn selector_content_resources(
         target.message_id.as_ref().map(ToString::to_string),
         target.event_id.as_ref().map(ToString::to_string),
         target.relation_id.as_ref().map(ToString::to_string),
-        target.view_id.as_ref().map(ToString::to_string),
         target.morph_id.as_ref().map(ToString::to_string),
         target.blob_ref.as_ref().map(ToString::to_string),
         target.object_ref.clone(),
@@ -890,7 +885,6 @@ fn management_selector_coverage(
             Kind::Message => grant.message_id.as_ref().map(ToString::to_string),
             Kind::Morph => grant.morph_id.as_ref().map(ToString::to_string),
             Kind::Relation => grant.relation_id.as_ref().map(ToString::to_string),
-            Kind::View => grant.view_id.as_ref().map(ToString::to_string),
             Kind::Event => grant.event_id.as_ref().map(ToString::to_string),
             Kind::Policy => grant.policy_id.as_ref().map(ToString::to_string),
             Kind::Invite => grant.invite_id.as_ref().map(ToString::to_string),
@@ -930,7 +924,6 @@ fn management_selector_coverage(
                 | Kind::Morph
                 | Kind::Object
                 | Kind::Relation
-                | Kind::View
                 | Kind::Event
                 | Kind::Policy
                 | Kind::Invite
@@ -1646,7 +1639,6 @@ mod key_scope_content_tests {
             ("morph", "morph_id", format!("ak:morph:{suffix}")),
             ("object", "object_ref", MESSAGE.into()),
             ("relation", "relation_id", format!("ak:relation:{suffix}")),
-            ("view", "view_id", format!("ak:view:{suffix}")),
             ("event", "event_id", format!("ak:event:{suffix}")),
             ("actor", "actor_id", "ak:did_core:web:agent.example".into()),
             (

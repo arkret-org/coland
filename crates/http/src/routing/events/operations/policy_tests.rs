@@ -74,122 +74,6 @@ fn op(
     operation
 }
 
-#[test]
-fn view_admission_rejects_retired_collection_and_actor_lifecycle_fields() {
-    let realm_id =
-        arkret_identifiers::RealmId::new("ak:realm:AY95PK0h663rCWpc7Z3rVOJ17tol-scPCV546wg6AoVD")
-            .unwrap();
-    for definition in [
-        json!({"collection": {"page_size": 50}}),
-        json!({"collection": {"selection_policy": "multiple"}}),
-        json!({"collection": {"grouping": {"active_strand_count_enforcement": "warn"}}}),
-        json!({"state": "tombstoned", "state_changed_at": "2026-07-17T00:00:00.000Z"}),
-    ] {
-        let operation = op(
-            realm_id.clone(),
-            "000000000611",
-            arkret_wire::EventKind::ViewUpdate,
-            json!({
-                "view_id": "ak:view:AfNNPHw8rPLcSH3j2BXOmYhEGZkLo7yx1Wcc_ah5qVyn",
-                "patch": definition
-            }),
-        );
-        assert_eq!(
-            validate_view_payload(&operation),
-            Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION)
-        );
-    }
-    let current = op(
-        realm_id,
-        "000000000612",
-        arkret_wire::EventKind::ViewUpdate,
-        json!({
-            "view_id": "ak:view:AfNNPHw8rPLcSH3j2BXOmYhEGZkLo7yx1Wcc_ah5qVyn",
-            "patch": {"state": "tombstoned"}
-        }),
-    );
-    validate_view_payload(&current).unwrap();
-}
-
-#[test]
-fn shared_view_events_never_carry_a_private_view() {
-    // `models/views.md` §3.1: a `visibility="private"` View lives only in
-    // `ak.views.private.<view_id>` account data. Admission is what keeps the
-    // shared surface clean — a private View that is refused entry to the Event
-    // log can never surface from a shared View query, so this is the read-side
-    // guarantee as well as the write-side one.
-    let realm_id =
-        arkret_identifiers::RealmId::new("ak:realm:AcRoZR8_hwxZ-nwNkJO-TrgIrOADX-V8ZP_ETuQAFZNc")
-            .unwrap();
-    let private_view = json!({
-        "kind": "collection",
-        "visibility": "private",
-        "title": "personal board",
-        "query": {"realm_ids": [realm_id.as_str()]},
-        "collection": {
-            "item_object_kinds": ["task"],
-            "item_order_by": [{"field": "title", "direction": "asc"}],
-            "grouping": {"mode": "none"}
-        }
-    });
-    for (seed, kind, payload) in [
-        (
-            "000000000613",
-            arkret_wire::EventKind::ViewCreate,
-            json!({
-                "view_id": "ak:view:ARRwG16aeAEr0aq6GflekmZrsscWhvQoyXuccnqbxT44",
-                "object": private_view.clone()
-            }),
-        ),
-        (
-            "000000000614",
-            arkret_wire::EventKind::ViewUpdate,
-            json!({
-                "view_id": "ak:view:ARRwG16aeAEr0aq6GflekmZrsscWhvQoyXuccnqbxT44",
-                "patch": {"visibility": "private"}
-            }),
-        ),
-        (
-            "000000000615",
-            arkret_wire::EventKind::ViewReconcile,
-            json!({
-                "view_id": "ak:view:ARRwG16aeAEr0aq6GflekmZrsscWhvQoyXuccnqbxT44",
-                "definition": private_view.clone()
-            }),
-        ),
-        (
-            "000000000616",
-            arkret_wire::EventKind::ViewUpdate,
-            json!({
-                "view_id": "ak:view:ARRwG16aeAEr0aq6GflekmZrsscWhvQoyXuccnqbxT44",
-                "visibility": "private"
-            }),
-        ),
-    ] {
-        let operation = op(realm_id.clone(), seed, kind.clone(), payload);
-        assert_eq!(
-            validate_view_payload(&operation),
-            Err("private_view_requires_account_data"),
-            "{kind} must refuse a private View on the shared Event surface"
-        );
-    }
-
-    // The same shapes with the shared visibility are admitted, so the rejection
-    // above is about `visibility`, not about the payload shape.
-    let mut shared_view = private_view;
-    shared_view["visibility"] = json!("shared");
-    let shared = op(
-        realm_id,
-        "000000000617",
-        arkret_wire::EventKind::ViewCreate,
-        json!({
-            "view_id": "ak:view:ARRwG16aeAEr0aq6GflekmZrsscWhvQoyXuccnqbxT44",
-            "object": shared_view
-        }),
-    );
-    validate_view_payload(&shared).unwrap();
-}
-
 fn test_state() -> AppState {
     AppState::new(test_config(), Db { pool: None })
 }
@@ -815,27 +699,14 @@ async fn act_on_behalf_private_approval_cannot_replace_exact_consumption() {
     )
     .unwrap();
     let agent = AGENT_CORE_ID;
-    register_agent_selection(&state, &realm_id, agent, true, true).await;
-    let grant = install_projected_grant(
-        &state,
-        realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
-        agent.to_owned(),
-        realm_id.to_string(),
-        vec![arkret_wire::EventKind::ViewCreate.as_str().to_owned()],
-    )
-    .await;
-    let grant_id = grant.grant_id.clone();
     let operation = op(
         realm_id,
         "0000000007c4",
-        arkret_wire::EventKind::ViewCreate,
+        arkret_wire::EventKind::StrandUpdate,
         json!({
             "sender": "ak:did_core:web:alice.example",
             "executed_by": agent,
-            "authorization_ref": grant_id.as_str(),
-            "agent_context": agent_context(agent, grant_id.as_str()),
-            "view_id": "ak:view:AaV0Wjp3LhZKUfcpa_CaAadjRsbPDxliKCkc9QbmZsyu",
+            "strand_id": "ak:strand:AaV0Wjp3LhZKUfcpa_CaAadjRsbPDxliKCkc9QbmZsyu",
             "request_id": "request-7c4",
             "approval_nonce": "nonce-7c4"
         }),

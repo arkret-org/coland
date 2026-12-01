@@ -342,8 +342,7 @@ pub struct MorphProjection {
     pub encrypted_content: Option<Value>,
     pub state: ObjectLifecycleState,
     pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Business-progression axis (`common-fields.md` §5.3), written at create
-    /// from the wire object and afterwards only by `ak.morph.stage.set`.
+    /// Optional business stage initialized and updated by `ak.morph.stage.set`.
     pub stage: Option<ObjectStage>,
     /// Reducer-derived timestamp of the most recent real stage transition.
     pub stage_changed_at: Option<chrono::DateTime<chrono::Utc>>,

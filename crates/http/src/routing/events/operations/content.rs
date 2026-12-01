@@ -70,10 +70,7 @@ fn audience_mention_nodes(
 /// This is payload knowledge - which object family the Event patches - and
 /// deliberately NOT a copy of any reducer-managed path list: the paths stay in
 /// `arkret_wire::patch::reducer_managed_patch_reason`, whose canonical source is
-/// `registry/reducer-managed-path-registry.json`. Knowing the kind is what lets
-/// the registered per-kind carve-outs through; the object-agnostic superset has
-/// none, so it refuses the `ak.view.update` patch that `views.md` 3.1 defines as
-/// the only way to tombstone a shared View.
+/// `registry/reducer-managed-path-registry.json`.
 pub(crate) fn patched_object_kind(kind: &arkret_wire::EventKind) -> Option<&'static str> {
     match kind {
         arkret_wire::EventKind::ProfileUpdate => Some("actor_profile"),
@@ -83,7 +80,6 @@ pub(crate) fn patched_object_kind(kind: &arkret_wire::EventKind) -> Option<&'sta
         arkret_wire::EventKind::StrandUpdate | arkret_wire::EventKind::StrandTracksUpdate => {
             Some("strand")
         }
-        arkret_wire::EventKind::ViewUpdate => Some("view"),
         _ => None,
     }
 }

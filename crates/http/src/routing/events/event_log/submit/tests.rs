@@ -39,7 +39,8 @@ mod event_collision_reason_tests {
 
     #[test]
     fn semantic_schema_violation_keeps_machine_reason_in_details() {
-        let error = SubmitOneError::semantic_schema_violation("private_view_requires_account_data");
+        let reason = arkret_wire::ReasonCode::PATCH_PATH_INVALID;
+        let error = SubmitOneError::semantic_schema_violation(reason);
 
         assert_eq!(error.code(), "schema_violation");
         assert_eq!(
@@ -47,7 +48,7 @@ mod event_collision_reason_tests {
                 .details()
                 .and_then(|details| details.get("reason_code"))
                 .and_then(Value::as_str),
-            Some("private_view_requires_account_data")
+            Some(reason)
         );
     }
 }

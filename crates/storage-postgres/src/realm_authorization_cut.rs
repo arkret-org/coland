@@ -4190,7 +4190,7 @@ impl RealmAuthorizationCut {
             .filter(|family| {
                 matches!(
                     *family,
-                    "strand" | "message" | "morph" | "space" | "relation" | "view"
+                    "strand" | "message" | "morph" | "space" | "relation"
                 )
             })
             .map(str::to_owned);

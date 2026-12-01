@@ -25,7 +25,6 @@ const SDK_VALIDATED_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[
     AccountDataKey::DRAFT_V1,
     AccountDataKey::FILE_TRANSFER_V1,
     AccountDataKey::SEARCH_INDEX_MANIFEST_V1,
-    AccountDataKey::VIEWS_PRIVATE,
     AccountDataKey::NOTIFICATIONS_INBOX,
 ];
 
@@ -460,34 +459,15 @@ mod tests {
         assert_eq!(err, AccountDataEncryptionError::MissingEncryptedCarrier);
     }
 
-    const PRIVATE_VIEW_KEY: &str =
-        "ak.views.private.ak:view:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-";
     const NOTIFICATION_INBOX_KEY: &str =
         "ak.notifications.inbox.ak:notification:0196419b-0000-7000-8000-000000000002";
 
     #[test]
-    fn private_view_and_notification_inbox_require_encrypted_envelope() {
-        for key in [PRIVATE_VIEW_KEY, NOTIFICATION_INBOX_KEY] {
-            validate_encrypted_account_data_key(key).unwrap();
-            assert!(encrypted_account_data_prefix(key).is_some());
-            validate_encrypted_account_data_value(key, &encrypted_envelope(key)).unwrap();
-        }
-
-        // The whole point of `storage: encrypted_account_data` for
-        // `ak.views.private.<view_id>`: title / query / layout are plaintext
-        // the server must never accept.
-        let err = validate_encrypted_account_data_value(
-            PRIVATE_VIEW_KEY,
-            &json!({
-                "schema": "ak.schema.view.v1",
-                "id": "ak:view:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-",
-                "visibility": "private",
-                "title": "Quarterly plan",
-                "layout": {"columns": 3}
-            }),
-        )
-        .unwrap_err();
-        assert_eq!(err, AccountDataEncryptionError::MissingEncryptedCarrier);
+    fn notification_inbox_requires_encrypted_envelope() {
+        let key = NOTIFICATION_INBOX_KEY;
+        validate_encrypted_account_data_key(key).unwrap();
+        assert!(encrypted_account_data_prefix(key).is_some());
+        validate_encrypted_account_data_value(key, &encrypted_envelope(key)).unwrap();
 
         let err = validate_encrypted_account_data_value(
             NOTIFICATION_INBOX_KEY,
@@ -502,15 +482,11 @@ mod tests {
     }
 
     #[test]
-    fn private_view_and_notification_inbox_reject_malformed_typed_id_tails() {
+    fn notification_inbox_rejects_malformed_typed_id_tails() {
         for key in [
-            "ak.views.private",
-            "ak.views.private.",
-            "ak.views.private.ak:realm:Af9DRPZ6jo28Ku6bsJX3iOs5fu2GLdPa5mI-lkvcujvM",
-            "ak.views.private.quarterly-plan",
             "ak.notifications.inbox",
             "ak.notifications.inbox.",
-            "ak.notifications.inbox.ak:view:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-",
+            "ak.notifications.inbox.ak:strand:Aepgr15HbtERKfqPAh9SrfWBdihSvX_c94JvujvBS2f-",
         ] {
             assert_eq!(
                 validate_encrypted_account_data_key(key).unwrap_err(),

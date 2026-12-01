@@ -36,20 +36,14 @@ fn strand_stage_set(strand_id: &str, stage: &str) -> Operation {
     )
 }
 
-fn morph_create(morph_id: &str, stage: Option<&str>) -> Operation {
-    let mut object = serde_json::json!({
+fn morph_create(morph_id: &str) -> Operation {
+    let object = serde_json::json!({
         "id": morph_id,
         "realm_id": REALM,
         "morph_kind": "task",
         "metadata": { "title": "Backfill" },
         "created_by": account_actor("ak:did_core:web:alice.example"),
     });
-    if let Some(stage) = stage {
-        object
-            .as_object_mut()
-            .expect("create object")
-            .insert("stage".to_owned(), serde_json::json!(stage));
-    }
     make_operation(
         arkret_wire::EventKind::MorphCreate,
         REALM,
@@ -271,17 +265,33 @@ fn strand_update_patch_on_the_stage_axis_is_refused() {
     assert_eq!(state.strands[strand_id].stage_changed_at, None);
 }
 
-/// `ak.morph.stage.set` is the same contract on the Morph axis: optional at
-/// create, no direction rule, reducer-derived timestamp, same-value no-op and
-/// the same two physical-lifecycle guards.
+/// Morph creation leaves the stage unset. Stage events initialize it and
+/// follow the same timestamp and lifecycle rules as subsequent transitions.
 #[test]
 fn morph_stage_set_matches_the_strand_contract() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test");
     let morph_id = "ak:morph:AS1d_Z6XKI-1kUKHJzhW03e-rwaqgz8YKTgrTuK1QHRX";
 
+    // A create cannot initialize either stage field, including an explicit null.
+    for (key, value) in [
+        ("stage", serde_json::json!("draft")),
+        ("stage", serde_json::Value::Null),
+        (
+            "stage_changed_at",
+            serde_json::json!("2020-01-01T00:00:00.000Z"),
+        ),
+    ] {
+        let mut create = morph_create(morph_id);
+        create.payload.get_mut("object").unwrap()[key] = value;
+        assert!(matches!(
+            state.apply(&create, &hlc),
+            ProjectionEffect::Rejected { ref reason } if reason == arkret_wire::ErrorCode::SCHEMA_VIOLATION
+        ));
+        assert!(!state.morphs.contains_key(morph_id));
+    }
     // A generic data Morph omits stage; the first stage event initializes it.
-    state.apply(&morph_create(morph_id, None), &hlc);
+    state.apply(&morph_create(morph_id), &hlc);
     assert_eq!(state.morphs[morph_id].stage, None);
     assert_eq!(state.morphs[morph_id].stage_changed_at, None);
 

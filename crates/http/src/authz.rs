@@ -96,7 +96,6 @@ pub(crate) fn resource_selector(
         ("ak:message:", "message", "message_id"),
         ("ak:morph:", "morph", "morph_id"),
         ("ak:relation:", "relation", "relation_id"),
-        ("ak:view:", "view", "view_id"),
         ("ak:event:", "event", "event_id"),
         ("ak:invite:", "invite", "invite_id"),
     ];

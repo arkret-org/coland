@@ -255,7 +255,7 @@ fn document_projection_document(
     document.insert("body".to_owned(), body);
     document.insert("schema_refs".to_owned(), json!(morph.schema_refs));
     // The stored projection indexes facet parameters by facet name; the
-    // document view schema (`view.schema.json` document_morph_projection) is
+    // document view schema (`morph.schema.json` document_morph_view) is
     // the ordered facet-name list.
     document.insert(
         "facets".to_owned(),
@@ -720,9 +720,7 @@ mod relation_actor_endpoint_tests {
 /// `GET /_coland/self/relations?from_ref=&to_ref=&relation_kind=&state=` —
 /// list relation edges projected from accepted Events. Directly writable
 /// current values are restart-hydrated from their authority CAS rows, while
-/// derived edges remain reducer projections. Backs the
-/// relation-cardinality invariant checks (e.g. asserting at most one active
-/// `has_default_view` edge per `from_ref`). Filters are AND-combined; `state`
+/// derived edges remain reducer projections. Filters are AND-combined; `state`
 /// defaults to `active`. Only edges whose `realm_id` is accessible to the
 /// caller are returned, so non-members can't enumerate another Realm's graph.
 #[salvo::oapi::endpoint(operation_id = "org.arkret.coland.relations.list", tags("events"))]

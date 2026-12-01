@@ -28,7 +28,10 @@ impl ProjectionState {
                 reason: reason.to_owned(),
             };
         }
-        if object.contains_key("scope_circle_id") {
+        if ["scope_circle_id", "stage", "stage_changed_at"]
+            .iter()
+            .any(|key| object.contains_key(*key))
+        {
             return ProjectionEffect::Rejected {
                 reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
             };
@@ -51,21 +54,6 @@ impl ProjectionState {
             .cloned()
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
-        // `common-fields.md` §5.3.1: `stage` is optional on create; a generic
-        // mirror/data Morph omits it. `stage_changed_at` is reducer-derived, so
-        // create leaves it absent and the first `ak.morph.stage.set` is an
-        // initialization rather than a transition from an implied default.
-        let stage = match object.get("stage") {
-            None | Some(Value::Null) => None,
-            Some(value) => {
-                let Some(stage) = value.as_str().and_then(object_stage_from_wire_value) else {
-                    return ProjectionEffect::Rejected {
-                        reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-                    };
-                };
-                Some(stage)
-            }
-        };
         let realm_id = projection_object_realm_id(object, operation);
         let created_by = object
             .get("created_by")
@@ -102,7 +90,7 @@ impl ProjectionState {
             encrypted_content: object.get("encrypted_content").cloned(),
             state: ObjectLifecycleState::Active,
             state_changed_at: None,
-            stage,
+            stage: None,
             stage_changed_at: None,
             created_by,
             created_at: now,

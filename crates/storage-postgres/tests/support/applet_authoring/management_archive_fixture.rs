@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use coland_storage_postgres::PgPool;
-use diesel::sql_types::{Jsonb, Text};
+use diesel::sql_types::{Bool, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use serde_json::Value;
@@ -32,6 +32,11 @@ struct ForeignKey {
 struct Row {
     #[diesel(sql_type = Jsonb)]
     value: Value,
+}
+#[derive(QueryableByName)]
+struct TableOccupancy {
+    #[diesel(sql_type = Bool)]
+    has_rows: bool,
 }
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -76,6 +81,7 @@ async fn seed_ordinary_material(
     if foreign_station {
         excluded.extend([
             "service_identity".to_owned(),
+            "own_membership_terminal_originals".to_owned(),
             "device_inventory_station".to_owned(),
             "account_status_replica_records".to_owned(),
             "account_status_propagations".to_owned(),
@@ -126,9 +132,34 @@ async fn seed_ordinary_material(
                         && remaining.contains_key(&f.parent)
                 })
             })
-            .cloned()
-            .expect("ordinary fixture tables must have a noncyclic FK order");
-        ordered.push(remaining.remove(&next).unwrap());
+            .cloned();
+        if let Some(next) = next {
+            ordered.push(remaining.remove(&next).unwrap());
+            continue;
+        }
+        // Empty tables in a schema-level FK cycle impose no row dependencies.
+        // The destination transaction truncates them along with the other tables.
+        let mut empty = Vec::new();
+        for name in remaining.keys() {
+            let occupancy = sql_query(format!(
+                "SELECT EXISTS(SELECT 1 FROM {}) AS has_rows",
+                quoted(name)
+            ))
+            .get_result::<TableOccupancy>(&mut *source)
+            .await
+            .unwrap();
+            if !occupancy.has_rows {
+                empty.push(name.clone());
+            }
+        }
+        assert!(
+            !empty.is_empty(),
+            "ordinary fixture has populated tables with a cyclic FK dependency: {:?}",
+            remaining.keys()
+        );
+        for name in empty {
+            remaining.remove(&name);
+        }
     }
     let mut destination = destination.get().await.unwrap();
     destination.transaction::<_,diesel::result::Error,_>(async |target| {

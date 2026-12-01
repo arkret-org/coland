@@ -986,6 +986,21 @@ async fn activate_fixture_handoff(
         .await
         .unwrap()
         .unwrap();
+    let clocks = archive["tables"]["mls_admission_clocks"]
+        .as_array()
+        .expect("frozen MLS admission clock inventory");
+    let mls_admission_floor_at = match clocks.as_slice() {
+        [] => None,
+        [clock] => {
+            assert_eq!(clock["realm_id"].as_str(), Some(previous.realm.as_str()));
+            assert_eq!(
+                clock["governance_generation"].as_u64(),
+                Some(material.governance_generation)
+            );
+            Some(serde_json::from_value(clock["floor_at"].clone()).unwrap())
+        }
+        _ => panic!("multiple frozen MLS admission clocks for one Realm"),
+    };
     let mut handoff = RealmAuthorityHandoff {
         handoff_id: RealmAuthorityHandoffId::from_digest(rand::random()),
         realm_id: previous.realm.clone(),
@@ -1001,7 +1016,7 @@ async fn activate_fixture_handoff(
         snapshot_ref: snapshot.snapshot_id.clone(),
         pcr_private_state_digest: None,
         management_private_state_digest: Some(manifest.digest().unwrap()),
-        mls_admission_floor_at: None,
+        mls_admission_floor_at,
         old_authority_signature: snapshot.signature.clone(),
         new_authority_acceptance_signature: snapshot.signature.clone(),
     };

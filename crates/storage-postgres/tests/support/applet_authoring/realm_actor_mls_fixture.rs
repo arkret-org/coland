@@ -2444,6 +2444,7 @@ async fn human_adds_runtime_to_group_in_authority(
     if let Some(next) = next {
         let outgoing = fixture
             .state
+            .test_persistence()
             .authority_commits()
             .current_authority(&fixture.realm)
             .await
@@ -2470,6 +2471,7 @@ async fn human_adds_runtime_to_group_in_authority(
         boxed_step(|| super::realm_native_fixture::handoff_runtime_realm(fixture, next)).await;
         let incoming = next
             .state
+            .test_persistence()
             .authority_commits()
             .current_authority(&fixture.realm)
             .await

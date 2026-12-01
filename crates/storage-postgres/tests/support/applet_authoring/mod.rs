@@ -8214,6 +8214,8 @@ mod realm_native_fixture {
             .await;
             return;
         }
+        // Native control transitions require distinct log seconds.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         lost_control.store(true, std::sync::atomic::Ordering::SeqCst);
         let failure = boxed_step(|| devices.rotate_control(&actor, "native-control-rotation"))
             .await

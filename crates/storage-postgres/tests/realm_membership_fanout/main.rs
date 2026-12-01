@@ -5534,7 +5534,7 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         .unwrap();
     }
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let mut fixture = pcr_genesis::PcrGenesisFixture::new(
+    let fixture = pcr_genesis::PcrGenesisFixture::new(
         device_authorization_history::did_web_station(&member_station()),
     );
     fixture.register_private_owner(&persistence).await.unwrap();

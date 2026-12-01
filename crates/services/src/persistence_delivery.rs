@@ -256,12 +256,13 @@ impl crate::delivery::DeviceMessagePort for PersistenceDeviceMessages {
     async fn issue_recipient_ack_token(
         &self,
         selector: &crate::delivery::RecipientQueueSelector,
-        queue_position: i64,
+        page_positions: &[i64],
+        previous_token: Option<&str>,
     ) -> crate::ServiceResult<Option<String>> {
         Ok(self
             .0
             .device_messages()
-            .issue_recipient_ack_token(selector, queue_position)
+            .issue_recipient_ack_token(selector, page_positions, previous_token)
             .await?)
     }
 

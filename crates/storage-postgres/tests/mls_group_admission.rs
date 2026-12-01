@@ -1328,6 +1328,10 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             ..Default::default()
         },
     );
+    source
+        .register_private_owner(&persistence)
+        .await
+        .expect("registered recipient account");
     let recipient = source
         .admit_founding_device(&persistence)
         .await
@@ -1347,45 +1351,134 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     )
     .await;
     let realm_id = discussion.realm_id();
-    let founder = discussion
-        .head
-        .authority_commit
-        .event
-        .actor_id
-        .signing_principal_id()
-        .clone();
     let at = discussion.committed_at();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mls = MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
-    let genesis = mls.with_installation(
-        ordinary_realm::next_request(
-            &discussion.head.authority_commit,
-            arkret_wire::EventKind::MlsGenesis,
-            &founder,
-            mls.genesis_payload(&realm_id, at),
+    let actor = recipient_actor(&recipient);
+    let join_event = device_authorization_history::sign_event(
+        ordinary_realm::event_for_actor(
+            arkret_wire::EventKind::MemberState,
+            discussion.head.authority_commit.event.scope_ref.clone(),
+            actor.clone(),
+            serde_json::json!({"realm_id":realm_id,"member_id":actor,"membership":"join"}),
             at,
         ),
+        source.history.device_verification_method.clone(),
+        [112; 32],
+    );
+    let join_request = Box::pin(ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::request_for_event(&discussion.head.authority_commit, join_event, at),
+    ))
+    .await;
+    uow.commit_event(join_request.clone()).await.unwrap();
+    let genesis_request = ordinary_realm::next_request_for_actor(
+        &join_request.authority_commit,
+        arkret_wire::EventKind::MlsGenesis,
+        discussion.head.authority_commit.event.actor_id.clone(),
+        mls.genesis_payload(&realm_id, at),
+        at,
+    );
+    let genesis = mls.with_installation(
+        Box::pin(ordinary_realm::source_request(&pool, genesis_request)).await,
         None,
         0,
     );
     uow.commit_event(genesis.clone()).await.unwrap();
 
     let first_claim = claim_id();
-    let (mut commit, first_package) = Box::pin(mls_local_add_fixture::add(
+    let (mut stale, _) = Box::pin(mls_local_add_fixture::add(
         &pool,
         &mls,
         &genesis,
         &recipient,
         [112; 32],
-        &first_claim,
+        &claim_id(),
         0,
         None,
     ))
     .await;
+    stale.authority_commit.recipient_queue_capacity = 1;
+    assert_zero_write_refusal(&pool, &stale, ConflictCode::FailedPrecondition).await;
+
+    let committer = genesis
+        .authority_commit
+        .producer_signer_fact
+        .as_ref()
+        .unwrap()
+        .as_account_device()
+        .unwrap();
+    let target_device = arkret_wire::DeviceId::new(&recipient.device_id).unwrap();
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        actor.clone(),
+        target_device.clone(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
+            ed25519_dalek::SigningKey::from_bytes(&[112; 32]),
+        ),
+    )
+    .unwrap();
+    let allocate = |replaced_leaf| {
+        let mut grant = arkret_wire::MlsLeafAllocation {
+            nonce: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
+            ))
+            .unwrap(),
+            genesis_event_ref: genesis.authority_commit.event.event_id.clone(),
+            target_membership_commit_id: join_request.authority_commit.commit.commit_id.clone(),
+            effective_scope: genesis.authority_commit.event.scope_ref.clone(),
+            mls_group_id: genesis
+                .authority_commit
+                .event
+                .scope_ref
+                .canonical_mls_group_id()
+                .unwrap(),
+            target: arkret_wire::MlsJoinSigner {
+                actor_id: actor.clone(),
+                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                    device_id: target_device.clone(),
+                },
+                authorization_event_ref: recipient.authorization_ref.event_id.clone(),
+                verification_method: source.history.device_verification_method.clone(),
+            },
+            committer: arkret_wire::MlsJoinSigner {
+                actor_id: committer.actor.clone(),
+                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                    device_id: committer.device_id.clone(),
+                },
+                authorization_event_ref: committer.key.authorization_ref.event_id.clone(),
+                verification_method: committer.verification_method.clone(),
+            },
+            issued_at: at,
+            expires_at: at + chrono::Duration::minutes(5),
+            replaced_leaf,
+            maintenance_authority_event_ref: None,
+            signature: None,
+        };
+        grant.signature = Some(
+            arkret_signatures::keypackages::sign_keypackage_signing_input(
+                &[112; 32],
+                source.history.device_verification_method.as_str(),
+                &grant.signing_bytes().unwrap(),
+            )
+            .unwrap(),
+        );
+        grant
+    };
+    let grant = allocate(None);
+    let (mut commit, first_package) = Box::pin(mls_local_add_fixture::add_for_identity(
+        &pool,
+        &mls,
+        &genesis,
+        &recipient,
+        &identity,
+        &first_claim,
+        0,
+        None,
+        Some(&grant),
+    ))
+    .await;
     let first_key = commit.authority_commit.welcomes[0].claim.clone().unwrap();
     commit.authority_commit.recipient_queue_capacity = 1;
-    assert_zero_write_refusal(&pool, &commit, ConflictCode::FailedPrecondition).await;
-    join(&pool, &discussion.head, &recipient_actor(&recipient)).await;
     uow.commit_event(commit.clone()).await.unwrap();
     assert_eq!(welcome_count(&pool).await, 1);
     let commit_ref = commit.authority_commit.event.event_id.clone();
@@ -1406,30 +1499,46 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
         })
     );
 
+    let replacement = allocate(Some(arkret_wire::MlsReplacedLeaf {
+        commit_event_ref: commit_ref.clone(),
+        consumed_proposal_ordinal: Some(
+            commit
+                .authority_commit
+                .mls_state
+                .as_ref()
+                .unwrap()
+                .consumed_proposals
+                .iter()
+                .position(|p| p.proposal_type == 1)
+                .unwrap() as u64,
+        ),
+    }));
     let second_claim = claim_id();
-    let (mut full, _) = Box::pin(mls_local_add_fixture::add(
+    let (mut full, _) = Box::pin(mls_local_add_fixture::add_for_identity(
         &pool,
         &mls,
         &commit,
         &recipient,
-        [112; 32],
+        &identity,
         &second_claim,
         0,
         None,
+        Some(&replacement),
     ))
     .await;
     full.authority_commit.recipient_queue_capacity = 1;
     assert_zero_write_refusal(&pool, &full, ConflictCode::RecipientQueueAtCapacity).await;
 
-    let (mut reused, _) = Box::pin(mls_local_add_fixture::add(
+    let (mut reused, _) = Box::pin(mls_local_add_fixture::add_for_identity(
         &pool,
         &mls,
         &commit,
         &recipient,
-        [112; 32],
+        &identity,
         &first_claim,
         0,
         Some((&first_package, &commit.authority_commit.welcomes[0])),
+        Some(&grant),
     ))
     .await;
     reused.authority_commit.recipient_queue_capacity = 10;
@@ -1459,13 +1568,17 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     );
     assert!(
         queue
-            .issue_recipient_ack_token(&endpoint(&second_device.authorization), listed[0].position)
+            .issue_recipient_ack_token(
+                &endpoint(&second_device.authorization),
+                &[listed[0].position],
+                None
+            )
             .await
             .unwrap()
             .is_none()
     );
     let token = queue
-        .issue_recipient_ack_token(&endpoint(&recipient), listed[0].position)
+        .issue_recipient_ack_token(&endpoint(&recipient), &[listed[0].position], None)
         .await
         .unwrap()
         .expect("the exact endpoint ACKs its own Welcome");
@@ -1484,6 +1597,61 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             .len(),
         1
     );
+
+    // Remove just the derived join-to-original link in this isolated database.
+    // The signed join, accepted Commit, claim and actual Welcome stay intact.
+    let member = recipient_actor(&recipient).to_string();
+    let join_position =
+        i64::try_from(join_request.authority_commit.commit.stream_position).unwrap();
+    let set_projection = async |position: i64| {
+        let mut conn = pool.get().await.unwrap();
+        assert_eq!(diesel::sql_query("UPDATE member_state_current_states SET current_stream_position=$3 WHERE realm_id=$1 AND member_id=$2")
+            .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(&member).bind::<diesel::sql_types::BigInt,_>(position)
+            .execute(&mut *conn).await.unwrap(),1);
+    };
+    set_projection(join_position + 1).await;
+    assert!(
+        queue
+            .list_recipient_deliveries(&endpoint(&recipient), 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        queue
+            .issue_recipient_ack_token(&endpoint(&recipient), &[listed[0].original_position], None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    set_projection(join_position).await;
+    let restored = queue
+        .list_recipient_deliveries(&endpoint(&recipient), listed[0].position, 10)
+        .await
+        .unwrap();
+    assert_eq!(restored.len(), 1);
+    assert!(restored[0].position > listed[0].position);
+    assert_eq!(restored[0].original_position, listed[0].original_position);
+    assert_eq!(
+        serde_json::json!(restored[0].delivery),
+        serde_json::json!(listed[0].delivery)
+    );
+    assert!(
+        queue
+            .list_recipient_deliveries(&endpoint(&recipient), restored[0].position, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    set_projection(join_position + 1).await;
+    assert!(
+        queue
+            .list_recipient_deliveries(&endpoint(&recipient), 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    set_projection(join_position).await;
 
     mls_device_revoke_fixture::accept_revoke(&pool, &source, &recipient, &second_device).await;
     #[derive(diesel::QueryableByName)]
@@ -1966,6 +2134,7 @@ fn signed_claim_batch(
     leaf_key: arkret_wire::Base64UrlString,
     authorization_event_ref: arkret_wire::EventId,
     original_claim: Option<arkret_models_crypto::KeyPackagesClaimResponseBody>,
+    allocation: Option<&arkret_wire::MlsLeafAllocation>,
 ) -> arkret_models_crypto::KeyPackagesClaimResponseBody {
     use arkret_models_crypto::{
         KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody,
@@ -1975,6 +2144,7 @@ fn signed_claim_batch(
 
     let delivery = &welcome.delivery;
     let at = commit.authority_commit.commit.committed_at;
+    let expires_at = allocation.map_or(at + chrono::Duration::hours(1), |grant| grant.expires_at);
     let signer = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
     let multibase =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(signer.verifying_key().as_bytes());
@@ -1991,7 +2161,7 @@ fn signed_claim_batch(
     let outcome = match original_claim {
         Some(outcome) => outcome,
         None => {
-            let claim_request: PeerKeyPackagesClaimFields = serde_json::from_value(serde_json::json!({
+            let mut claim_request: PeerKeyPackagesClaimFields = serde_json::from_value(serde_json::json!({
         "claim_request_id": uuid::Uuid::now_v7().simple().to_string(),
         "intended_realm_id": delivery.realm_id,
         "effective_scope": delivery.effective_scope,
@@ -2001,29 +2171,47 @@ fn signed_claim_batch(
         "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
         "target_device_ids": [&device_id],
         "required_capabilities": [arkret_models_crypto::ARKRET_CONTENT_V1],
-        "expires_at": arkret_canonical::format_timestamp_canonical(at + chrono::Duration::hours(1)),
+        "expires_at": arkret_canonical::format_timestamp_canonical(expires_at),
     }))
     .unwrap();
-            let record = KeyPackageClaimRecord {
-                claim_attestation: signed_claim::issue(
-                    &delivery.effective_scope,
-                    &commit.authority_commit.event.actor_id,
-                    &delivery.recipient_actor_id,
-                    delivery.recipient_endpoint.clone(),
-                    &authorization_event_ref,
-                    &claim_request.claim_request_id,
-                    arkret_wire::Hash::new(
-                        arkret_canonical::canonical_sha256(&claim_request).unwrap(),
-                    )
+            if let Some(grant) = allocation {
+                claim_request.target_membership_commit_id =
+                    Some(grant.target_membership_commit_id.clone());
+                claim_request.leaf_allocation_digest = Some(
+                    arkret_wire::Hash::new(arkret_canonical::canonical_sha256(grant).unwrap())
+                        .unwrap(),
+                );
+            }
+            let mut proof = signed_claim::issue(
+                &delivery.effective_scope,
+                &commit.authority_commit.event.actor_id,
+                &delivery.recipient_actor_id,
+                delivery.recipient_endpoint.clone(),
+                &authorization_event_ref,
+                &claim_request.claim_request_id,
+                arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&claim_request).unwrap())
                     .unwrap(),
-                    &delivery.keypackage_claim_ref,
-                    keypackage.keypackage_ref.as_str(),
-                    leaf_key.clone(),
-                    at,
-                    at + chrono::Duration::hours(1),
-                    &method,
+                &delivery.keypackage_claim_ref,
+                keypackage.keypackage_ref.as_str(),
+                leaf_key.clone(),
+                at,
+                expires_at,
+                &method,
+                &[19; 32],
+            );
+            if allocation.is_some() {
+                proof.target_membership_commit_id =
+                    claim_request.target_membership_commit_id.clone();
+                proof.leaf_allocation_digest = claim_request.leaf_allocation_digest.clone();
+                proof.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
                     &[19; 32],
-                ),
+                    &method,
+                    &proof.signing_bytes().unwrap(),
+                )
+                .unwrap();
+            }
+            let record = KeyPackageClaimRecord {
+                claim_attestation: proof,
                 claim_id: delivery.keypackage_claim_ref.to_string(),
                 keypackage_ref: keypackage.keypackage_ref.to_string(),
                 actor_id: delivery.recipient_actor_id.clone(),
@@ -2040,7 +2228,7 @@ fn signed_claim_batch(
                 capabilities: keypackage.capabilities.clone(),
                 device_authorize_event_id: Some(authorization_event_ref.clone()),
                 agent_key_authorize_event_id: None,
-                expires_at: at + chrono::Duration::hours(1),
+                expires_at,
                 revocation_status: None,
                 last_resort: None,
             };
@@ -2064,7 +2252,7 @@ fn signed_claim_batch(
                     .clone(),
                 request: claim_request,
                 claimed_at: at,
-                expires_at: at + chrono::Duration::hours(1),
+                expires_at,
                 signature: placeholder(),
             };
             receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
@@ -2277,6 +2465,7 @@ async fn same_station_add_installs_signed_history_atomically() {
         &station,
         parsed.leaf_signature_key,
         recipient.authorization_ref.event_id.clone(),
+        None,
         None,
     );
     let receipt = &outcome.claim_receipt;
@@ -2491,6 +2680,7 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             &station,
             leaf.leaf_signature_key,
             remote_authorization.clone(),
+            None,
             None,
         );
         arkret::verify_keypackage_claim_outcome(&batch, &attestor).unwrap();

@@ -69,6 +69,7 @@ pub async fn enroll(
                 &claim_id(),
                 current.value.current_key_access_revision,
                 None,
+                None,
             ))
             .await
             .0,

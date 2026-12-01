@@ -635,7 +635,7 @@ pub(crate) async fn commit_revocation_in_connection(
         sql_query(
             "UPDATE mls_welcome_deliveries SET state='invalidated' \
              WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 \
-               AND recipient_device_authorization=$3 AND state='queued'",
+               AND recipient_device_authorization=$3 AND state IN ('queued','deferred')",
         )
         .bind::<Text, _>(transition.selector.principal_id.as_str())
         .bind::<Text, _>(transition.selector.device_id.as_str())

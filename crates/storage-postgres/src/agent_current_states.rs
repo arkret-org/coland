@@ -239,6 +239,12 @@ pub(crate) async fn project_agent_key_in_connection(
                         "Agent key supersedes names no active authorization dot",
                     ));
                 }
+                invalidate_runtime_welcomes(
+                    conn,
+                    &payload.agent_id,
+                    &[prior.authorized_event_ref.to_string()],
+                )
+                .await?;
                 write_key(conn, event, commit, &payload.agent_id, &key_id, entries).await?;
             }
             let key_id = agent_key_id(payload.key_id.as_str())?;
@@ -282,6 +288,11 @@ pub(crate) async fn project_agent_key_in_connection(
             let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
                 .map_err(|error| invalid(error.to_string()))?;
             let mut entries = load_key(conn, &event.realm_id, &key).await?;
+            let revoked: Vec<_> = entries
+                .iter()
+                .filter_map(active_event_id)
+                .map(str::to_owned)
+                .collect();
             let observed = entries.len();
             entries.retain(|entry| active_event_id(entry).is_none());
             if entries.len() == observed {
@@ -289,11 +300,26 @@ pub(crate) async fn project_agent_key_in_connection(
                     "Agent key revoke names a key with no active authorization",
                 ));
             }
+            invalidate_runtime_welcomes(conn, &payload.agent_id, &revoked).await?;
             entries.push(json!({"tag_id":format!("{}:1",event.event_id),"value":event.payload}));
             write_key(conn, event, commit, &payload.agent_id, &key_id, entries).await?;
         }
         _ => {}
     }
+    Ok(())
+}
+
+/// A key can be reauthorized with the same verification method. Ending the
+/// signed authorization instance invalidates only its own pending originals.
+async fn invalidate_runtime_welcomes(
+    conn: &mut AsyncPgConnection,
+    agent: &arkret_wire::DidCoreId,
+    ended: &[String],
+) -> PersistenceResult<()> {
+    sql_query("UPDATE mls_welcome_deliveries SET state='invalidated' WHERE recipient_endpoint_kind='agent_runtime'
+        AND recipient=$1 AND recipient_authorization_event_ref=ANY($2) AND state IN ('queued','deferred')")
+        .bind::<Text,_>(agent.as_str()).bind::<diesel::sql_types::Array<Text>,_>(ended)
+        .execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
 }
 

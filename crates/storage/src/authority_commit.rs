@@ -1716,6 +1716,44 @@ pub struct AccountContentDeliveryInput {
 }
 
 impl AccountContentDeliveryInput {
+    /// Only a queue response consisting entirely of exact Welcome originals can
+    /// use the local replica barrier for a remotely governed business Realm.
+    pub fn is_welcome_read(&self) -> bool {
+        !self.future_materials.is_empty()
+            && self
+                .realms
+                .iter()
+                .all(|realm| self.future_materials.iter().any(|w| &w.realm_id == realm))
+            && self.committed_events.is_empty()
+            && self.keypackage_claims.is_empty()
+            && self.mls_group_material_reads.is_empty()
+            && self.mls_roster_reads.is_empty()
+            && self.stream_scans.is_empty()
+            && self.current_views.is_empty()
+            && self.projection_lists.is_empty()
+            && self.morph_lists.is_empty()
+            && self.morph_documents.is_empty()
+            && self.morph_absences.is_empty()
+            && self.account_status_observations.is_empty()
+            && self.realm_lifecycle_reads.is_empty()
+            && self.realm_link_reads.is_empty()
+            && self.realm_exports.is_empty()
+            && self.snapshots.is_empty()
+            && self.notifications.is_empty()
+            && self.exact_reads.is_empty()
+            && self.watch_reads.is_empty()
+            && self.blobs.is_empty()
+            && self.unresolved_content_realms.is_empty()
+            && self.agent_membership_list.is_none()
+            && self.native_blob_upload.is_none()
+            && self.remote_watch_read.is_none()
+            && self.audited_watch_read.is_none()
+            && (self.agent_endpoint.is_none() || self.watch_delivery_device.is_none())
+            && self.realm_actor_material.is_none()
+            && (self.agent_endpoint.is_none() || self.watch_local_session.is_none())
+            && self.applet_endpoint.is_none()
+    }
+
     pub fn committed(rows: &[arkret_wire::CommittedEventView]) -> Self {
         Self {
             realms: rows

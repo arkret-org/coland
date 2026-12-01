@@ -62,7 +62,7 @@ async fn check_queue_ownership(
     let rows=sql_query(
         "SELECT recipient_device_authorization AS selector,recipient,device_id FROM device_messages WHERE recipient=$1 \
          UNION ALL SELECT recipient_device_authorization,recipient,device_id FROM device_message_ack_tokens WHERE recipient=$1 AND effective_scope IS NULL \
-         UNION ALL SELECT recipient_device_authorization,recipient,recipient_device_id FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND state='queued'"
+         UNION ALL SELECT recipient_device_authorization,recipient,recipient_device_id FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND state IN ('queued','deferred')"
     ).bind::<Text,_>(account.principal_id.as_str()).load::<SelectorRow>(&mut *conn)
         .await.map_err(PersistenceError::database)?;
     for row in rows {
@@ -260,7 +260,7 @@ pub(super) async fn purge(
     for statement in [
         "DELETE FROM device_message_ack_tokens WHERE recipient=$1 AND recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2 AND effective_scope IS NULL",
         "DELETE FROM device_messages WHERE recipient=$1 AND recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2",
-        "DELETE FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2 AND state='queued'",
+        "DELETE FROM mls_welcome_deliveries WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_authorization->>'principal_id'=$1 AND recipient_device_authorization->>'station_id'=$2 AND state IN ('queued','deferred')",
     ] {
         sql_query(statement)
             .bind::<Text, _>(account.principal_id.as_str())

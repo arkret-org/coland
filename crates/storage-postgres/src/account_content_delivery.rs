@@ -1206,15 +1206,14 @@ pub(crate) async fn require_owned_content_sources_in_connection(
     Ok(())
 }
 
-/// A peer read linearizes Realm authorization remotely. This lease holds only
-/// the local Account/endpoint and already observed conflicting evidence.
-struct RemoteWatchGuard {
+/// Keep the verified transaction alive until handoff or credential expiry.
+struct ExpiringDeliveryGuard {
     held: Box<DeliveryGuard>,
     expires_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[async_trait::async_trait]
-impl AccountContentDeliveryGuard for RemoteWatchGuard {
+impl AccountContentDeliveryGuard for ExpiringDeliveryGuard {
     fn permits_handoff(&self) -> bool {
         chrono::Utc::now() < self.expires_at
             && self
@@ -1416,7 +1415,6 @@ async fn validate_private_delivery_credentials(
     action: CapabilityActionId,
     expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    use diesel::sql_types::BigInt;
     if let Some(endpoint) = &input.agent_endpoint {
         if endpoint.agent_id != account.principal_id || input.watch_delivery_device.is_some() {
             return Err(unavailable(
@@ -1491,25 +1489,44 @@ async fn validate_private_delivery_credentials(
             reads: Vec::new(),
         });
     } else {
-        if input.agent_session_scope.is_some() || input.qualified_agent_scope_evidence.is_some() {
-            return Err(unavailable(
-                "remote Watch Agent cannot use a Human endpoint",
-            ));
-        }
-        let device = input
-            .watch_delivery_device
-            .as_ref()
-            .ok_or_else(|| unavailable("remote Watch has no bound device"))?;
-        if device.principal_id != account.principal_id || device.station_id != account.station_id {
-            return Err(unavailable("remote Watch Device binds another Account"));
-        }
-        crate::device_revocations::lock_artifact_devices_in_transaction(
-            held.connection(),
-            &[device],
-        )
-        .await?;
-        crate::ensure_gate_allowed_in_transaction(held.connection(), device).await?;
+        validate_human_device(held, account, input).await?;
     }
+    validate_local_delivery_session(held, account, input, expires_at).await
+}
+
+async fn validate_human_device(
+    held: &mut DeliveryGuard,
+    account: &AccountId,
+    input: &coland_storage::AccountContentDeliveryInput,
+) -> PersistenceResult<()> {
+    if input.agent_session_scope.is_some()
+        || input.qualified_agent_scope_evidence.is_some()
+        || input.agent_endpoint.is_some()
+    {
+        return Err(unavailable("Agent cannot use a Human delivery device"));
+    }
+    let device = input
+        .watch_delivery_device
+        .as_ref()
+        .ok_or_else(|| unavailable("missing bound Human delivery device"))?;
+    if device.principal_id != account.principal_id || device.station_id != account.station_id {
+        return Err(unavailable(
+            "delivery device belongs to a different account",
+        ));
+    }
+    crate::device_revocations::lock_artifact_devices_in_transaction(held.connection(), &[device])
+        .await?;
+    crate::ensure_gate_allowed_in_transaction(held.connection(), device).await?;
+    Ok(())
+}
+
+async fn validate_local_delivery_session(
+    held: &mut DeliveryGuard,
+    account: &AccountId,
+    input: &coland_storage::AccountContentDeliveryInput,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<()> {
+    use diesel::sql_types::BigInt;
     if let Some((token, account_pk)) = &input.watch_local_session {
         #[derive(QueryableByName)]
         struct LiveSession {
@@ -1754,7 +1771,7 @@ async fn acquire_remote_watch_delivery(
         expires_at,
     )
     .await?;
-    let guard = Box::new(RemoteWatchGuard { held, expires_at });
+    let guard = Box::new(ExpiringDeliveryGuard { held, expires_at });
     if !guard.permits_handoff() {
         return Err(unavailable(
             "remote Watch credential or content ceiling expired",
@@ -3104,6 +3121,12 @@ async fn acquire_with_native_reply(
         .await
         .map_err(PersistenceError::database)?;
     lock_scope_evidence_owner(guard.connection(), &input).await?;
+    if !input.future_materials.is_empty() && input.agent_endpoint.is_none() {
+        if reply.is_some() || !input.is_welcome_read() {
+            return Err(unavailable("Welcome requires an exact queue handoff"));
+        }
+        return Box::pin(acquire_human_welcomes(guard, account, station, &input)).await;
+    }
     if let Some(items) = input.agent_membership_list.as_deref() {
         return Box::pin(agent_membership::acquire(
             guard, account, station, &input, items,
@@ -3156,6 +3179,11 @@ async fn acquire_with_native_reply(
                     account,
                 )
                 .await?);
+        if input.agent_endpoint.is_some() && input.is_welcome_read() {
+            // An unproven Agent can never fall back to the ordinary Human read.
+            realms.insert(realm.clone());
+            continue;
+        }
         if direct && agent_profile {
             if reply.is_some() {
                 return Err(unavailable(
@@ -3209,6 +3237,267 @@ async fn acquire_with_native_reply(
     .await
 }
 
+async fn acquire_human_welcomes(
+    mut held: Box<DeliveryGuard>,
+    account: &AccountId,
+    station: &DidCoreId,
+    input: &coland_storage::AccountContentDeliveryInput,
+) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
+    use diesel::sql_types::{BigInt, Jsonb};
+    let actor = ActorId::account(account.clone());
+    let device = input
+        .watch_delivery_device
+        .as_ref()
+        .ok_or_else(|| unavailable("missing exact Welcome device"))?;
+    let expires_at = input
+        .credential_expires_at
+        .ok_or_else(|| unavailable("missing Welcome credential expiry"))?;
+    if account.station_id != *station || expires_at <= chrono::Utc::now() {
+        return Err(unavailable("Welcome credential is not current at its home"));
+    }
+    let realms = input
+        .future_materials
+        .iter()
+        .map(|w| &w.realm_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    for realm in realms {
+        crate::realm_authorization_cut::lock_realm_authorization_cut(held.connection(), realm)
+            .await?;
+        let stream = arkret_wire::CommitStreamRef::Realm {
+            realm_id: realm.clone(),
+        };
+        let join = welcome_current_join(held.connection(), realm, &actor, station)
+            .await?
+            .ok_or_else(|| unavailable("Welcome has no current authenticated join"))?;
+        let join_position =
+            i64::try_from(join.stream_position).map_err(PersistenceError::database)?;
+        for w in input
+            .future_materials
+            .iter()
+            .filter(|w| &w.realm_id == realm)
+        {
+            let bound = sql_query("SELECT EXISTS(SELECT 1 FROM mls_welcome_deliveries w JOIN realm_commits c ON c.event_pk=w.commit_event_pk
+                WHERE w.welcome_id=$1 AND w.state='queued' AND w.delivery_json=$2 AND w.recipient_endpoint_kind='device'
+                  AND w.recipient_device_authorization=$3 AND c.stream_ref=$4 AND c.stream_position >= $5 AND c.commit_json->>'event_ref'=$6 AND (w.target_membership_commit_id IS NULL OR w.target_membership_commit_id=$7)) AS present")
+                .bind::<Text,_>(w.welcome_id.as_str()).bind::<Jsonb,_>(serde_json::json!(w)).bind::<Jsonb,_>(serde_json::json!(device))
+                .bind::<Jsonb,_>(serde_json::json!(stream)).bind::<BigInt,_>(join_position).bind::<Text,_>(w.commit_event_ref.as_str()).bind::<Text,_>(join.commit_id.as_str())
+                .get_result::<crate::query_rows::ExistsRow>(held.connection()).await.map_err(PersistenceError::database)?.present;
+            if !bound
+                || w.recipient_actor_id != actor
+                || !matches!(&w.recipient_endpoint, arkret_wire::MlsWelcomeRecipientEndpoint::Device {device_id} if device_id.as_str()==device.device_id)
+            {
+                return Err(unavailable(
+                    "Welcome differs from the signed recipient, device or current join",
+                ));
+            }
+        }
+    }
+    validate_human_device(&mut held, account, input).await?;
+    validate_local_delivery_session(&mut held, account, input, expires_at).await?;
+    Ok(Some(Box::new(ExpiringDeliveryGuard { held, expires_at })))
+}
+
+/// Resolve the accepted join at the governing home or a verified local replica.
+pub(crate) async fn welcome_current_join(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    actor: &ActorId,
+    home: &DidCoreId,
+) -> PersistenceResult<Option<arkret_wire::RealmCommit>> {
+    let stream = arkret_wire::CommitStreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let governor = sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
+        .bind::<Text, _>(realm.as_str())
+        .get_result::<Governor>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+    let Some(governor) = governor else {
+        return Ok(None);
+    };
+    if governor.service_id != home.as_str() {
+        require_welcome_anchor(conn, &stream).await?;
+        return crate::replica_authorization::current_actor_join_commit(conn, realm, actor).await;
+    }
+    let row = sql_query("SELECT c.commit_json AS payload FROM member_state_current_states m JOIN realm_commits c
+        ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id AND c.stream_position=m.current_stream_position
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.envelope->>'event_id'=c.commit_json->>'event_ref'
+        WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join' AND c.stream_ref=$3")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(actor.to_string()).bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(stream))
+        .get_result::<crate::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
+    row.map(|r| serde_json::from_value(r.payload).map_err(PersistenceError::database))
+        .transpose()
+}
+
+/// Read-only per-object preselection. The final credential/endpoint guard
+/// repeats its checks at handoff, including expiry and exact original bytes.
+pub(crate) async fn welcome_ready(
+    conn: &mut AsyncPgConnection,
+    welcome: &arkret_wire::MlsWelcomeDelivery,
+    position: i64,
+    target_join: Option<&str>,
+) -> PersistenceResult<bool> {
+    let actor = &welcome.recipient_actor_id;
+    let Some(account) = actor.as_account_id() else {
+        return Ok(false);
+    };
+    let realm = &welcome.realm_id;
+    let Some(join) = welcome_current_join(conn, realm, actor, &account.station_id).await? else {
+        return Ok(false);
+    };
+    if u64::try_from(position)
+        .ok()
+        .is_none_or(|pos| pos < join.stream_position)
+        || target_join.is_some_and(|target| target != join.commit_id.as_str())
+    {
+        return Ok(false);
+    }
+    if matches!(
+        welcome.recipient_endpoint,
+        arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+    ) && !direct_delivery_in_connection(conn, realm).await?
+    {
+        let at = chrono::Utc::now();
+        let Some(owner) = crate::realm_authorization_cut::owned_controller_snapshot_in_connection(
+            conn, realm, actor, at,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        let Some(controller) = owner.as_account_id() else {
+            return Ok(false);
+        };
+        if welcome_current_join(conn, realm, &owner, &account.station_id)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let Some(full) = crate::committed_disclosure::accepted_full_event_in_connection(
+            conn,
+            &welcome.commit_event_ref,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
+        for operation in [AgentPolicyOperation::Deliver, AgentPolicyOperation::Read] {
+            require_delivery_policy_in_connection(
+                conn,
+                realm,
+                controller,
+                account,
+                operation,
+                CapabilityActionId::EventRead,
+                &resources,
+                at,
+            )
+            .await?;
+        }
+    }
+    Ok(true)
+}
+
+async fn require_welcome_anchor(
+    conn: &mut AsyncPgConnection,
+    stream: &arkret_wire::CommitStreamRef,
+) -> PersistenceResult<()> {
+    let anchored = sql_query(
+        "SELECT EXISTS(SELECT 1 FROM replica_stream_anchors
+        WHERE stream_key=$1 AND anchor_commit_id IS NOT NULL) AS present",
+    )
+    .bind::<Text, _>(crate::authority_commit::stream_key(stream)?)
+    .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present;
+    if !anchored {
+        return Err(unavailable(
+            "Welcome awaits the local authenticated replica anchor",
+        ));
+    }
+    Ok(())
+}
+
+/// The local Station owns the exact endpoint. The replica, including its
+/// current anchor and both membership originals, supplies the business cut.
+async fn require_replica_welcome_cut(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    account: &AccountId,
+    input: &coland_storage::AccountContentDeliveryInput,
+) -> PersistenceResult<()> {
+    if !input.is_welcome_read() {
+        return Err(unavailable(
+            "remote business Realm requires an exact Welcome read",
+        ));
+    }
+    let actor = ActorId::account(account.clone());
+    let evidence = input
+        .qualified_agent_scope_evidence
+        .as_ref()
+        .ok_or_else(|| unavailable("missing native Agent ownership"))?;
+    let endpoint = input
+        .agent_endpoint
+        .as_ref()
+        .ok_or_else(|| unavailable("missing native runtime"))?;
+    let stream = arkret_wire::CommitStreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    require_welcome_anchor(conn, &stream).await?;
+    let joined = crate::replica_authorization::current_actor_join_commit(conn, realm, &actor)
+        .await?
+        .ok_or_else(|| unavailable("Welcome has no current verified recipient join"))?;
+    if !direct_delivery_in_connection(conn, realm).await? {
+        crate::replica_authorization::current_join_commit(
+            conn,
+            realm,
+            &evidence.accepted_binding().controller_account,
+        )
+        .await?
+        .ok_or_else(|| unavailable("Welcome has no current verified controller join"))?;
+    }
+    for welcome in input
+        .future_materials
+        .iter()
+        .filter(|w| &w.realm_id == realm)
+    {
+        let bound = sql_query(
+            "SELECT EXISTS(SELECT 1 FROM mls_welcome_deliveries w
+            JOIN realm_commits c ON c.event_pk=w.commit_event_pk
+            WHERE w.welcome_id=$1 AND w.state='queued' AND w.delivery_json=$2
+              AND w.recipient_endpoint_kind='agent_runtime' AND w.recipient=$3
+              AND w.recipient_verification_method=$4 AND w.recipient_authorization_event_ref=$5
+              AND c.stream_ref=$6 AND c.stream_position >= $7
+              AND c.commit_json->>'event_ref'=$8 AND (w.target_membership_commit_id IS NULL OR w.target_membership_commit_id=$9)) AS present",
+        )
+        .bind::<Text, _>(welcome.welcome_id.as_str())
+        .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(welcome))
+        .bind::<Text, _>(endpoint.agent_id.as_str())
+        .bind::<Text, _>(endpoint.verification_method.as_str())
+        .bind::<Text, _>(endpoint.authorization_ref.event_id.as_str())
+        .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(stream))
+        .bind::<diesel::sql_types::BigInt, _>(
+            i64::try_from(joined.stream_position).map_err(PersistenceError::database)?,
+        )
+        .bind::<Text, _>(welcome.commit_event_ref.as_str())
+        .bind::<Text, _>(joined.commit_id.as_str())
+        .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?
+        .present;
+        if !bound || welcome.recipient_actor_id != actor {
+            return Err(unavailable(
+                "Welcome belongs to a different endpoint, Commit or join",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn acquire_owned_delivery_guard(
     mut guard: Box<DeliveryGuard>,
     account: &AccountId,
@@ -3244,9 +3533,12 @@ async fn acquire_owned_delivery_guard(
             .await
             .map_err(PersistenceError::database)?;
         if governor.service_id != station.as_str() {
-            return Err(unavailable(
-                "no authenticated current governing delivery barrier",
-            ));
+            if reply.is_some() || account.station_id != *station {
+                return Err(unavailable(
+                    "no authenticated current governing delivery barrier",
+                ));
+            }
+            require_replica_welcome_cut(guard.connection(), realm, account, &input).await?;
         }
     }
     let actor = ActorId::account(account.clone());
@@ -3789,5 +4081,5 @@ pub(crate) async fn acquire_governor_audit_delivery(
         Some(outcome.audit_commit.governance_generation),
     )
     .await?;
-    Ok(Box::new(RemoteWatchGuard { held, expires_at }))
+    Ok(Box::new(ExpiringDeliveryGuard { held, expires_at }))
 }

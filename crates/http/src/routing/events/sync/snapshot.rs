@@ -26,6 +26,10 @@ pub(crate) async fn build_sync_snapshot(
                 "Agent account subscription is unavailable",
             ))
         })?;
+        let (position, page) = recipient_page(state, session, after_cursor).await?;
+        if !page.deliveries.is_empty() {
+            return queue_only_frame(state, session, body, after_cursor, position, page).await;
+        }
         let delta = match demand_list::read(state, session, body, after_cursor).await {
             Ok(delta) => delta,
             Err(global_channels::GlobalReadError::Cursor(error)) => {
@@ -46,7 +50,8 @@ pub(crate) async fn build_sync_snapshot(
             filter.as_ref(),
             BTreeMap::new(),
             BTreeMap::new(),
-            0,
+            after_cursor.to_device_position,
+            after_cursor.to_device_ack_token.as_deref(),
             delta.position,
             0,
             Some(json!({"agent_memberships":delta.agent_disclosures})),
@@ -67,6 +72,42 @@ pub(crate) async fn build_sync_snapshot(
         return Ok(frame);
     }
     build_global_sync_snapshot(state, session, body, after_cursor).await
+}
+
+async fn queue_only_frame(
+    state: &AppState,
+    session: &SessionIdentityState,
+    body: &AccountSubscribeParameters,
+    after_cursor: &SyncCursor,
+    position: i64,
+    page: arkret_models_collaboration::sync_frames::account_subscribe::RecipientDeliveryContainer,
+) -> Result<
+    arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
+    Box<arkret_wire::Problem>,
+> {
+    let filter = sync_filter_value(body.filter.as_ref());
+    let token = cursor::sync_token_for_account_positions(
+        state,
+        Some(session),
+        filter.as_ref(),
+        after_cursor.positions.clone(),
+        after_cursor.account_positions.clone(),
+        position,
+        page.acknowledgement_token.as_deref(),
+        after_cursor.account_summary_position,
+        after_cursor.account_data_change_position,
+        after_cursor.global_baseline.clone(),
+        after_cursor.detail_positions.clone(),
+        after_cursor.detail_turn,
+        after_cursor.detail_next_realm.clone(),
+        &after_cursor.input_authorities,
+    )
+    .await
+    .map_err(cursor::issuance_problem)?;
+    let mut frame = account_checkpoint_frame(Some(token));
+    frame.kind = arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::Delta;
+    frame.to_device = Some(page);
+    Ok(frame)
 }
 
 async fn build_global_sync_snapshot(
@@ -160,102 +201,28 @@ async fn build_global_sync_snapshot(
         );
     };
     let sync_realms = BTreeMap::new();
-    let mut to_device_position = after_cursor.to_device_position;
-    let mut to_device_ack_token = None;
-    let mut to_device_limited = false;
-    let mut to_device_next_cursor = None;
-    let mut to_device_lost = None;
-    let to_device = if let Some(session) =
-        session.filter(|session| session.agent_session().is_none())
-    {
-        // Current writers never discard unacknowledged deliveries. No durable
-        // historical-loss source exists in this implementation.
-        to_device_lost = Some(false);
-        let selector = crate::routing::identity::device_messages::recipient_queue_selector(session)
-            .expect("human account stream has a human recipient selector");
-        let queued = match state
-            .deliveries()
-            .recipient_deliveries_after(&selector, after_cursor.to_device_position, 101)
-            .await
-        {
-            Ok(queued) => queued,
-            Err(error) => {
-                tracing::error!(%error, "recipient delivery queue unavailable during account delta");
-                return Err(account_unavailable());
-            }
-        };
-        let queued_count = queued.len();
-        let mut page = Vec::new();
-        let mut page_bytes = 0usize;
-        for message in queued.into_iter().take(100) {
-            let bytes = arkret_canonical::canonical_json_bytes(&message.delivery)
-                .map_or(usize::MAX, |value| value.len());
-            if page_bytes.saturating_add(bytes) > 512 * 1024 {
-                break;
-            }
-            page_bytes += bytes;
-            page.push(message);
-        }
-        if page.is_empty() && queued_count > 0 {
-            tracing::warn!(
-                "recipient delivery exceeds account delta frame budget; use the queue pull operation"
-            );
-            return Err(account_unavailable());
-        }
-        to_device_limited = page.len() < queued_count;
-        let deliveries = page.iter().map(|record| record.delivery.clone()).collect();
-        if let Some(max_position) = page.iter().map(|message| message.position).max() {
-            to_device_position = to_device_position.max(max_position);
-            to_device_ack_token = match state
-                .deliveries()
-                .issue_recipient_ack_token(&selector, max_position)
-                .await
-            {
-                Ok(Some(token)) => Some(token),
-                Ok(None) => {
-                    tracing::error!("recipient delivery ACK token was not issued for a queued row");
-                    return Err(account_unavailable());
-                }
-                Err(error) => {
-                    tracing::error!(%error, "recipient delivery ACK token unavailable");
-                    return Err(account_unavailable());
-                }
-            };
-            if to_device_limited {
-                to_device_next_cursor = match cursor::device_messages_cursor(
-                    state,
-                    session,
-                    to_device_position,
-                )
-                .await
-                {
-                    Ok(cursor) => Some(cursor),
-                    Err(error) => {
-                        tracing::error!(?error, "recipient queue continuation unavailable");
-                        return Err(account_unavailable());
-                    }
-                };
-            }
-        }
-        if to_device_limited && to_device_next_cursor.is_none() {
-            to_device_next_cursor =
-                match cursor::device_messages_cursor(state, session, to_device_position).await {
-                    Ok(cursor) => Some(cursor),
-                    Err(error) => {
-                        tracing::error!(?error, "recipient queue continuation unavailable");
-                        return Err(account_unavailable());
-                    }
-                };
-        }
-        deliveries
-    } else {
-        Vec::new()
-    };
-
-    if to_device_next_cursor.as_ref().is_some_and(String::is_empty) {
-        return Err(account_unavailable());
+    let (to_device_position, to_device) = recipient_page(
+        state,
+        session.ok_or_else(account_unavailable)?,
+        after_cursor,
+    )
+    .await?;
+    if to_device.deliveries.iter().any(|item| {
+        matches!(
+            item,
+            arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome { .. }
+        )
+    }) {
+        return queue_only_frame(
+            state,
+            session.ok_or_else(account_unavailable)?,
+            body,
+            after_cursor,
+            to_device_position,
+            to_device,
+        )
+        .await;
     }
-
     let cursor = cursor::sync_token_for_account_positions(
         state,
         session,
@@ -263,6 +230,10 @@ async fn build_global_sync_snapshot(
         timeline_positions,
         account_positions,
         to_device_position,
+        to_device
+            .acknowledgement_token
+            .as_deref()
+            .or(after_cursor.to_device_ack_token.as_deref()),
         summary_delta
             .as_ref()
             .map_or(after_cursor.account_summary_position, |delta| {
@@ -293,13 +264,7 @@ async fn build_global_sync_snapshot(
         realms: Some(arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeRealms {
             entries: sync_realms,
         }),
-        to_device: Some(arkret_models_collaboration::sync_frames::account_subscribe::RecipientDeliveryContainer {
-            deliveries: to_device,
-            acknowledgement_token: to_device_ack_token,
-            lost: to_device_lost,
-            limited: to_device_limited.then_some(true),
-            next_cursor: to_device_next_cursor,
-        }),
+        to_device: Some(to_device),
         device_lists: Some(global.device_lists),
         account_data: Some(global.account_data),
         agent_draft_pending_intents: global.agent_draft_pending_intents,
@@ -311,6 +276,115 @@ async fn build_global_sync_snapshot(
     // An empty global delta is not sent: the long poll keeps waiting and the
     // caller keeps its cursor. There is no cursor-only "frontier" frame kind.
     Ok(response)
+}
+
+async fn recipient_page(
+    state: &AppState,
+    session: &SessionIdentityState,
+    after_cursor: &cursor::SyncCursor,
+) -> Result<
+    (
+        i64,
+        arkret_models_collaboration::sync_frames::account_subscribe::RecipientDeliveryContainer,
+    ),
+    Box<arkret_wire::Problem>,
+> {
+    use arkret_models_collaboration::sync_frames::account_subscribe::RecipientDeliveryContainer;
+    let selector = crate::routing::identity::device_messages::recipient_queue_selector(session)
+        .map_err(|_| account_unavailable())?;
+    let queued = match state
+        .deliveries()
+        .recipient_deliveries_after(&selector, after_cursor.to_device_position, 101)
+        .await
+    {
+        Ok(queued) => queued,
+        Err(error) => {
+            tracing::error!(%error, "recipient delivery queue unavailable during account delta");
+            return Err(account_unavailable());
+        }
+    };
+    let queued_count = queued.len();
+    let mut page = Vec::new();
+    let mut page_bytes = 0usize;
+    for message in queued.into_iter().take(100) {
+        let bytes = arkret_canonical::canonical_json_bytes(&message.delivery)
+            .map_or(usize::MAX, |value| value.len());
+        if page_bytes.saturating_add(bytes) > 512 * 1024 {
+            break;
+        }
+        page_bytes += bytes;
+        page.push(message);
+    }
+    if page.is_empty() && queued_count > 0 {
+        tracing::warn!(
+            "recipient delivery exceeds account delta frame budget; use the queue pull operation"
+        );
+        return Err(account_unavailable());
+    }
+
+    let limited = page.len() < queued_count;
+    let position = page
+        .last()
+        .map_or(after_cursor.to_device_position, |row| row.position);
+    let deliveries: Vec<_> = page.iter().map(|row| row.delivery.clone()).collect();
+    let token = if page.is_empty() {
+        None
+    } else {
+        let welcomes: Vec<_> = deliveries
+            .iter()
+            .filter_map(|d| match d {
+                arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome {
+                    mls_welcome,
+                } => Some(mls_welcome.clone()),
+                _ => None,
+            })
+            .collect();
+        let input = coland_storage::AccountContentDeliveryInput {
+            realms: welcomes.iter().map(|w| w.realm_id.clone()).collect(),
+            future_materials: welcomes,
+            ..Default::default()
+        };
+        let held = if input.future_materials.is_empty() {
+            None
+        } else {
+            super::content_delivery_guard(state, session, &input)
+                .await
+                .map_err(|_| account_unavailable())?
+        };
+        let ids: Vec<_> = page.iter().map(|row| row.original_position).collect();
+        let issued = state
+            .deliveries()
+            .issue_recipient_ack_token(&selector, &ids, after_cursor.to_device_ack_token.as_deref())
+            .await
+            .map_err(|_| account_unavailable())?
+            .ok_or_else(account_unavailable)?;
+        if let Some(held) = held {
+            if !held.permits_handoff() {
+                return Err(account_unavailable());
+            }
+            held.finish().await.map_err(|_| account_unavailable())?;
+        }
+        Some(issued)
+    };
+    let next_cursor = if limited {
+        Some(
+            cursor::device_messages_cursor(state, session, position, token.as_deref())
+                .await
+                .map_err(cursor::issuance_problem)?,
+        )
+    } else {
+        None
+    };
+    Ok((
+        position,
+        RecipientDeliveryContainer {
+            deliveries,
+            acknowledgement_token: token,
+            lost: Some(false),
+            limited: limited.then_some(true),
+            next_cursor,
+        },
+    ))
 }
 
 fn account_unavailable() -> Box<arkret_wire::Problem> {

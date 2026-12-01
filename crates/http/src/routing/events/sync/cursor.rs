@@ -19,6 +19,7 @@ pub struct SyncCursor {
     /// deltas cannot mask later visible timeline events.
     pub account_positions: BTreeMap<String, i64>,
     pub to_device_position: i64,
+    pub to_device_ack_token: Option<String>,
     pub account_summary_position: i64,
     /// Retained Station-CAS change-log position used only to prove that an
     /// account continuation still has complete replay coverage.
@@ -265,6 +266,7 @@ pub async fn sync_token_for_client_sync(
         realms_positions,
         account_realms_positions,
         to_device_position,
+        None,
         0,
         0,
         None,
@@ -284,6 +286,7 @@ pub(crate) async fn sync_token_for_account_positions(
     realms_positions: BTreeMap<String, i64>,
     account_realms_positions: BTreeMap<String, i64>,
     to_device_position: i64,
+    to_device_ack_token: Option<&str>,
     account_summary_position: i64,
     account_data_change_position: i64,
     global_baseline: Option<Value>,
@@ -300,6 +303,7 @@ pub(crate) async fn sync_token_for_account_positions(
         "realms": realms_positions,
         "account_realms": account_realms_positions,
         "to_device": to_device_position,
+        "to_device_ack_token": to_device_ack_token,
         "account_summary": account_summary_position,
         "account_data_change": account_data_change_position,
         "global_baseline": global_baseline,
@@ -628,6 +632,7 @@ pub(crate) async fn parse_account_cursor(
         positions,
         account_positions,
         to_device_position,
+        to_device_ack_token: stored_queue_chain(positions_value)?,
         account_summary_position: positions_value
             .get("account_summary")
             .and_then(Value::as_i64)
@@ -668,7 +673,11 @@ fn validate_account_positions_shape(value: &Value) -> Result<(), SyncCursorError
     let object = value
         .as_object()
         .ok_or(SyncCursorError::Integrity("invalid account positions"))?;
-    if object.len() != KEYS.len() || object.keys().any(|key| !KEYS.contains(&key.as_str())) {
+    if KEYS.iter().any(|key| !object.contains_key(*key))
+        || object
+            .keys()
+            .any(|key| key != "to_device_ack_token" && !KEYS.contains(&key.as_str()))
+    {
         return Err(SyncCursorError::Integrity(
             "unsupported account positions layout",
         ));
@@ -1374,9 +1383,11 @@ pub(crate) async fn device_messages_cursor(
     state: &AppState,
     session: &SessionIdentityState,
     position: i64,
+    previous_token: Option<&str>,
 ) -> Result<String, SyncCursorError> {
     let (subject, device, endpoint) = recipient_queue_cursor_binding(state, session)?;
-    let target = json!({"queue_position":position,"endpoint":endpoint});
+    let target =
+        json!({"queue_position":position,"endpoint":endpoint,"to_device_ack_token":previous_token});
     let cursor = arkret_hlc::Cursor::new_at(chrono::Utc::now(), 3_600_000)
         .map_err(|_| SyncCursorError::Integrity("invalid queue expiry"))?;
     let handle = cursor.h.clone();
@@ -1407,7 +1418,7 @@ pub(crate) async fn parse_device_messages_cursor(
     state: &AppState,
     session: &SessionIdentityState,
     now_ms: i64,
-) -> Result<i64, SyncCursorError> {
+) -> Result<(i64, Option<String>), SyncCursorError> {
     let cursor = decode_sync_cursor_for(token, now_ms, &arkret_hlc::CursorPurpose::Stream)?;
     if cursor.purpose != arkret_hlc::CursorPurpose::Stream {
         return Err(SyncCursorError::Invalid(
@@ -1433,11 +1444,24 @@ pub(crate) async fn parse_device_messages_cursor(
     if cursor_authority_revoked(state, &cursor, &stored, now_ms).await? {
         return Err(SyncCursorError::Revoked);
     }
-    stored
+    let target = stored
         .target
         .as_ref()
-        .and_then(|target| target.get("queue_position"))
+        .ok_or(SyncCursorError::Integrity("missing queue cursor target"))?;
+    let position = target
+        .get("queue_position")
         .and_then(Value::as_i64)
-        .filter(|position| *position >= 0)
-        .ok_or(SyncCursorError::Integrity("queue position absent"))
+        .filter(|p| *p >= 0)
+        .ok_or(SyncCursorError::Integrity("queue position absent"))?;
+    Ok((position, stored_queue_chain(target)?))
+}
+
+fn stored_queue_chain(target: &Value) -> Result<Option<String>, SyncCursorError> {
+    match target.get("to_device_ack_token") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(token)) if !token.is_empty() => Ok(Some(token.clone())),
+        _ => Err(SyncCursorError::Integrity(
+            "invalid recipient queue acknowledgement chain",
+        )),
+    }
 }

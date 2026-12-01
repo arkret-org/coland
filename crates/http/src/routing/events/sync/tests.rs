@@ -1997,6 +1997,7 @@ async fn account_cursor_roundtrips_station_cas_replay_position() {
         BTreeMap::new(),
         BTreeMap::new(),
         0,
+        None,
         0,
         41,
         None,
@@ -2037,6 +2038,7 @@ async fn account_cursor_is_bound_to_its_account_and_filter() {
         BTreeMap::new(),
         BTreeMap::new(),
         0,
+        None,
         0,
         0,
         None,
@@ -2802,7 +2804,9 @@ async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
         7,
     )
     .await;
-    let queue = device_messages_cursor(&state, &session, 7).await.unwrap();
+    let queue = device_messages_cursor(&state, &session, 7, Some("earlier-page"))
+        .await
+        .unwrap();
     assert_ne!(account, queue);
     assert!(
         parse_account_cursor(&queue, &state, Some(&session), None, now, false)
@@ -2823,7 +2827,7 @@ async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
         parse_device_messages_cursor(&queue, &state, &session, now)
             .await
             .unwrap(),
-        7
+        (7, Some("earlier-page".to_owned()))
     );
     parse_account_cursor(&account, &state, Some(&session), None, now, false)
         .await

@@ -74,6 +74,10 @@ async fn two_device_history_for_station(
     drop(conn);
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
     let mut fixture = pcr_genesis::PcrGenesisFixture::new(station_did);
+    fixture
+        .register_private_owner(&persistence)
+        .await
+        .expect("registered private queue owner");
     let founding = fixture
         .admit_founding_device(&persistence)
         .await
@@ -379,6 +383,101 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
         DeviceMessageBatchCommitOutcome::Stored(_)
     ));
     assert_eq!(queue_row_count(&pool).await, 1);
+}
+
+#[tokio::test]
+async fn cumulative_ack_preserves_unread_items_and_independent_read_chains_across_reconnect() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let (sender, device) = two_device_authorities(&pool).await;
+    let store = PgDeviceMessageStore { pool: pool.clone() };
+    for index in 0..4 {
+        let mut item = test_device_message_envelope(&sender, &device, Utc::now());
+        item.device_message_id = format!("ak:device_message:{}", uuid::Uuid::now_v7())
+            .parse()
+            .unwrap();
+        let request = batch(
+            &format!("frozen-page-{index}"),
+            message(&sender, &device, item),
+        );
+        assert!(matches!(
+            store.commit_batch(request).await.unwrap(),
+            DeviceMessageBatchCommitOutcome::Stored(_)
+        ));
+    }
+    let endpoint = human(&device);
+    let rows = store
+        .list_recipient_deliveries(&endpoint, 0, 4)
+        .await
+        .unwrap();
+    let [a, b, c, d] = rows.as_slice() else {
+        panic!("four independent deliveries")
+    };
+    let first = store
+        .issue_recipient_ack_token(&endpoint, &[b.position], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let independent = store
+        .issue_recipient_ack_token(&endpoint, &[d.position], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = store
+        .issue_recipient_ack_token(&endpoint, &[c.position], Some(&first))
+        .await
+        .unwrap()
+        .unwrap();
+    drop(store);
+    drop(pool);
+    let restarted = PgDeviceMessageStore {
+        pool: Db::connect(Some(database.url()), Default::default())
+            .await
+            .unwrap()
+            .pool
+            .unwrap(),
+    };
+    assert_eq!(
+        restarted
+            .ack_recipient_with_token(&human(&sender), &next)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        restarted
+            .ack_recipient_with_token(&endpoint, &next)
+            .await
+            .unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        restarted
+            .ack_recipient_with_token(&endpoint, &first)
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        restarted
+            .ack_recipient_with_token(&endpoint, &next)
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        restarted
+            .ack_recipient_with_token(&endpoint, &independent)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    let left = restarted
+        .list_recipient_deliveries(&endpoint, 0, 4)
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].position, a.position);
 }
 
 #[tokio::test]

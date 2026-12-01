@@ -392,7 +392,7 @@ mod parent_membership_tests {
 
 fn member_state_mutation(
     event: &arkret_wire::Event,
-) -> PersistenceResult<Option<(String, String, serde_json::Value)>> {
+) -> PersistenceResult<Option<(arkret_wire::ActorId, String, serde_json::Value)>> {
     let (member_id, membership, value) = match event.kind {
         arkret_wire::EventKind::MemberState => {
             let member = event.payload.get("member_id").cloned().ok_or_else(|| {
@@ -411,13 +411,13 @@ fn member_state_mutation(
                     PersistenceError::SchemaViolation("member_state omits membership".into())
                 })?;
             (
-                member.to_string(),
+                member,
                 membership.to_owned(),
                 serde_json::json!({"membership": membership}),
             )
         }
         arkret_wire::EventKind::InviteAccept | arkret_wire::EventKind::RealmInviteLinkAccept => (
-            event.actor_id.to_string(),
+            event.actor_id.clone(),
             "join".to_owned(),
             serde_json::json!({"membership":"join"}),
         ),
@@ -1371,9 +1371,10 @@ pub(crate) async fn commit_parent_membership_current_states(
         arkret_wire::EventKind::MemberState
         | arkret_wire::EventKind::InviteAccept
         | arkret_wire::EventKind::RealmInviteLinkAccept => {
-            let Some((member_id, membership, value)) = member_state_mutation(event)? else {
+            let Some((member, membership, value)) = member_state_mutation(event)? else {
                 return Ok(());
             };
+            let member_id = member.to_string();
             locked_member_state(conn, &event.realm_id, &member_id).await?;
             sql_query(
                 "INSERT INTO member_state_current_states \
@@ -1393,6 +1394,14 @@ pub(crate) async fn commit_parent_membership_current_states(
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
+            crate::devices::invalidate_previous_membership_welcomes(
+                conn,
+                &commit.stream_ref,
+                &member,
+                &membership,
+                stream_position,
+            )
+            .await?;
         }
         _ => {}
     }

@@ -203,6 +203,30 @@ async fn content_delivery_guard_inner(
             .push(super::peer::refresh_current_account_status(state, account).await?);
     }
 
+    if !input.future_materials.is_empty() && session.agent_session().is_none() {
+        let device = session.human_device_id().ok_or_else(|| {
+            crate::error::AppError::capability_denied("Welcome requires its native device")
+        })?;
+        input.watch_delivery_device = Some(
+            crate::routing::identity::device_generation::active_device_revocation_gate_selector(
+                state,
+                &session.actor,
+                device,
+            )
+            .await
+            .map_err(|_| {
+                crate::error::AppError::capability_denied(
+                    "Welcome device authorization unavailable",
+                )
+            })?,
+        );
+        if session.session_grant.is_none() {
+            let pk = session.account_pk.ok_or_else(|| {
+                crate::error::AppError::capability_denied("Welcome session has no local account")
+            })?;
+            input.watch_local_session = Some((session.token_hash.clone(), pk));
+        }
+    }
     bind_agent_delivery_endpoint(state, session, &actor, account, &mut input).await?;
     state
         .authority_commits()
@@ -443,11 +467,32 @@ pub(super) fn account_frame_input(
             || frame.agent_draft_pending_intents.is_some()
             || frame.account_data.is_some()
             || frame.device_lists.is_some()
-            || frame.to_device.is_some()
         {
             return Err(crate::error::AppError::capability_denied(
                 "unexpected Agent subscription channel",
             ));
+        }
+        if let Some(queue) = &frame.to_device {
+            let expected =
+                crate::routing::identity::device_messages::recipient_queue_selector(session)?;
+            let coland_storage::RecipientQueueSelector::AgentRuntime {
+                agent_id,
+                verification_method,
+                ..
+            } = expected
+            else {
+                return Err(crate::error::AppError::capability_denied(
+                    "missing native runtime",
+                ));
+            };
+            if frame.realm_list.is_some() || frame.realm_list_changes.is_some() || queue.deliveries.is_empty() ||
+                !queue.deliveries.iter().all(|item| matches!(item,
+                    arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome {mls_welcome}
+                    if mls_welcome.recipient_actor_id.signing_principal_id().as_str()==agent_id &&
+                    matches!(&mls_welcome.recipient_endpoint,arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: method } if method.as_str()==verification_method))) {
+                return Err(crate::error::AppError::capability_denied("unexpected Agent queue contents"));
+            }
+            return Ok(input);
         }
         input.agent_membership_list = Some(
             frame

@@ -141,7 +141,8 @@ pub trait DeviceMessageStore: Send + Sync {
     async fn issue_recipient_ack_token(
         &self,
         selector: &RecipientQueueSelector,
-        queue_position: i64,
+        page_positions: &[i64],
+        previous_token: Option<&str>,
     ) -> PersistenceResult<Option<String>>;
     async fn ack_recipient_with_token(
         &self,

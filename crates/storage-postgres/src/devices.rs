@@ -1,7 +1,10 @@
 mod native_queue;
 mod queue_authority;
+mod welcome_visibility;
 
-pub(crate) use queue_authority::enqueue_mls_welcome_in_connection;
+pub(crate) use queue_authority::{
+    enqueue_mls_welcome_in_connection, invalidate_previous_membership_welcomes,
+};
 
 use super::{
     AsyncConnection, AsyncPgConnection, BTreeMap, BTreeSet, BigInt, Bool, DeviceInventoryRecord,
@@ -72,8 +75,8 @@ struct DeviceMessageAckTokenRow {
     recipient: String,
     #[diesel(sql_type = Text)]
     device_id: String,
-    #[diesel(sql_type = BigInt)]
-    queue_position: i64,
+    #[diesel(sql_type = diesel::sql_types::Array<BigInt>)]
+    delivered_positions: Vec<i64>,
     #[diesel(sql_type = Jsonb)]
     recipient_device_authorization: Value,
     #[diesel(sql_type = Timestamptz)]
@@ -536,9 +539,16 @@ impl DeviceMessageStore for PgDeviceMessageStore {
     async fn issue_recipient_ack_token(
         &self,
         selector: &RecipientQueueSelector,
-        queue_position: i64,
+        page_positions: &[i64],
+        previous_token: Option<&str>,
     ) -> PersistenceResult<Option<String>> {
-        queue_authority::issue_recipient_ack_token(&self.pool, selector, queue_position).await
+        queue_authority::issue_recipient_ack_token(
+            &self.pool,
+            selector,
+            page_positions,
+            previous_token,
+        )
+        .await
     }
 
     async fn ack_recipient_with_token(

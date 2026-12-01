@@ -19,19 +19,10 @@ pub async fn publish_event_notification(
     pool: &PgPool,
     payload: &str,
 ) -> anyhow::Result<uuid::Uuid> {
-    let id = uuid::Uuid::now_v7();
     let payload = payload.to_owned();
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, anyhow::Error, _>(async move |conn| {
-        sql_query("INSERT INTO event_notification_relay (id, payload) VALUES ($1, $2)")
-            .bind::<Uuid, _>(id)
-            .bind::<Text, _>(payload)
-            .execute(&mut *conn)
-            .await?;
-        sql_query("SELECT pg_notify('coland_event_notifications', $1)")
-            .bind::<Text, _>(id.to_string())
-            .execute(&mut *conn)
-            .await?;
+        let id = publish_in_transaction(conn, &payload).await?;
         // Bounded cleanup avoids a large maintenance transaction on publish.
         sql_query(
             "DELETE FROM event_notification_relay WHERE id IN \
@@ -44,6 +35,23 @@ pub async fn publish_event_notification(
         Ok(id)
     })
     .await
+}
+
+pub(crate) async fn publish_in_transaction(
+    conn: &mut diesel_async::AsyncPgConnection,
+    payload: &str,
+) -> diesel::QueryResult<uuid::Uuid> {
+    let id = uuid::Uuid::now_v7();
+    sql_query("INSERT INTO event_notification_relay (id, payload) VALUES ($1, $2)")
+        .bind::<Uuid, _>(id)
+        .bind::<Text, _>(payload)
+        .execute(&mut *conn)
+        .await?;
+    sql_query("SELECT pg_notify('coland_event_notifications', $1)")
+        .bind::<Text, _>(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    Ok(id)
 }
 
 pub async fn load_event_notification(

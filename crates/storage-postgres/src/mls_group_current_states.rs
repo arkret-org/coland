@@ -524,7 +524,7 @@ async fn install_authorized_mls_group(
         require_live_claim(conn, claim, None, false).await?;
         crate::devices::enqueue_mls_welcome_in_connection(
             conn,
-            &welcome.delivery,
+            welcome,
             event_pk,
             commit.committed_at,
             Some(transaction.recipient_queue_capacity),
@@ -1026,7 +1026,7 @@ async fn queue_one_replicated_welcome(
         return Ok(());
     }
     require_live_claim(conn, claim, Some(commit.committed_at), false).await?;
-    crate::devices::enqueue_mls_welcome_in_connection(conn, delivery, event_pk, at, None)
+    crate::devices::enqueue_mls_welcome_in_connection(conn, welcome, event_pk, at, None)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
     bind_claim_welcome_in_connection(conn, claim, delivery).await?;

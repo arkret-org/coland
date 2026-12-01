@@ -536,7 +536,10 @@ pub enum RecipientQueueSelector {
 
 #[derive(Clone, Debug)]
 pub struct RecipientDeliveryRecord {
+    /// Visible continuation coordinate, reassigned when a deferred Welcome is restored.
     pub position: i64,
+    /// Immutable queue identity captured by a receipt for an actual page.
+    pub original_position: i64,
     pub delivery: arkret_models_collaboration::device_messages::RecipientDelivery,
 }
 

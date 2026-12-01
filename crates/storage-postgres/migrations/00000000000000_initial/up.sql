@@ -1465,13 +1465,15 @@ CREATE TABLE public.mls_welcome_deliveries (
     -- The exact KeyPackage claim the Welcome consumes; one claim serves one
     -- accepted Commit only (encryption-and-audit.md Â§2.6).
     keypackage_claim_ref text NOT NULL UNIQUE,
+    target_membership_commit_id text,
+    redelivery_position bigint,
     position bigint NOT NULL DEFAULT nextval('public.recipient_delivery_position_seq'),
     delivery_json jsonb NOT NULL,
-    state text DEFAULT 'queued' NOT NULL CHECK (state IN ('queued', 'delivered', 'invalidated')),
+    state text DEFAULT 'queued' NOT NULL CHECK (state IN ('queued', 'deferred', 'delivered', 'invalidated')),
     queued_at timestamptz DEFAULT now() NOT NULL,
     delivered_at timestamptz,
     CONSTRAINT mls_welcome_deliveries_state_fields CHECK (
-        (state IN ('queued', 'invalidated') AND delivered_at IS NULL)
+        (state IN ('queued', 'deferred', 'invalidated') AND delivered_at IS NULL)
         OR (state = 'delivered' AND delivered_at IS NOT NULL)
     ),
     CONSTRAINT mls_welcome_deliveries_endpoint_fields CHECK (
@@ -1993,8 +1995,7 @@ CREATE TABLE public.device_message_ack_tokens (
     expires_at timestamp with time zone NOT NULL,
     consumed_at timestamp with time zone,
     CONSTRAINT device_message_ack_tokens_exact_page_check CHECK (
-        (effective_scope IS NULL AND delivered_positions IS NULL)
-        OR (effective_scope IS NOT NULL AND delivered_positions IS NOT NULL
+        (delivered_positions IS NOT NULL
             AND array_ndims(delivered_positions)=1 AND cardinality(delivered_positions)>0
             AND array_position(delivered_positions,NULL) IS NULL)
     )
@@ -2007,6 +2008,7 @@ CREATE TABLE public.agent_recipient_delivery_ack_tokens (
     agent_id text NOT NULL,
     verification_method text NOT NULL,
     authorization_event_ref text NOT NULL,
+    delivered_positions bigint[] NOT NULL CHECK (array_ndims(delivered_positions)=1 AND cardinality(delivered_positions)>0 AND array_position(delivered_positions,NULL) IS NULL),
     queue_position bigint NOT NULL,
     issued_at timestamptz DEFAULT now() NOT NULL,
     expires_at timestamptz NOT NULL,

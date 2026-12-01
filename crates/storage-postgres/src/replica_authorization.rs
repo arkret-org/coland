@@ -107,6 +107,18 @@ pub(crate) async fn save_row(
             "failed_precondition: current revision has conflicting canonical bytes".into(),
         ));
     }
+    if let CurrentSelector::MemberState { actor_id } = selector
+        && let Some(membership) = value.get("membership").and_then(serde_json::Value::as_str)
+    {
+        crate::devices::invalidate_previous_membership_welcomes(
+            conn,
+            source_stream_ref,
+            actor_id,
+            membership,
+            position,
+        )
+        .await?;
+    }
     Ok(())
 }
 

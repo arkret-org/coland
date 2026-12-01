@@ -370,9 +370,9 @@ async fn obligation_mls_footprint(fixture: &Fixture) -> Value {
 #[derive(Clone, Copy)]
 enum NativeWriterWaitTarget<'a> {
     RealmAuthority,
-    ClaimSource {
-        source_id: &'a str,
-        claim_request_id: &'a str,
+    RosterClaim {
+        claim_id: &'a str,
+        lock_key: i64,
     },
     ConsumePackage {
         keypackage_ref: &'a str,
@@ -441,6 +441,14 @@ where
     let initial = boxed_step(|| obligation_mls_footprint(fixture)).await;
     let other_initial = boxed_step(|| obligation_mls_footprint(other)).await;
     let mut holder = fixture.pool.get().await.unwrap();
+    if let NativeWriterWaitTarget::RosterClaim { claim_id, lock_key } = target {
+        // Hold the second accepted roster write inside the actual Add transaction.
+        // The prior claim can expire while this later item is being frozen.
+        holder.batch_execute(&format!(
+            "CREATE FUNCTION test_roster_claim_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.claim_id=TG_ARGV[0] THEN PERFORM pg_advisory_xact_lock(TG_ARGV[1]::bigint); END IF; RETURN NEW; END $$; CREATE TRIGGER test_roster_claim_wait AFTER INSERT ON mls_roster_add_claims FOR EACH ROW EXECUTE FUNCTION test_roster_claim_wait('{}','{}');",
+            claim_id.replace('\'', "''"), lock_key,
+        )).await.unwrap();
+    }
     if let NativeWriterWaitTarget::ConsumeFinalization {
         source_id,
         claim_request_id,
@@ -485,16 +493,12 @@ where
         None
     };
     match target {
-        NativeWriterWaitTarget::ClaimSource {
-            source_id,
-            claim_request_id,
-        } => {
-            diesel::sql_query("SELECT source_id FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_id=$2 FOR UPDATE")
-            .bind::<Text, _>(source_id)
-            .bind::<Text, _>(claim_request_id)
-            .execute(&mut holder)
-            .await
-            .unwrap();
+        NativeWriterWaitTarget::RosterClaim { lock_key, .. } => {
+            diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
+                .bind::<BigInt, _>(lock_key)
+                .execute(&mut holder)
+                .await
+                .unwrap();
         }
         NativeWriterWaitTarget::RealmAuthority => {
             diesel::sql_query(
@@ -527,8 +531,8 @@ where
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let observed = loop {
             let waiting_query = match target {
-                NativeWriterWaitTarget::ClaimSource { .. } => {
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND $1=ANY(pg_blocking_pids(a.pid)) AND a.query ILIKE '%realm_keypackage_claim_sources%' AND a.query ILIKE '%FOR SHARE%') AS waiting"
+                NativeWriterWaitTarget::RosterClaim { .. } => {
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND $1=ANY(pg_blocking_pids(a.pid)) AND a.query ILIKE '%INSERT INTO mls_roster_add_claims%' AND a.wait_event_type='Lock' AND a.wait_event='advisory') AS waiting"
                 }
                 NativeWriterWaitTarget::RealmAuthority => {
                     "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND $1=ANY(pg_blocking_pids(a.pid)) AND a.query ILIKE '%realm_authorities%' AND (a.query ILIKE '%FOR UPDATE%' OR a.query ILIKE '%FOR SHARE%')) AS waiting"
@@ -602,6 +606,9 @@ where
         tokio::time::timeout(std::time::Duration::from_secs(75), post),
         gate
     );
+    if matches!(target, NativeWriterWaitTarget::RosterClaim { .. }) {
+        holder.batch_execute("DROP TRIGGER test_roster_claim_wait ON mls_roster_add_claims; DROP FUNCTION test_roster_claim_wait();").await.unwrap();
+    }
     if matches!(target, NativeWriterWaitTarget::ConsumeFinalization { .. }) {
         holder.batch_execute("DROP TRIGGER test_native_consume_finalization_wait ON peer_keypackage_claims; DROP FUNCTION test_native_consume_finalization_wait();").await.unwrap();
     }
@@ -626,7 +633,8 @@ where
     }
     assert!(
         observed,
-        "the real HTTP operation must reach the selected actual writer row before its signed deadline"
+        "native operation missed its writer before expiry: {:?}",
+        response.as_ref().ok().map(|(status, body)| (status.as_u16(), body.get("type"), body.get("detail")))
     );
     assert!(
         authenticated_before_wait.unwrap_or(true),
@@ -741,25 +749,13 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
     authority: &coland_storage::AppletManagedDeviceAuthority,
     child: &GrantId,
     recipient: &Fixture,
+    other_recipient: &Fixture,
     original_group: &arkret_mls::ArkretMlsGroup,
-) -> (
-    super::realm_native_fixture::NetworkStation,
-    coland_storage_postgres::test_database::TestDatabase,
 ) {
     let before_private = original_group.export_state_record().unwrap();
     let mut restored =
         arkret_mls::ArkretMlsGroup::restore_from_state_record(&before_private).unwrap();
     let group = &mut restored;
-    let other_database =
-        boxed_step(coland_storage_postgres::test_database::TestDatabase::lease).await;
-    let (other_recipient, other_server) = boxed_step(|| {
-        super::realm_native_fixture::network_fixture_with_device_seed(
-            other_database.pool(),
-            [83; 32],
-        )
-    })
-    .await;
-    boxed_step(|| foreign_member(fixture, &other_recipient)).await;
     assert_ne!(
         recipient.pcr.history.founding_device_signing_seed,
         other_recipient.pcr.history.founding_device_signing_seed,
@@ -772,7 +768,7 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
     let (_other_identity, other_claim) = boxed_step(|| {
         claim_remote_with_lifetime(
             fixture,
-            &other_recipient,
+            other_recipient,
             authority,
             chrono::Duration::seconds(60),
             false,
@@ -838,7 +834,7 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
     );
     let at = event.created_at;
     let mut welcomes = Vec::new();
-    for (recipient, claim) in [(recipient, &claim), (&other_recipient, &other_claim)] {
+    for (recipient, claim) in [(recipient, &claim), (other_recipient, &other_claim)] {
         let draft = added
             .welcomes
             .iter()
@@ -892,15 +888,15 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
         chrono::Utc::now() < deadline,
         "the exact signed Add must be fully prepared while its real claim is live"
     );
-    let other_before = boxed_step(|| obligation_mls_footprint(&other_recipient)).await;
+    let other_before = boxed_step(|| obligation_mls_footprint(other_recipient)).await;
     let (reply, before, recipient_before) = boxed_step(|| {
         obligation_post_through_held_cut(
             fixture,
             recipient,
             deadline,
-            NativeWriterWaitTarget::ClaimSource {
-                source_id: other_claim.claim_receipt.source_id.as_str(),
-                claim_request_id: other_claim.claim_request_id.as_str(),
+            NativeWriterWaitTarget::RosterClaim {
+                claim_id: &other_claim.claims[0].claim_id,
+                lock_key: rand::random(),
             },
             device_post(
                 fixture,
@@ -917,7 +913,7 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
         "the second original reservation must still be live after its own row wait"
     );
     assert_eq!(
-        boxed_step(|| obligation_mls_footprint(&other_recipient)).await,
+        boxed_step(|| obligation_mls_footprint(other_recipient)).await,
         other_before,
         "the second recipient must also have no partial Welcome, claim use, or queue writes",
     );
@@ -962,7 +958,6 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
     );
     // The accepted ordinary membership still owes real fanout to this Station
     // during the rest of the driver's valid Add/consume and replay sequence.
-    (other_server, other_database)
 }
 
 async fn realm_device_prepared_claim_guard_crosses_actual_deadline(

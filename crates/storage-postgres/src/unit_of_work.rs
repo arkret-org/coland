@@ -4151,7 +4151,7 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                 )
                 .into());
             };
-            let candidate = &write.authority_commit;
+            let candidate = &mut write.authority_commit;
             let event = candidate.event.clone();
             if event.kind != arkret_wire::EventKind::MlsCommit
                 || (candidate.welcomes.is_empty() && attempt.is_none())
@@ -4193,6 +4193,26 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                 let time =
                     crate::mls_claim_finality::admission_time(conn, &candidate.expected_authority)
                         .await?;
+                let mut signer_digest = original.producer_signer_fact_digest.clone();
+                if let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(prepared)) =
+                    &mut candidate.producer_signer_fact
+                {
+                    if signer_digest != Some(prepared.digest().map_err(PersistenceError::database)?) {
+                        return Err(PersistenceError::Internal("prepared MLS signer fact digest differs".into()).into());
+                    }
+                    // A Realm Device fact binds the actual covering Commit time.
+                    // Re-read the same authorization and key under G's admission lock.
+                    let locked = crate::realm_actor_device_authority::signer_fact(conn, &event, time).await?;
+                    let mut expected = prepared.clone();
+                    expected.accepted_at = time;
+                    if locked != expected {
+                        return Err(PersistenceError::Conflict(
+                            "Realm Device signer source changed before acceptance".into(),
+                        ).into());
+                    }
+                    signer_digest = Some(locked.digest().map_err(PersistenceError::database)?);
+                    *prepared = locked;
+                }
                 let commit = sign(candidate, time)?;
                 if commit.committed_at != time
                     || commit.event_ref != original.event_ref
@@ -4201,7 +4221,7 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                     || commit.stream_position != original.stream_position
                     || commit.governance_generation != original.governance_generation
                     || commit.authority_ref != original.authority_ref
-                    || commit.producer_signer_fact_digest != original.producer_signer_fact_digest
+                    || commit.producer_signer_fact_digest != signer_digest
                 {
                     return Err(PersistenceError::Internal(
                         "MLS signer changed the admitted Event cut".into(),

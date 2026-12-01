@@ -736,11 +736,31 @@ pub(super) async fn run(
     eprintln!("native MLS: foreign Station ready");
     boxed_step(|| foreign_member(fixture, &recipient)).await;
     eprintln!("native MLS: foreign member joined");
+    // The writer-deadline probe adds leaves for two existing members at the same epoch.
+    // Admit both through their own Stations before the creator enables MLS.
+    let other_database =
+        boxed_step(coland_storage_postgres::test_database::TestDatabase::lease).await;
+    let (other_recipient, _other_server) = boxed_step(|| {
+        super::realm_native_fixture::network_fixture_with_device_seed(
+            other_database.pool(),
+            [83; 32],
+        )
+    })
+    .await;
+    boxed_step(|| foreign_member(fixture, &other_recipient)).await;
     let mut group =
         boxed_step(|| genesis(fixture, package, candidate, device, &authority, &child)).await;
-    let _additional_recipient = boxed_step(|| {
+    boxed_step(|| {
         realm_device_prepared_add_writer_wait_crosses_claim_deadline(
-            fixture, package, candidate, device, &authority, &child, &recipient, &group,
+            fixture,
+            package,
+            candidate,
+            device,
+            &authority,
+            &child,
+            &recipient,
+            &other_recipient,
+            &group,
         )
     })
     .await;

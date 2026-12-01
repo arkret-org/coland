@@ -90,26 +90,52 @@ pub(crate) async fn mls_material(
     >,
 > {
     use coland_storage::MlsMemberGroupStateMaterialRead as Material;
-    let mut reader = match reader(state, session).await {
-        Ok(Some(reader)) => reader,
-        Ok(None) => return None,
-        Err(error) => return Some(Err(error)),
-    };
     let peer = request.as_peer_request();
-    let mut result = state
-        .authority_commits()
-        .read_human_pcr_group_state_material(&reader, &peer, &state.service_core_id())
-        .await;
-    let matched = matches!(result, Ok(HumanPcrHistoryRead::CurrentStatusRequired));
-    if matched {
-        if let Err(error) = resolve_current_status(state, session, &mut reader).await {
-            return Some(Err(error));
+    let (result, matched) = if session.agent_session().is_some() {
+        let input = match super::own_agent_operation(
+            state,
+            session,
+            arkret_wire::ServiceOperationId::SELF_MLS_READ_GROUP_STATE_MATERIAL_V1,
+        )
+        .await
+        {
+            Ok(input) => input,
+            Err(error) => return Some(Err(error)),
+        };
+        if input
+            .agent_endpoint
+            .as_ref()
+            .is_none_or(|endpoint| endpoint.pcr_realm_id != request.realm_id)
+        {
+            return None;
         }
-        result = state
+        let result = state
+            .security_transactions()
+            .agent_recovery_group_material(&input, request)
+            .await;
+        (result, false)
+    } else {
+        let mut reader = match reader(state, session).await {
+            Ok(Some(reader)) => reader,
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut result = state
             .authority_commits()
             .read_human_pcr_group_state_material(&reader, &peer, &state.service_core_id())
             .await;
-    }
+        let matched = matches!(result, Ok(HumanPcrHistoryRead::CurrentStatusRequired));
+        if matched {
+            if let Err(error) = resolve_current_status(state, session, &mut reader).await {
+                return Some(Err(error));
+            }
+            result = state
+                .authority_commits()
+                .read_human_pcr_group_state_material(&reader, &peer, &state.service_core_id())
+                .await;
+        }
+        (result, matched)
+    };
     match result {
         Ok(HumanPcrHistoryRead::NotApplicable) if !matched => None,
         Ok(HumanPcrHistoryRead::Ready {
@@ -149,6 +175,29 @@ pub(crate) async fn page(
     session: &SessionIdentityState,
     request: &StreamScanRequestBody,
 ) -> Option<GuardedJsonResult<StreamScanResponseBody>> {
+    if session.agent_session().is_some() {
+        let input = match super::own_agent_operation(
+            state,
+            session,
+            arkret_wire::ServiceOperationId::SELF_REALM_READ_STREAMS_V1,
+        )
+        .await
+        {
+            Ok(input) => input,
+            Err(_) => return Some(Err(unavailable())),
+        };
+        return match state
+            .security_transactions()
+            .agent_recovery_history_page(&input, request)
+            .await
+        {
+            Ok(HumanPcrHistoryRead::Ready { value, guard }) => {
+                Some(coland_http::result::guarded_json_ok(value, Some(guard)))
+            }
+            Ok(HumanPcrHistoryRead::NotApplicable) => None,
+            _ => Some(Err(unavailable())),
+        };
+    }
     let mut reader = match reader(state, session).await {
         Ok(Some(reader)) => reader,
         Ok(None) => return None,
@@ -183,6 +232,29 @@ pub(crate) async fn event(
     session: &SessionIdentityState,
     event_id: &EventId,
 ) -> Option<GuardedJsonResult<CommittedEventView>> {
+    if session.agent_session().is_some() {
+        let input = match super::own_agent_operation(
+            state,
+            session,
+            arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
+        )
+        .await
+        {
+            Ok(input) => input,
+            Err(_) => return Some(Err(unavailable())),
+        };
+        return match state
+            .security_transactions()
+            .agent_recovery_history_event(&input, event_id)
+            .await
+        {
+            Ok(HumanPcrHistoryRead::Ready { value, guard }) => {
+                Some(coland_http::result::guarded_json_ok(value, Some(guard)))
+            }
+            Ok(HumanPcrHistoryRead::NotApplicable) => None,
+            _ => Some(Err(unavailable())),
+        };
+    }
     let mut reader = match reader(state, session).await {
         Ok(Some(reader)) => reader,
         Ok(None) => return None,

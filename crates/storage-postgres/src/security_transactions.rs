@@ -658,6 +658,34 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         agent_recovery_episode::preparation(&self.pool, input, authorization).await
     }
 
+    async fn agent_recovery_group_material(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    ) -> PersistenceResult<
+        coland_storage::HumanPcrHistoryRead<coland_storage::MlsMemberGroupStateMaterialRead>,
+    > {
+        agent_recovery_episode::group_material(&self.pool, input, request).await
+    }
+
+    async fn agent_recovery_history_event(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_wire::EventId,
+    ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::CommittedEventView>>
+    {
+        agent_recovery_episode::history_event(&self.pool, input, request).await
+    }
+
+    async fn agent_recovery_history_page(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_wire::StreamScanRequestBody,
+    ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>>
+    {
+        agent_recovery_episode::history_page(&self.pool, input, request).await
+    }
+
     async fn agent_content_recovery_inventory(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,

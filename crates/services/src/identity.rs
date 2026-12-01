@@ -1134,6 +1134,44 @@ pub trait SecurityTransactionPort: Send + Sync {
         .into())
     }
 
+    async fn agent_recovery_group_material(
+        &self,
+        _input: &coland_storage::AccountContentDeliveryInput,
+        _request: &arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<coland_storage::MlsMemberGroupStateMaterialRead>,
+    > {
+        Err(coland_storage::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        )
+        .into())
+    }
+
+    async fn agent_recovery_history_event(
+        &self,
+        _input: &coland_storage::AccountContentDeliveryInput,
+        _request: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::CommittedEventView>>
+    {
+        Err(coland_storage::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        )
+        .into())
+    }
+
+    async fn agent_recovery_history_page(
+        &self,
+        _input: &coland_storage::AccountContentDeliveryInput,
+        _request: &arkret_wire::StreamScanRequestBody,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>,
+    > {
+        Err(coland_storage::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        )
+        .into())
+    }
+
     async fn agent_content_recovery_inventory(
         &self,
         _input: &coland_storage::AccountContentDeliveryInput,
@@ -1262,6 +1300,41 @@ impl SecurityTransactionService {
     > {
         self.transactions
             .agent_content_recovery_preparation(input, authorization)
+            .await
+    }
+
+    pub async fn agent_recovery_group_material(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<coland_storage::MlsMemberGroupStateMaterialRead>,
+    > {
+        self.transactions
+            .agent_recovery_group_material(input, request)
+            .await
+    }
+
+    pub async fn agent_recovery_history_event(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::CommittedEventView>>
+    {
+        self.transactions
+            .agent_recovery_history_event(input, request)
+            .await
+    }
+
+    pub async fn agent_recovery_history_page(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_wire::StreamScanRequestBody,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>,
+    > {
+        self.transactions
+            .agent_recovery_history_page(input, request)
             .await
     }
 

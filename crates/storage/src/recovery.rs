@@ -576,6 +576,36 @@ pub trait SecurityTransactionStore: Send + Sync {
         ))
     }
 
+    async fn agent_recovery_group_material(
+        &self,
+        _input: &crate::AccountContentDeliveryInput,
+        _request: &arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    ) -> PersistenceResult<crate::HumanPcrHistoryRead<crate::MlsMemberGroupStateMaterialRead>> {
+        Err(crate::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        ))
+    }
+
+    async fn agent_recovery_history_event(
+        &self,
+        _input: &crate::AccountContentDeliveryInput,
+        _request: &arkret_wire::EventId,
+    ) -> PersistenceResult<crate::HumanPcrHistoryRead<arkret_wire::CommittedEventView>> {
+        Err(crate::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        ))
+    }
+
+    async fn agent_recovery_history_page(
+        &self,
+        _input: &crate::AccountContentDeliveryInput,
+        _request: &arkret_wire::StreamScanRequestBody,
+    ) -> PersistenceResult<crate::HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>> {
+        Err(crate::PersistenceError::Conflict(
+            "revision_unavailable: native Agent recovery observation unavailable".into(),
+        ))
+    }
+
     async fn agent_content_recovery_inventory(
         &self,
         _input: &crate::AccountContentDeliveryInput,

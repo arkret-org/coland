@@ -683,6 +683,95 @@ fn require_add_page_budget(
     Ok(())
 }
 
+pub(crate) async fn controller_device_in_connection(
+    conn: &mut AsyncPgConnection,
+    transaction: &AuthorityCommitTransaction,
+    agent: &arkret_wire::AccountId,
+) -> PersistenceResult<(
+    arkret_wire::ActorId,
+    arkret_wire::MlsWelcomeRecipientEndpoint,
+    arkret_wire::EventId,
+)> {
+    let event = &transaction.event;
+    arkret_wire::GenesisGovernance::Agent(agent.clone())
+        .validate_current(
+            &transaction.expected_authority.service_id,
+            transaction.expected_authority.generation,
+        )
+        .map_err(|e| failed_precondition(e.to_string()))?;
+    let controller = event
+        .executed_by
+        .as_ref()
+        .and_then(|a| a.as_account_id())
+        .ok_or_else(|| {
+            failed_precondition("Agent PCR operation requires its native controller Device")
+        })?;
+    let (controller_pcr, provision, _) =
+        crate::agent_provisioning::declared_agent_provision_in_connection(conn, &event.realm_id)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?
+            .ok_or_else(|| failed_precondition("Agent PCR has no custody provision"))?;
+    if event.actor_id.as_account_id() != Some(agent)
+        || agent == controller
+        || controller.station_id != agent.station_id
+        || provision.agent_id != agent.principal_id
+        || provision.principal_control_realm_id != event.realm_id
+        || provision.controller_principal_id != controller.principal_id
+        || provision.history_custody.custodian_actor_id.as_account_id() != Some(controller)
+        || event.authorization_ref.as_ref().map(|r| r.as_str())
+            != Some(provision.controller_authorization_ref.as_str())
+    {
+        return Err(failed_precondition(
+            "Agent PCR operation differs from its accepted control delegation",
+        ));
+    }
+    crate::pcr_private_authority::require_active_human_account(conn, controller).await?;
+    if crate::agent_interaction_current_states::owned_provenance_in_connection(
+        conn,
+        agent,
+        controller,
+        chrono::Utc::now(),
+        true,
+    )
+    .await?
+    .is_none()
+    {
+        return Err(failed_precondition(
+            "Agent PCR creator has no current controller binding",
+        ));
+    }
+    let device = event
+        .account_device_producer()
+        .map_err(|e| failed_precondition(e.to_string()))?
+        .filter(|d| &d.account_id == controller)
+        .ok_or_else(|| {
+            failed_precondition("Agent PCR creator must be the actual controller Device")
+        })?;
+    let (cut, _) = crate::actor_profiles::verify_device_signer_in_connection(
+        conn,
+        event,
+        controller,
+        &device.device_id,
+        &controller_pcr,
+        chrono::Utc::now(),
+        event.realm_id.digest_suite_code().digest_suite(),
+        "Agent PCR controller operation",
+    )
+    .await
+    .map_err(crate::PgTransactionError::into_persistence)?;
+    let accepted = cut
+        .authority
+        .authorization
+        .ok_or_else(|| failed_precondition("controller Device has no current authorization"))?;
+    Ok((
+        arkret_wire::ActorId::account(controller.clone()),
+        arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            device_id: device.device_id,
+        },
+        accepted.event_id,
+    ))
+}
+
 /// The first PCR MLS leaf is the actual Human Device, including the explicitly
 /// delegated controller of an Agent PCR. Both branches verify the current
 /// Device proof and accept only a single-leaf Genesis in the exact PCR.
@@ -708,85 +797,7 @@ async fn qualified_pcr_mls(
                 .await?
         }
         arkret_wire::GenesisGovernance::Agent(agent) => {
-            governance
-                .validate_current(
-                    &transaction.expected_authority.service_id,
-                    transaction.expected_authority.generation,
-                )
-                .map_err(|e| failed_precondition(e.to_string()))?;
-            let controller = event
-                .executed_by
-                .as_ref()
-                .and_then(|a| a.as_account_id())
-                .ok_or_else(|| {
-                    failed_precondition("Agent PCR Genesis requires its native controller Device")
-                })?;
-            let (controller_pcr, provision, _) =
-                crate::agent_provisioning::declared_agent_provision_in_connection(
-                    conn,
-                    &event.realm_id,
-                )
-                .await
-                .map_err(crate::PgTransactionError::into_persistence)?
-                .ok_or_else(|| failed_precondition("Agent PCR has no custody provision"))?;
-            if event.actor_id.as_account_id() != Some(agent)
-                || agent == controller
-                || controller.station_id != agent.station_id
-                || provision.agent_id != agent.principal_id
-                || provision.principal_control_realm_id != event.realm_id
-                || provision.controller_principal_id != controller.principal_id
-                || provision.history_custody.custodian_actor_id.as_account_id() != Some(controller)
-                || event.authorization_ref.as_ref().map(|r| r.as_str())
-                    != Some(provision.controller_authorization_ref.as_str())
-            {
-                return Err(failed_precondition(
-                    "Agent PCR Genesis differs from its accepted control delegation",
-                ));
-            }
-            crate::pcr_private_authority::require_active_human_account(conn, controller).await?;
-            if crate::agent_interaction_current_states::owned_provenance_in_connection(
-                conn,
-                agent,
-                controller,
-                chrono::Utc::now(),
-                true,
-            )
-            .await?
-            .is_none()
-            {
-                return Err(failed_precondition(
-                    "Agent PCR creator has no current controller binding",
-                ));
-            }
-            let device = event
-                .account_device_producer()
-                .map_err(|e| failed_precondition(e.to_string()))?
-                .filter(|d| &d.account_id == controller)
-                .ok_or_else(|| {
-                    failed_precondition("Agent PCR creator must be the actual controller Device")
-                })?;
-            let (cut, _) = crate::actor_profiles::verify_device_signer_in_connection(
-                conn,
-                event,
-                controller,
-                &device.device_id,
-                &controller_pcr,
-                chrono::Utc::now(),
-                event.realm_id.digest_suite_code().digest_suite(),
-                "Agent PCR MLS Genesis",
-            )
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?;
-            let accepted = cut.authority.authorization.ok_or_else(|| {
-                failed_precondition("controller Device has no current authorization")
-            })?;
-            (
-                arkret_wire::ActorId::account(controller.clone()),
-                arkret_wire::MlsWelcomeRecipientEndpoint::Device {
-                    device_id: device.device_id,
-                },
-                accepted.event_id,
-            )
+            controller_device_in_connection(conn, transaction, agent).await?
         }
         _ => return Ok(false),
     };

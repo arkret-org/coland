@@ -42,7 +42,7 @@ pub(super) async fn native_inventory(
     replacement_inventory(conn, event, &r.replacement, Some(&r.inventory_digest)).await
 }
 
-pub(super) async fn replacement_inventory(
+pub(crate) async fn replacement_inventory(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     replacement: &arkret_models_crypto::ContentEndpoint,

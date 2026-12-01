@@ -600,8 +600,10 @@ pub(super) async fn verify_agent_pcr_mls_controller(
         .agent(agent.principal_id.as_str())
         .await?
         .ok_or_else(|| failed_precondition("Agent PCR MLS Event has no accepted provision"))?;
-    if !matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit)
-        || event.executed_by.as_ref() != Some(controller)
+    if !matches!(
+        event.kind,
+        EventKind::MlsGenesis | EventKind::MlsCommit | EventKind::MlsHistoryGrant
+    ) || event.executed_by.as_ref() != Some(controller)
         || agent == owner
         || agent.station_id != state.service_core_id()
         || owner.station_id != agent.station_id

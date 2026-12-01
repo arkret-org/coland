@@ -335,3 +335,86 @@ pub(in super::super) async fn inventory(
     };
     Ok(scope.guard(recovery_inventory::read_qualified(read, authorization, reference).await?))
 }
+
+/// The newly paired runtime has no leaf yet. Only the public MLS state at the
+/// exact predecessor in its own verified private inventory may be delivered.
+pub(in super::super) async fn group_material(
+    pool: &crate::PgPool,
+    input: &AccountContentDeliveryInput,
+    request: &arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+) -> PersistenceResult<HumanPcrHistoryRead<coland_storage::MlsMemberGroupStateMaterialRead>> {
+    use coland_storage::MlsMemberGroupStateMaterialRead as Material;
+    let Some(endpoint) = input.agent_endpoint.as_ref() else {
+        return Ok(HumanPcrHistoryRead::NotApplicable);
+    };
+    if request.effective_scope != arkret_wire::ScopeRef::realm(endpoint.pcr_realm_id.clone())
+        || request.realm_id != endpoint.pcr_realm_id
+    {
+        return Ok(HumanPcrHistoryRead::NotApplicable);
+    }
+    let authorization = &endpoint.authorization_ref.event_id;
+    let Some((episodes::EpisodeRead::Qualified(mut episode), scope)) = qualify(
+        pool,
+        input,
+        authorization,
+        ServiceOperationId::SELF_MLS_READ_GROUP_STATE_MATERIAL_V1,
+    )
+    .await?
+    else {
+        return Ok(HumanPcrHistoryRead::NotApplicable);
+    };
+    let value =
+        match recovery_inventory::verified_episode_inventory(&mut episode, authorization).await? {
+            Some((_, inv, _))
+                if inv.actor_id == request.caller_actor_id
+                    && inv.entries.iter().any(|entry| {
+                        entry.effective_scope == request.effective_scope
+                            && entry.epoch == request.target_epoch
+                            && entry.epoch == request.epoch
+                            && entry.base_group_state_ref == request.target_commit_event_ref
+                            && entry.base_group_state_ref == request.group_state_event_id
+                            && entry.old_leaves.iter().any(|leaf| {
+                                leaf.endpoint.actor_id == inv.actor_id
+                                    && leaf.endpoint.authorization_event_ref != *authorization
+                            })
+                    }) =>
+            {
+                let key = crate::mls_group_current_states::scope_key(&request.effective_scope)?;
+                let group =
+                    crate::mls_group_current_states::locked_group(episode.held.connection(), &key)
+                        .await?;
+                if group.is_some_and(|g| {
+                    g.value.epoch == request.epoch
+                        && g.value.current_mls_commit_event_ref == request.group_state_event_id
+                        && g.value.effective_scope == request.effective_scope
+                        && inv.entries.iter().any(|e| {
+                            e.effective_scope == request.effective_scope
+                                && e.genesis_event_ref == g.value.genesis_event_ref
+                        })
+                }) {
+                    crate::committed_disclosure::accepted_full_event_in_connection(
+                        episode.held.connection(),
+                        &request.group_state_event_id,
+                    )
+                    .await?
+                    .map_or(Material::RevisionUnavailable, |original| {
+                        Material::Authorized {
+                            group_state_event: Some(Box::new(original)),
+                        }
+                    })
+                } else {
+                    Material::NotFound
+                }
+            }
+            _ => Material::NotFound,
+        };
+    episode.held.probe().await?;
+    Ok(scope.guard(crate::pcr_history_read::guarded(
+        episode.held,
+        episode.expires_at,
+        value,
+    )))
+}
+
+mod history;
+pub(in super::super) use history::{history_event, history_page};

@@ -130,7 +130,10 @@ pub(super) async fn verify_self_event_producer_key_inner(
         && event.actor_id != actor;
     let controller_mls = session.agent_session().is_none()
         && (((command == ProducerCommand::Submission)
-            && event.kind == arkret_wire::EventKind::MlsGenesis)
+            && matches!(
+                event.kind,
+                arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsHistoryGrant
+            ))
             || (command == ProducerCommand::MlsCommit
                 && event.kind == arkret_wire::EventKind::MlsCommit))
         && event.executed_by.as_ref() == Some(&actor);

@@ -13,6 +13,81 @@ fn refused(detail: impl Into<String>) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: {}", detail.into()))
 }
 
+/// Recheck the accepted native replacement and its current MLS leaf on issuance
+/// as well as on receipt of the original request. A runtime cannot select a
+/// foreign PCR or turn a private recovery episode into ordinary membership.
+pub(crate) async fn own_agent_recipient(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    endpoint: &arkret_models_crypto::ContentEndpoint,
+    group: &arkret_wire::MlsGroupValue,
+    station: &arkret_wire::DidCoreId,
+) -> PersistenceResult<bool> {
+    if !matches!(
+        endpoint.endpoint,
+        arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+    ) || event.scope_ref != ScopeRef::realm(event.realm_id.clone())
+    {
+        return Ok(false);
+    }
+    let Some((_, provision, _)) =
+        crate::agent_provisioning::declared_agent_provision_in_connection(conn, &event.realm_id)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?
+    else {
+        return Ok(false);
+    };
+    let agent = arkret_wire::AccountId::new(provision.agent_id, station.clone());
+    if endpoint.actor_id != arkret_wire::ActorId::account(agent.clone())
+        || event.actor_id != endpoint.actor_id
+        || event.kind != EventKind::MlsHistoryRequest
+        || crate::pcr_private_authority::accepted_governance(conn, &event.realm_id).await?
+            != arkret_wire::GenesisGovernance::Agent(agent)
+    {
+        return Err(refused("history request differs from its own Agent PCR"));
+    }
+    let (inventory, realm, _) = crate::security_transactions::local_rekey::replacement_inventory(
+        conn, event, endpoint, None,
+    )
+    .await?;
+    if realm != event.realm_id
+        || !inventory.entries.iter().any(|entry| {
+            entry.effective_scope == event.scope_ref
+                && entry.genesis_event_ref == group.genesis_event_ref
+                && entry
+                    .old_leaves
+                    .iter()
+                    .any(|old| old.endpoint.actor_id == endpoint.actor_id)
+        })
+    {
+        return Err(refused("history request has no replaced native PCR leaf"));
+    }
+    crate::security_transactions::recovery_checkpoint::verify_replacement_signature(
+        event, endpoint,
+    )?;
+    let leaf = crate::content_endpoint_bindings::current_endpoint_in_connection(
+        conn,
+        event,
+        group,
+        endpoint.actor_id.clone(),
+        endpoint.endpoint.clone(),
+        endpoint.authorization_event_ref.clone(),
+    )
+    .await?;
+    if &leaf != endpoint {
+        return Err(refused("history recipient current leaf differs"));
+    }
+    Ok(true)
+}
+
+enum HistoryReaders<'a> {
+    Members([&'a arkret_wire::ActorId; 2]),
+    AgentPcr {
+        scope: &'a ScopeRef,
+        expires: chrono::DateTime<chrono::Utc>,
+    },
+}
+
 /// Called under the Realm lock after the producer's native signature/current
 /// guard, and before installing a fresh Commit. Exact accepted replays bypass
 /// this check without issuing another request or changing its original bytes.
@@ -48,16 +123,26 @@ async fn require_request_in_connection(
     )
     .await?
     .ok_or_else(|| refused("history request has no accepted current MLS group"))?;
-    let endpoint = crate::content_endpoint_bindings::current_producer_in_connection(
+    let own_agent = own_agent_recipient(
         conn,
-        transaction,
+        event,
+        &request.recipient,
         &group.value,
+        &transaction.expected_authority.service_id,
     )
     .await?;
-    if endpoint != request.recipient || event.actor_id != endpoint.actor_id {
-        return Err(refused(
-            "history request differs from its native current endpoint",
-        ));
+    if !own_agent {
+        let endpoint = crate::content_endpoint_bindings::current_producer_in_connection(
+            conn,
+            transaction,
+            &group.value,
+        )
+        .await?;
+        if endpoint != request.recipient || event.actor_id != endpoint.actor_id {
+            return Err(refused(
+                "history request differs from its native current endpoint",
+            ));
+        }
     }
     let cut = crate::committed_disclosure::accepted_full_event_in_connection(
         conn,
@@ -78,6 +163,9 @@ async fn require_request_in_connection(
         ));
     }
 
+    if own_agent {
+        return Ok(());
+    }
     // This proves current resource readability; selectors and their Actor
     // floor are independently checked when granting actual historical keys.
     let floor = crate::account_content_delivery::export_floor_in_connection(
@@ -129,7 +217,7 @@ async fn require_source_read(
     source: &arkret_wire::CommittedEventFullView,
     scope: &ScopeRef,
     cut: &arkret_wire::CommittedEventRef,
-    readers: &[&arkret_wire::ActorId],
+    readers: &HistoryReaders<'_>,
 ) -> PersistenceResult<()> {
     if &source.event.scope_ref != scope
         || source.commit.stream_ref != cut.stream_ref
@@ -139,30 +227,54 @@ async fn require_source_read(
             "history source differs from its exact scope or exceeds the request cut",
         ));
     }
-    for reader in readers {
-        let floor = crate::account_content_delivery::export_floor_in_connection(
-            conn,
-            &cut.stream_ref,
-            reader,
-            true,
-        )
-        .await?
-        .ok_or_else(|| refused("history source has no current readable interval"))?;
-        if source.commit.stream_position < floor {
-            return Err(refused(
-                "history source precedes the Actor's current history floor",
-            ));
+    match readers {
+        HistoryReaders::AgentPcr {
+            scope: authorized,
+            expires,
+        } => {
+            if scope != *authorized
+                || *expires <= chrono::Utc::now()
+                || source.commit.realm_id != *scope.realm_id()
+                || source.event.realm_id != *scope.realm_id()
+            {
+                return Err(refused(
+                    "private source is outside the current custody interval",
+                ));
+            }
+            let kept = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM content_originals WHERE event_id=$1 AND commit_id=$2 AND retain_full_history)) AS payload")
+                .bind::<Text,_>(source.event.event_id.as_str()).bind::<Text,_>(source.commit.commit_id.as_str())
+                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+            if kept.payload != serde_json::Value::Bool(true) {
+                return Err(refused("private source has no retained original"));
+            }
         }
-        let rows = crate::committed_disclosure::disclose_to_member_in_connection(
-            conn,
-            vec![source.clone()],
-            reader,
-        )
-        .await?;
-        if !matches!(rows.as_slice(), [arkret_wire::CommittedEventView::Full(_)]) {
-            return Err(refused(
-                "history source is not currently disclosed to issuer and recipient",
-            ));
+        HistoryReaders::Members(members) => {
+            for reader in members {
+                let floor = crate::account_content_delivery::export_floor_in_connection(
+                    conn,
+                    &cut.stream_ref,
+                    reader,
+                    true,
+                )
+                .await?
+                .ok_or_else(|| refused("history source has no current readable interval"))?;
+                if source.commit.stream_position < floor {
+                    return Err(refused(
+                        "history source precedes the Actor's current history floor",
+                    ));
+                }
+                let rows = crate::committed_disclosure::disclose_to_member_in_connection(
+                    conn,
+                    vec![source.clone()],
+                    reader,
+                )
+                .await?;
+                if !matches!(rows.as_slice(), [arkret_wire::CommittedEventView::Full(_)]) {
+                    return Err(refused(
+                        "history source is not currently disclosed to issuer and recipient",
+                    ));
+                }
+            }
         }
     }
     // Independently reverify any retained original producer fact and signature;
@@ -244,14 +356,58 @@ async fn require_grant_in_connection(
     .map_err(PersistenceError::database)?;
     let station: arkret_wire::DidCoreId =
         serde_json::from_value(station.payload).map_err(PersistenceError::database)?;
-    crate::content_endpoint_bindings::current_history_recipient_in_connection(
+    let readers = if own_agent_recipient(
         conn,
-        &original,
+        &original.event,
+        &grant.recipient,
         &group.value,
         &station,
     )
-    .await?;
-    let readers = [&event.actor_id, &grant.recipient.actor_id];
+    .await?
+    {
+        let owner = event
+            .executed_by
+            .as_ref()
+            .and_then(|actor| actor.as_account_id())
+            .ok_or_else(|| refused("private grant requires its actual controller Device"))?;
+        let custody = crate::pcr_history_read::custody::resolve(conn, owner, &event.realm_id)
+            .await?
+            .ok_or_else(|| refused("missing current Agent history custodian"))?;
+        if event.actor_id.as_account_id() != Some(&custody.agent)
+            || event.actor_id != grant.recipient.actor_id
+        {
+            return Err(refused("private grant has a different Agent subject"));
+        }
+        let (actor, endpoint, auth) =
+            crate::mls_group_current_states::controller_device_in_connection(
+                conn,
+                transaction,
+                &custody.agent,
+            )
+            .await?;
+        crate::content_endpoint_bindings::current_endpoint_in_connection(
+            conn,
+            event,
+            &group.value,
+            actor,
+            endpoint,
+            auth,
+        )
+        .await?;
+        HistoryReaders::AgentPcr {
+            scope: &event.scope_ref,
+            expires: custody.expires,
+        }
+    } else {
+        crate::content_endpoint_bindings::current_history_recipient_in_connection(
+            conn,
+            &original,
+            &group.value,
+            &station,
+        )
+        .await?;
+        HistoryReaders::Members([&event.actor_id, &grant.recipient.actor_id])
+    };
     if grant.sealed_list_titles_base64url.is_some() {
         // Current-only presentation carries no historical source or epoch key.
         // Recheck both readers against the request's own readable cut.
@@ -322,7 +478,7 @@ async fn require_closed_epoch(
     root: &arkret_wire::Hash,
     closed: &arkret_wire::CommittedEventRef,
     cut: &arkret_wire::CommittedEventRef,
-    readers: &[&arkret_wire::ActorId],
+    readers: &HistoryReaders<'_>,
 ) -> PersistenceResult<()> {
     if context.effective_scope != group.effective_scope
         || context.genesis_event_ref != group.genesis_event_ref
@@ -399,19 +555,21 @@ async fn require_closed_epoch(
             "history epoch backup strategy differs from its original",
         ));
     }
-    for reader in readers {
-        let floor = crate::account_content_delivery::export_floor_in_connection(
-            conn,
-            &cut.stream_ref,
-            reader,
-            true,
-        )
-        .await?
-        .ok_or_else(|| refused("history epoch reader has no current interval"))?;
-        if floor > base.commit.stream_position {
-            return Err(refused(
-                "a partial epoch may receive only selected content keys",
-            ));
+    if let HistoryReaders::Members(members) = readers {
+        for reader in members {
+            let floor = crate::account_content_delivery::export_floor_in_connection(
+                conn,
+                &cut.stream_ref,
+                reader,
+                true,
+            )
+            .await?
+            .ok_or_else(|| refused("history epoch reader has no current interval"))?;
+            if floor > base.commit.stream_position {
+                return Err(refused(
+                    "a partial epoch may receive only selected content keys",
+                ));
+            }
         }
     }
     #[derive(QueryableByName)]

@@ -88,6 +88,33 @@ pub(super) async fn read(
     .await
 }
 
+pub(super) async fn verified_episode_inventory(
+    episode: &mut content_recovery_preparation::QualifiedEpisode,
+    authorization: &EventId,
+) -> PersistenceResult<Option<(BlobRef, ContentRecoveryInventory, Vec<u8>)>> {
+    let value = &episode.value;
+    let Some(inventory_ref) = value.inventory_blob_ref.as_ref() else {
+        return Ok(None);
+    };
+    let document = sql_query(DOCUMENT)
+        .bind::<Text, _>(authorization.as_str())
+        .bind::<Text, _>(inventory_ref.as_str())
+        .get_result::<Document>(episode.held.connection())
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+    let Some(document) = document else {
+        return Ok(None);
+    };
+    let inv = document.verified(
+        &value.replacement,
+        &value.pcr_cut,
+        authorization,
+        inventory_ref,
+    )?;
+    Ok(Some((inventory_ref.clone(), inv, document.canonical_bytes)))
+}
+
 pub(super) async fn read_qualified(
     qualified: content_recovery_preparation::EpisodeRead,
     authorization: &EventId,
@@ -102,30 +129,14 @@ pub(super) async fn read_qualified(
         }
         EpisodeRead::Qualified(episode) => episode,
     };
-    let value = &episode.value;
-    let Some(inventory_ref) = value.inventory_blob_ref.as_ref() else {
+    let Some((inventory_ref, inv, canonical_bytes)) =
+        verified_episode_inventory(&mut episode, authorization).await?
+    else {
         episode.held.finish().await?;
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
-    let document = sql_query(DOCUMENT)
-        .bind::<Text, _>(authorization.as_str())
-        .bind::<Text, _>(inventory_ref.as_str())
-        .get_result::<Document>(episode.held.connection())
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?;
-    let Some(document) = document else {
-        episode.held.finish().await?;
-        return Ok(HumanPcrHistoryRead::NotApplicable);
-    };
-    let inv = document.verified(
-        &value.replacement,
-        &value.pcr_cut,
-        authorization,
-        inventory_ref,
-    )?;
-    let bytes = if reference == inventory_ref {
-        document.canonical_bytes
+    let bytes = if reference == &inventory_ref {
+        canonical_bytes
     } else if let Some(bytes) =
         super::recovery_cleanup::read(episode.held.connection(), &inv, reference).await?
     {

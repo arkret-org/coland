@@ -64,6 +64,36 @@ async fn coverage(
     Ok(pages)
 }
 
+pub(crate) fn verify_replacement_signature(
+    event: &arkret_wire::Event,
+    endpoint: &arkret_models_crypto::ContentEndpoint,
+) -> PersistenceResult<()> {
+    let suite = event.realm_id.digest_suite_code().digest_suite();
+    event
+        .verify_event_id_matches_content_with_digest_suite(suite)
+        .map_err(invalid)?;
+    event
+        .verify_producer_proof_self_consistency(suite)
+        .map_err(invalid)?;
+    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+        event
+            .producer_proof
+            .as_ref()
+            .ok_or_else(|| invalid("missing native signature"))?,
+        &arkret_signatures::EventProofBuilder::new()
+            .envelope_bytes(event)
+            .map_err(invalid)?,
+        &event.actor_id,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: arkret_canonical::base64url_decode(&endpoint.signature_key_base64url)
+                .map_err(invalid)?,
+        },
+        suite,
+    )
+    .map_err(invalid)?;
+    Ok(())
+}
+
 pub(crate) async fn accept(
     conn: &mut AsyncPgConnection,
     tx: &AuthorityCommitTransaction,
@@ -98,29 +128,7 @@ pub(crate) async fn accept(
     {
         return Err(invalid("does not bind the prepared personal stream"));
     }
-    let suite = realm.digest_suite_code().digest_suite();
-    event
-        .verify_event_id_matches_content_with_digest_suite(suite)
-        .map_err(invalid)?;
-    event
-        .verify_producer_proof_self_consistency(suite)
-        .map_err(invalid)?;
-    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-        event
-            .producer_proof
-            .as_ref()
-            .ok_or_else(|| invalid("missing native signature"))?,
-        &arkret_signatures::EventProofBuilder::new()
-            .envelope_bytes(event)
-            .map_err(invalid)?,
-        &event.actor_id,
-        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-            bytes: arkret_canonical::base64url_decode(&endpoint.signature_key_base64url)
-                .map_err(invalid)?,
-        },
-        suite,
-    )
-    .map_err(invalid)?;
+    verify_replacement_signature(event, endpoint)?;
     let pages = coverage(conn, &inventory).await?;
     let total = inventory
         .pcr_cut

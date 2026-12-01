@@ -1458,6 +1458,47 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .await?)
     }
 
+    async fn agent_recovery_group_material(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<coland_storage::MlsMemberGroupStateMaterialRead>,
+    > {
+        Ok(self
+            .0
+            .security_transactions()
+            .agent_recovery_group_material(input, request)
+            .await?)
+    }
+
+    async fn agent_recovery_history_event(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::CommittedEventView>>
+    {
+        Ok(self
+            .0
+            .security_transactions()
+            .agent_recovery_history_event(input, request)
+            .await?)
+    }
+
+    async fn agent_recovery_history_page(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        request: &arkret_wire::StreamScanRequestBody,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_wire::StreamScanResponseBody>,
+    > {
+        Ok(self
+            .0
+            .security_transactions()
+            .agent_recovery_history_page(input, request)
+            .await?)
+    }
+
     async fn agent_content_recovery_inventory(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,

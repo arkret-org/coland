@@ -1812,7 +1812,10 @@ pub(super) async fn validate_recovery_caller(
         && event.executed_by.as_ref() == Some(&actor)
         && event.actor_id != actor;
     let controller_mls = session.agent_session().is_none()
-        && event.kind == arkret_wire::EventKind::MlsCommit
+        && matches!(
+            event.kind,
+            arkret_wire::EventKind::MlsCommit | arkret_wire::EventKind::MlsHistoryGrant
+        )
         && event.executed_by.as_ref() == Some(&actor);
     if controller_mls {
         super::authority_mls_unit::verify_agent_pcr_mls_controller(state, event, &actor).await?;

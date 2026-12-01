@@ -1384,13 +1384,10 @@ pub(crate) async fn fresh_claim_deadlines_in_connection(
         if let Some(source) = &welcome.claim_source {
             deadlines.push(source.claim_attestation.expires_at);
         }
-        if let Some(deadline) = crate::boxed_future(|| {
-            departures::rejoined_claim_deadline(conn, &scope, transaction, welcome)
+        crate::boxed_future(|| {
+            departures::require_current_claim_generation(conn, &scope, transaction, welcome)
         })
-        .await?
-        {
-            deadlines.push(deadline);
-        }
+        .await?;
         if let Some(claim) = &welcome.claim {
             deadlines.push(require_live_claim(conn, claim, None, false).await?);
         } else if transaction.event.actor_id.as_realm_actor_id().is_some() {

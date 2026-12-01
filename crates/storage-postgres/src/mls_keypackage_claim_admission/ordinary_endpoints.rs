@@ -1,6 +1,9 @@
 //! Ordinary local endpoints share the same authority cut as recovery/pairing.
 
-use arkret_models_crypto::KeyPackagesClaimResponseBody;
+use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+use arkret_models_crypto::{
+    KeyPackagesClaimResponseBody, PeerKeyPackageClaimPurpose, PeerKeyPackageRequesterAuthorization,
+};
 use arkret_wire::DidCoreId;
 use coland_storage::{PeerKeyPackageClaimAttempt, PersistenceError, PersistenceResult};
 use diesel::sql_types::Text;
@@ -45,6 +48,7 @@ pub(super) async fn require_current(
             "local Realm endpoint claim requires its native managed scope guard",
         ));
     }
+    require_allocation_basis(conn, admission).await?;
     let outcome: KeyPackagesClaimResponseBody = serde_json::from_value(
         attempt
             .ledger
@@ -93,4 +97,97 @@ pub(super) async fn require_current(
         return Err(super::denied("claim command expired before allocation"));
     }
     Ok(())
+}
+
+async fn require_allocation_basis(
+    conn: &mut AsyncPgConnection,
+    admission: &coland_storage::MlsKeyPackageClaimAdmission,
+) -> PersistenceResult<()> {
+    let request = &admission.request;
+    // The generic membership check does not authorize an ordinary Human
+    // allocation. Only an independently established Realm profile can use
+    // its own contract instead of the winning join receipt or leaf grant.
+    if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
+        && matches!(request.effective_scope, arkret_wire::ScopeRef::Realm { .. })
+        && matches!(
+            request.requester_authorization,
+            PeerKeyPackageRequesterAuthorization::Device { .. }
+        )
+        && request.requester_account_id.is_some()
+        && request.target_account_id.is_some()
+        && admission.post_join.is_none()
+    {
+        match crate::account_stream_scan::realm_purpose(conn, &request.intended_realm_id).await? {
+            Some(RealmPurpose::Collaboration) => {
+                return Err(super::denied(
+                    "ordinary Human allocation requires the winning receipt or a leaf authorization",
+                ));
+            }
+            None => return Err(super::denied("no verified Realm profile for allocation")),
+            Some(
+                RealmPurpose::PrincipalControl
+                | RealmPurpose::AgentControl
+                | RealmPurpose::DirectConversation,
+            ) => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use coland_storage::MlsKeyPackageClaimAdmission;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn ordinary_membership_cannot_replace_private_allocation_authority() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../arkret-spec/spec/v1/artifacts/fixtures/keypackage-lifecycle-fixture.json"
+        )).unwrap();
+        let request = vectors["schema_validation_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| {
+                case["name"] == "local_and_remote_claim_share_closed_authorization_carrier"
+            })
+            .unwrap()["instance"]
+            .clone();
+        let admission = MlsKeyPackageClaimAdmission {
+            request: serde_json::from_value(request).unwrap(),
+            post_join: None,
+            sign_claim: Arc::new(|_| panic!("an eligibility check must not sign")),
+            requester: None,
+            mimi_room_uri: None,
+            claim_issuer_resolution: None,
+        };
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
+        let mut conn = pool.get().await.unwrap();
+        assert!(
+            require_allocation_basis(&mut conn, &admission)
+                .await
+                .is_err()
+        );
+        for (purpose, eligible_for_native_checks) in
+            [("collaboration", false), ("principal_control", true)]
+        {
+            sql_query("INSERT INTO realm_bootstrap_current_states
+                (realm_id,state_family,current_commit_id,current_stream_position,value,updated_at)
+                VALUES ($1,'realm_genesis','test-genesis',0,jsonb_build_object('purpose',$2::text),now())
+                ON CONFLICT (realm_id,state_family) DO UPDATE SET value=EXCLUDED.value")
+                .bind::<Text,_>(admission.request.intended_realm_id.as_str())
+                .bind::<Text,_>(purpose).execute(&mut *conn).await.unwrap();
+            assert_eq!(
+                require_allocation_basis(&mut conn, &admission)
+                    .await
+                    .is_ok(),
+                eligible_for_native_checks,
+                "{purpose}",
+            );
+        }
+    }
 }

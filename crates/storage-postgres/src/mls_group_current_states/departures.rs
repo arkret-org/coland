@@ -1,4 +1,7 @@
 //! Realm membership loss, scoped admission fences and the first Add after rejoin.
+use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+use arkret_wire::{MlsWelcomeRecipientEndpoint, ScopeRef};
+
 use super::*;
 
 /// Decide loss of access at the membership Commit, under the same Realm lock
@@ -156,14 +159,14 @@ pub(super) async fn require_exclusion(
     Ok(())
 }
 
-/// A joined recipient with a previous departure must have fresh native claim
-/// evidence from this admission. A bare remote id cannot revive an old path.
-pub(super) async fn rejoined_claim_deadline(
+/// Require the current join for an ordinary Human Add or a recipient with a
+/// prior departure. Claims are causal originals, including after a handoff.
+pub(super) async fn require_current_claim_generation(
     conn: &mut AsyncPgConnection,
     scope: &str,
     transaction: &AuthorityCommitTransaction,
     welcome: &coland_storage::VerifiedMlsWelcome,
-) -> PersistenceResult<Option<chrono::DateTime<chrono::Utc>>> {
+) -> PersistenceResult<()> {
     let actor = welcome.delivery.recipient_actor_id.to_string();
     let realm = &transaction.event.realm_id;
     let generation = sql_query("SELECT jsonb_build_object(
@@ -173,17 +176,80 @@ pub(super) async fn rejoined_claim_deadline(
         .bind::<Text,_>(scope).bind::<Text,_>(actor).bind::<Text,_>(realm.as_str())
         .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let proof = welcome.claim_source.as_ref().map(|s| &s.claim_attestation);
+    let sender = transaction
+        .producer_signer_fact
+        .as_ref()
+        .and_then(|fact| fact.as_account_device());
+    let ordinary_device_add = if sender.is_some()
+        && matches!(transaction.event.scope_ref, ScopeRef::Realm { .. })
+        && welcome
+            .delivery
+            .recipient_actor_id
+            .as_account_id()
+            .is_some()
+        && matches!(
+            welcome.delivery.recipient_endpoint,
+            MlsWelcomeRecipientEndpoint::Device { .. }
+        ) {
+        crate::account_stream_scan::realm_purpose(conn, realm)
+            .await?
+            .ok_or_else(|| failed_precondition("missing authoritative Realm profile for Add"))?
+            == RealmPurpose::Collaboration
+    } else {
+        false
+    };
     let claimed_join = proof.and_then(|p| p.target_membership_commit_id.as_ref());
-    if claimed_join.is_none() && generation.payload["departed"] != true {
-        return Ok(None);
+    if claimed_join.is_none() && !ordinary_device_add && generation.payload["departed"] != true {
+        return Ok(());
     }
-    let join = claimed_join.ok_or_else(|| {
-        failed_precondition("rejoined recipient needs a claim for its current join")
-    })?;
+    let join = claimed_join
+        .ok_or_else(|| failed_precondition("recipient needs a claim for its current join"))?;
     if generation.payload["current"].as_str() != Some(join.as_str()) {
         return Err(failed_precondition(
             "the claim belongs to a different member generation",
         ));
     }
-    Ok(proof.map(|p| p.expires_at))
+    if ordinary_device_add
+        && let (Some(sender), Some(source)) = (sender, &welcome.claim_source)
+        && source.leaf_allocation.is_none()
+    {
+        let original = sql_query(
+            "SELECT receipt->'commitment'->'reservation' AS payload
+            FROM mls_join_activations WHERE realm_id=$1 AND join_commit_id=$2",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(join.as_str())
+        .get_result::<crate::JsonPayloadRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| {
+            failed_precondition("ordinary Add has no winning reservation or leaf grant")
+        })?;
+        let reservation: arkret_wire::MlsJoinReservation =
+            serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
+        let proof = &source.claim_attestation;
+        let approved_device = [&reservation.committer, &reservation.successor].into_iter().any(|approved| {
+            approved.actor_id == sender.actor
+                && approved.verification_method == sender.verification_method
+                && approved.authorization_event_ref == sender.key.authorization_ref.event_id
+                && matches!(&approved.endpoint, MlsWelcomeRecipientEndpoint::Device { device_id } if device_id == &sender.device_id)
+        });
+        if reservation.post_join_claim_limit != Some(1)
+            || reservation.effective_scope != proof.effective_scope
+            || reservation.mls_group_id != proof.mls_group_id
+            || reservation.issuer_station_id != proof.source_station_id
+            || reservation.target.actor_id != proof.actor_id
+            || reservation.target.endpoint != proof.endpoint
+            || reservation.target.authorization_event_ref != proof.authorization_event_ref
+            || reservation.committer.actor_id != proof.requester_actor_id
+            || sender.actor != proof.requester_actor_id
+            || !approved_device
+        {
+            return Err(failed_precondition(
+                "Add differs from the winning join reservation",
+            ));
+        }
+    }
+    Ok(())
 }

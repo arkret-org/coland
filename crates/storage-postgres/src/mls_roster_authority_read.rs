@@ -415,9 +415,22 @@ pub(crate) async fn read_in_connection(
         let Ok(sender_actor) = serde_json::from_value::<ActorId>(row.sender_actor_id) else {
             return Ok(unavailable());
         };
+        let original_controller_add = row.epoch == 1
+            && event.executed_by.is_some()
+            && matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+            && event.actor_id == target_actor
+            && event.actor_id == genesis.event.actor_id
+            && event.executed_by == genesis.event.executed_by
+            && event.authorization_ref == genesis.event.authorization_ref
+            && event.authorization_ref.is_some();
+        let expected_sender = if original_controller_add {
+            event.actual_signer()
+        } else {
+            &event.actor_id
+        };
         if parsed.actor_id != target_actor
             || parsed.leaf_signature_key.as_str() != row.target_after_signature_key
-            || sender_actor != event.actor_id
+            || &sender_actor != expected_sender
         {
             return Ok(unavailable());
         }

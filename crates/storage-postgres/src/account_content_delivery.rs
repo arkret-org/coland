@@ -1,4 +1,5 @@
 //! Current governing cut held through an Account content handoff.
+pub(crate) mod agent_pcr_welcome;
 pub(crate) mod hosted_project;
 mod personal_sidecar;
 
@@ -3413,6 +3414,13 @@ pub(crate) async fn welcome_ready(
         return Ok(false);
     };
     let realm = &welcome.realm_id;
+    if matches!(
+        welcome.recipient_endpoint,
+        arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+    ) && agent_pcr_welcome::eligible(conn, welcome, None).await?
+    {
+        return Ok(true);
+    }
     let Some(join) = welcome_current_join(conn, realm, actor, &account.station_id).await? else {
         return Ok(false);
     };
@@ -3573,7 +3581,7 @@ async fn acquire_owned_delivery_guard(
     account: &AccountId,
     station: &DidCoreId,
     mut input: coland_storage::AccountContentDeliveryInput,
-    realms: std::collections::BTreeSet<arkret_wire::RealmId>,
+    mut realms: std::collections::BTreeSet<arkret_wire::RealmId>,
     reply: Option<NativeReplyContext<'_>>,
 ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
     // Discover immutable PCR bindings without taking subordinate row locks.
@@ -3653,6 +3661,27 @@ async fn acquire_owned_delivery_guard(
         &endpoint.agent_id,
     ))
     .await?;
+    // An Agent PCR enrollment and an ordinary group can share a queue page.
+    // Remove only the PCR whose every signed object was checked under this cut.
+    let own_pcr =
+        reply.is_none() && input.is_welcome_read() && realms.contains(&endpoint.pcr_realm_id);
+    if own_pcr {
+        for welcome in input
+            .future_materials
+            .iter()
+            .filter(|w| w.realm_id == endpoint.pcr_realm_id)
+        {
+            if welcome.recipient_actor_id != actor
+                || !agent_pcr_welcome::eligible(guard.connection(), welcome, Some(&endpoint))
+                    .await?
+            {
+                return Err(unavailable(
+                    "Agent PCR Welcome differs from the active runtime enrollment",
+                ));
+            }
+        }
+        realms.remove(&endpoint.pcr_realm_id);
+    }
     // Acquire every membership, provisioning, accountability and lifecycle
     // dependency before fixing the content evaluation time.
     for realm in &realms {
@@ -3846,6 +3875,14 @@ async fn acquire_owned_delivery_guard(
         native_reply: None,
         reads: Vec::new(),
     };
+    if own_pcr {
+        clock.scope_operations.push((
+            actor.clone(),
+            arkret_wire::WireResourceSelector::realm(endpoint.pcr_realm_id.clone()),
+            Default::default(),
+            CapabilityActionId::EventRead,
+        ));
+    }
     for (_, _, fact) in &clock.native_projection_reads {
         clock.scope_operations.push((
             actor.clone(),

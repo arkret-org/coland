@@ -532,7 +532,7 @@ async fn verify_genesis(
         .map_err(|error| schema(error.to_string()))?;
     let creator = event.actual_signer();
     if event.executed_by.is_some() {
-        verify_agent_pcr_genesis_controller(state, event, creator).await?;
+        verify_agent_pcr_mls_controller(state, event, creator).await?;
     }
     if leaves.len() != 1
         || &leaves[0].actor_id != creator
@@ -583,7 +583,7 @@ fn carried_blob_addresses(blob_ref: &arkret_wire::BlobRef, bytes: &[u8]) -> Serv
 /// A controller can create the MLS group only in its provisioned Agent's own
 /// PCR. The commit transaction independently rechecks the provision, lifecycle,
 /// Device signature and the actual creator leaf against accepted originals.
-pub(super) async fn verify_agent_pcr_genesis_controller(
+pub(super) async fn verify_agent_pcr_mls_controller(
     state: &AppState,
     event: &Event,
     controller: &arkret_wire::ActorId,
@@ -591,16 +591,16 @@ pub(super) async fn verify_agent_pcr_genesis_controller(
     let agent = event
         .actor_id
         .as_account_id()
-        .ok_or_else(|| failed_precondition("Agent PCR Genesis has no Agent Account"))?;
+        .ok_or_else(|| failed_precondition("Agent PCR MLS Event has no Agent Account"))?;
     let owner = controller
         .as_account_id()
-        .ok_or_else(|| failed_precondition("Agent PCR Genesis has no controller Account"))?;
+        .ok_or_else(|| failed_precondition("Agent PCR MLS Event has no controller Account"))?;
     let record = state
         .agent_pairings()
         .agent(agent.principal_id.as_str())
         .await?
-        .ok_or_else(|| failed_precondition("Agent PCR Genesis has no accepted provision"))?;
-    if event.kind != EventKind::MlsGenesis
+        .ok_or_else(|| failed_precondition("Agent PCR MLS Event has no accepted provision"))?;
+    if !matches!(event.kind, EventKind::MlsGenesis | EventKind::MlsCommit)
         || event.executed_by.as_ref() != Some(controller)
         || agent == owner
         || agent.station_id != state.service_core_id()
@@ -615,10 +615,31 @@ pub(super) async fn verify_agent_pcr_genesis_controller(
             != Some(record.controller_authorization_ref.as_str())
     {
         return Err(failed_precondition(
-            "MLS creator differs from the Agent PCR controller",
+            "MLS signer differs from the Agent PCR controller",
         ));
     }
     Ok(())
+}
+
+/// Outside an authenticated Agent control PCR, the ordinary Commit actor
+/// remains its MLS sender. Inside it the controller uses its own Device leaf.
+async fn mls_member_sender<'a>(
+    state: &AppState,
+    event: &'a Event,
+) -> ServiceResult<&'a arkret_wire::ActorId> {
+    if let Some(controller) = &event.executed_by
+        && event.kind == EventKind::MlsCommit
+        && let Some(account) = event.actor_id.as_account_id()
+        && let Some(record) = state
+            .agent_pairings()
+            .agent(account.principal_id.as_str())
+            .await?
+        && record.principal_control_realm_id == event.realm_id.as_str()
+    {
+        verify_agent_pcr_mls_controller(state, event, controller).await?;
+        return Ok(controller);
+    }
+    Ok(&event.actor_id)
 }
 
 /// Put verified carried or post-transition public bytes into the object store
@@ -806,10 +827,11 @@ async fn prepare_commit(
             "ak.mls.commit carries an MLS Commit, not a Proposal",
         ));
     };
+    let member_sender = mls_member_sender(state, event).await?;
     if external.is_none()
         && (sender_class != MlsProposalSenderClass::Member
             || sender_leaf.is_none_or(|leaf| {
-                leaf.actor_id != event.actor_id
+                &leaf.actor_id != member_sender
                     || recovery.is_some_and(|r| {
                         leaf.signature_key.as_str() != r.replacement.signature_key_base64url
                     })
@@ -965,6 +987,7 @@ async fn verify_welcomes(
             "a Welcome is required for exactly every leaf the Commit adds",
         ));
     }
+    let member_sender = mls_member_sender(state, event).await?;
     let producer_method = event
         .producer_proof
         .as_ref()
@@ -1013,7 +1036,7 @@ async fn verify_welcomes(
                         == proof.target_membership_commit_id.as_ref()
                     && grant.effective_scope == proof.effective_scope
                     && grant.mls_group_id == proof.mls_group_id
-                    && grant.committer.actor_id == event.actor_id
+                    && &grant.committer.actor_id == member_sender
                     && grant.committer.verification_method.as_str() == producer_method.as_str()
                     && grant.issued_at <= proof.claimed_at
                     && proof.expires_at <= grant.expires_at => {}
@@ -1026,7 +1049,7 @@ async fn verify_welcomes(
         if proof.claim_id != welcome.keypackage_claim_ref
             || proof.actor_id != welcome.recipient_actor_id
             || proof.endpoint != welcome.recipient_endpoint
-            || proof.requester_actor_id != event.actor_id
+            || &proof.requester_actor_id != member_sender
             || proof.effective_scope != event.scope_ref
             || proof.intended_realm_id != event.realm_id
             || forward.is_some_and(|(origin, _)| &proof.source_station_id != origin)
@@ -1258,7 +1281,7 @@ pub(super) async fn resolve_claim(
     if request.effective_scope != event.scope_ref
         || request.intended_realm_id != event.realm_id
         || request.mls_group_id != group_id
-        || requester.as_ref() != Some(&event.actor_id)
+        || requester.as_ref() != Some(mls_member_sender(state, event).await?)
         || !target_matches
     {
         return Err(failed_precondition(

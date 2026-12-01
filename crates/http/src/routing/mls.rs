@@ -1307,13 +1307,22 @@ async fn claim_keypackage_at_destination_with_room(
                 .collect(),
         )
     } else {
+        let private_enrollment = state
+            .authority_commits()
+            .personal_keypackage_claim_allowed(body)
+            .await
+            .map_err(|error| {
+                AppError::internal(format!("private KeyPackage claim eligibility: {error}"))
+            })?;
+        if private_enrollment == Some(false) {
+            return Err(peer_claim_failed());
+        }
         current_keypackage_claim_trust_selector(
             state,
             &arkret_wire::DidCoreId::new(target_principal_id.to_owned())
                 .map_err(|_| peer_claim_schema_violation("claim target identity is invalid"))?,
             &target_device_ids,
-            (!matches!(body.effective_scope, arkret_wire::ScopeRef::Sidecar { .. }))
-                .then_some(body.intended_realm_id.as_str()),
+            (private_enrollment != Some(true)).then_some(body.intended_realm_id.as_str()),
         )
         .await
         .map_err(|_| peer_claim_failed())?

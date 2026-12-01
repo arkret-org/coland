@@ -288,7 +288,41 @@ async fn read_with_authority(
             return Ok(Read::NotFound);
         }
     }
-    if authority == ScopeReadAuthority::Member {
+    let mut enrollment_member = false;
+    if authority == ScopeReadAuthority::Member
+        && source_peer.is_none()
+        && target_epoch == 1
+        && tenure.service_id == issuer.as_str()
+        && let Some(event) = decode_event(&target_row)?
+        && event.executed_by.is_some()
+        && event.scope_ref == request.effective_scope
+        && (&event.actor_id == caller || event.executed_by.as_ref() == Some(caller))
+        && let Some(agent) = event
+            .actor_id
+            .as_account_id()
+            .filter(|a| &a.station_id == issuer)
+        && crate::account_content_delivery::agent_pcr_welcome::current_enrollment(
+            conn, &event, false,
+        )
+        .await?
+    {
+        // The runtime must still hold the exact leaf admitted at the requested
+        // Add. A replacement using the same verification method has a new
+        // authorization Event and cannot use the predecessor's material cut.
+        let key = crate::mls_group_current_states::scope_key(&request.effective_scope)?;
+        enrollment_member = sql_query("SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings b
+            JOIN agent_principals a ON a.id=$1 AND a.principal_control_realm_id=$2 AND a.state='active'
+             AND b.binding->>'authorization_event_ref'=a.authorized_event_ref
+             AND b.binding->'endpoint'->>'verification_method'=a.authorized_verification_method
+            WHERE b.scope_key=$3 AND b.actor_id=$4 AND b.origin_event_ref=$5
+              AND EXISTS(SELECT 1 FROM mls_endpoint_current_bindings reader WHERE reader.scope_key=b.scope_key
+                  AND reader.actor_id=$6 AND reader.binding IS NOT NULL)) AS present")
+            .bind::<Text,_>(agent.principal_id.as_str()).bind::<Text,_>(realm_id.as_str())
+            .bind::<Text,_>(key).bind::<Jsonb,_>(serde_json::json!(event.actor_id))
+            .bind::<Text,_>(target_ref.as_str()).bind::<Jsonb,_>(serde_json::json!(caller))
+            .get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+    }
+    if authority == ScopeReadAuthority::Member && !enrollment_member {
         let (joined_at_target, floor) = if let ScopeRef::Sidecar { sidecar_id, .. } =
             &request.effective_scope
         {
@@ -406,6 +440,7 @@ async fn read_with_authority(
         event: target_event,
     };
     if authority == ScopeReadAuthority::Member
+        && !enrollment_member
         && !matches!(
             crate::committed_disclosure::disclose_to_member_in_connection(
                 conn,

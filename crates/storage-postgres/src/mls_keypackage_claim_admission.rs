@@ -10,6 +10,63 @@ pub(crate) async fn personal_claim(
     conn: &mut AsyncPgConnection,
     request: &arkret_models_crypto::KeyPackagesClaimRequestBody,
 ) -> PersistenceResult<Option<bool>> {
+    if let ScopeRef::Realm { realm_id } = &request.effective_scope
+        && request.target_agent_id.is_some()
+        && let Some((_, provision, _)) =
+            crate::agent_provisioning::declared_agent_provision_in_connection(conn, realm_id)
+                .await
+                .map_err(crate::PgTransactionError::into_persistence)?
+    {
+        let PeerKeyPackageRequesterAuthorization::Device {
+            requester_device_id,
+            device_authorize_event_id,
+            ..
+        } = &request.requester_authorization
+        else {
+            return Ok(Some(false));
+        };
+        let Some(controller) = &request.requester_account_id else {
+            return Ok(Some(false));
+        };
+        let agent =
+            arkret_wire::AccountId::new(provision.agent_id.clone(), controller.station_id.clone());
+        if request.claim_purpose != PeerKeyPackageClaimPurpose::RealmMembership
+            || request.target_agent_id.as_ref() != Some(&provision.agent_id)
+            || realm_id != &request.intended_realm_id
+            || provision.principal_control_realm_id != *realm_id
+            || provision.controller_principal_id != controller.principal_id
+            || provision.history_custody.custodian_actor_id.as_account_id() != Some(controller)
+            || request.service_binding.source_id != controller.station_id
+            || request.service_binding.destination_id != controller.station_id
+            || crate::agent_interaction_current_states::owned_provenance_in_connection(
+                conn,
+                &agent,
+                controller,
+                chrono::Utc::now(),
+                true,
+            )
+            .await?
+            .is_none()
+        {
+            return Ok(Some(false));
+        }
+        let endpoint = arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            device_id: requester_device_id.clone(),
+        };
+        let eligible = sql_query("SELECT EXISTS(SELECT 1 FROM mls_group_current_states g
+            JOIN mls_endpoint_current_bindings b ON b.scope_key=g.scope_key AND b.current_event_ref=g.value->>'current_mls_commit_event_ref'
+            JOIN agent_principals a ON a.id=$6 AND a.state='active' AND a.authorized_verification_method=$7 AND a.authorized_event_ref=$8
+            WHERE g.realm_id=$1 AND g.mls_group_id=$2 AND g.value->>'epoch'='0' AND b.binding->'actor_id'=$3
+              AND b.binding->'endpoint'=$4 AND b.binding->>'authorization_event_ref'=$5) AS present")
+            .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(request.mls_group_id.as_str())
+            .bind::<Jsonb,_>(serde_json::json!(ActorId::account(controller.clone())))
+            .bind::<Jsonb,_>(serde_json::json!(endpoint)).bind::<Text,_>(device_authorize_event_id.as_str())
+            .bind::<Text,_>(provision.agent_id.as_str())
+            .bind::<Nullable<Text>,_>(request.target_agent_verification_method.as_ref().map(|id| id.as_str()))
+            .bind::<Nullable<Text>,_>(request.target_agent_key_authorize_event_id.as_ref().map(|id| id.as_str()))
+            .get_result::<ExistsRow>(conn).await.map_err(PersistenceError::database)?;
+        return Ok(Some(eligible.present));
+    }
     let ScopeRef::Sidecar {
         realm_id: realm,
         sidecar_id,

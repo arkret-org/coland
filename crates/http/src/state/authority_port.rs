@@ -832,8 +832,11 @@ impl AuthorityProtocolPort for AppState {
                 ));
             }
             let (producer_guard, producer_key) = crate::boxed_future(|| {
-                super::authority_producer_validation::verify_self_event_producer_key(
-                    self, session, event,
+                super::authority_producer_validation::verify_self_event_producer_key_inner(
+                    self,
+                    session,
+                    event,
+                    super::authority_producer_validation::ProducerCommand::MlsCommit,
                 )
             })
             .await?;

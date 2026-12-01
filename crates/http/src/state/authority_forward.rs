@@ -1811,8 +1811,14 @@ pub(super) async fn validate_recovery_caller(
     let delegated_agent = session.agent_session().is_some()
         && event.executed_by.as_ref() == Some(&actor)
         && event.actor_id != actor;
+    let controller_mls = session.agent_session().is_none()
+        && event.kind == arkret_wire::EventKind::MlsCommit
+        && event.executed_by.as_ref() == Some(&actor);
+    if controller_mls {
+        super::authority_mls_unit::verify_agent_pcr_mls_controller(state, event, &actor).await?;
+    }
     if event.actual_signer() != &actor
-        || (event.executed_by.is_some() && !delegated_agent)
+        || (event.executed_by.is_some() && !delegated_agent && !controller_mls)
         || grant.account_id != *account
         || grant.credential_class != SessionGrantCredentialClass::Standard
         || account.station_id != state.service_core_id()

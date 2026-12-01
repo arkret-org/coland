@@ -198,10 +198,13 @@ async fn commit_mls_group_current_state_in_connection_inner(
     prepared: Option<&coland_storage::EventApprovalCommit>,
     missing_approval: &mut Option<PersistenceError>,
 ) -> PersistenceResult<()> {
-    let installation =
+    let (installation, agent_pcr_add) =
         crate::boxed_future(|| qualify_mls_group(conn, transaction, prepared, missing_approval))
             .await?;
-    crate::boxed_future(|| install_authorized_mls_group(conn, transaction, installation)).await
+    crate::boxed_future(|| {
+        install_authorized_mls_group(conn, transaction, installation, agent_pcr_add)
+    })
+    .await
 }
 
 async fn qualify_mls_group<'a>(
@@ -209,7 +212,7 @@ async fn qualify_mls_group<'a>(
     transaction: &'a AuthorityCommitTransaction,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     missing_approval: &mut Option<PersistenceError>,
-) -> PersistenceResult<&'a coland_storage::MlsStateInstallation> {
+) -> PersistenceResult<(&'a coland_storage::MlsStateInstallation, bool)> {
     let event = &transaction.event;
     let commit = &transaction.commit;
     let installation = transaction.mls_state.as_ref().ok_or_else(|| {
@@ -228,7 +231,7 @@ async fn qualify_mls_group<'a>(
             crate::security_transactions::local_rekey::accept(conn, transaction, installation)
         })
         .await?;
-        return Ok(installation);
+        return Ok((installation, false));
     }
     if installation.recovery_source.is_some() {
         return Err(failed_precondition("unexpected recovery source"));
@@ -239,8 +242,8 @@ async fn qualify_mls_group<'a>(
             "the MLS effective scope has no supported authority cut".to_owned(),
         ));
     }
-    let own_pcr_genesis = qualified_pcr_genesis(conn, transaction).await?;
-    let scope_member = if own_pcr_genesis {
+    let private_pcr_mls = qualified_pcr_mls(conn, transaction).await?;
+    let scope_member = if private_pcr_mls {
         true
     } else if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
         crate::sidecar_membership_provenance::actor_is_member_in_connection(
@@ -259,7 +262,7 @@ async fn qualify_mls_group<'a>(
         )
         .await?
     };
-    if !own_pcr_genesis && !scope_member {
+    if !private_pcr_mls && !scope_member {
         return Err(refused(
             ConflictCode::CapabilityDenied,
             "MLS author is not joined to the exact scope",
@@ -276,7 +279,7 @@ async fn qualify_mls_group<'a>(
     } else {
         false
     };
-    if !controller_reconciliation && !own_pcr_genesis {
+    if !controller_reconciliation && !private_pcr_mls {
         let authorization =
             crate::realm_authorization_cut::authorize_capability_gated_event_with_source(
                 conn, event, commit, prepared,
@@ -296,13 +299,17 @@ async fn qualify_mls_group<'a>(
             Err(error) => return Err(error),
         }
     }
-    Ok(installation)
+    Ok((
+        installation,
+        private_pcr_mls && event.kind == EventKind::MlsCommit,
+    ))
 }
 
 async fn install_authorized_mls_group(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
     installation: &coland_storage::MlsStateInstallation,
+    agent_pcr_add: bool,
 ) -> PersistenceResult<()> {
     let event = &transaction.event;
     let commit = &transaction.commit;
@@ -529,13 +536,15 @@ async fn install_authorized_mls_group(
         .map_err(PersistenceError::database)?
         .pk;
     for welcome in &transaction.welcomes {
-        require_joined_recipient(
-            conn,
-            &event.realm_id,
-            &event.scope_ref,
-            &welcome.delivery.recipient_actor_id,
-        )
-        .await?;
+        if !agent_pcr_add {
+            require_joined_recipient(
+                conn,
+                &event.realm_id,
+                &event.scope_ref,
+                &welcome.delivery.recipient_actor_id,
+            )
+            .await?;
+        }
         // A remote recipient's Welcome rides the Commit's committed
         // replication; `crate::realm_fanout` writes it into that intent.
         let Some(claim) = welcome.claim.as_ref() else {
@@ -677,12 +686,13 @@ fn require_add_page_budget(
 /// The first PCR MLS leaf is the actual Human Device, including the explicitly
 /// delegated controller of an Agent PCR. Both branches verify the current
 /// Device proof and accept only a single-leaf Genesis in the exact PCR.
-async fn qualified_pcr_genesis(
+async fn qualified_pcr_mls(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
 ) -> PersistenceResult<bool> {
     let event = &transaction.event;
-    if event.kind != EventKind::MlsGenesis
+    let enrollment = event.kind == EventKind::MlsCommit && event.executed_by.is_some();
+    if (!enrollment && event.kind != EventKind::MlsGenesis)
         || event.scope_ref
             != (ScopeRef::Realm {
                 realm_id: event.realm_id.clone(),
@@ -693,7 +703,7 @@ async fn qualified_pcr_genesis(
     let governance =
         crate::pcr_private_authority::accepted_governance(conn, &event.realm_id).await?;
     let (actor, endpoint, authorization) = match &governance {
-        arkret_wire::GenesisGovernance::Human(_) => {
+        arkret_wire::GenesisGovernance::Human(_) if !enrollment => {
             crate::content_endpoint_bindings::home_human_device_producer(conn, transaction, None)
                 .await?
         }
@@ -780,6 +790,85 @@ async fn qualified_pcr_genesis(
         }
         _ => return Ok(false),
     };
+    if enrollment {
+        let installation = transaction.mls_state.as_ref().ok_or_else(|| {
+            failed_precondition("Agent PCR Add has no verified public transition")
+        })?;
+        let base = installation
+            .base
+            .as_ref()
+            .ok_or_else(|| failed_precondition("no base for Agent enrollment"))?;
+        let genesis = crate::committed_disclosure::accepted_full_event_in_connection(
+            conn,
+            &base.current_mls_commit_event_ref,
+        )
+        .await?
+        .ok_or_else(|| failed_precondition("missing accepted Agent PCR MLS Genesis"))?;
+        if base.epoch != 0
+            || installation.epoch != 1
+            || genesis.event.kind != EventKind::MlsGenesis
+            || genesis.event.scope_ref != event.scope_ref
+            || genesis.event.actor_id != event.actor_id
+            || genesis.event.actual_signer() != &actor
+            || genesis.event.authorization_ref != event.authorization_ref
+        {
+            return Err(failed_precondition(
+                "Agent enrollment does not extend its original controller Genesis",
+            ));
+        }
+        let creator = genesis
+            .event
+            .as_mls_genesis()
+            .map_err(|e| failed_precondition(e.to_string()))?
+            .creator_leaf_authority;
+        let [welcome] = transaction.welcomes.as_slice() else {
+            return Err(failed_precondition(
+                "Agent enrollment requires exactly one runtime Welcome",
+            ));
+        };
+        let claim = welcome
+            .claim_source
+            .as_ref()
+            .ok_or_else(|| failed_precondition("missing Agent enrollment claim"))?;
+        let additions: Vec<_> = installation
+            .consumed_proposals
+            .iter()
+            .filter(|p| p.proposal_type == 1)
+            .collect();
+        let [addition] = additions.as_slice() else {
+            return Err(failed_precondition(
+                "Agent enrollment requires one native Add",
+            ));
+        };
+        if creator.endpoint != endpoint
+            || creator.authorization_event_ref != authorization
+            || addition.sender_leaf.actor_id != actor
+            || addition.sender_leaf.signature_key != creator.leaf_signature_key_base64url
+            || addition.target_after.as_ref().is_none_or(|leaf| {
+                leaf.actor_id != event.actor_id
+                    || leaf.signature_key != claim.claim_attestation.leaf_signature_key_base64url
+            })
+            || installation
+                .consumed_proposals
+                .iter()
+                .any(|p| !matches!(p.proposal_type, 1 | 7))
+            || installation.member_principals.len() != 2
+            || !installation.member_principals.contains(&actor)
+            || !installation.member_principals.contains(&event.actor_id)
+            || welcome.claim.is_none()
+            || welcome.delivery.recipient_actor_id != event.actor_id
+            || !matches!(
+                &welcome.delivery.recipient_endpoint,
+                arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+            )
+            || claim.claim_attestation.requester_actor_id != actor
+        {
+            return Err(failed_precondition(
+                "Agent PCR enrollment differs from the original controller or the paired runtime",
+            ));
+        }
+        return Ok(true);
+    }
     let payload: MlsGenesisPayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
     )

@@ -70,7 +70,7 @@ pub(crate) async fn verify_self_event_producer_key(
     SelfProducerCommitGuard,
     arkret_signatures::PublicKeyMaterial,
 )> {
-    verify_self_event_producer_key_inner(state, session, event, false, false).await
+    verify_self_event_producer_key_inner(state, session, event, ProducerCommand::Direct).await
 }
 
 /// Ordinary shared Events may name an independently authenticated Agent as
@@ -83,7 +83,7 @@ pub(crate) async fn verify_self_event_submission_producer_key(
     SelfProducerCommitGuard,
     arkret_signatures::PublicKeyMaterial,
 )> {
-    verify_self_event_producer_key_inner(state, session, event, true, false).await
+    verify_self_event_producer_key_inner(state, session, event, ProducerCommand::Submission).await
 }
 
 pub(super) async fn verify_compensation_executor(
@@ -99,15 +99,22 @@ pub(super) async fn verify_compensation_executor(
     {
         return Err(rejected("invalid Account Device compensation execution"));
     }
-    verify_self_event_producer_key_inner(state, session, event, false, true).await
+    verify_self_event_producer_key_inner(state, session, event, ProducerCommand::Compensation).await
 }
 
-async fn verify_self_event_producer_key_inner(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProducerCommand {
+    Direct,
+    Submission,
+    MlsCommit,
+    Compensation,
+}
+
+pub(super) async fn verify_self_event_producer_key_inner(
     state: &AppState,
     session: &SessionIdentityState,
     event: &Event,
-    allow_delegated_submission: bool,
-    compensation: bool,
+    command: ProducerCommand,
 ) -> ServiceResult<(
     SelfProducerCommitGuard,
     arkret_signatures::PublicKeyMaterial,
@@ -117,20 +124,24 @@ async fn verify_self_event_producer_key_inner(
     let actor = crate::routing::identity::session_actor::validated_session_actor(state, session)
         .await
         .map_err(|error| rejected(format!("authenticated Account unavailable: {error}")))?;
-    let delegated_agent = allow_delegated_submission
+    let delegated_agent = (command == ProducerCommand::Submission)
         && session.agent_session().is_some()
         && event.executed_by.as_ref() == Some(&actor)
         && event.actor_id != actor;
-    let controller_genesis = allow_delegated_submission
-        && session.agent_session().is_none()
-        && event.kind == arkret_wire::EventKind::MlsGenesis
+    let controller_mls = session.agent_session().is_none()
+        && (((command == ProducerCommand::Submission)
+            && event.kind == arkret_wire::EventKind::MlsGenesis)
+            || (command == ProducerCommand::MlsCommit
+                && event.kind == arkret_wire::EventKind::MlsCommit))
         && event.executed_by.as_ref() == Some(&actor);
-    if controller_genesis {
-        super::authority_mls_unit::verify_agent_pcr_genesis_controller(state, event, &actor)
-            .await?;
+    if controller_mls {
+        super::authority_mls_unit::verify_agent_pcr_mls_controller(state, event, &actor).await?;
     }
     if event.actual_signer() != &actor
-        || (event.executed_by.is_some() && !delegated_agent && !controller_genesis && !compensation)
+        || (event.executed_by.is_some()
+            && !delegated_agent
+            && !controller_mls
+            && command != ProducerCommand::Compensation)
     {
         return Err(ServiceError::protocol(
             arkret_wire::ErrorCode::CapabilityDenied,

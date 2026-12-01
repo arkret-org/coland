@@ -48,6 +48,7 @@ async fn request(
 fn grant(request: &Event, selector: HistoryKeySelector, secret: &[u8]) -> HistoryGrant {
     let body = request.as_mls_history_request().unwrap();
     let mut value = HistoryGrant {
+        sealed_list_titles_base64url: None,
         recipient: body.recipient,
         recipient_hpke_key_base64url: body.recipient_hpke_key_base64url,
         recipient_key_event_ref: request.event_id.clone(),
@@ -129,6 +130,81 @@ async fn prepare_history(pool: &PgPool) -> PreparedHistory {
         .await
         .unwrap();
     (prepared, context, root, package, source)
+}
+
+#[tokio::test]
+async fn native_current_list_titles_commit_as_one_recipient_only_grant() {
+    fixture_future(|| async {
+        let database = TestDatabase::lease().await;
+        database.bind_device_inventory_station("ak:did_core:web:backup-test.example");
+        let pool = database.pool();
+        let (prepared, _, _, _, source) = fixture_future(|| prepare_history(&pool)).await;
+        let uow = PgEventCommitUnitOfWork::new(pool.clone());
+        let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
+        let board = arkret_wire::SpaceId::from_event_id(&prepared.strategy_event.event_id);
+        let list = arkret_wire::SpaceId::from_event_id(&source.authority_commit.event.event_id);
+        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let cut = reference(&prepared.request.authority_commit);
+        let payload = arkret_models_crypto::HistoryRequest {
+            recipient: prepared.endpoint.clone(),
+            recipient_hpke_key_base64url: arkret_canonical::base64url_encode(hpke.public_key()),
+            history_cut: cut.clone(),
+            expires_at: at + chrono::Duration::seconds(600),
+            current_list_space_ids: Some(vec![list.clone()]),
+        };
+        let request = ordinary_realm::next_request(
+            &source.authority_commit,
+            EventKind::MlsHistoryRequest,
+            prepared.endpoint.actor_id.signing_principal_id(),
+            serde_json::to_value(&payload).unwrap(),
+            at,
+        );
+        let request = fixture_future(|| ordinary_realm::source_request(&pool, request)).await;
+        fixture_future(|| uow.commit_event(request.clone()))
+            .await
+            .unwrap();
+        let rows = vec![arkret_models_crypto::CurrentListTitle {
+            space_id: list,
+            board_space_id: board,
+            revision: arkret_wire::CurrentRevision {
+                commit_id: cut.commit_id.clone(),
+                stream_position: cut.stream_position,
+            },
+            metadata_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"envelope"))
+                .unwrap(),
+            title: "Inbox".into(),
+        }];
+        let mut batch = HistoryGrant {
+            recipient: payload.recipient.clone(),
+            recipient_hpke_key_base64url: payload.recipient_hpke_key_base64url.clone(),
+            recipient_key_event_ref: request.authority_commit.event.event_id.clone(),
+            history_cut: cut,
+            expires_at: payload.expires_at,
+            entries: vec![],
+            sealed_list_titles_base64url: None,
+        };
+        batch.sealed_list_titles_base64url = Some(
+            arkret_crypto::content_history::seal_list_titles(&batch, &payload, &rows).unwrap(),
+        );
+        let event = fixture_future(|| grant_event(&pool, &request.authority_commit, &batch)).await;
+        fixture_future(|| uow.commit_event(event.clone()))
+            .await
+            .unwrap();
+        let store = PgAuthorityCommitStore { pool: pool.clone() };
+        let accepted = store
+            .committed_event(&event.authority_commit.event.event_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let grant = accepted.event.as_mls_history_grant().unwrap();
+        assert!(grant.entries.is_empty());
+        assert_eq!(
+            arkret_crypto::content_history::open_list_titles(&grant, &payload, hpke.private_key())
+                .unwrap(),
+            rows
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -252,6 +252,11 @@ async fn require_grant_in_connection(
     )
     .await?;
     let readers = [&event.actor_id, &grant.recipient.actor_id];
+    if grant.sealed_list_titles_base64url.is_some() {
+        // Current-only presentation carries no historical source or epoch key.
+        // Recheck both readers against the request's own readable cut.
+        require_source_read(conn, &cut, &event.scope_ref, &grant.history_cut, &readers).await?;
+    }
     for entry in &grant.entries {
         match &entry.selector {
             HistoryKeySelector::ContentKey {

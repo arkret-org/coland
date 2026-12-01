@@ -304,9 +304,12 @@ async fn recipient_page(
         }
     };
     let queued_count = queued.len();
+    let page_limit =
+        crate::routing::identity::device_messages::compatible_queue_prefix(&selector, &queued)
+            .min(100);
     let mut page = Vec::new();
     let mut page_bytes = 0usize;
-    for message in queued.into_iter().take(100) {
+    for message in queued.into_iter().take(page_limit) {
         let bytes = arkret_canonical::canonical_json_bytes(&message.delivery)
             .map_or(usize::MAX, |value| value.len());
         if page_bytes.saturating_add(bytes) > 512 * 1024 {

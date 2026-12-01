@@ -40,7 +40,7 @@ pub async fn publish_event_notification(
 pub(crate) async fn publish_in_transaction(
     conn: &mut diesel_async::AsyncPgConnection,
     payload: &str,
-) -> diesel::QueryResult<uuid::Uuid> {
+) -> Result<uuid::Uuid, horme::Error> {
     let id = uuid::Uuid::now_v7();
     sql_query("INSERT INTO event_notification_relay (id, payload) VALUES ($1, $2)")
         .bind::<Uuid, _>(id)

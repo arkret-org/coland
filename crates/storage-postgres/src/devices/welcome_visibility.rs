@@ -71,7 +71,8 @@ pub(super) async fn refresh(
     for row in rows {
         let w: MlsWelcomeDelivery =
             serde_json::from_value(row.delivery_json).map_err(PersistenceError::database)?;
-        let ready = if blocked.contains(&w.realm_id) {
+        let group = crate::mls_group_current_states::scope_key(&w.effective_scope)?;
+        let ready = if blocked.contains(&group) {
             false
         } else {
             match crate::account_content_delivery::welcome_ready(
@@ -88,21 +89,21 @@ pub(super) async fn refresh(
             }
         };
         if !ready {
-            blocked.insert(w.realm_id.clone());
+            blocked.insert(group);
             if row.state != "deferred" {
                 sql_query("UPDATE mls_welcome_deliveries SET state='deferred' WHERE welcome_id=$1")
                     .bind::<Text, _>(w.welcome_id.as_str())
                     .execute(&mut *conn)
                     .await?;
             }
-        } else if row.state == "deferred" || restored.contains(&w.realm_id) {
-            // Reposition every still-pending successor in this Realm, including
+        } else if row.state == "deferred" || restored.contains(&group) {
+            // Reposition every still-pending successor in this MLS group, including
             // an already visible successor. Its immutable original_position remains valid for
             // outstanding ACKs.
             sql_query("UPDATE mls_welcome_deliveries SET state='queued',redelivery_position=nextval('public.recipient_delivery_position_seq')
                        WHERE welcome_id=$1 AND position=$2")
                 .bind::<Text,_>(w.welcome_id.as_str()).bind::<BigInt,_>(row.position).execute(&mut *conn).await?;
-            restored.insert(w.realm_id.clone());
+            restored.insert(group);
             wake = w.recipient_actor_id.as_account_id().cloned();
         }
     }

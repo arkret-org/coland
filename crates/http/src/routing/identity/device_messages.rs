@@ -962,6 +962,7 @@ async fn get_device_messages(
         .recipient_deliveries_after(&selector, cursor_position, page_limit + 1)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
+    let page_limit = compatible_queue_prefix(&selector, &queued).min(page_limit);
     let has_more = queued.len() > page_limit;
     let page = queued.into_iter().take(page_limit).collect::<Vec<_>>();
     let deliveries = page.iter().map(|record| record.delivery.clone()).collect();
@@ -1044,6 +1045,35 @@ async fn get_device_messages(
         },
         guard,
     )
+}
+
+/// An Agent private Sidecar is authorized by a distinct held native cut.
+pub(crate) fn compatible_queue_prefix(
+    selector: &coland_storage::RecipientQueueSelector,
+    rows: &[coland_storage::RecipientDeliveryRecord],
+) -> usize {
+    if !matches!(
+        selector,
+        coland_storage::RecipientQueueSelector::AgentRuntime { .. }
+    ) {
+        return rows.len();
+    }
+    let mut private = None;
+    for (i, row) in rows.iter().enumerate() {
+        if let arkret_models_collaboration::device_messages::RecipientDelivery::MlsWelcome {
+            mls_welcome,
+        } = &row.delivery
+        {
+            let sidecar = matches!(
+                mls_welcome.effective_scope,
+                arkret_wire::ScopeRef::Sidecar { .. }
+            );
+            if private.replace(sidecar).is_some_and(|v| v != sidecar) {
+                return i;
+            }
+        }
+    }
+    rows.len()
 }
 
 #[handler]

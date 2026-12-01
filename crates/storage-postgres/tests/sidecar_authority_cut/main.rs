@@ -1586,6 +1586,23 @@ async fn owned_welcome_held_delivery_scenario(
         ))
         .await
         .unwrap();
+        #[derive(diesel::QueryableByName)]
+        struct Retained {
+            #[diesel(sql_type = diesel::sql_types::Jsonb)]
+            delivery_json: serde_json::Value,
+        }
+        let retained = diesel::sql_query(
+            "SELECT delivery_json FROM mls_welcome_deliveries WHERE welcome_id=$1
+            AND recipient_endpoint_kind='agent_runtime' AND recipient_authorization_event_ref=$2
+            AND state='invalidated' AND delivered_at IS NULL AND keypackage_claim_ref=$3",
+        )
+        .bind::<diesel::sql_types::Text, _>(welcome.welcome_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(key_event.event_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(welcome.keypackage_claim_ref.as_str())
+        .get_result::<Retained>(&mut *pool.get().await.unwrap())
+        .await
+        .unwrap();
+        assert_eq!(retained.delivery_json, serde_json::json!(welcome));
         let terminal = owned_welcome_footprint(pool, realm, &genesis.event.realm_id).await;
         assert!(
             fixture_delivery_step(pool, agent, &agent.station_id, &input)

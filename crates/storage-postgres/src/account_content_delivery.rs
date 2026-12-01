@@ -3133,6 +3133,19 @@ async fn acquire_with_native_reply(
         ))
         .await;
     }
+    if input.agent_endpoint.is_some()
+        && input.is_welcome_read()
+        && personal_sidecar::requested(&input)
+    {
+        if reply.is_some() {
+            return Err(unavailable(
+                "a native reply cannot deliver private Welcomes",
+            ));
+        }
+        // The private scope verifies every supplied original against its own
+        // controller and runtime. It does not have a business Realm join.
+        return Box::pin(personal_sidecar::acquire(guard, account, station, &input)).await;
+    }
     let mut realms = std::collections::BTreeSet::new();
     let candidates = input
         .realms
@@ -3263,24 +3276,52 @@ async fn acquire_human_welcomes(
     for realm in realms {
         crate::realm_authorization_cut::lock_realm_authorization_cut(held.connection(), realm)
             .await?;
-        let stream = arkret_wire::CommitStreamRef::Realm {
-            realm_id: realm.clone(),
-        };
-        let join = welcome_current_join(held.connection(), realm, &actor, station)
-            .await?
-            .ok_or_else(|| unavailable("Welcome has no current authenticated join"))?;
-        let join_position =
-            i64::try_from(join.stream_position).map_err(PersistenceError::database)?;
+        let mut join = None;
         for w in input
             .future_materials
             .iter()
             .filter(|w| &w.realm_id == realm)
         {
+            let (stream, floor, target) = if let arkret_wire::ScopeRef::Sidecar {
+                realm_id,
+                sidecar_id,
+            } = &w.effective_scope
+            {
+                if !welcome_sidecar_handshake(held.connection(), w).await? {
+                    return Err(unavailable(
+                        "Welcome has no current private Sidecar handshake",
+                    ));
+                }
+                (
+                    arkret_wire::CommitStreamRef::Sidecar {
+                        realm_id: realm_id.clone(),
+                        sidecar_id: sidecar_id.clone(),
+                    },
+                    0,
+                    None,
+                )
+            } else {
+                if join.is_none() {
+                    join = Some(
+                        welcome_current_join(held.connection(), realm, &actor, station)
+                            .await?
+                            .ok_or_else(|| {
+                                unavailable("Welcome has no current authenticated join")
+                            })?,
+                    );
+                }
+                let current = join.as_ref().expect("resolved current join");
+                (
+                    current.stream_ref.clone(),
+                    i64::try_from(current.stream_position).map_err(PersistenceError::database)?,
+                    Some(current.commit_id.as_str()),
+                )
+            };
             let bound = sql_query("SELECT EXISTS(SELECT 1 FROM mls_welcome_deliveries w JOIN realm_commits c ON c.event_pk=w.commit_event_pk
                 WHERE w.welcome_id=$1 AND w.state='queued' AND w.delivery_json=$2 AND w.recipient_endpoint_kind='device'
                   AND w.recipient_device_authorization=$3 AND c.stream_ref=$4 AND c.stream_position >= $5 AND c.commit_json->>'event_ref'=$6 AND (w.target_membership_commit_id IS NULL OR w.target_membership_commit_id=$7)) AS present")
                 .bind::<Text,_>(w.welcome_id.as_str()).bind::<Jsonb,_>(serde_json::json!(w)).bind::<Jsonb,_>(serde_json::json!(device))
-                .bind::<Jsonb,_>(serde_json::json!(stream)).bind::<BigInt,_>(join_position).bind::<Text,_>(w.commit_event_ref.as_str()).bind::<Text,_>(join.commit_id.as_str())
+                .bind::<Jsonb,_>(serde_json::json!(stream)).bind::<BigInt,_>(floor).bind::<Text,_>(w.commit_event_ref.as_str()).bind::<diesel::sql_types::Nullable<Text>,_>(target)
                 .get_result::<crate::query_rows::ExistsRow>(held.connection()).await.map_err(PersistenceError::database)?.present;
             if !bound
                 || w.recipient_actor_id != actor
@@ -3330,6 +3371,29 @@ pub(crate) async fn welcome_current_join(
         .transpose()
 }
 
+async fn welcome_sidecar_handshake(
+    conn: &mut AsyncPgConnection,
+    welcome: &arkret_wire::MlsWelcomeDelivery,
+) -> PersistenceResult<bool> {
+    let Some(full) = crate::committed_disclosure::accepted_full_event_in_connection(
+        conn,
+        &welcome.commit_event_ref,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    if full.event.scope_ref != welcome.effective_scope || full.event.realm_id != welcome.realm_id {
+        return Ok(false);
+    }
+    crate::sidecar_access::handshake_event_in_connection(
+        conn,
+        &full.event,
+        &welcome.recipient_actor_id,
+    )
+    .await
+}
+
 /// Read-only per-object preselection. The final credential/endpoint guard
 /// repeats its checks at handoff, including expiry and exact original bytes.
 pub(crate) async fn welcome_ready(
@@ -3338,6 +3402,12 @@ pub(crate) async fn welcome_ready(
     position: i64,
     target_join: Option<&str>,
 ) -> PersistenceResult<bool> {
+    if matches!(
+        welcome.effective_scope,
+        arkret_wire::ScopeRef::Sidecar { .. }
+    ) {
+        return welcome_sidecar_handshake(conn, welcome).await;
+    }
     let actor = &welcome.recipient_actor_id;
     let Some(account) = actor.as_account_id() else {
         return Ok(false);

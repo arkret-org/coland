@@ -369,6 +369,27 @@ async fn install_authorized_mls_group(
             if group.current_key_access_revision > group.covered_key_access_revision {
                 departures::require_exclusion(conn, &key, group, transaction, installation).await?;
             }
+            // A consumed claim identifies exactly one accepted Add. Its original
+            // leaf allocation will also be stale after that Add, so resolve the
+            // durable claim winner before evaluating a replacement proposal.
+            if !transaction.welcomes.is_empty() {
+                let claims: Vec<_> = transaction
+                    .welcomes
+                    .iter()
+                    .map(|welcome| welcome.delivery.keypackage_claim_ref.to_string())
+                    .collect();
+                let reused = sql_query("SELECT EXISTS(SELECT 1 FROM mls_roster_add_claims WHERE scope_key=$3 AND claim_id=ANY($1) AND commit_event_ref<>$2) AS present")
+                    .bind::<diesel::sql_types::Array<Text>,_>(&claims)
+                    .bind::<Text,_>(event.event_id.as_str())
+                    .bind::<Text, _>(&key)
+                      .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+                if reused {
+                    return Err(PersistenceError::Conflict(format!(
+                        "{}: claim already serves a different Add",
+                        ConflictCode::DuplicateConflict
+                    )));
+                }
+            }
             crate::boxed_future(|| {
                 leaf_replacement::check_grants(conn, transaction, installation, group, &key)
             })

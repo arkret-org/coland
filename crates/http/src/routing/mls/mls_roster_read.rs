@@ -182,9 +182,10 @@ fn project_member_page(
             ..
         } = record
         {
-            let proposal = arkret_mls::verify_add_proposal_leaf(
+            let proposal = arkret_mls::verify_add_proposal_leaf_at(
                 &arkret_canonical::base64url_decode(proposal_wire_base64url.as_str())
                     .map_err(|_| unavailable())?,
+                attestation.claimed_at,
             )
             .map_err(|_| unavailable())?;
             if proposal.actor_id != attestation.actor_id

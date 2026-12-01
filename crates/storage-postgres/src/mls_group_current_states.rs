@@ -556,8 +556,11 @@ async fn freeze_add_claims(
         .iter()
         .filter(|p| p.proposal_type == 1)
     {
-        let leaf = arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire)
-            .map_err(binding_mismatch)?;
+        let leaf = arkret_mls::verify_add_proposal_leaf_at(
+            &proposal.proposal_wire,
+            transaction.commit.committed_at,
+        )
+        .map_err(binding_mismatch)?;
         let mut sources = transaction
             .welcomes
             .iter()
@@ -1528,8 +1531,11 @@ async fn checked_claim_deadline(
     let mut matches = 0_usize;
     for proposal in &installation.consumed_proposals {
         if proposal.proposal_type == 1 {
-            let leaf = arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire)
-                .map_err(|error| binding_mismatch(format!("Add proposal is invalid: {error}")))?;
+            let leaf = arkret_mls::verify_add_proposal_leaf_at(
+                &proposal.proposal_wire,
+                transaction.commit.committed_at,
+            )
+            .map_err(|error| binding_mismatch(format!("Add proposal is invalid: {error}")))?;
             if leaf.actor_id == record.actor_id && leaf.key_package_bytes == package {
                 matches += 1;
             }

@@ -231,7 +231,7 @@ async fn replica_public_source(
     let (info, tree) = publication
         .decode_for_event(&original)
         .map_err(PersistenceError::database)?;
-    let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
+    let tracker = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
         &info,
         &tree,
         request.mls_group_id.as_str(),

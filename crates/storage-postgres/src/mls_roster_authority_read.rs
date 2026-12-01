@@ -404,7 +404,9 @@ pub(crate) async fn read_in_connection(
         {
             return Ok(unavailable());
         }
-        let Ok(parsed) = arkret_mls::verify_add_proposal_leaf(&row.proposal_wire) else {
+        let Ok(parsed) =
+            arkret_mls::verify_add_proposal_leaf_at(&row.proposal_wire, commit.committed_at)
+        else {
             return Ok(unavailable());
         };
         let Ok(target_actor) = serde_json::from_value::<ActorId>(row.target_after_actor_id) else {

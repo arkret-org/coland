@@ -756,7 +756,7 @@ pub(crate) async fn serve_group_state_material(
     let validated = outcome
         .validate_for_request(request)
         .map_err(|_| unavailable_material())?;
-    let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
+    let tracker = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
         &validated.group_info_bytes,
         &validated.ratchet_tree_bytes,
         request.mls_group_id.as_str(),

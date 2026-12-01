@@ -291,7 +291,6 @@ pub(crate) fn default_strand_tracks() -> BTreeMap<String, StrandTrack> {
     )])
 }
 
-
 /// Personal Agent Sidecar aggregate owned by the controller’s home Station.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidecarProjection {
@@ -316,9 +315,6 @@ pub struct SidecarContextProjection {
     pub attach_event_ref: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
-
-
-
 
 /// Server-side Morph state cache. Mirrors `projection_morphs` table.
 #[derive(Clone, Debug, PartialEq)]

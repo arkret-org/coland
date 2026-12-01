@@ -168,9 +168,11 @@ impl RecipientGate<'_> {
         local
             && actor != self.source.sender
             && self.basis.joined_members.contains(actor)
-            && self.basis.strand.as_ref().is_some_and(|strand| {
-                strand.realm_id == *self.source.realm_id
-            })
+            && self
+                .basis
+                .strand
+                .as_ref()
+                .is_some_and(|strand| strand.realm_id == *self.source.realm_id)
             && self.basis.watch_levels.get(actor).map(String::as_str) != Some(WATCH_MUTED)
     }
 
@@ -382,7 +384,10 @@ async fn mention_passes_agent_gate(
         return true;
     }
     let realm_id = source.realm_id.as_str();
-    let scope_keys = [realm_scope_key(realm_id), strand_scope_key(realm_id, planned.strand_id.as_str())];
+    let scope_keys = [
+        realm_scope_key(realm_id),
+        strand_scope_key(realm_id, planned.strand_id.as_str()),
+    ];
     resolve_agent_participation_for_scope_keys(state, agent, &scope_keys)
         .await
         .is_some_and(|resolved| resolved.effective.third_party_mention_delivery_allowed)
@@ -994,6 +999,4 @@ mod tests {
                 .any(|row| row["source_event_id"] == suppressed.event_id.as_str())
         );
     }
-
-
 }

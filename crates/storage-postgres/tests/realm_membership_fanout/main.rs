@@ -18,7 +18,6 @@ mod historical_human;
 #[path = "../support/hydration.rs"]
 mod hydration;
 use coland_test_support::signed_claim;
-
 use historical_human::ordinary_realm;
 #[path = "../../../test-support/src/pcr_genesis.rs"]
 #[allow(dead_code)]
@@ -5176,7 +5175,6 @@ fn replicated_welcome(
         claim: Some(claim),
         applet_device_scope_guard: None,
         claim_source: None,
-
     }
 }
 
@@ -5188,7 +5186,10 @@ fn recipient_claim_source(
     welcome: &coland_storage::VerifiedMlsWelcome,
     claim_key: &coland_storage::MlsWelcomeClaimLedgerKey,
     authorization_event_ref: &arkret_wire::EventId,
-) -> (arkret_models_collaboration::authority_commit::MlsAddClaimSource, serde_json::Value) {
+) -> (
+    arkret_models_collaboration::authority_commit::MlsAddClaimSource,
+    serde_json::Value,
+) {
     use arkret_models_crypto::{
         KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody,
         PeerKeyPackageClaimReceipt, PeerKeyPackagesClaimFields,
@@ -5206,7 +5207,22 @@ fn recipient_claim_source(
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };
     let record = KeyPackageClaimRecord {
-        claim_attestation: signed_claim::issue(&delivery.effective_scope, &commit.authority_commit.event.actor_id, &delivery.recipient_actor_id, delivery.recipient_endpoint.clone(), authorization_event_ref, &arkret_wire::Base64UrlString::new(claim_key.claim_request_id.clone()).unwrap(), arkret_wire::Hash::new(claim_key.request_digest.clone()).unwrap(), &delivery.keypackage_claim_ref, "ak:keypackage:test", arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7;32])).unwrap(), at, at + chrono::Duration::hours(1), &verification_method, &[19;32]),
+        claim_attestation: signed_claim::issue(
+            &delivery.effective_scope,
+            &commit.authority_commit.event.actor_id,
+            &delivery.recipient_actor_id,
+            delivery.recipient_endpoint.clone(),
+            authorization_event_ref,
+            &arkret_wire::Base64UrlString::new(claim_key.claim_request_id.clone()).unwrap(),
+            arkret_wire::Hash::new(claim_key.request_digest.clone()).unwrap(),
+            &delivery.keypackage_claim_ref,
+            "ak:keypackage:test",
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7; 32])).unwrap(),
+            at,
+            at + chrono::Duration::hours(1),
+            &verification_method,
+            &[19; 32],
+        ),
         claim_id: delivery.keypackage_claim_ref.to_string(),
         keypackage_ref: "ak:keypackage:test".to_owned(),
         actor_id: delivery.recipient_actor_id.clone(),
@@ -5270,10 +5286,13 @@ fn recipient_claim_source(
         claims: vec![record],
         claim_receipt: receipt.clone(),
     };
-    use arkret_models_identity::{AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence, normalized_did_document_digest};
+    use arkret_models_identity::{
+        AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
+        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
+        normalized_did_document_digest,
+    };
     let did = device_authorization_history::did_web_station(&member_station());
-    let public = ed25519_dalek::SigningKey::from_bytes(&[19;32]).verifying_key();
+    let public = ed25519_dalek::SigningKey::from_bytes(&[19; 32]).verifying_key();
     let document = serde_json::from_value(serde_json::json!({
         "id":did,
         "verificationMethod":[{"id":verification_method,"type":"Multikey","controller":did,
@@ -5282,19 +5301,39 @@ fn recipient_claim_source(
         "service":[{"id":format!("{did}#service"),"type":"ArkretService","service_kind":"station","serviceEndpoint":"https://member-station.example/"}]
     })).unwrap();
     let digest = normalized_did_document_digest(&document).unwrap();
-    let version = format!("synthetic-jcs-sha256:{}",digest.as_str().trim_start_matches("sha256:"));
+    let version = format!(
+        "synthetic-jcs-sha256:{}",
+        digest.as_str().trim_start_matches("sha256:")
+    );
     let history = AuthenticatedServiceResolution {
-        service_id:member_station(),service_kind:"station".into(),normalized_did_document:document,
-        method_history_evidence:ResolutionMethodHistoryEvidence::DidWebDocument {
-            boundary:ResolutionMethodEvidenceBoundary {from_method_history_head:digest.to_string(),to_method_history_head:digest.to_string(),
-                from_version_id:version.clone(),to_version_id:version},
-            evidence:DidBindingEvidenceReceipt {kind:DidBindingEvidenceKind::AkDidBindingEvidenceV1,method:"web".into(),document_digest:digest,method_proofs:vec![]},
-        }
+        service_id: member_station(),
+        service_kind: "station".into(),
+        normalized_did_document: document,
+        method_history_evidence: ResolutionMethodHistoryEvidence::DidWebDocument {
+            boundary: ResolutionMethodEvidenceBoundary {
+                from_method_history_head: digest.to_string(),
+                to_method_history_head: digest.to_string(),
+                from_version_id: version.clone(),
+                to_version_id: version,
+            },
+            evidence: DidBindingEvidenceReceipt {
+                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
+                method: "web".into(),
+                document_digest: digest,
+                method_proofs: vec![],
+            },
+        },
     };
     let proof = outcome.claims[0].claim_attestation.clone();
-    arkret::verify_keypackage_claim_outcome(&outcome,&history).unwrap();
-    (arkret_models_collaboration::authority_commit::MlsAddClaimSource {claim_attestation:proof,claim_issuer_resolution:history,leaf_allocation:None},
-        serde_json::to_value(outcome).unwrap())
+    arkret::verify_keypackage_claim_outcome(&outcome, &history).unwrap();
+    (
+        arkret_models_collaboration::authority_commit::MlsAddClaimSource {
+            claim_attestation: proof,
+            claim_issuer_resolution: history,
+            leaf_allocation: None,
+        },
+        serde_json::to_value(outcome).unwrap(),
+    )
 }
 
 /// The `ak.mls.commit` payload of a Commit over `base` at `previous_epoch`.
@@ -5581,12 +5620,8 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
     let claim = member_claim(&pool, &claim_id, "claimed").await;
     let mut first = replicated_welcome(&commit, &bob, &device.device_id, &claim_id, claim.clone());
-    let (witness, outcome_json) = recipient_claim_source(
-        &commit,
-        &first,
-        &claim,
-        &device.authorization_ref.event_id,
-    );
+    let (witness, outcome_json) =
+        recipient_claim_source(&commit, &first, &claim, &device.authorization_ref.event_id);
     first.claim_source = Some(witness.clone());
     {
         let mut conn = pool.get().await.unwrap();
@@ -5644,8 +5679,7 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     let mut conflicting = first.clone();
     let other_auth =
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x46; 32]);
-    let (other_witness, _) =
-        recipient_claim_source(&commit, &first, &claim, &other_auth);
+    let (other_witness, _) = recipient_claim_source(&commit, &first, &claim, &other_auth);
     conflicting.claim_source = Some(other_witness);
     store
         .queue_replicated_welcomes(
@@ -5697,14 +5731,28 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     // A fresh database checkout recovers the exact native winner and claim digest.
     #[derive(diesel::QueryableByName)]
     struct Winner {
-        #[diesel(sql_type=Text)] commit_event_ref: String,
-        #[diesel(sql_type=Text)] claim_digest: String,
+        #[diesel(sql_type=Text)]
+        commit_event_ref: String,
+        #[diesel(sql_type=Text)]
+        claim_digest: String,
     }
     let mut conn = pool.get().await.unwrap();
-    let actual = diesel::sql_query("SELECT commit_event_ref,claim_digest FROM mls_recipient_claim_winners WHERE claim_id=$1")
-        .bind::<Text,_>(&claim_id).get_result::<Winner>(&mut *conn).await.unwrap();
-    assert_eq!(actual.commit_event_ref, commit.authority_commit.event.event_id.as_str());
-    assert_eq!(actual.claim_digest, arkret_canonical::canonical_sha256(&first.claim_source.as_ref().unwrap().claim_attestation).unwrap());
+    let actual = diesel::sql_query(
+        "SELECT commit_event_ref,claim_digest FROM mls_recipient_claim_winners WHERE claim_id=$1",
+    )
+    .bind::<Text, _>(&claim_id)
+    .get_result::<Winner>(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        actual.commit_event_ref,
+        commit.authority_commit.event.event_id.as_str()
+    );
+    assert_eq!(
+        actual.claim_digest,
+        arkret_canonical::canonical_sha256(&first.claim_source.as_ref().unwrap().claim_attestation)
+            .unwrap()
+    );
 }
 
 /// Private source candidates never establish peer obligations. Shared candidates
@@ -5729,7 +5777,6 @@ async fn private_confirmation_and_policy_ref_sources_are_never_owed_to_ordinary_
     let witnesses = [RealmFanoutAuthorityWitness {
         member_id: remote,
         membership_event_ref: join.authority_commit.event.event_id.to_string(),
-
     }];
     for (kind, payload, expected) in [
         (

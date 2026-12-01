@@ -29,7 +29,9 @@ impl ProjectionState {
             };
         }
         if object.contains_key("scope_circle_id") {
-            return ProjectionEffect::Rejected { reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned() };
+            return ProjectionEffect::Rejected {
+                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
+            };
         }
         let morph_kind = object
             .get("morph_kind")

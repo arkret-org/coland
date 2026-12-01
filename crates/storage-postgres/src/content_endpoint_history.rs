@@ -176,11 +176,26 @@ pub(crate) async fn record_genesis(
     .await
 }
 
-pub(crate) async fn record_native_claim(conn: &mut AsyncPgConnection, genesis: &arkret_wire::EventId,
-    event: &arkret_wire::EventId, claim: &arkret_wire::KeyPackageClaimAttestation,
+pub(crate) async fn record_native_claim(
+    conn: &mut AsyncPgConnection,
+    genesis: &arkret_wire::EventId,
+    event: &arkret_wire::EventId,
+    claim: &arkret_wire::KeyPackageClaimAttestation,
 ) -> PersistenceResult<()> {
-    let endpoint = ContentEndpoint {actor_id:claim.actor_id.clone(),endpoint:claim.endpoint.clone(),
-        authorization_event_ref:claim.authorization_event_ref.clone(),signature_key_base64url:claim.leaf_signature_key_base64url.to_string()};
+    let endpoint = ContentEndpoint {
+        actor_id: claim.actor_id.clone(),
+        endpoint: claim.endpoint.clone(),
+        authorization_event_ref: claim.authorization_event_ref.clone(),
+        signature_key_base64url: claim.leaf_signature_key_base64url.to_string(),
+    };
     let origin = serde_json::json!({"source_id":claim.source_station_id,"claim_request_id":claim.claim_request_id,"request_digest":claim.request_digest});
-    retain(conn,&claim.effective_scope,genesis,&endpoint,event,Some(("incoming_claim",origin))).await
+    retain(
+        conn,
+        &claim.effective_scope,
+        genesis,
+        &endpoint,
+        event,
+        Some(("incoming_claim", origin)),
+    )
+    .await
 }

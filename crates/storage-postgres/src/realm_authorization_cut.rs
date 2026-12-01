@@ -445,7 +445,9 @@ async fn confirmed_resource_scope(
             if space.id.as_ref() != Some(id) || space.realm_id != *realm {
                 return Ok(None);
             }
-            Ok(Some(ScopeRef::Realm { realm_id: realm.clone() }))
+            Ok(Some(ScopeRef::Realm {
+                realm_id: realm.clone(),
+            }))
         }
         Kind::Strand => {
             let Some(id) = target.strand_id.as_ref() else {
@@ -459,7 +461,9 @@ async fn confirmed_resource_scope(
             if strand.id.as_ref() != Some(id) || strand.realm_id != *realm {
                 return Ok(None);
             }
-            Ok(Some(ScopeRef::Realm { realm_id: realm.clone() }))
+            Ok(Some(ScopeRef::Realm {
+                realm_id: realm.clone(),
+            }))
         }
         Kind::Message | Kind::Event => {
             let event_id = target
@@ -585,8 +589,7 @@ pub(crate) async fn governed_content_intent(
     let mut auth = cut.controller_source_authorization(&controller_cut, at, Some(source))?;
     let policies =
         crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(
-            conn,
-            realm,
+            conn, realm,
         )
         .await?;
     auth.agent_ceiling
@@ -1056,10 +1059,7 @@ impl RealmAuthorizationCut {
                 .await?;
         if matches!(
             event.kind,
-            EventKind::MessageCreate
-
-                | EventKind::MlsGenesis
-                | EventKind::MlsCommit
+            EventKind::MessageCreate | EventKind::MlsGenesis | EventKind::MlsCommit
         ) && event.applet_id.is_some()
             && event.actor_id.as_realm_actor_id().is_some()
             && event.executed_by.is_none()
@@ -2379,12 +2379,7 @@ impl RealmAuthorizationCut {
         let actual_scope = confirmed_resource_scope(conn, &self.realm_id, &target)
             .await?
             .ok_or_else(|| capability_denied("native reply Strand source is unavailable"))?;
-        if actual_scope != *scope
-            || !matches!(
-                scope,
-                arkret_wire::ScopeRef::Realm { .. }
-            )
-        {
+        if actual_scope != *scope || !matches!(scope, arkret_wire::ScopeRef::Realm { .. }) {
             return Err(capability_denied(
                 "native reply source differs from its current Strand scope",
             ));
@@ -2791,7 +2786,11 @@ impl RealmAuthorizationCut {
         }
     }
 
-    pub(crate) fn invitation_horizon(&self, event: &arkret_wire::Event, at: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+    pub(crate) fn invitation_horizon(
+        &self,
+        event: &arkret_wire::Event,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> chrono::DateTime<chrono::Utc> {
         let (target, _) = self.event_operation(event);
         self.audit_material_expiry(&target, at)
     }
@@ -3366,11 +3365,8 @@ impl RealmAuthorizationCut {
         if !matches!(
             action,
             CapabilityActionId::StrandWatchSetOthers
-
-
                 | CapabilityActionId::AuditAccessed
                 | CapabilityActionId::RealmNotificationAudit
-
         ) {
             return Err(capability_denied(
                 "unregistered action in an audit transaction",
@@ -3937,7 +3933,9 @@ impl RealmAuthorizationCut {
                 .bind::<Text, _>(payload.space_id.as_str())
                 .get_result::<PolicyBundleRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
                 .ok_or_else(|| PersistenceError::Conflict("failed_precondition: Space update target is absent".to_owned()))?;
-            let post = payload.patch.apply_for_typed_target(&row.value, payload.space_id.as_str())
+            let post = payload
+                .patch
+                .apply_for_typed_target(&row.value, payload.space_id.as_str())
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             facts.space_kind = post
                 .get("kind")

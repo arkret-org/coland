@@ -2414,21 +2414,21 @@ fn accepted_own_leave_scenario() -> std::pin::Pin<Box<impl std::future::Future<O
         let previous = &strand.authority_commit;
         let grant_at = previous.commit.committed_at + Duration::seconds(1);
         let grant_payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
-        serde_json::from_value(serde_json::json!({"grant": {
-            "schema":"ak.schema.capability.v1",
-            "realm_id":previous.event.realm_id,
-            "issuer_id":owner,
-            "subject":actor,
-            "actions":["ak.message.create"],
-            "resources":[{"kind":"realm","realm_id":previous.event.realm_id}],
-            "issuer_authority_refs":[{
-                "kind":"realm_root","realm_id":previous.event.realm_id,
-                "authority_event_ref":root_cut.authority_event_ref,
-                "authority_generation":(root_generation).to_string()
-            }],
-            "issued_at":arkret_canonical::format_timestamp_canonical(grant_at)
-        }}))
-        .unwrap();
+            serde_json::from_value(serde_json::json!({"grant": {
+                "schema":"ak.schema.capability.v1",
+                "realm_id":previous.event.realm_id,
+                "issuer_id":owner,
+                "subject":actor,
+                "actions":["ak.message.create"],
+                "resources":[{"kind":"realm","realm_id":previous.event.realm_id}],
+                "issuer_authority_refs":[{
+                    "kind":"realm_root","realm_id":previous.event.realm_id,
+                    "authority_event_ref":root_cut.authority_event_ref,
+                    "authority_generation":(root_generation).to_string()
+                }],
+                "issued_at":arkret_canonical::format_timestamp_canonical(grant_at)
+            }}))
+            .unwrap();
         let grant_event = historical_human::signed_ordinary_event(
             &governor,
             previous,

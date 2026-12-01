@@ -332,12 +332,7 @@ async fn per_stream_reads_stay_bounded_across_one_hundred_and_one_thousand_realm
 
 // These are query-plan fixtures, not admission evidence. The larger member
 // and message families expose a scan hidden by tiny bootstrap-only Realms.
-async fn seed_current(
-    conn: &mut AsyncPgConnection,
-    first: i64,
-    last: i64,
-    width: i64,
-) {
+async fn seed_current(conn: &mut AsyncPgConnection, first: i64, last: i64, width: i64) {
     conn.batch_execute(&format!(
         "INSERT INTO member_state_current_states
            (realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at)
@@ -367,12 +362,7 @@ async fn seed_current(
 
 // Every table in the production snapshot union is populated. These are
 // physical query-plan fixtures, not signed admission or disclosure evidence.
-async fn seed_snapshot_families(
-    conn: &mut AsyncPgConnection,
-    first: i64,
-    last: i64,
-    width: i64,
-) {
+async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: i64, width: i64) {
     let rows = format!("FROM generate_series({first},{last}) r, generate_series(1,{width}) m");
     let realm = "'ak:realm:capacity-' || r";
     let commit = "'capacity-' || r || '-0'";

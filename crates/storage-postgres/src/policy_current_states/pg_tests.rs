@@ -449,8 +449,9 @@ async fn management_unrelated_gap_is_isolated_but_required_scope_and_realm_fork_
         .execute(&mut conn)
         .await
         .unwrap();
-    let sidecar =
-        arkret_wire::SidecarId::from_event_id(&event(EventKind::RealmCreate, json!({}), 0).event_id);
+    let sidecar = arkret_wire::SidecarId::from_event_id(
+        &event(EventKind::RealmCreate, json!({}), 0).event_id,
+    );
     sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-management-sibling',$1,'sibling',$2,0,NULL,NULL,0,'{}',now())")
         .bind::<Text,_>(realm().as_str()).bind::<Jsonb,_>(json!(CommitStreamRef::Sidecar { realm_id:realm(), sidecar_id:sidecar })).execute(&mut conn).await.unwrap();
     assert!(
@@ -1229,70 +1230,67 @@ async fn management_writer_round_trips_all_operations_in_the_realm() {
         AgentPolicyOperation::Publish,
         AgentPolicyOperation::Serve,
     ] {
-            sql_query("SAVEPOINT candidate")
-                .execute(&mut conn)
-                .await
-                .unwrap();
-            let mut payload = json!(policy(None, true));
-            payload["value"]["rules"] = json!([{"rule_id":"managed","kind":"agent","agent_target":{"kind":"all"},"agent_operations":[operation],"effect":"deny"}]);
-            payload["value"]["default_effect"] = json!("allow");
-            let scope = arkret_wire::ScopeRef::realm(realm());
-            let accepted = arkret_wire::test_support::raw_event_for_actor_at(
-                EventKind::PolicySet.as_str(),
-                scope,
-                arkret_wire::ActorId::account(controller.clone()),
-                payload,
-                chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:02Z")
-                    .unwrap()
-                    .with_timezone(&chrono::Utc),
-            )
-            .unwrap();
-            let basis = commit(&accepted, 1);
-            let target = admit_in_connection(&mut conn, &accepted, &basis)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(target, WireResourceSelector::realm(realm()));
-            insert_history(&mut conn, &accepted, &basis).await;
-            commit_in_connection(&mut conn, &accepted, &basis)
-                .await
-                .unwrap();
-            let policies = read_scoped_agent_management_policies_in_connection(
-                &mut conn,
-                &realm(),
-            )
+        sql_query("SAVEPOINT candidate")
+            .execute(&mut conn)
             .await
             .unwrap();
-            let resources=[arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector{kind:arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm,realm_id:Some(realm()),resource_ref:Some(realm().to_string())}];
-            let realm = realm();
-            assert_eq!(
-                evaluate_agent_management(
-                    Some(&policies),
-                    &AgentManagementContext {
-                        realm_id: &realm,
-                        ownership: Some((&controller, &agent)),
+        let mut payload = json!(policy(None, true));
+        payload["value"]["rules"] = json!([{"rule_id":"managed","kind":"agent","agent_target":{"kind":"all"},"agent_operations":[operation],"effect":"deny"}]);
+        payload["value"]["default_effect"] = json!("allow");
+        let scope = arkret_wire::ScopeRef::realm(realm());
+        let accepted = arkret_wire::test_support::raw_event_for_actor_at(
+            EventKind::PolicySet.as_str(),
+            scope,
+            arkret_wire::ActorId::account(controller.clone()),
+            payload,
+            chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:02Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        )
+        .unwrap();
+        let basis = commit(&accepted, 1);
+        let target = admit_in_connection(&mut conn, &accepted, &basis)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(target, WireResourceSelector::realm(realm()));
+        insert_history(&mut conn, &accepted, &basis).await;
+        commit_in_connection(&mut conn, &accepted, &basis)
+            .await
+            .unwrap();
+        let policies = read_scoped_agent_management_policies_in_connection(&mut conn, &realm())
+            .await
+            .unwrap();
+        let resources=[arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector{kind:arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm,realm_id:Some(realm()),resource_ref:Some(realm().to_string())}];
+        let realm = realm();
+        assert_eq!(
+            evaluate_agent_management(
+                Some(&policies),
+                &AgentManagementContext {
+                    realm_id: &realm,
+                    ownership: Some((&controller, &agent)),
+                    operation,
+                    content_action: if matches!(
                         operation,
-                        content_action: if matches!(
-                            operation,
-                            AgentPolicyOperation::Join | AgentPolicyOperation::Publish
-                        ) {
-                            None
-                        } else {
-                            Some(CapabilityActionId::from_wire("ak.message.create").unwrap())
-                        },
-                        resources: Some(&resources),
-                        at: basis.committed_at
-                    }
-                )
-                .unwrap(),
-                arkret_wire::PolicyEffect::Deny
-            );
-            let zero=sql_query("SELECT NOT EXISTS(SELECT 1 FROM capability_grant_current_states) AND NOT EXISTS(SELECT 1 FROM agent_interaction_current_states) AS present").get_result::<Present>(&mut conn).await.unwrap();
-            assert!(zero.present);
-            sql_query("ROLLBACK TO SAVEPOINT candidate")
-                .execute(&mut conn)
-                .await
-                .unwrap();
+                        AgentPolicyOperation::Join | AgentPolicyOperation::Publish
+                    ) {
+                        None
+                    } else {
+                        Some(CapabilityActionId::from_wire("ak.message.create").unwrap())
+                    },
+                    resources: Some(&resources),
+                    at: basis.committed_at
+                }
+            )
+            .unwrap(),
+            arkret_wire::PolicyEffect::Deny
+        );
+        let zero=sql_query("SELECT NOT EXISTS(SELECT 1 FROM capability_grant_current_states) AND NOT EXISTS(SELECT 1 FROM agent_interaction_current_states) AS present").get_result::<Present>(&mut conn).await.unwrap();
+        assert!(zero.present);
+        sql_query("ROLLBACK TO SAVEPOINT candidate")
+            .execute(&mut conn)
+            .await
+            .unwrap();
     }
     sql_query("ROLLBACK").execute(&mut conn).await.unwrap();
 }
@@ -1383,9 +1381,19 @@ async fn management_authorize_uses_the_exact_strand_selector_and_fails_closed_on
     .await
     .unwrap();
     let narrowed = [WireResourceSelector::strand(realm(), strand)];
-    assert!(crate::agent_management_admission::require_authorization_in_connection(
-        &mut conn,&realm(),&controller,&agent,&["ak.message.create".into()],&narrowed,basis.committed_at
-    ).await.is_err());
+    assert!(
+        crate::agent_management_admission::require_authorization_in_connection(
+            &mut conn,
+            &realm(),
+            &controller,
+            &agent,
+            &["ak.message.create".into()],
+            &narrowed,
+            basis.committed_at
+        )
+        .await
+        .is_err()
+    );
     sql_query("DELETE FROM policy_current_states WHERE policy_id='ak:policy:0198ff00-0000-7000-8000-000000000001'").execute(&mut conn).await.unwrap();
     assert!(
         crate::agent_management_admission::require_authorization_in_connection(

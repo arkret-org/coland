@@ -77,15 +77,19 @@ async fn strand_scope_rebind_returns_the_contract_reason_without_writes() {
     let head = &discussion.head.authority_commit;
     let before = current(&pool, &discussion.strand_id).await;
     let counts = realm_counts(&pool, &head.event.realm_id).await;
-    let request = Box::pin(ordinary_realm::source_request(&pool, next_request(
-        head,
-        arkret_wire::EventKind::StrandUpdate,
-        head.event.actor_id.signing_principal_id(),
-        json!({"strand_id":discussion.strand_id,"patch":{
-            "scope_circle_id":{"$op":"set","value":"retired-private-scope"}
-        }}),
-        head.commit.committed_at,
-    ))).await;
+    let request = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            head,
+            arkret_wire::EventKind::StrandUpdate,
+            head.event.actor_id.signing_principal_id(),
+            json!({"strand_id":discussion.strand_id,"patch":{
+                "scope_circle_id":{"$op":"set","value":"retired-private-scope"}
+            }}),
+            head.commit.committed_at,
+        ),
+    ))
+    .await;
     let event_id = request.authority_commit.event.event_id.clone();
     let error = uow.commit_event(request).await.unwrap_err();
     assert!(

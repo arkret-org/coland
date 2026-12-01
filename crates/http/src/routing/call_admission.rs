@@ -199,11 +199,15 @@ pub(crate) fn read_peer_response<O: serde::de::DeserializeOwned>(
     response: super::federation::outbox::PeerSubmitResponse,
 ) -> Result<O, AppError> {
     if response.status != 200 {
-        if let Ok(problem) = serde_json::from_slice::<arkret_wire::problem_details::Problem>(&response.body)
+        if let Ok(problem) =
+            serde_json::from_slice::<arkret_wire::problem_details::Problem>(&response.body)
             && let Some(code) = problem.error_code()
             && code.http_status() == response.status
         {
-            return Err(AppError::from_rejection(code, "peer refused the call request"));
+            return Err(AppError::from_rejection(
+                code,
+                "peer refused the call request",
+            ));
         }
         return Err(unavailable("peer could not complete the call request"));
     }

@@ -308,12 +308,7 @@ fn creating_event(reference: &str) -> Option<arkret_wire::EventId> {
     if let Ok(id) = reference.parse() {
         return Some(id);
     }
-    for prefix in [
-        "ak:morph:",
-        "ak:strand:",
-        "ak:space:",
-        "ak:relation:",
-    ] {
+    for prefix in ["ak:morph:", "ak:strand:", "ak:space:", "ak:relation:"] {
         if let Some(token) = reference.strip_prefix(prefix) {
             return format!("ak:event:{token}").parse().ok();
         }
@@ -352,7 +347,11 @@ fn dependencies(
         }
     }
 
-    if operation.payload.get("object").is_some_and(|object| object.get("scope_circle_id").is_some()) {
+    if operation
+        .payload
+        .get("object")
+        .is_some_and(|object| object.get("scope_circle_id").is_some())
+    {
         return Err(unavailable("unsupported Morph scope"));
     }
     if let Some(target) = morph_mutation_target(operation)
@@ -553,7 +552,11 @@ async fn visible(
     realm: &RealmId,
     actor: &ActorId,
 ) -> PersistenceResult<bool> {
-    Ok(crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm, actor).await?.is_some())
+    Ok(
+        crate::account_stream_scan::caller_realm_floor_in_connection(conn, realm, actor)
+            .await?
+            .is_some(),
+    )
 }
 
 fn morph_row(
@@ -906,9 +909,7 @@ async fn relations_for_document(
             }
             Some(target) => match material.state.morphs.get(target) {
                 Some(endpoint)
-                    if !endpoint.state.is_terminal()
-                        && visible(conn, &realm, actor)
-                            .await? =>
+                    if !endpoint.state.is_terminal() && visible(conn, &realm, actor).await? =>
                 {
                     let fact = fact_for_morph(
                         endpoint,
@@ -944,12 +945,7 @@ async fn relations_for_document(
         let mut target = arkret_wire::WireResourceSelector::realm(realm.clone());
         target.kind = arkret_wire::ResourceSelectorKind::Relation;
         target.relation_id = Some(relation.relation_id.parse().map_err(unavailable)?);
-        let fact = reference_fact(
-            source,
-            target,
-            &value,
-            "relation",
-        )?;
+        let fact = reference_fact(source, target, &value, "relation")?;
         require_fact(conn, actor, &fact, at).await?;
         let mut metadata = fact.clone();
         metadata.action = arkret_wire::CapabilityActionId::ObjectReadMetadata;
@@ -1025,7 +1021,13 @@ async fn comments_for_document(
         if !history_visible(conn, source, actor).await? {
             continue;
         }
-        if source.event.scope_ref != (arkret_wire::ScopeRef::Realm { realm_id: realm.clone() }) { return Err(unavailable("comment has no registered content scope")); }
+        if source.event.scope_ref
+            != (arkret_wire::ScopeRef::Realm {
+                realm_id: realm.clone(),
+            })
+        {
+            return Err(unavailable("comment has no registered content scope"));
+        }
         if !visible(conn, &realm, actor).await? {
             continue;
         }
@@ -1188,8 +1190,7 @@ pub(crate) async fn qualify_delivery_facts(
                 source.clone(),
                 at,
             )?;
-            if !visible(conn, realm, &actor).await?
-            {
+            if !visible(conn, realm, &actor).await? {
                 return Err(unavailable(
                     "projection source is no longer visible to its recipient",
                 ));
@@ -2378,12 +2379,7 @@ mod tests {
             arkret_models_collaboration::events_payloads::morph::MorphCreatePayload { object };
         let mut payload = serde_json::to_value(payload).unwrap();
         payload["object"]["scope_circle_id"] = json!("retired-private-scope");
-        let create = event(
-            EventKind::MorphCreate,
-            &opening.realm_id,
-            payload,
-            1,
-        );
+        let create = event(EventKind::MorphCreate, &opening.realm_id, payload, 1);
         insert_history(&mut conn, &create, 1).await;
         let result = document_in_connection(
             &mut conn,

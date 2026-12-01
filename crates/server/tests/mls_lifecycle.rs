@@ -540,7 +540,12 @@ async fn native_claim_source(
     let resolution: arkret_models_identity::AuthenticatedServiceResolution =
         serde_json::from_str(&body).unwrap();
     arkret::verify_keypackage_claim_outcome(outcome, &resolution).unwrap();
-    let proof = &outcome.claims.iter().find(|entry| entry.claim_id == welcome.keypackage_claim_ref.as_str()).unwrap().claim_attestation;
+    let proof = &outcome
+        .claims
+        .iter()
+        .find(|entry| entry.claim_id == welcome.keypackage_claim_ref.as_str())
+        .unwrap()
+        .claim_attestation;
     assert_eq!(proof.leaf_signature_key_base64url, leaf_key);
     arkret_models_collaboration::authority_commit::MlsAddClaimSource {
         claim_attestation: proof.clone(),
@@ -1170,13 +1175,8 @@ async fn mls_lifecycle_body() {
         .into_iter()
         .find(|leaf| leaf.actor_id == bob.actor)
         .unwrap();
-    let source = native_claim_source(
-        &state,
-        &outcome,
-        &welcome,
-        recipient_leaf.signature_key,
-    )
-    .await;
+    let source =
+        native_claim_source(&state, &outcome, &welcome, recipient_leaf.signature_key).await;
     commit_request.authority_commit.welcomes = vec![VerifiedMlsWelcome {
         delivery: welcome.clone(),
         claim: Some(MlsWelcomeClaimLedgerKey {
@@ -1186,7 +1186,6 @@ async fn mls_lifecycle_body() {
         }),
         applet_device_scope_guard: None,
         claim_source: Some(source),
-
     }];
     commit_request.authority_commit.recipient_queue_capacity = 16;
     let mut commit_request = Box::pin(ordinary_realm::source_request(&pool, commit_request)).await;

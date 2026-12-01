@@ -1126,7 +1126,6 @@ pub async fn hydrate_projections_from_persistence(
                 updated_at: strand.updated_at,
                 schema_refs: strand.schema_refs.unwrap_or_default(),
                 schedule_revision_source: None,
-
             },
         );
     }

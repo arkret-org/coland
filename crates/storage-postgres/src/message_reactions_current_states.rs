@@ -402,13 +402,8 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
             },
             value,
         };
-        crate::replica_authorization::save_row(
-            conn,
-            &event.realm_id,
-            &entry,
-            commit.committed_at,
-        )
-        .await?;
+        crate::replica_authorization::save_row(conn, &event.realm_id, &entry, commit.committed_at)
+            .await?;
     }
     Ok(())
 }

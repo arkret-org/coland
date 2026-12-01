@@ -145,12 +145,6 @@ async fn media_plaintext_service_is_not_read_from_the_realm_meta_mirror() {
     assert!(projected_media_plaintext_service_present(&state, realm_id, &declared).await);
 }
 
-
-
-
-
-
-
 #[tokio::test]
 async fn applet_registration_requires_realm_admin() {
     // applet-integration.md §4 — `ak.applet.registration` is gated by the

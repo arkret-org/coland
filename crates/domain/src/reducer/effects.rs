@@ -7,8 +7,7 @@ use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_wire::{AppletId, DidCoreId, EventKind};
 
 use super::{
-    ColandRelationState, MessageState, ObjectLifecycleState,
-    SpaceContainerLifecycleState,
+    ColandRelationState, MessageState, ObjectLifecycleState, SpaceContainerLifecycleState,
 };
 
 /// The effect of applying an operation to the projection state.

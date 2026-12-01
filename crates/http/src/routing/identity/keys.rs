@@ -986,12 +986,18 @@ async fn peer_keys_query(
             ));
         }
     }
-    if let arkret_models_crypto::PeerKeysRelationshipBasis::MlsJoinReservation { reservation } = &body.relationship_basis {
+    if let arkret_models_crypto::PeerKeysRelationshipBasis::MlsJoinReservation { reservation } =
+        &body.relationship_basis
+    {
         let check = crate::routing::mls::post_join::device_check(state, &body, reservation).await?;
         return json_ok(arkret_models_crypto::PeerKeysQueryResponseBody {
-            request_id: body.request_id, requester_account_id: body.requester_account_id,
-            requester_actor_id: None, device_keys: Vec::new(), device_generations: Vec::new(),
-            failures: Vec::new(), reservation_check: Some(check),
+            request_id: body.request_id,
+            requester_account_id: body.requester_account_id,
+            requester_actor_id: None,
+            device_keys: Vec::new(),
+            device_generations: Vec::new(),
+            failures: Vec::new(),
+            reservation_check: Some(check),
         });
     }
     let mut device_keys = Vec::new();

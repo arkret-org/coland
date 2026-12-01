@@ -20,9 +20,7 @@ pub struct RealmDirectoryQuery {
     pub limit: Option<usize>,
 }
 
-pub use coland_storage::{
-    RealmOrganizationStatementRecord,
-};
+pub use coland_storage::RealmOrganizationStatementRecord;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MorphProjectionRecord {
@@ -1131,7 +1129,6 @@ impl EventQueryService {
     ) -> ServiceResult<()> {
         self.projections.store_morph_projection(record).await
     }
-
 
     pub async fn store_realm_organization_statement(
         &self,

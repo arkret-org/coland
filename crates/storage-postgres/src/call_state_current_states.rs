@@ -203,10 +203,8 @@ async fn commit_in_connection_inner(
     if event.kind == EventKind::CallRecordingStart {
         return capture::start(conn, event, commit, prepared).await;
     }
-    if !matches!(
-        event.scope_ref,
-        ScopeRef::Realm { .. }
-    ) || event.scope_ref.realm_id() != &event.realm_id
+    if !matches!(event.scope_ref, ScopeRef::Realm { .. })
+        || event.scope_ref.realm_id() != &event.realm_id
         || commit.realm_id != event.realm_id
         || commit.event_ref != event.event_id
         || commit.stream_ref

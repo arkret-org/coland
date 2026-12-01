@@ -651,8 +651,6 @@ mod relation_actor_endpoint_tests {
         ));
     }
 
-
-
     fn actor(station: &str) -> arkret_wire::ActorId {
         arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             DidCoreId::new("ak:did_core:web:assignee.example").unwrap(),

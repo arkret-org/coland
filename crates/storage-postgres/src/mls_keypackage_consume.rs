@@ -50,38 +50,60 @@ struct Binding {
 /// Recover an ordinary winning Add independently of the request's age. The
 /// source Commit, current member generation and local endpoint share this cut.
 pub(super) async fn ordinary_winner(
-    conn: &mut AsyncPgConnection, package_id: &str,
+    conn: &mut AsyncPgConnection,
+    package_id: &str,
     command: &arkret_models_crypto::KeyPackagesConsumeRequestBody,
 ) -> PersistenceResult<bool> {
     let receipt = &command.recipient_durable_receipt;
-    let row = sql_query("SELECT jsonb_build_object('outcome',l.outcome,'commit',c.commit_json) AS payload
+    let row = sql_query(
+        "SELECT jsonb_build_object('outcome',l.outcome,'commit',c.commit_json) AS payload
         FROM peer_keypackage_claims l
         JOIN keypackage_claim_welcome_bindings b USING (source_id,claim_request_id)
         JOIN canonical_events e ON e.envelope->>'event_id'=b.commit_event_ref
         JOIN realm_commits c ON c.event_pk=e.pk
         WHERE l.keypackage_id=$1 AND b.claim_id=$2 AND b.welcome_id=$3 AND b.welcome_digest=$4
-          AND e.kind='ak.mls.commit' AND e.state='committed' AND l.key_package_use='single_use'")
-        .bind::<Text,_>(package_id).bind::<Text,_>(command.claim_id.as_str())
-        .bind::<Text,_>(receipt.welcome_ref.as_str()).bind::<Text,_>(receipt.welcome_digest.as_str())
-        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+          AND e.kind='ak.mls.commit' AND e.state='committed' AND l.key_package_use='single_use'",
+    )
+    .bind::<Text, _>(package_id)
+    .bind::<Text, _>(command.claim_id.as_str())
+    .bind::<Text, _>(receipt.welcome_ref.as_str())
+    .bind::<Text, _>(receipt.welcome_digest.as_str())
+    .get_result::<JsonPayloadRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(false) };
     let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
-        serde_json::from_value(row.payload["outcome"].clone()).map_err(PersistenceError::database)?;
-    outcome.validate_shape().map_err(|_| conflict("invalid stored winning outcome"))?;
-    let claim = outcome.claims.iter().find(|c| c.claim_id == command.claim_id.as_str())
+        serde_json::from_value(row.payload["outcome"].clone())
+            .map_err(PersistenceError::database)?;
+    outcome
+        .validate_shape()
+        .map_err(|_| conflict("invalid stored winning outcome"))?;
+    let claim = outcome
+        .claims
+        .iter()
+        .find(|c| c.claim_id == command.claim_id.as_str())
         .ok_or_else(|| conflict("winning claim is absent"))?;
     let proof = &claim.claim_attestation;
-    let Some(generation) = &proof.target_membership_commit_id else { return Ok(false) };
+    let Some(generation) = &proof.target_membership_commit_id else {
+        return Ok(false);
+    };
     let source: arkret_wire::RealmCommit = serde_json::from_value(row.payload["commit"].clone())
         .map_err(PersistenceError::database)?;
-    if source.realm_id != proof.intended_realm_id || source.committed_at >= proof.expires_at
-        || proof.mls_group_id != receipt.mls_group_id || proof.keypackage_ref != receipt.keypackage_ref
-        || !matches!(proof.effective_scope, arkret_wire::ScopeRef::Realm { .. }) {
+    if source.realm_id != proof.intended_realm_id
+        || source.committed_at >= proof.expires_at
+        || proof.mls_group_id != receipt.mls_group_id
+        || proof.keypackage_ref != receipt.keypackage_ref
+        || !matches!(proof.effective_scope, arkret_wire::ScopeRef::Realm { .. })
+    {
         return Err(conflict("consume does not bind a timely original Add"));
     }
     let station = &outcome.claim_receipt.destination_id;
-    let endpoints = crate::mls_keypackage_claim_endpoints::prepare(conn, &outcome, None, station, &[]).await?;
-    if endpoints.is_empty() { return Err(denied("missing original consume endpoint")); }
+    let endpoints =
+        crate::mls_keypackage_claim_endpoints::prepare(conn, &outcome, None, station, &[]).await?;
+    if endpoints.is_empty() {
+        return Err(denied("missing original consume endpoint"));
+    }
     let mut realms = vec![proof.intended_realm_id.clone()];
     realms.extend(endpoints.iter().map(|e| e.realm().clone()));
     realms.sort();
@@ -92,8 +114,15 @@ pub(super) async fn ordinary_winner(
     for endpoint in endpoints {
         endpoint.require_current(conn).await?;
     }
-    crate::mls_keypackage_claim_admission::require_current_generation(conn, &proof.intended_realm_id,
-        &proof.actor_id, generation, station, true).await?;
+    crate::mls_keypackage_claim_admission::require_current_generation(
+        conn,
+        &proof.intended_realm_id,
+        &proof.actor_id,
+        generation,
+        station,
+        true,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -121,10 +150,7 @@ pub(crate) async fn consume(
     };
     if recipient_actor_id != &authority.actor_id
         || recipient_device_id != &authority.device_id
-        || !matches!(
-            scope,
-            arkret_wire::ScopeRef::Realm { .. }
-        )
+        || !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
         || !authority.scopes.contains_scope(scope)
         || &receipt.realm_id != scope.realm_id()
         || receipt.mls_group_id

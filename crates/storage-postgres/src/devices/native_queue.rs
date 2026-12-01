@@ -435,10 +435,7 @@ pub(super) async fn read(
     let authority = &endpoint.authority;
     if input.limit == 0
         || input.limit > 100
-        || !matches!(
-            endpoint.effective_scope,
-            ScopeRef::Realm { .. }
-        )
+        || !matches!(endpoint.effective_scope, ScopeRef::Realm { .. })
     {
         return Err(denied("native queue request has no supported exact scope"));
     }

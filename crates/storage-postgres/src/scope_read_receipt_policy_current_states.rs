@@ -138,8 +138,14 @@ mod tests {
             arkret_canonical::DigestSuite::Sha256,
             [81; 32],
         ));
-        let other = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [82;32]));
-        let scopes = [arkret_wire::ScopeRef::realm(realm.clone()), arkret_wire::ScopeRef::realm(other)];
+        let other = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [82; 32],
+        ));
+        let scopes = [
+            arkret_wire::ScopeRef::realm(realm.clone()),
+            arkret_wire::ScopeRef::realm(other),
+        ];
         let at = chrono::Utc::now();
         for (i, scope) in scopes.iter().enumerate() {
             let realm = scope.realm_id();
@@ -199,8 +205,13 @@ mod tests {
         }
         for (i, scope) in scopes.iter().enumerate() {
             let realm = scope.realm_id();
-            let row:Row=diesel::sql_query("SELECT value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1")
-                .bind::<Text,_>(realm.as_str()).get_result(&mut conn).await.unwrap();
+            let row: Row = diesel::sql_query(
+                "SELECT value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1",
+            )
+            .bind::<Text, _>(realm.as_str())
+            .get_result(&mut conn)
+            .await
+            .unwrap();
             assert_eq!(
                 row.value,
                 serde_json::json!({"disclosure":if i==0 {"required"} else {"disabled"}})

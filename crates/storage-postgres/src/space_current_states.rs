@@ -598,9 +598,7 @@ pub(crate) async fn commit_space_parent_in_connection(
         .ok_or_else(|| reject("space_parent_unreadable"))?;
     let child: Space =
         serde_json::from_value(metadata.value.clone()).map_err(PersistenceError::database)?;
-    if child.id.as_ref() != Some(&payload.space_id)
-        || child.realm_id != event.realm_id
-    {
+    if child.id.as_ref() != Some(&payload.space_id) || child.realm_id != event.realm_id {
         return Err(reject("space_parent_unreadable"));
     }
     if child.state.unwrap_or(arkret_wire::SpaceState::Active) != arkret_wire::SpaceState::Active {
@@ -646,7 +644,8 @@ pub(crate) async fn commit_space_parent_in_connection(
             .ok_or_else(|| reject("space_parent_unreadable"))?;
         let ancestor_space: Space =
             serde_json::from_value(ancestor.space).map_err(PersistenceError::database)?;
-        if ancestor_space.id.as_ref() != Some(&id) || ancestor_space.realm_id != event.realm_id
+        if ancestor_space.id.as_ref() != Some(&id)
+            || ancestor_space.realm_id != event.realm_id
             || ancestor.parent_position >= position
         {
             return Err(reject("space_parent_unreadable"));

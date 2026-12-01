@@ -279,10 +279,7 @@ async fn admit_in_connection(
     ))
 }
 
-fn require_known_scope(
-    actor: &ActorId,
-    scope: &ScopeRef,
-) -> PersistenceResult<()> {
+fn require_known_scope(actor: &ActorId, scope: &ScopeRef) -> PersistenceResult<()> {
     let subject = actor
         .as_realm_actor_id()
         .ok_or_else(|| refused("native actor absent"))?;

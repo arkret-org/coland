@@ -46,8 +46,12 @@ pub(crate) async fn relation_visible_in_connection(
     relation: &Relation,
     caller: &ActorId,
 ) -> PersistenceResult<bool> {
-    let scope = ScopeRef::Realm { realm_id: relation.realm_id.clone() };
-    if relation.effective_scope.as_ref() != Some(&scope) { return Ok(false); }
+    let scope = ScopeRef::Realm {
+        realm_id: relation.realm_id.clone(),
+    };
+    if relation.effective_scope.as_ref() != Some(&scope) {
+        return Ok(false);
+    }
     references_visible(
         conn,
         &relation.realm_id,
@@ -256,10 +260,7 @@ async fn endpoint_scope(
                     "Relation Strand endpoint has another schema".to_owned(),
                 ));
             }
-            (
-                object.id.map(|id| id.to_string()),
-                object.realm_id,
-            )
+            (object.id.map(|id| id.to_string()), object.realm_id)
         } else {
             let object: arkret_models_collaboration::objects::space::Space =
                 serde_json::from_value(row.value).map_err(PersistenceError::database)?;
@@ -269,10 +270,7 @@ async fn endpoint_scope(
                     "Relation Space endpoint has another schema".to_owned(),
                 ));
             }
-            (
-                object.id.map(|id| id.to_string()),
-                object.realm_id,
-            )
+            (object.id.map(|id| id.to_string()), object.realm_id)
         };
         if id.as_deref() != Some(reference.as_str()) || home != realm_id {
             return Err(PersistenceError::Database(

@@ -601,7 +601,6 @@ impl crate::events::AppletPort for PersistenceEventReader {
 
 #[async_trait::async_trait]
 impl crate::events::ProjectionWritePort for PersistenceProjectionWriter {
-
     async fn store_morph_projection(
         &self,
         record: &crate::events::MorphProjectionRecord,

@@ -966,19 +966,44 @@ fn producer_fact_outcome(
         Fact::MembershipCompensation(f) => {
             use arkret_models_collaboration::authority_commit::CompensationExecutorSignerFact;
             let basis = f.compensation_basis_digest.clone();
-            let reference = arkret_wire::CommittedEventRef { event_id:commit.event_ref.clone(), commit_id:commit.commit_id.clone(), stream_ref:commit.stream_ref.clone(),stream_position:commit.stream_position };
+            let reference = arkret_wire::CommittedEventRef {
+                event_id: commit.event_ref.clone(),
+                commit_id: commit.commit_id.clone(),
+                stream_ref: commit.stream_ref.clone(),
+                stream_position: commit.stream_position,
+            };
             Ok(match &f.executor_signer_fact {
-                CompensationExecutorSignerFact::AccountDevice(device) => SignerKeyResolution::CompensationDeviceResolved {
-                    selector:SignerKeyQuerySelector::HistoricalEvent {sender:HistoricalSignerKeyQuerySender::AccountDevice {
-                        actor:device.actor.clone(),device_id:device.device_id.clone(),verification_method:device.verification_method.clone(), committed_event_ref:reference}},
-                    key:device.key.clone(),accepted_at:device.accepted_at,compensation_basis_digest:basis,
-                },
-                CompensationExecutorSignerFact::Station(station) => SignerKeyResolution::CompensationStationResolved {
-                    selector:SignerKeyQuerySelector::HistoricalEvent {sender:HistoricalSignerKeyQuerySender::Service {
-                        actor:station.actor.clone(),verification_method:station.verification_method.clone(),committed_event_ref:reference}},
-                    key:arkret_models_identity::CurrentDeviceSigningKey { public_key_base64url:station.public_key_base64url.clone() },
-                    accepted_at:station.accepted_at,compensation_basis_digest:basis,
-                },
+                CompensationExecutorSignerFact::AccountDevice(device) => {
+                    SignerKeyResolution::CompensationDeviceResolved {
+                        selector: SignerKeyQuerySelector::HistoricalEvent {
+                            sender: HistoricalSignerKeyQuerySender::AccountDevice {
+                                actor: device.actor.clone(),
+                                device_id: device.device_id.clone(),
+                                verification_method: device.verification_method.clone(),
+                                committed_event_ref: reference,
+                            },
+                        },
+                        key: device.key.clone(),
+                        accepted_at: device.accepted_at,
+                        compensation_basis_digest: basis,
+                    }
+                }
+                CompensationExecutorSignerFact::Station(station) => {
+                    SignerKeyResolution::CompensationStationResolved {
+                        selector: SignerKeyQuerySelector::HistoricalEvent {
+                            sender: HistoricalSignerKeyQuerySender::Service {
+                                actor: station.actor.clone(),
+                                verification_method: station.verification_method.clone(),
+                                committed_event_ref: reference,
+                            },
+                        },
+                        key: arkret_models_identity::CurrentDeviceSigningKey {
+                            public_key_base64url: station.public_key_base64url.clone(),
+                        },
+                        accepted_at: station.accepted_at,
+                        compensation_basis_digest: basis,
+                    }
+                }
             })
         }
         Fact::AccountDevice(fact) => Ok(human_fact_outcome(fact, commit)),

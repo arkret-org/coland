@@ -1778,7 +1778,9 @@ mod revoke_saga_tests {
         assert_eq!(intent.member_id, member);
         assert_eq!(intent.membership, AppletManagedMembershipRemoval::Leave);
 
-        let other_scope = arkret_wire::ScopeRef::realm(arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[78;32])));
+        let other_scope = arkret_wire::ScopeRef::realm(arkret_wire::RealmId::from_event_id(
+            &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [78; 32]),
+        ));
         let other = current_join_event(other_scope, &member, TARGET_GRANT);
         assert!(
             classify_current_managed_membership(

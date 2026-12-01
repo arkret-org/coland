@@ -11,7 +11,6 @@
 #[path = "support/terminal_rows.rs"]
 mod terminal_rows;
 use coland_test_support::signed_claim;
-
 use terminal_rows::terminal_persistent_rows;
 
 #[path = "support/sidecar_agent.rs"]
@@ -6059,9 +6058,33 @@ async fn claim_human_peer_package(
     request.validate_shape().unwrap();
     let digest = arkret_canonical::canonical_sha256(&request).unwrap();
     let method = format!("{}#authority", pair.station_did);
-    let leaf = arkret_mls::author_leaf_from_key_package_bytes(&arkret_canonical::base64url_decode(&package.keypackage).unwrap(), 0).unwrap();
+    let leaf = arkret_mls::author_leaf_from_key_package_bytes(
+        &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
+        0,
+    )
+    .unwrap();
     let record = KeyPackageClaimRecord {
-        claim_attestation: signed_claim::issue(&request.effective_scope, &ActorId::account(pair.founder.clone()), &pair.peer_actor(), arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id: device.clone() }, &guard.authorization_ref.event_id, &request_id, Hash::new(digest.clone()).unwrap(), &claim_id, package.keypackage_ref.as_str(), arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(leaf.signature_key)).unwrap(), at, expires, &method, &[83;32]),
+        claim_attestation: signed_claim::issue(
+            &request.effective_scope,
+            &ActorId::account(pair.founder.clone()),
+            &pair.peer_actor(),
+            arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                device_id: device.clone(),
+            },
+            &guard.authorization_ref.event_id,
+            &request_id,
+            Hash::new(digest.clone()).unwrap(),
+            &claim_id,
+            package.keypackage_ref.as_str(),
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                leaf.signature_key,
+            ))
+            .unwrap(),
+            at,
+            expires,
+            &method,
+            &[83; 32],
+        ),
         claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: pair.peer_actor(),

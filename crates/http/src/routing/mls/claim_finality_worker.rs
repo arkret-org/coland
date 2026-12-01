@@ -98,10 +98,17 @@ async fn maintain_claims(state: &AppState) {
 async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result<(), AppError> {
     let local = state.service_core_id();
     if let Some(actor) = p.actor_id.as_realm_actor_id() {
-        let current = state.authority_commits().current_authority(&actor.realm_id).await
+        let current = state
+            .authority_commits()
+            .current_authority(&actor.realm_id)
+            .await
             .map_err(|error| AppError::internal(error.to_string()))?;
-        if current.is_none_or(|authority| authority.service_id != local) { return Ok(()); }
-    } else if p.issuer_station_id != local { return Ok(()); }
+        if current.is_none_or(|authority| authority.service_id != local) {
+            return Ok(());
+        }
+    } else if p.issuer_station_id != local {
+        return Ok(());
+    }
     let Some(source) = state
         .persistence()
         .claim_source_for_add(&p.claim_id)
@@ -111,8 +118,12 @@ async fn check_entry(state: &AppState, p: &KeyPackageClaimAttestation) -> Result
         return Ok(());
     };
     if source.claim_attestation != *p
-        || arkret::verify_keypackage_claim_attestation(p, &p.issuer_station_id, &source.claim_issuer_resolution)
-            .is_err()
+        || arkret::verify_keypackage_claim_attestation(
+            p,
+            &p.issuer_station_id,
+            &source.claim_issuer_resolution,
+        )
+        .is_err()
     {
         return Ok(());
     }

@@ -885,7 +885,10 @@ fn space_reparent_before_realm_mls_activation() {
         state.apply(&public_parent, &hlc),
         ProjectionEffect::Rejected { .. }
     ));
-    assert_eq!(state.space_containers[child_id].parent_ref.as_deref(), Some(parent_id));
+    assert_eq!(
+        state.space_containers[child_id].parent_ref.as_deref(),
+        Some(parent_id)
+    );
 }
 
 #[test]

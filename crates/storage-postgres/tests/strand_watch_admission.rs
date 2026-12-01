@@ -489,8 +489,6 @@ fn scoped_request(
     request
 }
 
-
-
 #[tokio::test]
 async fn original_author_does_not_replace_the_full_watcher_selector_when_current_is_lost() {
     let database = TestDatabase::lease().await;

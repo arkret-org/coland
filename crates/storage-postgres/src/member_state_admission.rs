@@ -337,15 +337,15 @@ pub(crate) async fn join_policy_candidate(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<Value>> {
-    Ok(sql_query(
-        "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1",
+    Ok(
+        sql_query("SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1")
+            .bind::<Text, _>(realm_id.as_str())
+            .get_result::<CurrentValueRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?
+            .and_then(|row| row.value.get("join_policy").cloned()),
     )
-    .bind::<Text, _>(realm_id.as_str())
-    .get_result::<CurrentValueRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    .and_then(|row| row.value.get("join_policy").cloned()))
 }
 
 pub(crate) async fn join_policy(
@@ -899,7 +899,15 @@ mod tests {
 
     #[test]
     fn invitation_membership_matches_the_current_rule() {
-        for rule in [Some("knock_restricted"), Some("restricted"), Some("invite"), Some("knock"), Some("public"), Some("closed"), None] {
+        for rule in [
+            Some("knock_restricted"),
+            Some("restricted"),
+            Some("invite"),
+            Some("knock"),
+            Some("public"),
+            Some("closed"),
+            None,
+        ] {
             for state in ["knock", "leave", "ban", "join"] {
                 let expected = match rule {
                     Some("knock_restricted") => state == "knock",

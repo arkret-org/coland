@@ -55,7 +55,6 @@ pub struct NotificationStrandScope {
     pub realm_id: RealmId,
     /// Whether the Strand's current lifecycle state is `active`.
     pub active: bool,
-
 }
 
 /// AKP-0016 §9.4.5 — per-recipient notification projection (mention

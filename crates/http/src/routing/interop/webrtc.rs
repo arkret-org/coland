@@ -822,7 +822,10 @@ async fn validate_token_join_context(
                 return Err(invalid("voluntary signer is not exact request device"));
             }
             let key = arkret_signatures::PublicKeyMaterial::Ed25519Multibase {
-                value: device_signing_key.strip_prefix("did:key:").ok_or_else(|| invalid("invalid device key"))?.to_owned(),
+                value: device_signing_key
+                    .strip_prefix("did:key:")
+                    .ok_or_else(|| invalid("invalid device key"))?
+                    .to_owned(),
             };
             let value = original.cloned().unwrap_or(
                 serde_json::to_value(body).map_err(|e| AppError::internal(e.to_string()))?,
@@ -1147,9 +1150,9 @@ pub(crate) async fn prepare_verified_roster_participant(
                 "media service current is unavailable".to_owned(),
             )
         })?;
-    let issuer =
-        crate::routing::media_service_binding::resolve_issuer(state, &descriptor).await?;
-    let key = issuer.keys
+    let issuer = crate::routing::media_service_binding::resolve_issuer(state, &descriptor).await?;
+    let key = issuer
+        .keys
         .iter()
         .find(|key| key.verification_method == binding.issuer_kid)
         .ok_or_else(|| {

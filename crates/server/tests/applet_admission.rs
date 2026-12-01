@@ -77,8 +77,6 @@ async fn widget_native_inventory_preserves_consent_scope_and_all_three_revoke_mo
     Box::pin(applet_authoring::widget_inventory_native_install_and_revoke()).await;
 }
 
-
-
 #[tokio::test]
 async fn realm_device_welcome_checkpoint_lost_consume_and_cold_ack_preserve_originals() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;

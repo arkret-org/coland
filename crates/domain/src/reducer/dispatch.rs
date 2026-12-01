@@ -20,8 +20,8 @@ use arkret_wire::{EventEffectOwnership, EventKind, EventWireScope};
 use serde_json::Value;
 
 use super::{
-    ObjectLifecycleTransition, ProjectionEffect, ProjectionState,
-    RealmLinkState, SpaceContainerLifecycleTransition,
+    ObjectLifecycleTransition, ProjectionEffect, ProjectionState, RealmLinkState,
+    SpaceContainerLifecycleTransition,
 };
 use crate::hlc::ServerHlc;
 
@@ -499,7 +499,6 @@ fn apply_realm_history_access_dispatch(
 ) -> ProjectionEffect {
     s.apply_realm_history_access(op)
 }
-
 
 fn apply_sidecar_create_dispatch(
     s: &mut ProjectionState,

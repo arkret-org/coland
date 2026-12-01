@@ -275,9 +275,10 @@ pub(crate) async fn current_actor_join_commit(
     else {
         return Ok(None);
     };
-    let Some(revision) = rows.first().and_then(|row| {
-        row.active_realm_member_revision(realm, actor)
-    }) else {
+    let Some(revision) = rows
+        .first()
+        .and_then(|row| row.active_realm_member_revision(realm, actor))
+    else {
         return Ok(None);
     };
     let row = diesel::sql_query("SELECT commit_json AS payload FROM realm_commits WHERE realm_id=$1 AND commit_id=$2 AND stream_position=$3")
@@ -748,7 +749,9 @@ pub(crate) async fn advance_verified_head(
     conn: &mut AsyncPgConnection,
     commit: &arkret_wire::RealmCommit,
 ) -> PersistenceResult<()> {
-    let Some(previous) = verified_head(conn, &commit.stream_ref).await? else { return Ok(()); };
+    let Some(previous) = verified_head(conn, &commit.stream_ref).await? else {
+        return Ok(());
+    };
     if commit.stream_position <= previous.stream_position {
         return Ok(());
     }

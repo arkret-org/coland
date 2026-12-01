@@ -489,13 +489,7 @@ async fn space_parent_attach_detach_cases() {
         last,
         arkret_wire::EventKind::SpaceCreate,
         &founder(),
-        payload(
-            &realm,
-            &last.event.actor_id,
-            at,
-            "board",
-            "Board",
-            None),
+        payload(&realm, &last.event.actor_id, at, "board", "Board", None),
         at,
     );
     let root = ordinary_realm::case_future(|| ordinary_realm::source_request(&pool, root)).await;
@@ -574,7 +568,8 @@ async fn space_parent_attach_detach_cases() {
             foreign_last.commit.committed_at,
             "board",
             "Other",
-            None),
+            None,
+        ),
         foreign_last.commit.committed_at,
     );
     let foreign =
@@ -625,7 +620,8 @@ async fn space_parent_attach_detach_cases() {
             hidden_last.commit.committed_at,
             "board",
             "Hidden",
-            None),
+            None,
+        ),
         hidden_last.commit.committed_at,
     );
     let hidden =
@@ -764,14 +760,7 @@ async fn space_create_root_and_child_have_metadata_and_parent_and_exact_replay()
         last,
         arkret_wire::EventKind::SpaceCreate,
         &founder(),
-        payload(
-            &realm_id,
-            &last.event.actor_id,
-            at,
-            "board",
-            "Board",
-            None,
-        ),
+        payload(&realm_id, &last.event.actor_id, at, "board", "Board", None),
         at,
     );
     let root = ordinary_realm::source_request(&pool, root).await;
@@ -949,7 +938,8 @@ async fn assert_space_create_capability_denied(
             previous.commit.committed_at,
             "board",
             "Nonmember board",
-            None),
+            None,
+        ),
         previous.commit.committed_at,
     );
     let request = Box::pin(ordinary_realm::source_request(pool, request)).await;
@@ -1000,7 +990,8 @@ async fn space_create_unknown_parent_and_stale_stream_leave_no_pg_writes() {
             at,
             "board",
             "Intruder board",
-            None),
+            None,
+        ),
         at,
     );
     let denied = ordinary_realm::source_request(&pool, denied).await;
@@ -1036,13 +1027,7 @@ async fn space_create_unknown_parent_and_stale_stream_leave_no_pg_writes() {
         last,
         arkret_wire::EventKind::SpaceCreate,
         &founder(),
-        payload(
-            &realm_id,
-            &last.event.actor_id,
-            at,
-            "board",
-            "Board",
-            None),
+        payload(&realm_id, &last.event.actor_id, at, "board", "Board", None),
         at,
     );
     let root = ordinary_realm::source_request(&pool, root).await;
@@ -1052,13 +1037,7 @@ async fn space_create_unknown_parent_and_stale_stream_leave_no_pg_writes() {
         last,
         arkret_wire::EventKind::SpaceCreate,
         &founder(),
-        payload(
-            &realm_id,
-            &last.event.actor_id,
-            at,
-            "board",
-            "Stale",
-            None),
+        payload(&realm_id, &last.event.actor_id, at, "board", "Stale", None),
         at,
     );
     let stale = ordinary_realm::source_request(&pool, stale).await;
@@ -1084,7 +1063,14 @@ async fn space_create_rejects_obsolete_policy_atomically() {
         arkret_wire::EventKind::SpaceCreate,
         &founder(),
         {
-            let mut legacy = payload(&realm_id, &last.event.actor_id, at, "board", "Legacy board", None);
+            let mut legacy = payload(
+                &realm_id,
+                &last.event.actor_id,
+                at,
+                "board",
+                "Legacy board",
+                None,
+            );
             legacy["object"]["child_scope_policy"] = json!(true);
             legacy
         },

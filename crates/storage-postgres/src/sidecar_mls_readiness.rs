@@ -237,20 +237,36 @@ async fn leaf_origin_in_connection(
             .is_some()
         {
             for welcome in &candidate.welcomes {
-                let Some(source) = &welcome.claim_source else { continue };
+                let Some(source) = &welcome.claim_source else {
+                    continue;
+                };
                 let a = &source.claim_attestation;
-                let Some(issuer) = leaf.actor_id.fixed_route_service_id() else { continue };
-                if arkret::verify_keypackage_claim_attestation(a, issuer, &source.claim_issuer_resolution).is_ok()
+                let Some(issuer) = leaf.actor_id.fixed_route_service_id() else {
+                    continue;
+                };
+                if arkret::verify_keypackage_claim_attestation(
+                    a,
+                    issuer,
+                    &source.claim_issuer_resolution,
+                )
+                .is_ok()
                     && a.effective_scope == current.effective_scope
                     && a.claim_id == welcome.delivery.keypackage_claim_ref
-                    && a.mls_group_id == current.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?
+                    && a.mls_group_id
+                        == current
+                            .effective_scope
+                            .canonical_mls_group_id()
+                            .map_err(PersistenceError::database)?
                     && welcome.delivery.commit_event_ref == candidate.event.event_id
                     && welcome.delivery.recipient_actor_id == leaf.actor_id
                     && welcome.delivery.recipient_endpoint == a.endpoint
                     && a.actor_id == leaf.actor_id
                     && a.leaf_signature_key_base64url == leaf.signature_key
                 {
-                    return Ok(Some((a.endpoint.clone(), a.authorization_event_ref.clone())));
+                    return Ok(Some((
+                        a.endpoint.clone(),
+                        a.authorization_event_ref.clone(),
+                    )));
                 }
             }
             return Ok(None);
@@ -273,10 +289,15 @@ async fn leaf_origin_in_connection(
         .bind::<Text,_>(&scope_key).bind::<BigInt,_>(i64::try_from(current.epoch).map_err(PersistenceError::database)?)
         .bind::<BigInt,_>(i64::from(leaf.leaf_index)).get_result::<Origin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(origin) = origin {
-        let a: arkret_wire::KeyPackageClaimAttestation = serde_json::from_value(origin.claim_attestation).map_err(PersistenceError::database)?;
-        let resolution = serde_json::from_value(origin.claim_issuer_resolution).map_err(PersistenceError::database)?;
-        let Some(issuer) = leaf.actor_id.fixed_route_service_id() else { return Ok(None) };
-        arkret::verify_keypackage_claim_attestation(&a, issuer, &resolution).map_err(PersistenceError::database)?;
+        let a: arkret_wire::KeyPackageClaimAttestation =
+            serde_json::from_value(origin.claim_attestation).map_err(PersistenceError::database)?;
+        let resolution = serde_json::from_value(origin.claim_issuer_resolution)
+            .map_err(PersistenceError::database)?;
+        let Some(issuer) = leaf.actor_id.fixed_route_service_id() else {
+            return Ok(None);
+        };
+        arkret::verify_keypackage_claim_attestation(&a, issuer, &resolution)
+            .map_err(PersistenceError::database)?;
         return Ok((a.effective_scope == current.effective_scope
             && a.actor_id == leaf.actor_id
             && a.leaf_signature_key_base64url == leaf.signature_key)
@@ -536,9 +557,14 @@ pub(crate) async fn consumed_endpoint_in_connection(
         // digest. Its outer request signature cannot be reconstructed from
         // the nested receipt. Authenticate the retained issuer at consume
         // time, then bind the accepted fact to the exact delivery below.
-        let resolution = serde_json::from_value(evidence.claim_issuer_resolution).map_err(PersistenceError::database)?;
-        if arkret::verify_peer_keypackage_consume_receipt_signature(&receipt, &account.station_id, &resolution)
-            .is_err()
+        let resolution = serde_json::from_value(evidence.claim_issuer_resolution)
+            .map_err(PersistenceError::database)?;
+        if arkret::verify_peer_keypackage_consume_receipt_signature(
+            &receipt,
+            &account.station_id,
+            &resolution,
+        )
+        .is_err()
         {
             continue;
         }

@@ -1360,10 +1360,13 @@ impl AppletAuthoringFactory {
             "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
         }}));
         let mut strand = strand;
-        strand.payload.get_mut("object").unwrap()["created_at"] = json!(arkret_canonical::format_timestamp_canonical(strand.created_at));
+        strand.payload.get_mut("object").unwrap()["created_at"] = json!(
+            arkret_canonical::format_timestamp_canonical(strand.created_at)
+        );
         let strand = self.fixture.sign_admin(strand);
         let strand_id = arkret_wire::StrandId::from_event_id(&strand.event_id);
-        realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&self.fixture, strand)).await;
+        realm_native_fixture::boxed_step(|| accepted_admin_domain_event(&self.fixture, strand))
+            .await;
         payload.grant.resources = vec![
             arkret_wire::WireResourceSelector::realm(realm.clone()),
             arkret_wire::WireResourceSelector::strand(realm.clone(), strand_id),
@@ -7027,8 +7030,24 @@ mod realm_native_fixture {
         );
     }
 
-    pub(super) async fn run_bridge_recipient_mode(pool: PgPool, check_restricted_device: bool, mode: u8) {
-        boxed_step(|| run_bridge_case(pool, check_restricted_device, false, false, None, false, mode, false)).await;
+    pub(super) async fn run_bridge_recipient_mode(
+        pool: PgPool,
+        check_restricted_device: bool,
+        mode: u8,
+    ) {
+        boxed_step(|| {
+            run_bridge_case(
+                pool,
+                check_restricted_device,
+                false,
+                false,
+                None,
+                false,
+                mode,
+                false,
+            )
+        })
+        .await;
     }
 
     #[allow(
@@ -9932,8 +9951,6 @@ pub async fn realm_native_runtime_recovery(pool: PgPool) {
 pub async fn widget_inventory_native_install_and_revoke() {
     applet_widget_inventory_fixture::run_widget_inventory().await;
 }
-
-
 
 pub async fn realm_bridge_welcome_recovery_boundaries(pool: PgPool) {
     realm_native_fixture::run_bridge_recipient_mode(pool, false, 1).await;

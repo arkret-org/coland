@@ -38,10 +38,8 @@ pub(crate) async fn prepare(
         PersistenceError::Conflict(format!("capability_denied: project history lacks {source}"))
     };
     let realm = &scan.realm_id;
-    if !matches!(
-        scan.stream_ref,
-        CommitStreamRef::Realm { .. }
-    ) || !input.future_materials.is_empty()
+    if !matches!(scan.stream_ref, CommitStreamRef::Realm { .. })
+        || !input.future_materials.is_empty()
     {
         return Err(denied());
     }

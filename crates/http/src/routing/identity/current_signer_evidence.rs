@@ -447,7 +447,9 @@ async fn exact_visible_committed_event(
         }
     }
     if record.event.kind == arkret_wire::EventKind::RealmCreate
-        || arkret_models_collaboration::authority_commit::uses_compensation_delegation(&record.event)
+        || arkret_models_collaboration::authority_commit::uses_compensation_delegation(
+            &record.event,
+        )
     {
         let Ok(actor) = super::session_actor::validated_session_actor(state, session).await else {
             return false;

@@ -706,7 +706,8 @@ pub(crate) async fn require_authorization_in_connection(
         .map_err(unavailable)?;
     }
     for (policy, source) in domains {
-        if !matches!(source, arkret_wire::CommitStreamRef::Realm { ref realm_id } if realm_id == realm) {
+        if !matches!(source, arkret_wire::CommitStreamRef::Realm { ref realm_id } if realm_id == realm)
+        {
             return Err(unavailable(
                 "Agent authorization governance carrier is unavailable",
             ));
@@ -1068,8 +1069,7 @@ pub(crate) async fn executable_actions_in_connection<'a>(
     }
     let policies =
         crate::policy_current_states::read_scoped_agent_management_policies_in_connection(
-            conn,
-            realm,
+            conn, realm,
         )
         .await?;
     executable_actions(&policies, realm, controller, agent, operation, event)
@@ -1307,7 +1307,6 @@ pub(crate) fn require_native_message_reply_policy(
                             || (resource.kind == PolicyResourceKind::Object
                                 && resource.resource_ref.as_deref().is_some_and(|id| {
                                     Some(id) != target.strand_id.as_ref().map(|id| id.as_str())
-
                                 }))
                     })
                 })

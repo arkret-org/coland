@@ -29,26 +29,41 @@ pub(crate) async fn entry_state(
     let consumed = if !facts["consume"].is_null() {
         let receipt: arkret_models_crypto::KeyPackageConsumeReceipt =
             serde_json::from_value(facts["consume"].clone()).map_err(PersistenceError::database)?;
-        if receipt.validate_shape().is_err() || receipt.claim_id != proof.claim_id ||
-            Some(receipt.recipient_durable_receipt.welcome_ref.as_str()) != facts["welcome"].as_str() ||
-            Some(receipt.recipient_durable_receipt.welcome_digest.as_str()) != facts["digest"].as_str() {
+        if receipt.validate_shape().is_err()
+            || receipt.claim_id != proof.claim_id
+            || Some(receipt.recipient_durable_receipt.welcome_ref.as_str())
+                != facts["welcome"].as_str()
+            || Some(receipt.recipient_durable_receipt.welcome_digest.as_str())
+                != facts["digest"].as_str()
+        {
             return Ok(None);
         }
-        if facts["delivery"] == "delivered" {return Ok(Some(Terminal::ClosedConsumed));}
+        if facts["delivery"] == "delivered" {
+            return Ok(Some(Terminal::ClosedConsumed));
+        }
         true
-    } else { false };
+    } else {
+        false
+    };
     if !consumed && !facts["governance"].is_null() {
         let g: arkret_wire::MlsClaimFinalityProof =
-            serde_json::from_value(facts["governance"].clone()).map_err(PersistenceError::database)?;
+            serde_json::from_value(facts["governance"].clone())
+                .map_err(PersistenceError::database)?;
         if g.claim_attestation != *proof {
-            return Err(PersistenceError::Internal("stored finality differs from original H proof".into()));
+            return Err(PersistenceError::Internal(
+                "stored finality differs from original H proof".into(),
+            ));
         }
         if g.commit_event_ref.is_none() {
-            return Ok((g.checked_at >= proof.expires_at && facts["welcome"].is_null() && facts["winner"].is_null())
-                .then_some(Terminal::UnacceptedExpired));
+            return Ok((g.checked_at >= proof.expires_at
+                && facts["welcome"].is_null()
+                && facts["winner"].is_null())
+            .then_some(Terminal::UnacceptedExpired));
         }
     }
-    if !permanently_invalidated(conn, proof).await? {return Ok(None);}
+    if !permanently_invalidated(conn, proof).await? {
+        return Ok(None);
+    }
     // The exact old endpoint can never receive this ciphertext again. Retain the
     // independent consume receipt, even when revocation ended the ACK obligation.
     if facts["delivery"] == "queued" {
@@ -56,11 +71,16 @@ pub(crate) async fn entry_state(
             .bind::<Text,_>(proof.claim_id.as_str()).bind::<Nullable<Text>,_>(facts["welcome"].as_str())
             .execute(conn).await.map_err(PersistenceError::database)?;
     }
-    Ok(Some(if consumed {Terminal::ClosedConsumed} else {Terminal::ClosedInvalidated}))
+    Ok(Some(if consumed {
+        Terminal::ClosedConsumed
+    } else {
+        Terminal::ClosedInvalidated
+    }))
 }
 
 async fn permanently_invalidated(
-    conn: &mut AsyncPgConnection, proof: &arkret_wire::KeyPackageClaimAttestation,
+    conn: &mut AsyncPgConnection,
+    proof: &arkret_wire::KeyPackageClaimAttestation,
 ) -> PersistenceResult<bool> {
     // A later, accepted departure on this same authoritative stream ends exactly J.
     // A missing current row or incomplete replica supplies no such fact.
@@ -74,9 +94,14 @@ async fn permanently_invalidated(
             AND de.envelope#>>'{payload,membership}' IN ('leave','ban')) AS present")
             .bind::<Text,_>(join.as_str()).bind::<Text,_>(proof.intended_realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(proof.actor_id))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if ended.present {return Ok(true);}
+        if ended.present {
+            return Ok(true);
+        }
     }
-    if let arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime{verification_method} = &proof.endpoint {
+    if let arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+        verification_method,
+    } = &proof.endpoint
+    {
         let ended = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events a JOIN realm_commits ca ON ca.event_pk=a.pk
             JOIN realm_commits cb ON cb.stream_key=ca.stream_key AND cb.stream_position>ca.stream_position
             JOIN canonical_events b ON b.pk=cb.event_pk WHERE a.id=$1 AND a.kind='ak.agent.key.authorize' AND a.state='committed'
@@ -88,7 +113,9 @@ async fn permanently_invalidated(
             .bind::<Text,_>(proof.actor_id.signing_principal_id().as_str()).bind::<Text,_>(verification_method.as_str())
             .bind::<Jsonb,_>(serde_json::json!([{"authorized_event_ref":proof.authorization_event_ref}]))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if ended.present {return Ok(true);}
+        if ended.present {
+            return Ok(true);
+        }
     }
     // An accepted Realm Device revoke records the precise authorization it ended.
     // A pending or rejected proposal can still leave this same instance usable.
@@ -101,7 +128,9 @@ async fn permanently_invalidated(
             .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(proof.actor_id))
             .bind::<Text,_>(device_id.as_str()).bind::<Text,_>(proof.authorization_event_ref.as_str())
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if revoked.present { return Ok(true); }
+        if revoked.present {
+            return Ok(true);
+        }
     }
     // A signed, committed revocation of this exact authorization instance is
     // conclusive even if G's Add decision has not been replicated to H.

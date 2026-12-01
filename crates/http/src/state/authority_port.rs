@@ -302,21 +302,31 @@ impl AuthorityProtocolPort for AppState {
         super::authority_audit_unit::submit_self_pair(self, session, request).await
     }
     async fn submit_peer_forward_compensation(
-        &self, peer: &AuthenticatedPeerContext, request: arkret_models_collaboration::authority_commit::PeerAuthorityForwardCompensationRequestBody,
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome> {
-        super::authority_compensation::peer(self,peer,request).await
+        &self,
+        peer: &AuthenticatedPeerContext,
+        request: arkret_models_collaboration::authority_commit::PeerAuthorityForwardCompensationRequestBody,
+    ) -> ServiceResult<
+        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+    > {
+        super::authority_compensation::peer(self, peer, request).await
     }
 
     async fn submit_self_membership_compensation(
-        &self,session: &SessionIdentityState, request: arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome> {
-        super::authority_compensation::submit_self(self,session,request).await
+        &self,
+        session: &SessionIdentityState,
+        request: arkret_models_collaboration::authority_commit::MembershipCompensationUnitSubmission,
+    ) -> ServiceResult<
+        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+    > {
+        super::authority_compensation::submit_self(self, session, request).await
     }
     async fn submit_peer_membership_compensation(
         &self,
         peer: &AuthenticatedPeerContext,
         request: arkret_models_collaboration::authority_commit::MembershipCompensationFederationSubmission,
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome> {
+    ) -> ServiceResult<
+        arkret_models_collaboration::authority_commit::MembershipCompensationAcceptanceOutcome,
+    > {
         super::committed_replication::receive_compensation(self, peer, request).await
     }
 

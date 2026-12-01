@@ -2966,7 +2966,10 @@ async fn account_stream_scan_serves_only_the_proved_sole_founder_interval() {
         AccountStreamScan::Unproved(_)
     ));
     let mut sidecar = scan_request(&realm_id, After(None), 3);
-    sidecar.stream_ref = arkret_wire::CommitStreamRef::Sidecar { realm_id: realm_id.clone(), sidecar_id: arkret_wire::SidecarId::from_event_id(&unit.transactions[1].event.event_id) };
+    sidecar.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
+        realm_id: realm_id.clone(),
+        sidecar_id: arkret_wire::SidecarId::from_event_id(&unit.transactions[1].event.event_id),
+    };
     assert!(matches!(
         scan(sidecar, creator.clone()).await,
         AccountStreamScan::NotAuthorized
@@ -4033,7 +4036,10 @@ async fn peer_stream_scan_refuses_non_hosting_peers_and_serves_a_hosting_peer_it
     }
     // The same holds for an unknown Sidecar stream and for a Station that lost tenure.
     let mut sidecar = scan_request(&realm_id, After(None), 3);
-    sidecar.stream_ref = arkret_wire::CommitStreamRef::Sidecar { realm_id: realm_id.clone(), sidecar_id: arkret_wire::SidecarId::from_event_id(&unit.transactions[1].event.event_id) };
+    sidecar.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
+        realm_id: realm_id.clone(),
+        sidecar_id: arkret_wire::SidecarId::from_event_id(&unit.transactions[1].event.event_id),
+    };
     assert!(matches!(
         scan(sidecar, remote.clone()).await,
         coland_storage::PeerStreamScan::NotAuthorized
@@ -4875,11 +4881,7 @@ fn relation_snapshot_base(
         let public = source_if_human(pool, public).await;
         let public = source_request(pool, public).await;
         Box::pin(uow.commit_event(public.clone())).await.unwrap();
-        RelationSnapshotBase {
-            unit,
-            bob,
-            public,
-        }
+        RelationSnapshotBase { unit, bob, public }
     })
 }
 
@@ -4889,11 +4891,7 @@ fn relation_snapshot_fixture(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RelationSnapshotFixture> + '_>> {
     Box::pin(async move {
         use arkret_wire::{EventKind, ScopeRef, StrandId};
-        let RelationSnapshotBase {
-            unit,
-            bob,
-            public,
-        } = base;
+        let RelationSnapshotBase { unit, bob, public } = base;
         let creator = creator_account(&unit);
         let realm_id = unit.transactions[0].event.realm_id.clone();
         let public_id = StrandId::from_event_id(&public.authority_commit.event.event_id);
@@ -4907,10 +4905,15 @@ fn relation_snapshot_fixture(
         Box::pin(uow.commit_event(related.clone())).await.unwrap();
         let related_id = StrandId::from_event_id(&related.authority_commit.event.event_id);
         let domain = serde_json::json!({"domain_kind":"tuple","relation_kind":"references","from_ref":related_id,"to_ref":public_id});
-        let relation = realm_event_request_as(&related, &creator, EventKind::RelationCreate, serde_json::json!({
-            "primary_conflict_domain":domain,"expected_commit_id":null,
-            "relation":{"relation_kind":"references","from_ref":related_id,"to_ref":public_id}
-        }));
+        let relation = realm_event_request_as(
+            &related,
+            &creator,
+            EventKind::RelationCreate,
+            serde_json::json!({
+                "primary_conflict_domain":domain,"expected_commit_id":null,
+                "relation":{"relation_kind":"references","from_ref":related_id,"to_ref":public_id}
+            }),
+        );
         let relation = source_if_human(pool, relation).await;
         Box::pin(uow.commit_event(relation.clone())).await.unwrap();
         RelationSnapshotFixture {
@@ -5097,10 +5100,6 @@ fn assert_cross_realm_relation_snapshot_disclosure<'a>(
         );
     })
 }
-
-
-
-
 
 /// Real PostgreSQL: the same-cut evaluator refuses an actor without an
 /// authorizing action (and a non-member) with `capability_denied` and zero
@@ -7235,7 +7234,10 @@ async fn relation_exact_current_checks_membership_and_source_integrity() {
         panic!("visible Relation is answered from its Realm stream");
     };
     answer.validate_for_request(&present, 0).unwrap();
-    let outsider = arkret_wire::AccountId::new("ak:did_core:web:relation-outsider.example".parse().unwrap(), creator.station_id.clone());
+    let outsider = arkret_wire::AccountId::new(
+        "ak:did_core:web:relation-outsider.example".parse().unwrap(),
+        creator.station_id.clone(),
+    );
     assert!(matches!(
         store
             .exact_current_state_for_account(&present, &outsider, &creator.station_id)

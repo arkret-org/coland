@@ -189,7 +189,9 @@ fn poll_reducer_rejects_signed_scope_of_another_realm() {
     create_poll(&mut state, &hlc);
 
     let mut response = response_operation_on_strand(REALM_A, STRAND_B, serde_json::json!(["yes"]));
-    response.context.accepted_scope_ref = arkret_wire::ScopeRef::Realm { realm_id: arkret_wire::RealmId::new(REALM_B).unwrap() };
+    response.context.accepted_scope_ref = arkret_wire::ScopeRef::Realm {
+        realm_id: arkret_wire::RealmId::new(REALM_B).unwrap(),
+    };
     let effect = state.apply(&response, &hlc);
     assert!(matches!(
         effect,

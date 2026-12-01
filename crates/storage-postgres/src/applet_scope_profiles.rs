@@ -298,10 +298,7 @@ pub(crate) async fn prepare_control(
     }
     if let Some(intent) = intent(&profile)?
         && (intent.effective_scope.realm_id() != &event.realm_id
-            || !matches!(
-                intent.effective_scope,
-                ScopeRef::Realm { .. }
-            ))
+            || !matches!(intent.effective_scope, ScopeRef::Realm { .. }))
     {
         return Err(denied(
             "Profile intent must select a business scope of its own Realm",
@@ -541,7 +538,9 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let other = ScopeRef::realm(arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [132;32])));
+        let other = ScopeRef::realm(arkret_wire::RealmId::from_event_id(
+            &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [132; 32]),
+        ));
         renamed.profile_fields.insert(
             "applet_interaction".into(),
             json!({"effective_scope":other,"mode":"public"}),

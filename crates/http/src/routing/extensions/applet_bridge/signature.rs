@@ -722,10 +722,7 @@ async fn active_install_for_service_id(
 ) -> Result<Option<AppletRecord>, AppError> {
     // Existing PK is exactly (Applet, Service, full scope). Unsupported scopes
     // had no matching row in the old scan, and must not become an internal error.
-    if !matches!(
-        scope,
-        arkret_wire::ScopeRef::Realm { .. }
-    ) {
+    if !matches!(scope, arkret_wire::ScopeRef::Realm { .. }) {
         return Ok(None);
     }
     Ok(applet_record(state, applet_id, source_id, scope)

@@ -110,7 +110,9 @@ pub(crate) async fn commit_rsvp_current_state_in_connection(
     }
     let object: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(target.value.clone()).map_err(PersistenceError::database)?;
-    let expected_scope = arkret_wire::ScopeRef::Realm { realm_id: object.realm_id };
+    let expected_scope = arkret_wire::ScopeRef::Realm {
+        realm_id: object.realm_id,
+    };
     if event.scope_ref != expected_scope {
         return Err(refused("not_found", "RSVP target is unavailable"));
     }

@@ -548,7 +548,9 @@ async fn commit_invite_cancel(
 /// `ak.invite.accept` is `subject_only` (`authz/capabilities.md` §13,
 /// decision 0113).
 pub(crate) async fn check_accept(
-    conn: &mut AsyncPgConnection, event: &arkret_wire::Event, payload: &InviteAcceptPayload,
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    payload: &InviteAcceptPayload,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<chrono::DateTime<chrono::Utc>> {
     let realm_id = event.realm_id.as_str();
@@ -629,7 +631,14 @@ async fn commit_invite_accept(
         commit,
     )
     .await?;
-    release_live_target(conn, realm_id, &payload.invite_id, &payload.invitee_account_id, commit).await
+    release_live_target(
+        conn,
+        realm_id,
+        &payload.invite_id,
+        &payload.invitee_account_id,
+        commit,
+    )
+    .await
 }
 
 /// Admit and write the registered Invite typed current results of `event`.
@@ -700,7 +709,6 @@ pub struct PgInviteCurrentStateStore {
 
 #[async_trait::async_trait]
 impl coland_storage::InviteCurrentStateStore for PgInviteCurrentStateStore {
-
     async fn join_policy(&self, realm: &arkret_wire::RealmId) -> PersistenceResult<Option<Value>> {
         let mut conn = crate::pg_conn(&self.pool).await?;
         crate::member_state_admission::join_policy(&mut conn, realm).await

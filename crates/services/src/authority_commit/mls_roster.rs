@@ -232,13 +232,22 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
             return false;
         }
         if let MlsRosterRecord::Add {
-            claim_attestation, claim_issuer_resolution, proposal_wire_base64url, ..
+            claim_attestation,
+            claim_issuer_resolution,
+            proposal_wire_base64url,
+            ..
         } = record
         {
             if !claims.insert(claim_attestation.claim_id.as_str())
                 || record.validate_shape().is_err()
-                || arkret::verify_mls_claim_add_proposal(proposal_wire_base64url,claim_attestation).is_err()
-                || arkret::verify_keypackage_claim_attestation(claim_attestation, &claim_attestation.issuer_station_id, claim_issuer_resolution).is_err()
+                || arkret::verify_mls_claim_add_proposal(proposal_wire_base64url, claim_attestation)
+                    .is_err()
+                || arkret::verify_keypackage_claim_attestation(
+                    claim_attestation,
+                    &claim_attestation.issuer_station_id,
+                    claim_issuer_resolution,
+                )
+                .is_err()
             {
                 return false;
             }
@@ -541,24 +550,56 @@ mod tests {
         )
         .unwrap();
         let agent_method = DidUrl::new("did:web:member.example#runtime").unwrap();
-        let endpoint = MlsWelcomeRecipientEndpoint::AgentRuntime {verification_method:agent_method.clone()};
-        let authorization = event(14);
-        let identity = arkret_mls::ArkretMlsIdentity::new_agent(actor.clone(),agent_method.clone(),authorization.clone(),
-            arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(signer.clone())).unwrap();
-        let package = identity.key_package_record().unwrap();
-        let mut wire = vec![0,1];
-        wire.extend(arkret_canonical::base64url_decode(&package.keypackage).unwrap());
-        let mut attestation=arkret_wire::KeyPackageClaimAttestation {
-            issuer_station_id:station.clone(),source_station_id:station.clone(),claim_request_id:Base64UrlString::new("0123456789012345678901").unwrap(),
-            request_digest:Hash::new(arkret_canonical::sha256_digest(b"original request")).unwrap(),claim_id,
-            intended_realm_id:realm_id.clone(),effective_scope:scope.clone(),mls_group_id:group,target_membership_commit_id:None,
-            requester_actor_id:actor.clone(),actor_id:actor.clone(),endpoint:endpoint.clone(),authorization_event_ref:authorization,
-            keypackage_ref:NonEmptyString::new(package.keypackage_ref.as_str()).unwrap(),
-            leaf_signature_key_base64url:Base64UrlString::new(arkret_canonical::base64url_encode(signer.verifying_key().to_bytes())).unwrap(),
-            claim_authority_ref:None,claimed_at:at,expires_at:at+chrono::Duration::hours(1),leaf_allocation_digest:None,
-            signature:KeyOperationSignature {kid:NonEmptyString::new(method.as_str()).unwrap(),signature_algorithm:None,signature:Base64UrlString::new("AQ").unwrap()},
+        let endpoint = MlsWelcomeRecipientEndpoint::AgentRuntime {
+            verification_method: agent_method.clone(),
         };
-        attestation.signature=arkret_signatures::keypackages::sign_keypackage_signing_input(&seed,&method,&attestation.signing_bytes().unwrap()).unwrap();
+        let authorization = event(14);
+        let identity = arkret_mls::ArkretMlsIdentity::new_agent(
+            actor.clone(),
+            agent_method.clone(),
+            authorization.clone(),
+            arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(signer.clone()),
+        )
+        .unwrap();
+        let package = identity.key_package_record().unwrap();
+        let mut wire = vec![0, 1];
+        wire.extend(arkret_canonical::base64url_decode(&package.keypackage).unwrap());
+        let mut attestation = arkret_wire::KeyPackageClaimAttestation {
+            issuer_station_id: station.clone(),
+            source_station_id: station.clone(),
+            claim_request_id: Base64UrlString::new("0123456789012345678901").unwrap(),
+            request_digest: Hash::new(arkret_canonical::sha256_digest(b"original request"))
+                .unwrap(),
+            claim_id,
+            intended_realm_id: realm_id.clone(),
+            effective_scope: scope.clone(),
+            mls_group_id: group,
+            target_membership_commit_id: None,
+            requester_actor_id: actor.clone(),
+            actor_id: actor.clone(),
+            endpoint: endpoint.clone(),
+            authorization_event_ref: authorization,
+            keypackage_ref: NonEmptyString::new(package.keypackage_ref.as_str()).unwrap(),
+            leaf_signature_key_base64url: Base64UrlString::new(arkret_canonical::base64url_encode(
+                signer.verifying_key().to_bytes(),
+            ))
+            .unwrap(),
+            claim_authority_ref: None,
+            claimed_at: at,
+            expires_at: at + chrono::Duration::hours(1),
+            leaf_allocation_digest: None,
+            signature: KeyOperationSignature {
+                kid: NonEmptyString::new(method.as_str()).unwrap(),
+                signature_algorithm: None,
+                signature: Base64UrlString::new("AQ").unwrap(),
+            },
+        };
+        attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &seed,
+            &method,
+            &attestation.signing_bytes().unwrap(),
+        )
+        .unwrap();
 
         MlsRosterAuthorityFacts {
             sidecar_backup_strategy: None,
@@ -582,8 +623,14 @@ mod tests {
                     commit_event_ref: commit,
                     consumed_proposal_ordinal: 0,
                     sender_actor_id: actor,
-                    proposal_wire_base64url: Base64UrlString::new(arkret_canonical::base64url_encode(wire)).unwrap(),
-                    claim_attestation:attestation,commit_stream_position:2,epoch:1,claim_issuer_resolution:resolution,
+                    proposal_wire_base64url: Base64UrlString::new(
+                        arkret_canonical::base64url_encode(wire),
+                    )
+                    .unwrap(),
+                    claim_attestation: attestation,
+                    commit_stream_position: 2,
+                    epoch: 1,
+                    claim_issuer_resolution: resolution,
                 },
             ],
         }
@@ -608,13 +655,20 @@ mod tests {
         }
         assert!(!verify_historical_proofs(&absent_resolution));
         let mut altered = facts.clone();
-        if let MlsRosterRecord::Add {claim_attestation,..}=&mut altered.records[1] {
-            claim_attestation.signature.signature=Base64UrlString::new("AQ").unwrap();
+        if let MlsRosterRecord::Add {
+            claim_attestation, ..
+        } = &mut altered.records[1]
+        {
+            claim_attestation.signature.signature = Base64UrlString::new("AQ").unwrap();
         }
         assert!(!verify_historical_proofs(&altered));
         let mut wrong_package = facts.clone();
-        if let MlsRosterRecord::Add {proposal_wire_base64url,..}=&mut wrong_package.records[1] {
-            *proposal_wire_base64url=Base64UrlString::new("AAE").unwrap();
+        if let MlsRosterRecord::Add {
+            proposal_wire_base64url,
+            ..
+        } = &mut wrong_package.records[1]
+        {
+            *proposal_wire_base64url = Base64UrlString::new("AAE").unwrap();
         }
         assert!(!verify_historical_proofs(&wrong_package));
         let mut duplicate = facts;
@@ -712,10 +766,19 @@ mod tests {
     #[test]
     fn signed_roster_pages_pack_complete_closures_under_two_mib() {
         let mut facts = signed_add_facts();
-        let MlsRosterRecord::Genesis { genesis_event_ref, .. } = &facts.records[0] else {
+        let MlsRosterRecord::Genesis {
+            genesis_event_ref, ..
+        } = &facts.records[0]
+        else {
             panic!("fixture starts with Genesis")
         };
-        let MlsRosterRecord::Add { claim_attestation: attestation, commit_event_ref, epoch, .. } = &facts.records[1] else {
+        let MlsRosterRecord::Add {
+            claim_attestation: attestation,
+            commit_event_ref,
+            epoch,
+            ..
+        } = &facts.records[1]
+        else {
             panic!("fixture has one Add")
         };
         let attestation = attestation.clone();

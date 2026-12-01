@@ -84,7 +84,6 @@ pub(crate) fn action(event: &Event) -> PersistenceResult<CapabilityActionId> {
 
 pub(crate) fn device_actions(event: &Event) -> PersistenceResult<Vec<CapabilityActionId>> {
     Ok(vec![action(event)?])
-
 }
 
 pub(crate) async fn installation(
@@ -97,7 +96,8 @@ pub(crate) async fn installation(
     let actual_action = action(event)?;
     let encrypted=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.mls.genesis' AND c.realm_id=$1 AND e.envelope->'scope_ref'=$2)) AS value")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(event.scope_ref)).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let mls_join = event.kind == EventKind::MemberState && actual_action == CapabilityActionId::AppletJoin
+    let mls_join = event.kind == EventKind::MemberState
+        && actual_action == CapabilityActionId::AppletJoin
         && encrypted.value.as_bool() != Some(false);
 
     if event.actor_id != authority.actor_id
@@ -143,9 +143,7 @@ pub(crate) async fn installation_for_device(
     at: chrono::DateTime<chrono::Utc>,
     writer: bool,
 ) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
-    if !matches!(scope, ScopeRef::Realm { .. })
-        || !authority.scopes.permits(scope, actions)
-    {
+    if !matches!(scope, ScopeRef::Realm { .. }) || !authority.scopes.permits(scope, actions) {
         return Err(denied("native resource exceeds its original Device pair"));
     }
     crate::boxed_future(|| {
@@ -164,9 +162,7 @@ pub(crate) async fn installation_for_keypackage_publication(
     at: chrono::DateTime<chrono::Utc>,
     writer: bool,
 ) -> PersistenceResult<(arkret_models_integration::AppletRegistrationPayload, Value)> {
-    if !matches!(scope, ScopeRef::Realm { .. })
-        || !authority.scopes.contains_scope(scope)
-    {
+    if !matches!(scope, ScopeRef::Realm { .. }) || !authority.scopes.contains_scope(scope) {
         return Err(denied(
             "native KeyPackage exceeds its original Device scope",
         ));
@@ -399,7 +395,9 @@ pub(crate) async fn select_management(
         EventKind::MemberState => AppletPolicyOperation::Join,
         EventKind::MessageCreate
         | EventKind::MessageRedact
-        | EventKind::StrandCreate | EventKind::MlsGenesis | EventKind::MlsCommit => AppletPolicyOperation::Execute,
+        | EventKind::StrandCreate
+        | EventKind::MlsGenesis
+        | EventKind::MlsCommit => AppletPolicyOperation::Execute,
         _ => AppletPolicyOperation::Publish,
     };
     let service = ActorId::service(registration.service_id.clone());

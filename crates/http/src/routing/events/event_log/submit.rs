@@ -14,10 +14,7 @@ fn stamp_projection_operation_received_at(
     operation: &mut arkret_event_draft::ProjectedEventOperation,
     received_at: chrono::DateTime<chrono::Utc>,
 ) {
-    if !matches!(
-        &operation.event_kind,
-        arkret_wire::EventKind::MemberState
-    ) {
+    if !matches!(&operation.event_kind, arkret_wire::EventKind::MemberState) {
         return;
     }
     let Some(payload) = operation.payload.as_object_mut() else {

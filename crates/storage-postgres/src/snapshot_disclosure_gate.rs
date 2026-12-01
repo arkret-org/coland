@@ -11,8 +11,8 @@
 //! join stream's history floor (`federation.md` section 4.1.1).
 
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, CurrentSelector, CurrentState, EventKind,
-    ReadableFloor, RealmId, StreamHistoryFloor,
+    AccountId, ActorId, CommitStreamRef, CurrentSelector, CurrentState, EventKind, ReadableFloor,
+    RealmId, StreamHistoryFloor,
 };
 use diesel::sql_types::Text as SqlText;
 
@@ -601,19 +601,19 @@ async fn current_bootstrap_join_in_connection(
     membership_commit_id: &arkret_wire::RealmCommitId,
 ) -> PersistenceResult<Option<JoinPositionRow>> {
     sql_query(
-            "SELECT membership.current_stream_position,covering.stream_ref FROM ( \
+        "SELECT membership.current_stream_position,covering.stream_ref FROM ( \
              SELECT current_stream_position,current_commit_id FROM member_state_current_states \
              WHERE realm_id=$1 AND member_id=$2 AND membership='join' AND current_commit_id=$3 \
              ) membership JOIN realm_commits covering ON covering.realm_id=$1 \
              AND covering.commit_id=membership.current_commit_id \
              AND covering.stream_position=membership.current_stream_position",
-        )
-        .bind::<Text, _>(realm_id.as_str())
-        .bind::<Text, _>(ActorId::account(account.clone()).to_string())
-        .bind::<Text, _>(membership_commit_id.as_str())
-        .get_result::<JoinPositionRow>(&mut *conn)
-        .await
-        .optional()
+    )
+    .bind::<Text, _>(realm_id.as_str())
+    .bind::<Text, _>(ActorId::account(account.clone()).to_string())
+    .bind::<Text, _>(membership_commit_id.as_str())
+    .get_result::<JoinPositionRow>(&mut *conn)
+    .await
+    .optional()
     .map_err(PersistenceError::database)
 }
 
@@ -1497,7 +1497,10 @@ pub(crate) fn disclose_to_actor(
             ..
         } = row;
         let object_scope = |value: &serde_json::Value| -> PersistenceResult<CommitStreamRef> {
-            if value.get("scope_circle_id").is_some_and(|scope| !scope.is_null()) {
+            if value
+                .get("scope_circle_id")
+                .is_some_and(|scope| !scope.is_null())
+            {
                 return Err(rejected("object contains an unsupported private scope"));
             }
             Ok(realm_stream.clone())
@@ -2188,9 +2191,7 @@ pub(crate) fn disclose_to_actor(
                 strand_id: strand_id.clone(),
             })?)
             .map_err(PersistenceError::database)?;
-        if strand.id.as_ref() != Some(strand_id)
-            || strand.realm_id != material.realm_id
-        {
+        if strand.id.as_ref() != Some(strand_id) || strand.realm_id != material.realm_id {
             return Err(rejected("position Strand visibility is not proved"));
         }
         let board: arkret_models_collaboration::objects::space::Space =
@@ -3120,20 +3121,20 @@ mod tests {
     #[test]
     fn product_policy_disclosure_preserves_scope_and_signed_values_below_floor() {
         for kind in ["access", "moderation"] {
-                let (caller, mut material, facts) = joined_fixture();
-                let policy_id =
-                    arkret_wire::PolicyId::new("ak:policy:0198ff00-0000-7000-8000-000000000001")
-                        .unwrap();
-                let value = json!({"schema":"ak.schema.policy.v1","id":policy_id,
+            let (caller, mut material, facts) = joined_fixture();
+            let policy_id =
+                arkret_wire::PolicyId::new("ak:policy:0198ff00-0000-7000-8000-000000000001")
+                    .unwrap();
+            let value = json!({"schema":"ak.schema.policy.v1","id":policy_id,
                     "realm_id":realm_id(),"policy_kind":kind,
                     "rules":[{"rule_id":"typing","kind":"action","effect":"deny",
                         "actions":["ak.typing.broadcast"]}],"default_effect":"allow",
                     "created_by":ActorId::account(caller.clone()),
                     "created_at":"2026-10-05T12:00:00.000Z"});
-                let mut policy = row(CurrentSelector::Policy { policy_id }, 1, value);
-                material.current_state_entries.push(policy.clone());
-                let disclosed = disclose_to_account(material.clone(), &caller, &facts).unwrap();
-                assert!(disclosed.current_state_entries.contains(&policy));
+            let mut policy = row(CurrentSelector::Policy { policy_id }, 1, value);
+            material.current_state_entries.push(policy.clone());
+            let disclosed = disclose_to_account(material.clone(), &caller, &facts).unwrap();
+            assert!(disclosed.current_state_entries.contains(&policy));
         }
     }
 
@@ -3401,9 +3402,24 @@ mod tests {
     fn bootstrap_join_changes_only_its_own_stream_floor_and_content_interval() {
         let (caller, material, facts) = fixture();
         let mut disclosed = disclose_to_account(material, &caller, &facts).unwrap();
-        let stream = CommitStreamRef::Sidecar { realm_id: realm_id(), sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x51)) };
-        disclosed.visible_stream_heads.push(arkret_wire::CommitStreamHead {stream_ref:stream.clone(), stream_position:4, commit_id:RealmCommitId::from_digest([5;32])});
-        disclosed.retention_and_history_floor.stream_floors.push(arkret_wire::StreamHistoryFloor {stream_ref:stream.clone(),oldest_position:0});
+        let stream = CommitStreamRef::Sidecar {
+            realm_id: realm_id(),
+            sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x51)),
+        };
+        disclosed
+            .visible_stream_heads
+            .push(arkret_wire::CommitStreamHead {
+                stream_ref: stream.clone(),
+                stream_position: 4,
+                commit_id: RealmCommitId::from_digest([5; 32]),
+            });
+        disclosed
+            .retention_and_history_floor
+            .stream_floors
+            .push(arkret_wire::StreamHistoryFloor {
+                stream_ref: stream.clone(),
+                oldest_position: 0,
+            });
         anchor_bootstrap_join(
             &mut disclosed,
             &stream,

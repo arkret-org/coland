@@ -260,8 +260,7 @@ pub(super) async fn capture_source_result(
             }
             let claim = result.claim_outcome.as_ref().is_none_or(|o| {
                 o.claim_receipt.destination_id != issuer
-                    || arkret::verify_keypackage_claim_outcome(o, history)
-                    .is_ok()
+                    || arkret::verify_keypackage_claim_outcome(o, history).is_ok()
             });
             let consume = result.consume_receipt.as_ref().is_none_or(|r| {
                 let own = r

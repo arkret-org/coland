@@ -333,7 +333,9 @@ pub(crate) async fn read_visibility_in_connection(
     };
     let strand_current: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(strand.value.clone()).map_err(PersistenceError::database)?;
-    let scope = ScopeRef::Realm { realm_id: strand_current.realm_id };
+    let scope = ScopeRef::Realm {
+        realm_id: strand_current.realm_id,
+    };
 
     if strand.value.get("state").and_then(Value::as_str) != Some("active")
         || event.scope_ref != scope
@@ -445,8 +447,7 @@ pub(crate) async fn begin_in_connection(
                     .access_kind;
                 if matches!(
                     kind,
-                    AuditAccessedKind::WatchAuditRead
-                        | AuditAccessedKind::WatchSetOthers
+                    AuditAccessedKind::WatchAuditRead | AuditAccessedKind::WatchSetOthers
                 ) {
                     return Err(conflict(
                         "failed_precondition: audit requires its registered unit or read command",
@@ -613,7 +614,9 @@ pub(crate) async fn begin_in_connection(
                     )
                     .await?,
                 ));
-            } else { return Err(conflict("unsupported audited business operation").into()); }
+            } else {
+                return Err(conflict("unsupported audited business operation").into());
+            }
             let audit = &batch.events[1].authority_commit;
             accepted_actions.push((
                 1,

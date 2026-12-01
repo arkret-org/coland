@@ -478,23 +478,34 @@ async fn terminal_child_consumer_case() {
             arkret_wire::EventKind::StrandRestore,
             serde_json::json!({"target_ref":public_strand}),
         ),
-        (arkret_wire::EventKind::StrandCreate, serde_json::to_value(&strand_create_request(&unit).authority_commit.event.payload).unwrap()),
+        (
+            arkret_wire::EventKind::StrandCreate,
+            serde_json::to_value(&strand_create_request(&unit).authority_commit.event.payload)
+                .unwrap(),
+        ),
     ] {
         let fresh = event(
             kind,
-            arkret_wire::ScopeRef::Realm { realm_id: realm.clone() },
+            arkret_wire::ScopeRef::Realm {
+                realm_id: realm.clone(),
+            },
             &actor.principal_id,
             &actor.station_id,
             payload,
             fresh_at,
         );
-        let request = ordinary_realm::request_for_event(&terminal.authority_commit, fresh, fresh_at);
+        let request =
+            ordinary_realm::request_for_event(&terminal.authority_commit, fresh, fresh_at);
         let request = lifecycle_future(|| source_if_human(&pool, request)).await;
         arkret_schema::validate_event_for_submit(&request.authority_commit.event).unwrap();
         let error = lifecycle_future(|| uow.commit_event(request.clone()))
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("failed_precondition"), "{:?}: {error}", request.authority_commit.event.kind);
+        assert!(
+            error.to_string().contains("failed_precondition"),
+            "{:?}: {error}",
+            request.authority_commit.event.kind
+        );
         assert!(
             error.to_string().contains("the Realm is terminal"),
             "{error}"

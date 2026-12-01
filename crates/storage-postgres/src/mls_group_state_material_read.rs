@@ -212,7 +212,10 @@ async fn read_with_authority(
 ) -> PersistenceResult<Read> {
     let caller = &request.caller_actor_id;
     if matches!(request.effective_scope, ScopeRef::Sidecar { .. })
-        && (source_peer.is_some() || !caller.as_account_id().is_some_and(|account| &account.station_id == issuer))
+        && (source_peer.is_some()
+            || !caller
+                .as_account_id()
+                .is_some_and(|account| &account.station_id == issuer))
     {
         return Ok(Read::NotFound);
     }

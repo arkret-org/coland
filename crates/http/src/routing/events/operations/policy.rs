@@ -345,8 +345,6 @@ mod tests {
             Err("sidecar_create_denied")
         );
     }
-
-
 }
 
 async fn validate_agent_grant_ceiling(

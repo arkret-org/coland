@@ -398,9 +398,13 @@ pub(crate) async fn event_visible_to_session(
     let Some(session_actor) = session_actor_id(state, session) else {
         return false;
     };
-    let Some(scope) = record.envelope.get("scope_ref")
+    let Some(scope) = record
+        .envelope
+        .get("scope_ref")
         .and_then(|raw| serde_json::from_value::<arkret_wire::ScopeRef>(raw.clone()).ok())
-    else { return false; };
+    else {
+        return false;
+    };
     if session_actor.to_string() == record.actor_id {
         return true;
     }
@@ -453,7 +457,12 @@ pub(crate) async fn event_visible_to_session(
     }
     match canonical_realm_id_for_record(record) {
         Some(realm_id) => {
-            if !matches!(scope, arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::RealmGenesis) { return false; }
+            if !matches!(
+                scope,
+                arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::RealmGenesis
+            ) {
+                return false;
+            }
             // Agent PCR Events are authored as the Agent Actor, while the
             // delegated human controller owns the device key that signs the
             // accepted Seal. The controller must be able to resolve the exact

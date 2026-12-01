@@ -87,12 +87,19 @@ pub(crate) async fn verify_self_event_submission_producer_key(
 }
 
 pub(super) async fn verify_compensation_executor(
-    state: &AppState, session: &SessionIdentityState, event: &Event,
-) -> ServiceResult<(SelfProducerCommitGuard, arkret_signatures::PublicKeyMaterial)> {
-    if !arkret_models_collaboration::authority_commit::uses_compensation_delegation(event) || session.agent_session().is_some() {
+    state: &AppState,
+    session: &SessionIdentityState,
+    event: &Event,
+) -> ServiceResult<(
+    SelfProducerCommitGuard,
+    arkret_signatures::PublicKeyMaterial,
+)> {
+    if !arkret_models_collaboration::authority_commit::uses_compensation_delegation(event)
+        || session.agent_session().is_some()
+    {
         return Err(rejected("invalid Account Device compensation execution"));
     }
-    verify_self_event_producer_key_inner(state,session,event,false,true).await
+    verify_self_event_producer_key_inner(state, session, event, false, true).await
 }
 
 async fn verify_self_event_producer_key_inner(

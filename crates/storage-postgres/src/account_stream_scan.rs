@@ -170,10 +170,7 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
         }
     };
     let Some(floor) = floor else {
-        if matches!(
-            request.stream_ref,
-            CommitStreamRef::Sidecar { .. }
-        ) {
+        if matches!(request.stream_ref, CommitStreamRef::Sidecar { .. }) {
             return Ok(AccountStreamScan::NotAuthorized);
         }
         return Ok(AccountStreamScan::Unproved(
@@ -584,10 +581,9 @@ pub(crate) async fn caller_realm_floor_in_connection(
     realm_id: &arkret_wire::RealmId,
     caller: &ActorId,
 ) -> PersistenceResult<Option<ReadableFloor>> {
-    let controller = crate::agent_management_admission::read_controller_in_connection(
-        conn, realm_id, caller,
-    )
-    .await?;
+    let controller =
+        crate::agent_management_admission::read_controller_in_connection(conn, realm_id, caller)
+            .await?;
     let Some(mut floor) = member_realm_floor_in_connection(conn, realm_id, caller).await? else {
         return Ok(None);
     };
@@ -994,16 +990,15 @@ async fn peer_holds_full_event(
     // The interval already proves this peer's right through a leave/ban.
     // Its terminating membership fact must remain consumable after the
     // member ceases to be current; no content right follows from it.
-    if matches!(
-        event.kind,
-        arkret_wire::EventKind::MemberState
-    ) && matches!(
-        event
-            .payload
-            .get("membership")
-            .and_then(serde_json::Value::as_str),
-        Some("leave" | "ban")
-    ) && let Some(target) = event.payload.get("member_id")
+    if matches!(event.kind, arkret_wire::EventKind::MemberState)
+        && matches!(
+            event
+                .payload
+                .get("membership")
+                .and_then(serde_json::Value::as_str),
+            Some("leave" | "ban")
+        )
+        && let Some(target) = event.payload.get("member_id")
     {
         let member: ActorId =
             serde_json::from_value(target.clone()).map_err(PersistenceError::database)?;

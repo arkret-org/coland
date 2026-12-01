@@ -1291,12 +1291,6 @@ async fn profile_accountability_is_judged_at_the_commit_time_coordinate() {
     );
 }
 
-
-
-
-
-
-
 #[tokio::test]
 async fn act_on_behalf_agent_selection_and_grant_do_not_replace_accepted_current_or_approval() {
     let state = test_state();
@@ -1693,8 +1687,6 @@ async fn act_on_behalf_agent_requires_fresh_approval_request() {
         "dependency_missing"
     );
 }
-
-
 
 #[tokio::test]
 async fn moderation_decision_checks_issuer_capability_not_sender_spoof() {

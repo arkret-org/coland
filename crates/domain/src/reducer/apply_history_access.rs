@@ -65,5 +65,4 @@ impl ProjectionState {
                 .to_owned(),
         }
     }
-
 }

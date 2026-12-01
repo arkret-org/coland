@@ -122,7 +122,9 @@ pub(crate) async fn snapshot_rows_in_connection(
                     .ok_or_else(|| corrupt("Relation current has no exact covering Commit"))?,
             )
             .map_err(PersistenceError::database)?;
-            let expected = arkret_wire::CommitStreamRef::Realm { realm_id: realm_id.clone() };
+            let expected = arkret_wire::CommitStreamRef::Realm {
+                realm_id: realm_id.clone(),
+            };
             if source_stream_ref != expected {
                 return Err(corrupt(
                     "Relation current source differs from its value scope",
@@ -162,7 +164,10 @@ pub(crate) async fn authorize_relation_write_in_connection(
 ) -> PersistenceResult<()> {
     if event.scope_ref != arkret_wire::ScopeRef::realm(event.realm_id.clone())
         || commit.event_ref != event.event_id
-        || commit.stream_ref != (arkret_wire::CommitStreamRef::Realm { realm_id: event.realm_id.clone() })
+        || commit.stream_ref
+            != (arkret_wire::CommitStreamRef::Realm {
+                realm_id: event.realm_id.clone(),
+            })
     {
         return Err(precondition(
             "Relation write differs from its accepting source stream",
@@ -171,7 +176,8 @@ pub(crate) async fn authorize_relation_write_in_connection(
     crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
         conn, event, commit, prepared,
     )
-    .await.map(|_| ())
+    .await
+    .map(|_| ())
 }
 
 async fn endpoint_home(
@@ -209,22 +215,33 @@ pub(crate) async fn require_relation_value_scope_in_connection(
     created: bool,
 ) -> PersistenceResult<()> {
     for value in before.into_iter().chain(std::iter::once(after)) {
-        if value.realm_id != event.realm_id || value.effective_scope.as_ref().is_some_and(|scope| scope != &event.scope_ref) {
+        if value.realm_id != event.realm_id
+            || value
+                .effective_scope
+                .as_ref()
+                .is_some_and(|scope| scope != &event.scope_ref)
+        {
             return Err(precondition(arkret_wire::ReasonCode::SCOPE_REF_MISMATCH));
         }
     }
     let relation_kind = after.relation_kind.as_str();
-    if !created || !arkret_models_collaboration::objects::relation::relation_kind_is_structural(relation_kind) {
+    if !created
+        || !arkret_models_collaboration::objects::relation::relation_kind_is_structural(
+            relation_kind,
+        )
+    {
         return Ok(());
     }
     for endpoint in [&after.from_ref, &after.to_ref] {
         let Some(endpoint) = endpoint.as_object_ref() else {
-            return Err(precondition("structural Relation requires object endpoints"));
+            return Err(precondition(
+                "structural Relation requires object endpoints",
+            ));
         };
         let home = endpoint_home(conn, endpoint).await?;
         if home
-                .as_ref()
-                .is_none_or(|home| home.realm_id != event.realm_id.as_str())
+            .as_ref()
+            .is_none_or(|home| home.realm_id != event.realm_id.as_str())
         {
             return Err(PersistenceError::Conflict(format!(
                 "{}: structural Relation endpoint {endpoint} is not an object of this Realm",
@@ -239,7 +256,8 @@ pub(crate) async fn require_relation_value_scope_in_connection(
     };
     if let Some(parent_id) = container.filter(|reference| reference.starts_with("ak:space:")) {
         let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
-        crate::space_current_states::require_parent_in_connection(conn, event, position, parent_id).await?;
+        crate::space_current_states::require_parent_in_connection(conn, event, position, parent_id)
+            .await?;
     }
     Ok(())
 }

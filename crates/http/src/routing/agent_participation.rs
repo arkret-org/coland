@@ -55,7 +55,9 @@ pub(crate) fn scope_keys_for_message(
         return Some(keys);
     }
     let projection = state.projections().snapshot();
-    if projection.strands.get(strand_id)?.realm_id != realm_id { return None; }
+    if projection.strands.get(strand_id)?.realm_id != realm_id {
+        return None;
+    }
     keys.push(strand_scope_key(realm_id, strand_id));
     Some(keys)
 }

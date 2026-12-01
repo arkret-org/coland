@@ -215,7 +215,11 @@ pub(crate) async fn require_current(
             .get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(unresolved)?;
         let object: arkret_models_collaboration::objects::strand::Strand =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-        if object.realm_id != event.realm_id || object.id.as_ref().map(|id| id.as_str()) != Some(strand) { return Err(unresolved()); }
+        if object.realm_id != event.realm_id
+            || object.id.as_ref().map(|id| id.as_str()) != Some(strand)
+        {
+            return Err(unresolved());
+        }
         scopes.push(format!("strand:{}:{strand}", event.realm_id));
     }
     let mut effective = if foreign_message {

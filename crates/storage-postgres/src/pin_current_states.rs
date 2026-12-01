@@ -68,7 +68,11 @@ async fn object_scope(
         .ok_or_else(absent)?;
     let stream: CommitStreamRef =
         serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
-    if row.value.get("scope_circle_id").is_some_and(|field| !field.is_null()) {
+    if row
+        .value
+        .get("scope_circle_id")
+        .is_some_and(|field| !field.is_null())
+    {
         return Err(absent());
     }
     match stream {

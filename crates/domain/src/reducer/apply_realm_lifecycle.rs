@@ -528,7 +528,6 @@ impl ProjectionState {
         }
     }
 
-
     /// COT-06-004 — apply `ak.realm.set_default_strand`. Points the Realm's
     /// `default_strand_id` at `payload.strand_id`. The named Strand MUST already be
     /// projected in this Realm (else `failed_precondition` — no dangling
@@ -1048,8 +1047,6 @@ impl ProjectionState {
                 orphaned_count += 1;
             }
         }
-
-
 
         tracing::info!(
             terminal_realm_id = %terminal_realm_id,

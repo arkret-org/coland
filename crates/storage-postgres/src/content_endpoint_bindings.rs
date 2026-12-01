@@ -80,18 +80,36 @@ pub(crate) async fn install_in_connection(
     } else {
         None
     };
-    for proposal in installation.consumed_proposals.iter().filter(|p| p.proposal_type == 3) {
-        let before = proposal.target_before.as_ref().ok_or_else(|| invalid("Remove lacks pre-Commit provenance"))?;
-        let prior = old.get(&i64::from(before.leaf_index)).ok_or_else(|| invalid("missing pre-Commit leaf origin"))?;
-        if prior.leaf_signature_key != before.signature_key.as_str() || prior.actor_id != serde_json::json!(before.actor_id) {
+    for proposal in installation
+        .consumed_proposals
+        .iter()
+        .filter(|p| p.proposal_type == 3)
+    {
+        let before = proposal
+            .target_before
+            .as_ref()
+            .ok_or_else(|| invalid("Remove lacks pre-Commit provenance"))?;
+        let prior = old
+            .get(&i64::from(before.leaf_index))
+            .ok_or_else(|| invalid("missing pre-Commit leaf origin"))?;
+        if prior.leaf_signature_key != before.signature_key.as_str()
+            || prior.actor_id != serde_json::json!(before.actor_id)
+        {
             return Err(invalid("Remove differs from the exact pre-Commit endpoint"));
         }
-        sql_query("INSERT INTO mls_removed_leaf_origins
+        sql_query(
+            "INSERT INTO mls_removed_leaf_origins
             (scope_key,origin_event_ref,origin_signature_key,removal_event_ref,removal_ordinal)
-            VALUES ($1,$2,$3,$4,$5)")
-            .bind::<Text,_>(&key).bind::<Text,_>(&prior.origin_event_ref).bind::<Text,_>(&prior.origin_signature_key)
-            .bind::<Text,_>(event.event_id.as_str()).bind::<BigInt,_>(i64::try_from(proposal.ordinal).map_err(PersistenceError::database)?)
-            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind::<Text, _>(&key)
+        .bind::<Text, _>(&prior.origin_event_ref)
+        .bind::<Text, _>(&prior.origin_signature_key)
+        .bind::<Text, _>(event.event_id.as_str())
+        .bind::<BigInt, _>(i64::try_from(proposal.ordinal).map_err(PersistenceError::database)?)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
     }
     sql_query("DELETE FROM mls_endpoint_current_bindings WHERE scope_key=$1")
         .bind::<Text, _>(&key)
@@ -183,9 +201,13 @@ pub(crate) async fn install_in_connection(
         } else {
             let mut binding = None;
             if added {
-                let source = transaction.welcomes.iter()
+                let source = transaction
+                    .welcomes
+                    .iter()
                     .filter_map(|w| w.claim_source.as_ref())
-                    .find(|s| s.claim_attestation.leaf_signature_key_base64url == leaf.signature_key)
+                    .find(|s| {
+                        s.claim_attestation.leaf_signature_key_base64url == leaf.signature_key
+                    })
                     .ok_or_else(|| invalid("new RFC leaf lacks its verified claim authority"))?;
                 let claim = &source.claim_attestation;
                 if claim.actor_id != leaf.actor_id {

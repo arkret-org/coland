@@ -425,16 +425,30 @@ pub(crate) async fn read_in_connection(
             .bind::<Text,_>(&key).bind::<Text,_>(commit_ref.as_str()).bind::<BigInt,_>(row.consumed_proposal_ordinal)
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         else { return Ok(unavailable()); };
-        let Ok(source) = serde_json::from_value::<arkret_models_collaboration::authority_commit::MlsAddClaimSource>(source.payload) else {
+        let Ok(source) = serde_json::from_value::<
+            arkret_models_collaboration::authority_commit::MlsAddClaimSource,
+        >(source.payload) else {
             return Ok(unavailable());
         };
         let claim = source.claim_attestation;
-        let issuer = parsed.actor_id.fixed_route_service_id().unwrap_or(&claim.issuer_station_id);
-        if arkret::verify_keypackage_claim_attestation(&claim, issuer, &source.claim_issuer_resolution).is_err()
+        let issuer = parsed
+            .actor_id
+            .fixed_route_service_id()
+            .unwrap_or(&claim.issuer_station_id);
+        if arkret::verify_keypackage_claim_attestation(
+            &claim,
+            issuer,
+            &source.claim_issuer_resolution,
+        )
+        .is_err()
             || commit.committed_at >= claim.expires_at
-            || claim.effective_scope != request.effective_scope || claim.actor_id != parsed.actor_id
-            || claim.requester_actor_id != sender_actor || claim.leaf_signature_key_base64url != parsed.leaf_signature_key
-            || arkret_canonical::sha256_digest(&parsed.key_package_bytes) != claim.keypackage_ref.as_str() {
+            || claim.effective_scope != request.effective_scope
+            || claim.actor_id != parsed.actor_id
+            || claim.requester_actor_id != sender_actor
+            || claim.leaf_signature_key_base64url != parsed.leaf_signature_key
+            || arkret_canonical::sha256_digest(&parsed.key_package_bytes)
+                != claim.keypackage_ref.as_str()
+        {
             return Ok(unavailable());
         }
         let Ok(proposal_wire_base64url) =
@@ -482,7 +496,6 @@ pub(crate) async fn read_in_connection(
             ratchet_tree_ref: payload.ratchet_tree_ref,
             authority_head_commit_event_ref: head_event.event_id,
             records,
-
         }),
     })
 }

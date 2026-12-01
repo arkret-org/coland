@@ -16,8 +16,10 @@ pub struct InviteCurrent {
 
 #[async_trait]
 pub trait InviteCurrentStateStore: Send + Sync {
-
-    async fn join_policy(&self, realm: &arkret_wire::RealmId) -> PersistenceResult<Option<serde_json::Value>>;
+    async fn join_policy(
+        &self,
+        realm: &arkret_wire::RealmId,
+    ) -> PersistenceResult<Option<serde_json::Value>>;
 
     async fn check_realm_invite_link_preview(
         &self,

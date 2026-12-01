@@ -27,7 +27,9 @@ pub(crate) async fn advance_key_access_revision_in_connection(
     };
     // The writer runs before the new membership row is installed. Only a
     // previously joined member has a membership incarnation to close.
-    if crate::member_state_admission::locked_membership(conn, &event.realm_id, &p.member_id).await? != "join" {
+    if crate::member_state_admission::locked_membership(conn, &event.realm_id, &p.member_id).await?
+        != "join"
+    {
         return Ok(());
     }
     let actor = p.member_id.to_string();
@@ -175,9 +177,13 @@ pub(super) async fn rejoined_claim_deadline(
     if claimed_join.is_none() && generation.payload["departed"] != true {
         return Ok(None);
     }
-    let join = claimed_join.ok_or_else(|| failed_precondition("rejoined recipient needs a claim for its current join"))?;
+    let join = claimed_join.ok_or_else(|| {
+        failed_precondition("rejoined recipient needs a claim for its current join")
+    })?;
     if generation.payload["current"].as_str() != Some(join.as_str()) {
-        return Err(failed_precondition("the claim belongs to a different member generation"));
+        return Err(failed_precondition(
+            "the claim belongs to a different member generation",
+        ));
     }
     Ok(proof.map(|p| p.expires_at))
 }

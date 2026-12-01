@@ -96,7 +96,9 @@ fn foreign_realm_pin_rejects_message_target() {
     let hlc = ServerHlc::new("test");
     seed_scoped_message(&mut state, &hlc);
 
-    let operation = pin_add(serde_json::json!({"kind": "realm", "id": "ak:realm:AbdQDXGeR-uKf6HZP1Mt7cCkg1aM2OhVqu7lVR0WpgiI"}));
+    let operation = pin_add(
+        serde_json::json!({"kind": "realm", "id": "ak:realm:AbdQDXGeR-uKf6HZP1Mt7cCkg1aM2OhVqu7lVR0WpgiI"}),
+    );
     assert_eq!(state.check_pin_scope_safety(&operation), Err("not_found"));
 
     let effect = state.apply(&operation, &hlc);

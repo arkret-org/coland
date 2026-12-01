@@ -100,8 +100,7 @@ pub(super) async fn event_pins(
         effective_scope: event.scope_ref.clone(),
         service_did_document: material.service_did_document.clone(),
     };
-        crate::applet_device_admission::require_installation_binding(conn, event, &guard, at)
-            .await?;
+    crate::applet_device_admission::require_installation_binding(conn, event, &guard, at).await?;
     let (registration, installation) =
         crate::applet_device_admission::installation(conn, event, &guard, at).await?;
     let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(

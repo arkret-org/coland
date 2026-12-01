@@ -106,7 +106,8 @@ pub(crate) fn pin_scope_parts(pin_scope: &Value) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn message_content_from_payload(payload: &Value) -> Value {
-    payload.get("content")
+    payload
+        .get("content")
         .or_else(|| payload.get("encrypted_content"))
         .unwrap_or(payload)
         .clone()

@@ -36,10 +36,7 @@ async fn require_current(
             != Some(guard.authority.authorization_ref.event_id.as_str())
         || record.agent_key_authorize_event_id.is_some()
         || record.endpoint_verification_method.is_some()
-        || !matches!(
-            guard.effective_scope,
-            ScopeRef::Realm { .. }
-        )
+        || !matches!(guard.effective_scope, ScopeRef::Realm { .. })
     {
         return Err(denied(
             "KeyPackage differs from its original Account Device and exact scope",

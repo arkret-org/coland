@@ -144,7 +144,10 @@ async fn usable(
     realm: &RealmId,
     link: &RealmInviteLinkId,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<(RealmInviteLinkDefinitionValue, chrono::DateTime<chrono::Utc>)> {
+) -> PersistenceResult<(
+    RealmInviteLinkDefinitionValue,
+    chrono::DateTime<chrono::Utc>,
+)> {
     let (definition, source) = definition(conn, realm, link).await?;
     if current(conn, realm, link, "realm_invite_link_lifecycle").await?
         != Value::String("active".into())
@@ -172,7 +175,9 @@ async fn usable(
     if count >= i64::from(definition.max_use_count) {
         return Err(unavailable());
     }
-    let deadline = definition.expires_at.min(creator.invitation_horizon(&source, at));
+    let deadline = definition
+        .expires_at
+        .min(creator.invitation_horizon(&source, at));
     Ok((definition, deadline))
 }
 
@@ -201,19 +206,19 @@ pub(crate) async fn preview_in_connection(
 }
 
 pub(crate) async fn check_accept(
-    conn: &mut AsyncPgConnection, event: &Event, at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<(RealmInviteLinkAcceptPayload, String, chrono::DateTime<chrono::Utc>)> {
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<(
+    RealmInviteLinkAcceptPayload,
+    String,
+    chrono::DateTime<chrono::Utc>,
+)> {
     let p: RealmInviteLinkAcceptPayload = payload(event)?;
     if event.actor_id.as_account_id() != Some(&p.subject_account_id) {
         return Err(unavailable());
     }
-    let (definition, deadline) = usable(
-        conn,
-        &event.realm_id,
-        &p.realm_invite_link_id,
-        at,
-    )
-    .await?;
+    let (definition, deadline) = usable(conn, &event.realm_id, &p.realm_invite_link_id, at).await?;
     arkret_signatures::realm_invite_link::verify_realm_invite_link_proof(
         &definition.public_key,
         &p.link_proof,
@@ -233,7 +238,9 @@ pub(crate) async fn check_accept(
     let used = diesel::sql_query("SELECT count(*) AS count FROM realm_invite_link_current_states WHERE realm_id=$1 AND realm_invite_link_id=$2 AND state_kind='realm_invite_link_use' AND subject_account_id=$3")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(p.realm_invite_link_id.as_str()).bind::<Text,_>(&subject)
         .get_result::<CountRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    if used.count != 0 { return Err(unavailable()); }
+    if used.count != 0 {
+        return Err(unavailable());
+    }
     Ok((p, subject, deadline))
 }
 

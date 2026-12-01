@@ -8964,8 +8964,6 @@ async fn owned_consumer_refused_without_effects(
     );
 }
 
-
-
 async fn owned_consumer_quota_scenario() {
     use arkret_wire::{ActorId, ScopeRef};
     let fixture = boxed_owned_consumer_fixture(2).await;
@@ -12624,7 +12622,13 @@ async fn native_reply_preparation_fixture(
     grant_message: bool,
     lifetime: chrono::TimeDelta,
 ) -> NativeReplyPreparationFixture {
-    native_reply_preparation_fixture_with_body(controller_constraints, grant_message, lifetime, true).await
+    native_reply_preparation_fixture_with_body(
+        controller_constraints,
+        grant_message,
+        lifetime,
+        true,
+    )
+    .await
 }
 
 fn native_reply_preparation_fixture_with_body(
@@ -13405,8 +13409,6 @@ async fn agent_content_session_sidecar_desired_precedes_effective_payload_access
     }))
     .await;
 }
-
-
 
 #[tokio::test]
 async fn agent_content_session_owned_grant_requires_current_source_and_never_revives_on_rejoin() {

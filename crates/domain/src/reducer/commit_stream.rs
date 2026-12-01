@@ -160,7 +160,9 @@ mod tests {
 
     fn realm_item(seed: u8, position: u64) -> CommittedEventFullView {
         let realm_id = realm(seed);
-        let scope_ref = ScopeRef::Realm { realm_id: realm_id.clone() };
+        let scope_ref = ScopeRef::Realm {
+            realm_id: realm_id.clone(),
+        };
         let event = test_support::raw_event_at(
             EventKind::MessageCreate.as_str(),
             scope_ref,
@@ -174,11 +176,9 @@ mod tests {
         CommittedEventFullView {
             commit: RealmCommit {
                 producer_signer_fact_digest: None,
-                commit_id: RealmCommitId::from_digest(
-                    [seed.wrapping_add(position as u8); 32],
-                ),
+                commit_id: RealmCommitId::from_digest([seed.wrapping_add(position as u8); 32]),
                 realm_id: realm_id.clone(),
-                stream_ref: CommitStreamRef::Realm {realm_id},
+                stream_ref: CommitStreamRef::Realm { realm_id },
                 stream_position: position,
                 previous_commit_ref: (position > 0).then(|| {
                     RealmCommitId::from_digest(

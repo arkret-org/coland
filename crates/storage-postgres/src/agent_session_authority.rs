@@ -80,9 +80,7 @@ async fn content_target(
                 ));
             }
             let scope = match covering.stream_ref {
-                CommitStreamRef::Realm { ref realm_id }
-                    if realm_id == &current.realm_id =>
-                {
+                CommitStreamRef::Realm { ref realm_id } if realm_id == &current.realm_id => {
                     ScopeRef::Realm {
                         realm_id: realm_id.clone(),
                     }

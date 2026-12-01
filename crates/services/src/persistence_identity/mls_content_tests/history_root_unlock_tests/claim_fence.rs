@@ -474,17 +474,26 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
         target_membership_commit_id: None,
         requester_actor_id: actor.clone(),
         actor_id: actor.clone(),
-        endpoint: MlsWelcomeRecipientEndpoint::Device {device_id: device.clone()},
+        endpoint: MlsWelcomeRecipientEndpoint::Device {
+            device_id: device.clone(),
+        },
         authorization_event_ref: authorize.clone(),
         keypackage_ref: NonEmptyString::new(&row.keypackage_ref).unwrap(),
-        leaf_signature_key_base64url: Base64UrlString::new(arkret_canonical::base64url_encode(leaf.signature_key)).unwrap(),
+        leaf_signature_key_base64url: Base64UrlString::new(arkret_canonical::base64url_encode(
+            leaf.signature_key,
+        ))
+        .unwrap(),
         claim_authority_ref: None,
         claimed_at: at,
         expires_at: request.expires_at,
         leaf_allocation_digest: None,
         signature: operation_signature(station_method.as_str(), [83; 32], b"unsigned construction"),
     };
-    claim_attestation.signature = operation_signature(station_method.as_str(), [83; 32], &claim_attestation.signing_bytes().unwrap());
+    claim_attestation.signature = operation_signature(
+        station_method.as_str(),
+        [83; 32],
+        &claim_attestation.signing_bytes().unwrap(),
+    );
     let claims = vec![KeyPackageClaimRecord {
         claim_id,
         claim_attestation,

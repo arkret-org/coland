@@ -464,8 +464,12 @@ impl ProjectionState {
                 let realm = operation.realm_id.as_str();
                 let restricted = self.realm_default_join_rule(realm) == "knock_restricted";
                 let actor = operation.context.sender.to_string();
-                let membership = self.member(realm, &actor).map_or("leave", |row| row.state.as_str());
-                if membership != (if restricted { "knock" } else { "leave" }) || self.realm_default_join_rule(realm) == "closed" {
+                let membership = self
+                    .member(realm, &actor)
+                    .map_or("leave", |row| row.state.as_str());
+                if membership != (if restricted { "knock" } else { "leave" })
+                    || self.realm_default_join_rule(realm) == "closed"
+                {
                     return Err("gate_check_failed");
                 }
                 (Some(actor), false)
@@ -489,7 +493,8 @@ impl ProjectionState {
             operation.realm_id.as_str(),
             member,
             hard_gates_only,
-            kind == Some(arkret_wire::EventKind::MemberState) && operation.context.sender.to_string() == member,
+            kind == Some(arkret_wire::EventKind::MemberState)
+                && operation.context.sender.to_string() == member,
             operation
                 .payload
                 .get("gate_proofs")
@@ -845,8 +850,6 @@ impl ProjectionState {
                 .to_owned(),
         )
     }
-
-
 
     /// Effective Realm `history_access` projected from its dedicated cell.
     pub fn realm_history_access(&self, realm_id: &str) -> Option<String> {

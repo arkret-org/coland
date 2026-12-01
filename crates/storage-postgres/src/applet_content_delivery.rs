@@ -332,10 +332,7 @@ pub(crate) async fn acquire(
             .as_realm_actor_id()
             .is_none_or(|subject| subject.realm_id != endpoint.authority.realm_id)
         || &endpoint.authority.governance_service_id != station
-        || !matches!(
-            endpoint.effective_scope,
-            ScopeRef::Realm { .. }
-        )
+        || !matches!(endpoint.effective_scope, ScopeRef::Realm { .. })
         || input.stream_scans.len() > 1
         || input.keypackage_claims.len() > 1
         || input.mls_group_material_reads.len() > 1
@@ -783,7 +780,6 @@ fn scope_operation(context: &ReadContext) -> ReadOperation {
         action: CapabilityActionId::EventRead,
         targets: vec![target],
         facts: OperationFacts {
-
             applet_id: Some(context.registration.applet_id.to_string()),
             registration_epoch: Some(context.registration.registration_epoch.to_string()),
             ..OperationFacts::default()

@@ -653,7 +653,6 @@ mod tests {
             request_op_label(&peer_mls),
             "ak.peer.mls.read.group_state_material.v1"
         );
-
     }
 
     #[test]

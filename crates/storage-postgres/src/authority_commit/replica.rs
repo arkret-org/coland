@@ -466,7 +466,6 @@ async fn hosted_member_basis(
     local_service_id: &arkret_wire::DidCoreId,
     lock_rows: bool,
 ) -> Result<bool, PgTransactionError> {
-
     let lock = if lock_rows { " FOR SHARE" } else { "" };
     let rows = match stream {
         arkret_wire::CommitStreamRef::Realm { realm_id } => sql_query(format!("SELECT member_id FROM member_state_current_states WHERE realm_id=$1 AND membership='join'{lock}"))
@@ -480,7 +479,6 @@ async fn hosted_member_basis(
                 PersistenceError::Internal(format!("replica member identity is malformed: {error}"))
             })?;
         if member.fixed_route_service_id() == Some(local_service_id) {
-
             return Ok(true);
         }
     }
@@ -506,17 +504,21 @@ pub(super) async fn bootstrap_readers_in_connection(
     }
     let scope = serde_json::to_value(stream).map_err(PersistenceError::database)?;
     let lock = if lock_rows { " FOR SHARE OF m" } else { "" };
-    let mut rows = match stream {
-        arkret_wire::CommitStreamRef::Realm { realm_id } => sql_query(format!(
-            "SELECT m.member_id,c.commit_json,e.envelope FROM member_state_current_states m \
+    let mut rows =
+        match stream {
+            arkret_wire::CommitStreamRef::Realm { realm_id } => sql_query(format!(
+                "SELECT m.member_id,c.commit_json,e.envelope FROM member_state_current_states m \
              JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id \
                 AND c.stream_position=m.current_stream_position AND c.stream_ref=$2 \
              JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
              WHERE m.realm_id=$1 AND m.membership='join' ORDER BY m.member_id{lock}"
-        )).bind::<Text,_>(realm_id.as_str()).bind::<Jsonb,_>(&scope)
-            .load::<ReaderRow>(&mut *conn).await?,
-        _ => return Ok(Vec::new()),
-    };
+            ))
+            .bind::<Text, _>(realm_id.as_str())
+            .bind::<Jsonb, _>(&scope)
+            .load::<ReaderRow>(&mut *conn)
+            .await?,
+            _ => return Ok(Vec::new()),
+        };
 
     let mut readers = Vec::new();
     for row in rows {
@@ -951,10 +953,17 @@ pub(super) async fn install_committed_replica_in_connection(
     }
     let outcome = install_registered_replica_in_connection(conn, replica).await?;
     if let Some(digest) = &replica.join_admission_receipt_digest {
-        if !matches!(&replica.role, CommittedReplicaRole::OpeningJoin { member_account_id } if member_account_id.station_id == replica.local_service_id) {
+        if !matches!(&replica.role, CommittedReplicaRole::OpeningJoin { member_account_id } if member_account_id.station_id == replica.local_service_id)
+        {
             return Err(invalid("winning receipt requires a hosted joining member").into());
         }
-        crate::realm_fanout::retain_winning_receipt(conn, &replica.commit, &replica.local_service_id, digest).await?;
+        crate::realm_fanout::retain_winning_receipt(
+            conn,
+            &replica.commit,
+            &replica.local_service_id,
+            digest,
+        )
+        .await?;
     }
     Ok(outcome)
 }
@@ -1449,8 +1458,7 @@ async fn store_held_successor(
     let commit = &replica.commit;
     let anchored = anchored_head(anchor)?;
     require_direct_successor(head, commit)?;
-    if !hosts_joined_member(conn, &commit.stream_ref, &replica.local_service_id).await?
-    {
+    if !hosts_joined_member(conn, &commit.stream_ref, &replica.local_service_id).await? {
         return Err(conflict(
             ConflictCode::CapabilityDenied,
             "no hosted member has the exact replica scope",

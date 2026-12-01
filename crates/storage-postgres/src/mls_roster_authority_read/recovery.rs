@@ -156,10 +156,7 @@ pub(super) async fn merge(
                 commit_stream_position,
                 consumed_proposal_ordinal,
                 ..
-            } => (
-                *commit_stream_position,
-                *consumed_proposal_ordinal,
-            ),
+            } => (*commit_stream_position, *consumed_proposal_ordinal),
             MlsRosterRecord::Recovery {
                 covering_commit, ..
             } => (covering_commit.stream_position, 0),

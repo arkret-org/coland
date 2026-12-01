@@ -63,18 +63,21 @@ pub(crate) use patch_helpers::*;
 pub use patch_helpers::{
     REALM_DESTROY_FANOUT_WINDOW_DAYS, morph_document_body, validate_patch_semantic_safety,
 };
-pub use policy_validation::{validate_join_policy_payload, join_gate_proof_binding_holds, claim_required_gate_has_proof, challenge_response_gate_allows, gate_max_proof_age, principal_admission_gate_allows, PrincipalAdmissionSubjectClass, parse_iso8601_duration};
 pub(crate) use policy_validation::*;
+pub use policy_validation::{
+    PrincipalAdmissionSubjectClass, challenge_response_gate_allows, claim_required_gate_has_proof,
+    gate_max_proof_age, join_gate_proof_binding_holds, parse_iso8601_duration,
+    principal_admission_gate_allows, validate_join_policy_payload,
+};
 pub use projection_state::ProjectionState;
 pub(crate) use projections::space_container_id_from_payload;
 pub use projections::{
-    AppletProjection,
-    ColandMembershipState, ColandRealmState, ColandRelationState, DocumentVersionProjection,
-    KeyPackageLifetimeProjection, MessageState, MlsKeyPackageProjection, MorphProjection,
-    ObjectLifecycleState, PendingReplayEntry, PinProjection, PollState, ProjectedMessageView,
-    ReactionState, RealmLinkState, RealmOrganizationStatementState, RedactionCellValue,
-    RelationCurrentStateProjection, RsvpProjection, SidecarContextProjection, SidecarProjection,
-    SpaceContainerLifecycleState, SpaceContainerProjection, StrandProjection,
+    AppletProjection, ColandMembershipState, ColandRealmState, ColandRelationState,
+    DocumentVersionProjection, KeyPackageLifetimeProjection, MessageState, MlsKeyPackageProjection,
+    MorphProjection, ObjectLifecycleState, PendingReplayEntry, PinProjection, PollState,
+    ProjectedMessageView, ReactionState, RealmLinkState, RealmOrganizationStatementState,
+    RedactionCellValue, RelationCurrentStateProjection, RsvpProjection, SidecarContextProjection,
+    SidecarProjection, SpaceContainerLifecycleState, SpaceContainerProjection, StrandProjection,
     object_stage_from_wire_value, object_stage_wire_value,
 };
 use serde_json::Value;

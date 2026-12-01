@@ -154,7 +154,9 @@ pub(crate) async fn commit_authority_position_in_connection(
     let board_row = diesel::sql_query(SPACE_PLACEMENT_SQL)
         .bind::<Text, _>(board.as_str())
         .get_result::<SpacePlacementRow>(&mut *conn)
-        .await.optional().map_err(PersistenceError::database)?
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
         .ok_or_else(|| refused("placement Board is absent or incomplete"))?;
     if board_row.realm_id != event.realm_id.as_str() {
         return Err(refused("space_realm_mismatch"));

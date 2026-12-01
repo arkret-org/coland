@@ -1179,8 +1179,15 @@ pub(crate) async fn require_owned_content_sources_in_connection(
             cut.require_content_read_constraints(event, at, source.clone(), action)?;
         }
     }
-    if direct_delivery_in_connection(conn, &first.realm_id).await? { return Ok(()); }
-    let policies = crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(conn, &first.realm_id).await?;
+    if direct_delivery_in_connection(conn, &first.realm_id).await? {
+        return Ok(());
+    }
+    let policies =
+        crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(
+            conn,
+            &first.realm_id,
+        )
+        .await?;
     for event in events {
         let resources = crate::agent_management_admission::event_content_resources(event)?;
         for operation in [AgentPolicyOperation::Read, AgentPolicyOperation::Deliver] {
@@ -1680,7 +1687,8 @@ async fn acquire_remote_watch_delivery(
             != Some(&serde_json::to_value(&head.stream_ref).map_err(PersistenceError::database)?)
             || strand
                 .value
-                .get("scope_circle_id").is_some_and(|scope| !scope.is_null())
+                .get("scope_circle_id")
+                .is_some_and(|scope| !scope.is_null())
         {
             return Err(unavailable(
                 "remote Watch Strand scope or lifecycle conflicts with observed current",
@@ -1823,10 +1831,7 @@ pub(crate) async fn acquire_native_message_reply_preparation(
         || payload.strand_id != *strand
         || payload.track_name != "discussion"
         || source.event.realm_id != source.commit.realm_id
-        || !matches!(
-            source.event.scope_ref,
-            arkret_wire::ScopeRef::Realm { .. }
-        )
+        || !matches!(source.event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
         || input.credential_expires_at.is_none()
         || input.agent_session_scope.is_none()
         || input.agent_endpoint.is_none()
@@ -2149,8 +2154,7 @@ async fn native_reply_time_proof_in_connection(
     .await?;
     let policies = Box::pin(
         crate::policy_current_states::read_scoped_agent_management_policies_in_connection(
-            &mut *conn,
-            realm,
+            &mut *conn, realm,
         ),
     )
     .await?;

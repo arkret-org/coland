@@ -376,10 +376,7 @@ async fn group_scope(
     let scope = current.effective_scope;
     if &scope != expected_scope
         || scope.realm_id() != realm
-        || !matches!(
-            scope,
-            arkret_wire::ScopeRef::Realm { .. }
-        )
+        || !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
         || scope.canonical_mls_group_id().map_err(denied)? != *group
     {
         return Err(denied("accepted MLS group scope differs from claim"));

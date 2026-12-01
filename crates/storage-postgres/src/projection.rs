@@ -1,6 +1,5 @@
 use super::{
-    AsyncConnection, Binary, Bool,
-    Jsonb, MorphProjectionRecord, MorphProjectionStore, Nullable,
+    AsyncConnection, Binary, Bool, Jsonb, MorphProjectionRecord, MorphProjectionStore, Nullable,
     OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
     ProjectionEventAppendOutcome, ProjectionEventRecord, ProjectionEventStore, QueryableByName,
     RealmMetaRecord, RealmMetaStore, RunQueryDsl, Text, Timestamptz, Uuid, Value, async_trait, ids,

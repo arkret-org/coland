@@ -128,9 +128,14 @@ impl ProjectionState {
     }
 
     fn check_relation_effective_scope(
-        &self, _realm_id: &str, relation: &Value, relation_kind: &str
+        &self,
+        _realm_id: &str,
+        relation: &Value,
+        relation_kind: &str,
     ) -> Result<(), &'static str> {
-        if relation.get("scope_circle_id").is_some() || relation_kind == "confidential_discussion_of" {
+        if relation.get("scope_circle_id").is_some()
+            || relation_kind == "confidential_discussion_of"
+        {
             return Err("schema_violation");
         }
         Ok(())
@@ -252,8 +257,13 @@ impl ProjectionState {
             // scope still has to satisfy the endpoint scope floor.
             let mut patched = relation.clone();
             if let Some(patch) = patch {
-                if patch.keys().any(|path| path.split('.').next() == Some("scope_circle_id")) { return Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION); }
-            apply_relation_patch(&mut patched, patch);
+                if patch
+                    .keys()
+                    .any(|path| path.split('.').next() == Some("scope_circle_id"))
+                {
+                    return Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
+                }
+                apply_relation_patch(&mut patched, patch);
             }
             Self::check_relation_direct_write(
                 patched.relation_kind.as_str(),
@@ -388,7 +398,6 @@ impl ProjectionState {
 }
 
 /// The `relation` object a `relation_create_payload` carries.
-
 
 /// The `ak.schema.patch.v1` document an `ak.relation.update` carries. It is the
 /// only expression of change the payload schema admits.

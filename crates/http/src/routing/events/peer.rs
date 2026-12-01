@@ -1274,8 +1274,6 @@ struct PeerReadAuthz {
     realm_meta: BTreeMap<String, RealmMetaRecord>,
     realm_members: BTreeMap<String, BTreeMap<String, PeerMembership>>,
     pending_realm_invites: BTreeMap<(String, String), PendingPeerInvite>,
-
-
 }
 
 #[cfg(test)]
@@ -1425,20 +1423,13 @@ impl PeerReadAuthz {
             }
         }
     }
-
-
 }
 
 #[cfg(test)]
 fn record_requires_private_plaintext_visibility(record: &AcceptedEvent) -> bool {
     if serde_json::from_value::<arkret_wire::Event>(record.envelope.clone())
         .ok()
-        .is_some_and(|event| {
-            matches!(
-                event.kind,
-                arkret_wire::EventKind::MemberState
-            )
-        })
+        .is_some_and(|event| matches!(event.kind, arkret_wire::EventKind::MemberState))
     {
         // Membership changes are the accepted routing control facts used to
         // decide which peer hosts a joined member. Other plaintext payloads
@@ -1803,8 +1794,6 @@ mod membership_identity_tests {
             realm_meta: BTreeMap::new(),
             realm_members: BTreeMap::new(),
             pending_realm_invites: BTreeMap::new(),
-
-
         };
         let mut member = record(
             "ak.member.state",

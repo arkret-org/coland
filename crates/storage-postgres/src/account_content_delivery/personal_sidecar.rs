@@ -117,7 +117,11 @@ pub(super) async fn acquire(
         if crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
             guard.connection(),
             &cut,
-            Some((&endpoint.agent_id, &endpoint.verification_method, Some(&endpoint.authorization_ref.event_id))),
+            Some((
+                &endpoint.agent_id,
+                &endpoint.verification_method,
+                Some(&endpoint.authorization_ref.event_id),
+            )),
         )
         .await?
         .contains(&endpoint.agent_id)

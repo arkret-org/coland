@@ -10,8 +10,8 @@ pub mod member_bootstrap;
 pub mod mls_content;
 pub mod native_tls;
 pub mod pcr_genesis;
-pub mod signed_event;
 pub mod signed_claim;
+pub mod signed_event;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;

@@ -57,8 +57,10 @@ pub(super) async fn frozen_material(
     else {
         return Ok(None);
     };
-    if originals.iter().any(|full| full.event.realm_id != handoff.realm_id
-        || full.commit.stream_ref.realm_id() != &handoff.realm_id) {
+    if originals.iter().any(|full| {
+        full.event.realm_id != handoff.realm_id
+            || full.commit.stream_ref.realm_id() != &handoff.realm_id
+    }) {
         return Err(invalid("frozen handoff original belongs to another Realm"));
     }
     material.current_state_entries = canonical_rows(material.current_state_entries)?;

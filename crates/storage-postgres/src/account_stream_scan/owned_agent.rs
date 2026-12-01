@@ -41,10 +41,7 @@ impl ProjectReadAuthority {
         pair: &crate::agent_interaction_current_states::GovernedJoinPair,
     ) -> PersistenceResult<Self> {
         let realm = &request.scan.realm_id;
-        if !matches!(
-            request.scan.stream_ref,
-            CommitStreamRef::Realm { .. }
-        ) {
+        if !matches!(request.scan.stream_ref, CommitStreamRef::Realm { .. }) {
             return Err(denied());
         }
         let agent_actor = ActorId::account(request.member_account_id.clone());
@@ -157,10 +154,7 @@ pub(crate) async fn acquire(
         .validate_binding()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     let realm = &request.scan.realm_id;
-    if !matches!(
-        request.scan.stream_ref,
-        CommitStreamRef::Realm { .. }
-    ) {
+    if !matches!(request.scan.stream_ref, CommitStreamRef::Realm { .. }) {
         return Err(denied());
     }
     let intent = &request.content_intent;

@@ -79,7 +79,9 @@ pub(crate) async fn commit_with_audit_in_connection(
     }
     let strand_current: arkret_models_collaboration::objects::strand::Strand =
         serde_json::from_value(strand.value.clone()).map_err(PersistenceError::database)?;
-    let scope = ScopeRef::Realm { realm_id: strand_current.realm_id };
+    let scope = ScopeRef::Realm {
+        realm_id: strand_current.realm_id,
+    };
 
     if event.scope_ref != scope
         || commit.stream_ref

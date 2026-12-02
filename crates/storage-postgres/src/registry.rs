@@ -62,7 +62,6 @@ pub struct PgPersistenceStore {
     recovery_sessions: PgRecoverySessionStore,
     security_transactions: PgSecurityTransactionStore,
     object_current_snapshot: crate::object_projection_reads::PgObjectCurrentSnapshotStore,
-    morph_projections: PgMorphProjectionStore,
     relation_current_states: PgRelationCurrentStateStore,
     capability_grant_current_states: PgCapabilityGrantCurrentStateStore,
     invite_current_states: crate::invite_current_states::PgInviteCurrentStateStore,
@@ -147,7 +146,6 @@ impl PgPersistenceStore {
             object_current_snapshot: crate::object_projection_reads::PgObjectCurrentSnapshotStore {
                 pool: pool.clone(),
             },
-            morph_projections: PgMorphProjectionStore { pool: pool.clone() },
             relation_current_states: PgRelationCurrentStateStore { pool: pool.clone() },
             capability_grant_current_states: PgCapabilityGrantCurrentStateStore {
                 pool: pool.clone(),
@@ -410,10 +408,6 @@ impl EventProjectionStoreRegistry for PgPersistenceStore {
 
     fn object_current_snapshot(&self) -> &dyn ObjectCurrentSnapshotStore {
         &self.object_current_snapshot
-    }
-
-    fn morph_projections(&self) -> &dyn MorphProjectionStore {
-        &self.morph_projections
     }
 
     fn relation_current_states(&self) -> &dyn RelationCurrentStateStore {

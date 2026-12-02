@@ -159,7 +159,7 @@ pub(crate) fn validate_read_marker_payload(operation: &Operation) -> Result<(), 
                 return Err("read marker read_scope.track_name requires kind strand");
             }
         }
-        "message" | "morph" => {
+        "message" => {
             return Err("read marker read_scope.kind is receipt-only");
         }
         "strand_discussion" | "strand_synthesis" => {
@@ -272,73 +272,6 @@ pub(crate) fn validate_relation_operation_payload(
     for path in patch.keys() {
         if let Some(reason) = arkret_wire::patch::reducer_managed_patch_reason("relation", path) {
             return Err(reason);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_morph_update_payload(operation: &Operation) -> Result<(), &'static str> {
-    let Some(patch) = operation.payload.get("patch").and_then(Value::as_object) else {
-        return Ok(());
-    };
-    if patch.contains_key("content") && patch.contains_key("encrypted_content") {
-        return Err("morph_content_carrier_conflict");
-    }
-    if patch.contains_key("metadata") && patch.contains_key("encrypted_metadata") {
-        return Err("morph_metadata_carrier_conflict");
-    }
-    // Forbidden-wire and reducer-managed patch paths (`morph.md` §2 / §4:
-    // create-locked `morph_kind` / `schema_refs`, the `ak.morph.stage.set`-owned
-    // stage axis, and the reserved `fields.*` business-field set) are enforced
-    // by `validate_operation_patch_semantics` against the SDK projections of
-    // `registry/forbidden-wire-fields.json` and
-    // `registry/reducer-managed-path-registry.json`; no hand-copied list lives
-    // here.
-    Ok(())
-}
-
-pub(crate) fn validate_morph_create_payload(operation: &Operation) -> Result<(), &'static str> {
-    let Some(object) = operation.payload.get("object").and_then(Value::as_object) else {
-        return Err("morph_create_object_invalid");
-    };
-    if object.contains_key("content") && object.contains_key("encrypted_content") {
-        return Err("morph_content_carrier_conflict");
-    }
-    if object.contains_key("metadata") && object.contains_key("encrypted_metadata") {
-        return Err("morph_metadata_carrier_conflict");
-    }
-    if let Some(metadata) = object.get("metadata").and_then(Value::as_object) {
-        reject_morph_metadata_business_fields(metadata)?;
-    }
-    Ok(())
-}
-
-fn reject_morph_metadata_business_fields(
-    metadata: &serde_json::Map<String, Value>,
-) -> Result<(), &'static str> {
-    for field in [
-        "id",
-        "schema",
-        "realm_id",
-        "scope_circle_id",
-        "schema_refs",
-        "morph_kind",
-        "facets",
-        "fields",
-        "stage",
-        "stage_changed_at",
-        "state",
-        "state_changed_at",
-        "created_by",
-        "created_at",
-        "updated_by",
-        "updated_at",
-        "content",
-        "encrypted_content",
-        "encrypted_payload",
-    ] {
-        if metadata.contains_key(field) {
-            return Err("morph_metadata_business_field");
         }
     }
     Ok(())

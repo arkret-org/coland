@@ -1,5 +1,5 @@
 //! The core [`ProjectionState`] struct and its inline `impl` (cell
-//! helpers, push-route apply, dispatch entry points, and Strand / Morph
+//! helpers, push-route apply, dispatch entry points, and Strand
 //! state-machine preflights).
 //!
 //! Split out of the `reducer` mod file; re-exported there so the
@@ -131,9 +131,6 @@ pub struct ProjectionState {
     pub sidecar_contexts: BTreeMap<(String, String), SidecarContextProjection>,
     /// Accepted control ref that created each Sidecar.
     pub sidecar_create_refs: BTreeMap<String, String>,
-    /// Server-side Morph projection. Same shape as Strand. Mirror table
-    /// is `projection_morphs` (durable).
-    pub morphs: BTreeMap<String, MorphProjection>,
     /// Server-side Applet registry projection, keyed by canonical `applet_id`.
     /// `service_id` remains an authority attribute and may identify multiple
     /// Applets. Populated by
@@ -223,9 +220,6 @@ impl ProjectionState {
         }
         if target_ref.starts_with("ak:strand:") {
             return self.strands.contains_key(target_ref);
-        }
-        if target_ref.starts_with("ak:morph:") {
-            return self.morphs.contains_key(target_ref);
         }
         if target_ref.starts_with("ak:relation:") {
             return self.relations.contains_key(target_ref);
@@ -455,37 +449,10 @@ impl ProjectionState {
         self.replay_resolved_pending(hlc);
         effect
     }
-    // ── Strand / Morph projection state machine ──
-
-    /// Shared source-state guard for `ak.<kind>.stage.set`
-    /// (`common-fields.md` §5.3.3 rules 1-2).
-    ///
-    /// A physically terminal object reports `<kind>_already_terminal`, an
-    /// archived one `<kind>_not_active`; both surface as 412
-    /// `failed_precondition` at admission. An unknown object is tolerated,
-    /// matching the causal/backfill tolerance of the sibling preflights. No
-    /// direction between the eight stage values is checked here or anywhere
-    /// else: v1 registers no workflow-profile carrier (§5.3.4).
-    fn check_stage_set_source_state(
-        &self,
-        state: Option<ObjectLifecycleState>,
-        terminal_reason: &'static str,
-        not_active_reason: &'static str,
-    ) -> Result<(), &'static str> {
-        let Some(state) = state else {
-            return Ok(());
-        };
-        if state.is_terminal() {
-            return Err(terminal_reason);
-        }
-        if state != ObjectLifecycleState::Active {
-            return Err(not_active_reason);
-        }
-        Ok(())
-    }
+    // ── Strand projection state machine ──
 
     /// Read-only preflight for `ak.redaction` events that
-    /// target a Strand / Morph via `object_ref`. Per spec common-fields.md
+    /// target a Strand via `object_ref`. Per spec common-fields.md
     /// §5.1, redaction is legal only from `active` or `archived` source;
     /// terminal source MUST `failed_precondition` with
     /// `<kind>_already_terminal`. Unknown object tolerated (causal /
@@ -508,64 +475,6 @@ impl ProjectionState {
                 return Err("strand_already_terminal");
             }
             return Ok(());
-        }
-        if let Some(morph) = self.morphs.get(&object_ref) {
-            if morph.state.is_terminal() {
-                return Err("morph_already_terminal");
-            }
-            return Ok(());
-        }
-        Ok(())
-    }
-
-    /// Read-only state-machine preflight for a `ak.morph.*` lifecycle event.
-    /// The Morph display preflight uses its current projected lifecycle.
-    pub fn check_morph_lifecycle_transition(
-        &self,
-        operation: &Operation,
-    ) -> Result<(), &'static str> {
-        let kind = match crate::kinds::canonical_kind_for_operation(operation) {
-            Some(k) => k,
-            None => return Ok(()),
-        };
-        if kind == arkret_wire::EventKind::MorphStageSet {
-            return self.check_stage_set_source_state(
-                operation
-                    .payload
-                    .get("morph_id")
-                    .and_then(Value::as_str)
-                    .and_then(|morph_id| self.morphs.get(morph_id))
-                    .map(|morph| morph.state),
-                "morph_already_terminal",
-                "morph_not_active",
-            );
-        }
-        let (allowed_source, reason): (&[ObjectLifecycleState], &'static str) = match kind {
-            arkret_wire::EventKind::MorphCreate => return Ok(()),
-            arkret_wire::EventKind::MorphUpdate => {
-                (&[ObjectLifecycleState::Active], "morph_not_active")
-            }
-            arkret_wire::EventKind::MorphArchive => {
-                (&[ObjectLifecycleState::Active], "morph_not_active")
-            }
-            arkret_wire::EventKind::MorphRestore => {
-                (&[ObjectLifecycleState::Archived], "morph_not_archived")
-            }
-            _ => return Ok(()),
-        };
-        let field = if kind == arkret_wire::EventKind::MorphUpdate {
-            "morph_id"
-        } else {
-            "target_ref"
-        };
-        let Some(morph_id) = operation.payload.get(field).and_then(|v| v.as_str()) else {
-            return Ok(());
-        };
-        let Some(morph) = self.morphs.get(morph_id) else {
-            return Ok(());
-        };
-        if !allowed_source.contains(&morph.state) {
-            return Err(reason);
         }
         Ok(())
     }

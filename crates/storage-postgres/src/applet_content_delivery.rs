@@ -343,9 +343,6 @@ pub(crate) async fn acquire(
         || lanes != 1
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.morph_lists.is_empty()
-        || !input.morph_documents.is_empty()
-        || !input.morph_absences.is_empty()
         || !input.account_status_observations.is_empty()
         || !input.realm_lifecycle_reads.is_empty()
         || !input.realm_link_reads.is_empty()
@@ -862,10 +859,7 @@ async fn event_proof(
     if matches!(original, CommittedEventView::Full(_))
         && matches!(
             full.event.kind,
-            EventKind::MessageCreate
-                | EventKind::MessageRevise
-                | EventKind::MorphCreate
-                | EventKind::MorphUpdate
+            EventKind::MessageCreate | EventKind::MessageRevise
         )
     {
         actions.push(CapabilityActionId::ObjectReadContent);

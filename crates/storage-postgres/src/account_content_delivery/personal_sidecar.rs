@@ -45,9 +45,6 @@ pub(super) async fn acquire(
         || !input.mls_roster_reads.is_empty()
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.morph_lists.is_empty()
-        || !input.morph_documents.is_empty()
-        || !input.morph_absences.is_empty()
         || !input.account_status_observations.is_empty()
         || !input.realm_lifecycle_reads.is_empty()
         || !input.realm_link_reads.is_empty()
@@ -65,7 +62,7 @@ pub(super) async fn acquire(
         return Err(denied());
     }
     let home =
-        crate::morph_projection_reads::human_realm_in_connection(guard.connection(), owner).await?;
+        crate::human_account_identity::human_realm_in_connection(guard.connection(), owner).await?;
     if input.realms.iter().any(|realm| realm != &home) {
         return Err(denied());
     }

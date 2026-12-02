@@ -1,4 +1,4 @@
-//! Space/Strand current and Morph accepted-source reads retain one caller
+//! Space and Strand reads retain one caller
 //! disclosure cut through the physical response-body handoff. Product-private
 //! Relation reads remain separate from these registered native read surfaces.
 //!
@@ -12,11 +12,10 @@
 //!   `common-fields.md §5.1`).
 //! - `GET /_arkret/self/realms/{realm_id}/strands` — same for Strands (state ∈ {active, archived,
 //!   redacted}).
-//! - `GET /_arkret/self/realms/{realm_id}/morphs` — same for Morphs (same enum as Strands).
 //!
-//! All three endpoints are authenticated. Resource visibility check
+//! Both endpoints are authenticated. Resource visibility check
 //! piggy-backs on `realm_id_accessible` so a non-member can't probe
-//! Space-container / Strand / Morph lifecycle state via this surface.
+//! Space-container / Strand lifecycle state via this surface.
 //!
 //! Handlers use the SDK response DTOs so generated OpenAPI stays aligned with
 //! the spec artifact registry.
@@ -24,7 +23,7 @@
 //! Terminal-state visibility filter: each endpoint accepts an optional
 //! `include_terminal=true|false` query parameter. Default is `false`:
 //!   - Space container: tombstoned rows excluded.
-//!   - Strand / Morph: redacted rows excluded.
+//!   - Strand: redacted rows excluded.
 //!
 //! Spec rationale: tombstoned / redacted are unrecoverable terminals per
 //! common-fields.md §5.1; clients hydrating a kanban view shouldn't see them by
@@ -33,21 +32,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use arkret_identifiers::RealmId;
 #[cfg(test)]
 use arkret_identifiers::RelationId;
-use arkret_identifiers::{MorphId, RealmId};
 #[cfg(test)]
 use arkret_models_collaboration::objects::query_projection::ProjectionAssignedToRelation;
-use arkret_models_collaboration::objects::query_projection::{
-    DocumentMorphView, MorphPage, SpacePage, StrandPage,
-};
+use arkret_models_collaboration::objects::query_projection::{SpacePage, StrandPage};
 use arkret_models_collaboration::objects::relation::RelationEndpoint;
-#[cfg(test)]
-use arkret_wire::ObjectState;
 use chrono::{DateTime, Utc};
 use coland_domain::reducer::ColandRelationState;
 #[cfg(test)]
-use coland_domain::reducer::{MorphProjection, ObjectLifecycleState, ProjectionState};
+use coland_domain::reducer::ProjectionState;
 use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, JsonResult, guarded_json_ok, json_ok};
 #[cfg(test)]
@@ -55,8 +50,6 @@ use coland_services::identity::SessionIdentityState as SessionRecord;
 use salvo::oapi::extract::{PathParam, QueryParam};
 use salvo::prelude::*;
 use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
 
 use super::realm_id_accessible;
 use crate::routing::system::extract::AuthArgs;
@@ -66,8 +59,6 @@ pub(super) fn protocol_router() -> Router {
     Router::new()
         .push(Router::with_path("realms/{realm_id}/spaces").get(list_space_container_projections))
         .push(Router::with_path("realms/{realm_id}/strands").get(list_strand_projections))
-        .push(Router::with_path("realms/{realm_id}/morphs").get(list_morph_projections))
-        .push(Router::with_path("realms/{realm_id}/morphs/{morph_id}").get(get_document_projection))
 }
 
 /// Product-private relation read surface (`/_coland/self/relations`).
@@ -84,15 +75,6 @@ fn validate_realm_id(realm_id: String) -> Result<String, AppError> {
     Ok(realm_id)
 }
 
-#[cfg(test)]
-fn projection_object_state(state: ObjectLifecycleState) -> ObjectState {
-    match state {
-        ObjectLifecycleState::Active => ObjectState::Active,
-        ObjectLifecycleState::Archived => ObjectState::Archived,
-        ObjectLifecycleState::Redacted => ObjectState::Redacted,
-    }
-}
-
 fn parse_projection_id<T>(value: &str, field: &str) -> Result<T, AppError>
 where
     T: std::str::FromStr,
@@ -100,12 +82,6 @@ where
 {
     value
         .parse::<T>()
-        .map_err(|_| AppError::internal(format!("invalid {field} in projection state")))
-}
-
-#[cfg(test)]
-fn parse_projection_actor(value: &str, field: &str) -> Result<arkret_wire::ActorId, AppError> {
-    serde_json::from_str(value)
         .map_err(|_| AppError::internal(format!("invalid {field} in projection state")))
 }
 
@@ -212,73 +188,6 @@ fn strand_assigned_to_relations(
             })
         })
         .collect()
-}
-
-#[cfg(test)]
-fn document_projection_document(
-    morph: &MorphProjection,
-    body: Value,
-) -> Result<arkret_models_collaboration::objects::query_projection::DocumentMorphProjection, AppError>
-{
-    parse_projection_id::<MorphId>(&morph.morph_id, "document.morph_id")?;
-    parse_projection_id::<RealmId>(&morph.realm_id, "document.realm_id")?;
-    let created_by = parse_projection_actor(&morph.created_by, "document.created_by")?;
-    let updated_by = morph
-        .updated_by
-        .as_deref()
-        .map(|actor| parse_projection_actor(actor, "document.updated_by"))
-        .transpose()?;
-
-    let mut document = serde_json::Map::new();
-    document.insert("morph_id".to_owned(), Value::String(morph.morph_id.clone()));
-    document.insert("realm_id".to_owned(), Value::String(morph.realm_id.clone()));
-    document.insert(
-        "morph_kind".to_owned(),
-        Value::String(morph.morph_kind.clone()),
-    );
-    if let Some(title) = &morph.title {
-        document.insert("title".to_owned(), Value::String(title.clone()));
-    }
-    document.insert(
-        "state".to_owned(),
-        json!(projection_object_state(morph.state)),
-    );
-    if let Some(state_changed_at) = morph.state_changed_at {
-        document.insert(
-            "state_changed_at".to_owned(),
-            Value::String(arkret_canonical::format_timestamp_canonical(
-                state_changed_at,
-            )),
-        );
-    }
-    document.insert("fields".to_owned(), json!(morph.fields));
-    document.insert("body".to_owned(), body);
-    document.insert("schema_refs".to_owned(), json!(morph.schema_refs));
-    // The stored projection indexes facet parameters by facet name; the
-    // document view schema (`morph.schema.json` document_morph_view) is
-    // the ordered facet-name list.
-    document.insert(
-        "facets".to_owned(),
-        json!(morph.facets.keys().collect::<Vec<_>>()),
-    );
-    document.insert("created_by".to_owned(), json!(created_by));
-    document.insert(
-        "created_at".to_owned(),
-        Value::String(arkret_canonical::format_timestamp_canonical(
-            morph.created_at,
-        )),
-    );
-    if let Some(updated_by) = updated_by {
-        document.insert("updated_by".to_owned(), json!(updated_by));
-    }
-    if let Some(updated_at) = morph.updated_at {
-        document.insert(
-            "updated_at".to_owned(),
-            Value::String(arkret_canonical::format_timestamp_canonical(updated_at)),
-        );
-    }
-    serde_json::from_value(Value::Object(document))
-        .map_err(|error| AppError::internal(format!("invalid document projection: {error}")))
 }
 
 #[salvo::oapi::endpoint(operation_id = "ak.self.space.read.list", tags("events"))]
@@ -519,47 +428,6 @@ mod relation_actor_endpoint_tests {
             wire["primary_conflict_domain"]["relation_kind"],
             "references"
         );
-    }
-
-    #[test]
-    fn document_authorship_serializes_complete_station_accounts() {
-        let actor = |station: &str| {
-            arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-                DidCoreId::new(format!("ak:did_core:web:{station}.example")).unwrap(),
-            ))
-        };
-        let creator = actor("station-a");
-        let editor = actor("station-b");
-        let mut morph = MorphProjection {
-            morph_id: "ak:morph:AYqyX_pkT3hbwKscye0o3wq75G7axNkEMZADE88iy_gD".into(),
-            realm_id: "ak:realm:AYqyX_pkT3hbwKscye0o3wq75G7axNkEMZADE88iy_gD".into(),
-
-            morph_kind: "document".into(),
-            title: None,
-            fields: BTreeMap::new(),
-            schema_refs: Vec::new(),
-            facets: BTreeMap::new(),
-            versions: Vec::new(),
-            content: None,
-            encrypted_content: None,
-            state: ObjectLifecycleState::Active,
-            state_changed_at: None,
-            stage: None,
-            stage_changed_at: None,
-            created_by: creator.to_string(),
-            created_at: Utc::now(),
-            updated_by: Some(editor.to_string()),
-            updated_at: None,
-        };
-        let document = document_projection_document(&morph, json!({})).unwrap();
-        assert_eq!(document.created_by, Some(creator.clone()));
-        assert_eq!(document.updated_by, Some(editor.clone()));
-        let wire = serde_json::to_value(document).unwrap();
-        assert_eq!(wire["created_by"], json!(creator));
-        assert_eq!(wire["updated_by"], json!(editor));
-        morph.created_by = creator.signing_principal_id().to_string();
-        assert!(document_projection_document(&morph, json!({})).is_err());
     }
 
     #[test]
@@ -825,100 +693,4 @@ async fn list_relation_projections(
     items.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
     let total = total_count(items.len())?;
     json_ok(RelationEdgeList { items, total })
-}
-
-#[salvo::oapi::endpoint(operation_id = "ak.self.morph.resource.get", tags("events"))]
-#[tracing::instrument(skip_all, fields(op = "ak.self.morph.resource.get.v1"))]
-async fn get_document_projection(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    realm_id: PathParam<String>,
-    morph_id: PathParam<String>,
-) -> GuardedJsonResult<DocumentMorphView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    let realm = RealmId::new(validate_realm_id(realm_id.into_inner())?)
-        .map_err(|_| AppError::param_invalid("invalid realm_id"))?;
-    let morph = MorphId::new(morph_id.into_inner())
-        .map_err(|_| AppError::param_invalid("invalid morph_id"))?;
-    let observation = if session.agent_session().is_none() {
-        let account = actor
-            .as_account_id()
-            .ok_or_else(|| AppError::capability_denied("Morph caller is not an Account"))?;
-        Some(super::peer::refresh_current_account_status(state, account).await?)
-    } else {
-        None
-    };
-    let output = state
-        .authority_commits()
-        .document_morph_for_actor(&realm, &morph, &actor, &state.service_core_id())
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let Some(output) = output else {
-        let input = coland_storage::AccountContentDeliveryInput {
-            realms: vec![realm.clone()],
-            morph_absences: vec![(realm, morph)],
-            account_status_observations: observation.into_iter().collect(),
-            credential_expires_at: Some(session.expires_at),
-            ..Default::default()
-        };
-        let guard =
-            crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-        return crate::result::guarded_json_not_found(guard);
-    };
-    let input = coland_storage::AccountContentDeliveryInput {
-        realms: vec![realm.clone()],
-        morph_documents: vec![(realm, morph, output.clone())],
-        account_status_observations: observation.into_iter().collect(),
-        credential_expires_at: Some(session.expires_at),
-        ..Default::default()
-    };
-    let guard =
-        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-    guarded_json_ok(output, guard)
-}
-
-#[salvo::oapi::endpoint(operation_id = "ak.self.morph.read.list", tags("events"))]
-#[tracing::instrument(skip_all, fields(op = "ak.self.morph.read.list.v1"))]
-async fn list_morph_projections(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    realm_id: PathParam<String>,
-    include_terminal: QueryParam<bool, false>,
-) -> GuardedJsonResult<MorphPage> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    let realm = RealmId::new(validate_realm_id(realm_id.into_inner())?)
-        .map_err(|_| AppError::param_invalid("invalid realm_id"))?;
-    let include_terminal = include_terminal.into_inner().unwrap_or(false);
-    let observation = if session.agent_session().is_none() {
-        let account = actor
-            .as_account_id()
-            .ok_or_else(|| AppError::capability_denied("Morph caller is not an Account"))?;
-        Some(super::peer::refresh_current_account_status(state, account).await?)
-    } else {
-        None
-    };
-    let output = state
-        .authority_commits()
-        .morph_list_for_actor(&realm, &actor, &state.service_core_id(), include_terminal)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| AppError::not_found("Realm not found"))?;
-    let input = coland_storage::AccountContentDeliveryInput {
-        realms: vec![realm.clone()],
-        morph_lists: vec![(realm, include_terminal, output.clone())],
-        account_status_observations: observation.into_iter().collect(),
-        credential_expires_at: Some(session.expires_at),
-        ..Default::default()
-    };
-    let guard =
-        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-    guarded_json_ok(output, guard)
 }

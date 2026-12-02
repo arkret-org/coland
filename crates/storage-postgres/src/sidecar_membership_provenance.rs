@@ -245,7 +245,7 @@ async fn controller_creation(
             != (ScopeRef::Realm {
                 realm_id: realm.clone(),
             })
-        || crate::morph_projection_reads::human_realm_in_connection(conn, account).await? != *realm
+        || crate::human_account_identity::human_realm_in_connection(conn, account).await? != *realm
     {
         return Ok(None);
     }

@@ -974,7 +974,6 @@ fn method_path_requires_fresh_introspection(method: &salvo::http::Method, path: 
         "/members",
         "/moderation",
         "/mls/content-recoveries",
-        "/morphs",
         "/spaces",
         "/strands",
     ]

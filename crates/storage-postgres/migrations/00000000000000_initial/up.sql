@@ -3109,50 +3109,11 @@ CREATE INDEX projection_events_space_idx ON public.projection_events USING btree
 
 CREATE INDEX projection_events_realm_pk_idx ON public.projection_events USING btree (realm_pk, pk);
 
-CREATE TABLE public.projection_morphs (
-    pk bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    id bytea NOT NULL CHECK (octet_length(id) = 33),
-    realm_id text NOT NULL,
-    morph_kind text NOT NULL,
-    title text,
-    state text DEFAULT 'active'::text NOT NULL,
-    state_changed_at timestamp with time zone,
-    -- Lifecycle cluster follows common-fields.md.
-    -- (common-fields.md 3.2).
-    stage text,
-    stage_changed_at timestamp with time zone,
-    created_by jsonb NOT NULL,
-    updated_by jsonb,
-    fields jsonb DEFAULT '{}'::jsonb NOT NULL,
-    schema_refs jsonb DEFAULT '[]'::jsonb NOT NULL,
-    facets jsonb DEFAULT '[]'::jsonb NOT NULL,
-    versions jsonb DEFAULT '[]'::jsonb NOT NULL,
-    content jsonb,
-    encrypted_content jsonb,
-    created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone,
-    -- Stage invariants follow common-fields.md 5.3.
-    CONSTRAINT projection_morphs_stage_changed_at_requires_stage CHECK (
-        (stage IS NOT NULL) OR (stage_changed_at IS NULL)
-    ),
-    CONSTRAINT projection_morphs_stage_check CHECK ((stage IS NULL) OR (stage = ANY (ARRAY['draft'::text, 'proposed'::text, 'planned'::text, 'in_progress'::text, 'blocked'::text, 'done'::text, 'cancelled'::text, 'superseded'::text]))),
-    -- Content-slot invariant follows common-fields.md.
-    CONSTRAINT projection_morphs_content_slot_check CHECK (
-        (state = 'redacted' AND content IS NULL AND encrypted_content IS NULL)
-        OR (state <> 'redacted' AND NOT (content IS NOT NULL AND encrypted_content IS NOT NULL))
-    ),
-    CONSTRAINT projection_morphs_state_check CHECK ((state = ANY (ARRAY['active'::text, 'archived'::text, 'redacted'::text])))
-);
-
-ALTER TABLE ONLY public.projection_morphs
-    ADD CONSTRAINT projection_morphs_id_key UNIQUE (id);
-
-CREATE INDEX projection_morphs_realm_idx ON public.projection_morphs USING btree (realm_id);
 
 
-CREATE INDEX projection_morphs_state_idx ON public.projection_morphs USING btree (state);
 
-CREATE INDEX projection_morphs_type_idx ON public.projection_morphs USING btree (morph_kind);
+
+
 
 CREATE TABLE public.push_devices (
     id text PRIMARY KEY,

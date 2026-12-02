@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use arkret_identifiers::{DidCoreId, RealmId};
-use arkret_models_collaboration::events_payloads::ContentBlock;
 use arkret_wire::ScopeRef;
 use chrono::{DateTime, Utc};
 pub use coland_storage::PublicationEvidenceRecord;
@@ -21,35 +20,6 @@ pub struct RealmDirectoryQuery {
 }
 
 pub use coland_storage::RealmOrganizationStatementRecord;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MorphProjectionRecord {
-    pub morph_id: String,
-    pub realm_id: String,
-    pub morph_kind: String,
-    pub title: Option<String>,
-    pub fields: BTreeMap<String, Value>,
-    pub schema_refs: Vec<String>,
-    pub facets: BTreeMap<String, BTreeMap<String, Value>>,
-    pub versions: Vec<coland_domain::reducer::DocumentVersionProjection>,
-    /// Canonical content slot; exactly one of the two is present on an active
-    /// object and both are absent once `state=redacted` (common-fields.md 5.2).
-    /// Typed as the SDK [`ContentBlock`], matching
-    /// `arkret_models_collaboration::objects::profiles::Morph`.
-    pub content: Option<ContentBlock>,
-    pub encrypted_content: Option<serde_json::Value>,
-    pub state: String,
-    pub state_changed_at: Option<DateTime<Utc>>,
-    /// Wire spelling of the business-progression stage (`common-fields.md`
-    /// §5.3), absent when the Morph carries no stage.
-    pub stage: Option<String>,
-    /// Reducer-derived timestamp of the last real stage transition.
-    pub stage_changed_at: Option<DateTime<Utc>>,
-    pub created_by: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_by: Option<String>,
-    pub updated_at: Option<DateTime<Utc>>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RealmDirectoryEntry {
@@ -681,7 +651,6 @@ pub trait EventReadPort: Send + Sync {
 
 #[async_trait::async_trait]
 pub trait ProjectionWritePort: Send + Sync {
-    async fn store_morph_projection(&self, record: &MorphProjectionRecord) -> ServiceResult<()>;
     async fn store_realm_organization_statement(
         &self,
         record: &RealmOrganizationStatementRecord,
@@ -1121,13 +1090,6 @@ impl EventQueryService {
         self.applets
             .acknowledge_applet_authoring_completion(applet_id, request_digest, idempotency_key, at)
             .await
-    }
-
-    pub async fn store_morph_projection(
-        &self,
-        record: &MorphProjectionRecord,
-    ) -> ServiceResult<()> {
-        self.projections.store_morph_projection(record).await
     }
 
     pub async fn store_realm_organization_statement(

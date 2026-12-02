@@ -578,7 +578,7 @@ pub(crate) async fn require_current_accounts(
     let pcrs = lock_current_account_realms(conn, realm, accounts, Some(current), &[]).await?;
     for (account, pcr) in pcrs {
         if account.station_id == current.station_id
-            && crate::morph_projection_reads::human_realm_in_connection(conn, &account).await?
+            && crate::human_account_identity::human_realm_in_connection(conn, &account).await?
                 != pcr
         {
             return Err(refused(
@@ -598,7 +598,7 @@ pub(crate) async fn require_current_accounts(
             ));
         }
         if account.station_id == current.station_id {
-            crate::morph_projection_reads::require_accepted_human_pcr_in_connection(
+            crate::human_account_identity::require_accepted_human_pcr_in_connection(
                 conn, &account, &pcr,
             )
             .await?;
@@ -607,7 +607,7 @@ pub(crate) async fn require_current_accounts(
         // and our exact durable receipt bind its private PCR coordinate. The
         // governing Realm still checks its own current administrator grant.
         let status =
-            crate::morph_projection_reads::require_observed_account_status_binding_in_connection(
+            crate::human_account_identity::require_observed_account_status_binding_in_connection(
                 conn,
                 &account,
                 &pcr,
@@ -618,7 +618,7 @@ pub(crate) async fn require_current_accounts(
         if status == arkret_models_collaboration::objects::account_status::AccountStatus::Active {
             // Preserve the original additional product-projection checks when
             // those mirrors exist; they never replace the native AA/PCR gate.
-            crate::morph_projection_reads::require_current_human_account(
+            crate::human_account_identity::require_current_human_account(
                 conn,
                 &account,
                 &pcr,

@@ -754,7 +754,6 @@ pub trait EventProjectionStoreRegistry: Send + Sync {
     fn one_time_keys(&self) -> &dyn OneTimeKeyStore;
     fn key_backups(&self) -> &dyn KeyBackupStore;
     fn object_current_snapshot(&self) -> &dyn ObjectCurrentSnapshotStore;
-    fn morph_projections(&self) -> &dyn MorphProjectionStore;
     fn relation_current_states(&self) -> &dyn RelationCurrentStateStore;
     fn capability_grant_current_states(&self) -> &dyn CapabilityGrantCurrentStateStore;
     fn invite_current_states(&self) -> &dyn InviteCurrentStateStore;

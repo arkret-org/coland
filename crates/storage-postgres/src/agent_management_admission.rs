@@ -242,7 +242,6 @@ pub(crate) fn event_content_resources(
         "space_id",
         "circle_id",
         "relation_id",
-        "morph_id",
         "actor_profile_id",
         "blob_ref",
     ] {
@@ -251,7 +250,6 @@ pub(crate) fn event_content_resources(
                 event.kind,
                 arkret_wire::EventKind::StrandUpdate
                     | arkret_wire::EventKind::StrandTracksUpdate
-                    | arkret_wire::EventKind::MorphUpdate
                     | arkret_wire::EventKind::ProfileUpdate
                     | arkret_wire::EventKind::ProfileRealmOverride
             )
@@ -339,9 +337,6 @@ pub(crate) fn content_capability_targets(
         } else if let Ok(id) = reference.parse::<arkret_wire::RelationId>() {
             target.kind = Kind::Relation;
             target.relation_id = Some(id);
-        } else if let Ok(id) = reference.parse::<arkret_wire::MorphId>() {
-            target.kind = Kind::Morph;
-            target.morph_id = Some(id);
         } else if let Ok(id) = reference.parse::<arkret_wire::BlobRef>() {
             target.kind = Kind::Blob;
             target.blob_ref = Some(id);
@@ -400,7 +395,6 @@ pub(crate) fn selector_content_resources(
         target.message_id.as_ref().map(ToString::to_string),
         target.event_id.as_ref().map(ToString::to_string),
         target.relation_id.as_ref().map(ToString::to_string),
-        target.morph_id.as_ref().map(ToString::to_string),
         target.blob_ref.as_ref().map(ToString::to_string),
         target.object_ref.clone(),
     ]
@@ -883,7 +877,6 @@ fn management_selector_coverage(
             Kind::Strand => grant.strand_id.as_ref().map(ToString::to_string),
             Kind::Space => grant.space_id.as_ref().map(ToString::to_string),
             Kind::Message => grant.message_id.as_ref().map(ToString::to_string),
-            Kind::Morph => grant.morph_id.as_ref().map(ToString::to_string),
             Kind::Relation => grant.relation_id.as_ref().map(ToString::to_string),
             Kind::Event => grant.event_id.as_ref().map(ToString::to_string),
             Kind::Policy => grant.policy_id.as_ref().map(ToString::to_string),
@@ -921,7 +914,6 @@ fn management_selector_coverage(
             Kind::Space
                 | Kind::Strand
                 | Kind::Message
-                | Kind::Morph
                 | Kind::Object
                 | Kind::Relation
                 | Kind::Event
@@ -1636,7 +1628,6 @@ mod key_scope_content_tests {
             ("space", "space_id", format!("ak:space:{suffix}")),
             ("strand", "strand_id", STRAND.into()),
             ("message", "message_id", MESSAGE.into()),
-            ("morph", "morph_id", format!("ak:morph:{suffix}")),
             ("object", "object_ref", MESSAGE.into()),
             ("relation", "relation_id", format!("ak:relation:{suffix}")),
             ("event", "event_id", format!("ak:event:{suffix}")),

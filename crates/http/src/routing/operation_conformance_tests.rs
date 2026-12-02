@@ -112,13 +112,13 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "domain_kind": "tuple",
                     "relation_kind": "blocks",
                     "from_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
-                    "to_ref": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
+                    "to_ref": "ak:strand:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
                 },
                 "expected_commit_id": null,
                 "relation": {
                     "relation_kind": "blocks",
                     "from_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
-                    "to_ref": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
+                    "to_ref": "ak:strand:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
                 }
             }),
             valid: true,
@@ -132,7 +132,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                 "relation_id": "ak:relation:AQwWjzRLsPZDMwr_k34oj279cixhgwgnqTCDF9OPB6aA",
                 "kind": "blocks",
                 "from_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
-                "to_ref": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
+                "to_ref": "ak:strand:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
             }),
             valid: false,
         },
@@ -146,7 +146,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "domain_kind": "tuple",
                     "relation_kind": "blocks",
                     "from_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
-                    "to_ref": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
+                    "to_ref": "ak:strand:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
                 },
                 "expected_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
                 "relation_id": "ak:relation:AQwWjzRLsPZDMwr_k34oj279cixhgwgnqTCDF9OPB6aA",
@@ -163,7 +163,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "domain_kind": "tuple",
                     "relation_kind": "blocks",
                     "from_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
-                    "to_ref": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
+                    "to_ref": "ak:strand:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"
                 },
                 "expected_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
                 "relation_id": "ak:relation:AQwWjzRLsPZDMwr_k34oj279cixhgwgnqTCDF9OPB6aA"
@@ -281,7 +281,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
             payload: json!({"reason": "release_reopened"}),
             valid: false,
         },
-        // Strand / Morph lifecycle conformance vectors.
+        // Strand lifecycle conformance vectors.
         OperationVector {
             name: "strand create",
             kind: arkret_wire::EventKind::StrandCreate,
@@ -355,48 +355,6 @@ fn builtin_operation_conformance_vectors_cover_registry() {
             name: "strand reorder missing strand_id",
             kind: arkret_wire::EventKind::StrandReorder,
             payload: json!({"board_space_id": "ak:space:AWxSgbLLtif391fvK_KYoPG0O0dFZnh9BWozK_Z3AoCj", "space_id": "ak:space:AcYTKs4ZiqRv25YJCWQZHLEXQk6KYMtujf2hpo1tUy99", "rank": "a1"}),
-            valid: false,
-        },
-        OperationVector {
-            name: "morph create",
-            kind: arkret_wire::EventKind::MorphCreate,
-            // morph_create_payload wraps the Morph preimage. Its id is
-            // derived from the accepted create Event and therefore MUST NOT
-            // be supplied by the producer.
-            payload: json!({"object": {
-                "schema": "ak.schema.morph.v1",
-                "realm_id": "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K",
-                "schema_refs": ["ak.schema.morph.v1"],
-                "morph_kind": "task",
-                "stage": "draft",
-                "created_by": account_actor("ak:did_core:web:alice.example"),
-                "created_at": "2026-05-20T00:00:00.000Z",
-                "metadata": {"title": "Backfill"}
-            }}),
-            valid: true,
-        },
-        OperationVector {
-            name: "morph update",
-            kind: arkret_wire::EventKind::MorphUpdate,
-            payload: json!({"morph_id": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb", "patch": {"metadata.title": "Backfill v2"}}),
-            valid: true,
-        },
-        OperationVector {
-            name: "morph archive",
-            kind: arkret_wire::EventKind::MorphArchive,
-            payload: json!({"target_ref": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"}),
-            valid: true,
-        },
-        OperationVector {
-            name: "morph restore",
-            kind: arkret_wire::EventKind::MorphRestore,
-            payload: json!({"target_ref": "ak:morph:AQ-DRvjAp7PmXKkjoqk8vbmRDFZoSMbThbqNN0j6guzb"}),
-            valid: true,
-        },
-        OperationVector {
-            name: "morph restore missing target_ref",
-            kind: arkret_wire::EventKind::MorphRestore,
-            payload: json!({"reason": "reopen"}),
             valid: false,
         },
         // Applet protocol family conformance vectors.

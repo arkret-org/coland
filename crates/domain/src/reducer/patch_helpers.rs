@@ -1,4 +1,4 @@
-//! Strand / Morph patch + object-field helpers and push-route cell helpers.
+//! Strand patch + object-field helpers and push-route cell helpers.
 //!
 //! Split out of the `reducer` mod file; re-exported there so sibling
 //! `apply_*` modules' `super::*` access and the
@@ -8,8 +8,6 @@ use std::collections::BTreeMap;
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
 use serde_json::Value;
-
-use super::DocumentVersionProjection;
 
 pub(crate) fn utc_timestamp_z(now: chrono::DateTime<chrono::Utc>) -> String {
     arkret_canonical::format_timestamp_canonical(now)
@@ -64,31 +62,6 @@ pub(crate) fn strand_forbidden_wire_field_in_create_payload(
     for key in fields.keys() {
         let path = format!("metadata.fields.{key}");
         if arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject("strand_payload", &path) {
-            return Err(arkret_wire::ReasonCode::UNKNOWN_FIELD);
-        }
-    }
-    Ok(())
-}
-
-/// Forbidden-wire fields (`registry/forbidden-wire-fields.json`, context
-/// `morph_payload`) are rejected at create: no registered object-root key and
-/// no registered `fields` key (`fields.stage`, `fields.stage_note`, ...) may
-/// appear. The reason is the registered `unknown_field`, whose description
-/// names the forbidden-wire registry.
-pub(crate) fn morph_forbidden_wire_field_in_create_payload(
-    object: &serde_json::Map<String, Value>,
-) -> Result<(), &'static str> {
-    for key in object.keys() {
-        if arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject("morph_payload", key) {
-            return Err(arkret_wire::ReasonCode::UNKNOWN_FIELD);
-        }
-    }
-    let Some(fields) = object.get("fields").and_then(Value::as_object) else {
-        return Ok(());
-    };
-    for key in fields.keys() {
-        let path = format!("fields.{key}");
-        if arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject("morph_payload", &path) {
             return Err(arkret_wire::ReasonCode::UNKNOWN_FIELD);
         }
     }
@@ -222,7 +195,6 @@ fn normalized_patch_subject(path: &str) -> Option<String> {
 fn forbidden_wire_contexts(object_kind: Option<&str>) -> &'static [&'static str] {
     match object_kind {
         Some("strand") => &["strand_payload", "strand_patch_payload"],
-        Some("morph") => &["morph_payload", "morph_update_payload"],
         _ => &[],
     }
 }
@@ -397,11 +369,8 @@ pub(crate) fn apply_strand_fields_patch(
     }
 }
 
-/// Apply a `ak.strand.update`-style patch to a Morph's `fields` map. Unlike Strand
-/// (whose profile fields moved under `metadata.fields` in spec 9dabf26), the
-/// Morph object keeps `fields` at the object root (morph.schema.json), so its
-/// patch paths are root-level `fields` / `fields.<name>`.
-pub(crate) fn apply_morph_fields_patch(
+/// Apply a patch to the root-level Relation fields.
+pub(crate) fn apply_relation_fields_patch(
     fields: &mut BTreeMap<String, Value>,
     patch: &serde_json::Map<String, Value>,
 ) {
@@ -432,46 +401,6 @@ pub(crate) fn apply_morph_fields_patch(
     }
 }
 
-pub(crate) fn object_map_to_fields(object: Option<&Value>) -> BTreeMap<String, Value> {
-    object
-        .and_then(Value::as_object)
-        .map(|fields| {
-            fields
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default()
-}
-
-pub(crate) fn string_array_field(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Vec<String> {
-    let Some(value) = object.get(key) else {
-        return Vec::new();
-    };
-    if let Some(items) = value.as_array() {
-        return items
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>();
-    }
-    value
-        .as_object()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|(facet, enabled)| enabled.as_bool().unwrap_or(true).then_some(facet))
-                .filter(|value| !value.trim().is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-}
-
 pub(crate) fn projection_object_realm_id(
     object: &serde_json::Map<String, Value>,
     operation: &Operation,
@@ -482,32 +411,6 @@ pub(crate) fn projection_object_realm_id(
         .filter(|value| !value.trim().is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| operation.realm_id.to_string())
-}
-
-pub fn morph_document_body(fields: &BTreeMap<String, Value>) -> Option<Value> {
-    fields
-        .get("document")
-        .or_else(|| fields.get("body"))
-        .cloned()
-        .filter(|value| !value.is_null())
-}
-
-pub(crate) fn document_version_from_operation(
-    morph_id: &str,
-    operation: &Operation,
-    body: Value,
-) -> DocumentVersionProjection {
-    let event_id = operation.context.event_id.to_string();
-    let body_digest = arkret_canonical::canonical_sha256(&body)
-        .unwrap_or_else(|_| arkret_canonical::sha256_digest(body.to_string().as_bytes()));
-    DocumentVersionProjection {
-        version_id: format!("{morph_id}:version:{event_id}"),
-        event_id,
-        author: operation.context.sender.to_string(),
-        created_at: operation.created_at,
-        body_digest,
-        body,
-    }
 }
 
 /// Spec T07 — federation fanout window for erasure receipts emitted by
@@ -598,25 +501,6 @@ mod tests {
     }
 
     #[test]
-    fn forbidden_wire_paths_are_rejected_for_morph() {
-        for value in [
-            json!({"fields.stage": "seedling"}),
-            json!({"fields": {"stage_note": "note", "title": "kept"}}),
-        ] {
-            let patch = patch(value);
-            assert_eq!(
-                validate_patch_semantic_safety(&patch, Some("morph")),
-                Err(arkret_wire::ReasonCode::PATCH_PATH_REDUCER_MANAGED)
-            );
-        }
-        let patch = patch(json!({"fields": {"title": "kept"}}));
-        assert_eq!(
-            validate_patch_semantic_safety(&patch, Some("morph")),
-            Ok(())
-        );
-    }
-
-    #[test]
     fn forbidden_wire_check_is_a_no_op_without_a_proven_object_kind() {
         // `metadata.fields.status` is forbidden for strands only; with no
         // proven kind the conservative reducer-managed superset still applies
@@ -644,28 +528,5 @@ mod tests {
             strand_forbidden_wire_field_in_create_payload(object),
             Ok(())
         );
-    }
-
-    #[test]
-    fn morph_create_payload_rejects_registered_forbidden_fields() {
-        for leaf in [
-            "lifecycle",
-            "progress_state",
-            "stage",
-            "stage_changed_at",
-            "stage_note",
-            "stage_reason",
-        ] {
-            let object = json!({"fields": {leaf: "x"}});
-            let object = object.as_object().expect("create object");
-            assert_eq!(
-                morph_forbidden_wire_field_in_create_payload(object),
-                Err(arkret_wire::ReasonCode::UNKNOWN_FIELD),
-                "fields.{leaf} is hard_reject in morph_payload"
-            );
-        }
-        let object = json!({"fields": {"title": "kept"}, "morph_kind": "document"});
-        let object = object.as_object().expect("create object");
-        assert_eq!(morph_forbidden_wire_field_in_create_payload(object), Ok(()));
     }
 }

@@ -324,8 +324,7 @@ impl ProjectionState {
     /// un-redaction path: neither payload class registers a field that could
     /// request one.
     ///
-    /// When the payload's `target_ref` names a `ak:strand:` or
-    /// `ak:morph:` typed-id, the redaction
+    /// When the payload's `target_ref` names an `ak:strand:` typed ID, the redaction
     /// additionally flips the corresponding projection's state to
     /// `ObjectLifecycleState::Redacted` per spec common-fields.md section 5.1.
     /// Space containers are intentionally excluded: they have no Redacted
@@ -341,7 +340,7 @@ impl ProjectionState {
         // a fallback chain: `ak.message.redact` carries `payload.message_id`,
         // `ak.redaction` carries `payload.target_ref`, and only the former can
         // resolve to a Message cell. Requiring a Message target before reaching
-        // the object branch would silently ignore every Strand / Morph
+        // the object branch would silently ignore every Strand
         // redaction.
         let target_ref = message_redaction_target_ref(&operation.payload);
         let message_redaction = crate::kinds::canonical_kind_for_operation(operation)
@@ -387,7 +386,7 @@ impl ProjectionState {
             }
         }
 
-        // Strand / Morph object-level redaction. If the payload's
+        // Strand object-level redaction. If the payload's
         // `target_ref` names a typed-id, push the projection to the Redacted terminal
         // state. State-machine guard against terminal source is policed
         // by `check_redaction_target_transition` preflight; by the time
@@ -415,20 +414,7 @@ impl ProjectionState {
                     new_state: ObjectLifecycleState::Redacted,
                 };
             }
-            if let Some(morph) = self.morphs.get_mut(&object_ref) {
-                morph.state = ObjectLifecycleState::Redacted;
-                morph.state_changed_at = Some(operation.created_at);
-                // Same clearing obligation as the Strand branch above.
-                morph.content = None;
-                morph.encrypted_content = None;
-                morph.updated_by.clone_from(&updated_by);
-                morph.updated_at = Some(operation.created_at);
-                return ProjectionEffect::MorphLifecycle {
-                    morph_id: object_ref,
-                    new_state: ObjectLifecycleState::Redacted,
-                };
-            }
-            if object_ref.starts_with("ak:strand:") || object_ref.starts_with("ak:morph:") {
+            if object_ref.starts_with("ak:strand:") {
                 return self.queue_pending_replay(
                     object_ref,
                     operation,
@@ -819,14 +805,6 @@ impl ProjectionState {
                 PinEffectiveScope {
                     realm_id: space.realm_id.clone(),
                 }
-            });
-        }
-        if let Some(morph) = self.morphs.get(target_ref) {
-            if self.pin_target_is_blocked_by_moderation(target_ref) {
-                return None;
-            }
-            return (!morph.state.is_terminal()).then(|| PinEffectiveScope {
-                realm_id: morph.realm_id.clone(),
             });
         }
         if let Some(relation) = self.relations.get(target_ref) {

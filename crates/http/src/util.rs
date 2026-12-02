@@ -279,7 +279,7 @@ pub fn handle_for_did(did: &str) -> String {
 // ── Discoverability validator ───────────────────────────────────────────────
 //
 // (The `entity` abstraction never landed in `arkret-spec/v1`; typed
-// objects in the protocol are `ak:space:` / `ak:strand:` / `ak:morph:` /
+// objects in the protocol are `ak:space:` / `ak:strand:` /
 // `ak:relation:`, each driven by its own dedicated event
 // kind.)
 

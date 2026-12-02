@@ -169,8 +169,14 @@ fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_fiel
     let mut wrong_kind = target.clone();
     wrong_kind.kind = arkret_wire::ResourceSelectorKind::Realm;
     let mut account_target = target.clone();
-    account_target.actor_id = Some(arkret_wire::ResourceActorId::Realm(actor("holder")));
-    for malformed in [extra_realm, wrong_kind, account_target] {
+    account_target.actor_id = Some(actor("holder"));
+    wrong_kind.validate().unwrap();
+    assert!(
+        authorization
+            .evaluate_with_approvals_checked(&actions, &wrong_kind, &facts, &[])
+            .is_err()
+    );
+    for malformed in [extra_realm, account_target] {
         assert!(malformed.validate().is_err());
         assert!(
             authorization

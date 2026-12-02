@@ -1631,7 +1631,6 @@ mod key_scope_content_tests {
             ("object", "object_ref", MESSAGE.into()),
             ("relation", "relation_id", format!("ak:relation:{suffix}")),
             ("event", "event_id", format!("ak:event:{suffix}")),
-            ("actor", "actor_id", "ak:did_core:web:agent.example".into()),
             (
                 "policy",
                 "policy_id",
@@ -1652,6 +1651,21 @@ mod key_scope_content_tests {
             let value = serde_json::to_value(selector).unwrap();
             assert_eq!(value[field], reference, "{kind}");
         }
+        let actor = json!({"kind":"account","account_id":{
+            "principal_id":"ak:did_core:web:agent.example",
+            "station_id":"ak:did_core:web:station.example"
+        }});
+        let resource: AgentKeyScopeResource =
+            serde_json::from_value(json!({"kind":"actor","realm_id":REALM,"resource_ref":actor}))
+                .unwrap();
+        let selector = key_scope_content_selector(&resource).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(selector).unwrap()["actor_id"], actor);
+        assert!(
+            serde_json::from_value::<AgentKeyScopeResource>(
+                json!({"kind":"actor","resource_ref":"ak:did_core:web:agent.example"})
+            )
+            .is_err()
+        );
         let schema: AgentKeyScopeResource =
             serde_json::from_value(json!({"kind":"schema","schema_ref":"ak.schema.message.v1"}))
                 .unwrap();

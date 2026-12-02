@@ -60,6 +60,19 @@ pub(crate) async fn guard_transition(
         return Ok(());
     }
     let scope = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
+    let terminal = sql_query(
+        "SELECT to_jsonb(EXISTS(SELECT 1 FROM content_recovery_scope_obligations
+        WHERE scope_key=$1 AND retirement_proof->>'state'='terminated')) AS payload",
+    )
+    .bind::<Text, _>(&scope)
+    .get_result::<JsonPayloadRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if terminal.payload == true {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: the original MLS group is permanently terminated".into(),
+        ));
+    }
     let rows = sql_query(
         "SELECT excluded_endpoints AS payload FROM content_recovery_group_commits
          WHERE scope_key=$1 AND step='external' AND excluded_endpoints <> '[]'::jsonb

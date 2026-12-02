@@ -4,7 +4,7 @@ use arkret_models_collaboration::mls_roster_authority::{
     MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
 };
 use arkret_models_crypto::{ContentEndpoint, ContentRecoveryScopeCleanupAuthorization};
-use arkret_wire::{CommittedEventRef, EventKind};
+use arkret_wire::{CommittedEventRef, EventId, EventKind};
 use coland_storage::{MlsGroupCurrentRecord, MlsRosterAuthorityRead, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text};
@@ -17,6 +17,7 @@ use crate::{AsyncPgConnection, JsonPayloadRow};
 
 pub(super) struct History {
     pub(super) excluded: Vec<ContentEndpoint>,
+    pub(super) admissions: Vec<(EventId, ContentEndpoint)>,
     pub(super) evidence: Value,
     pub(super) current_cut: CommittedEventRef,
     pub(super) old_leaf_present: bool,
@@ -78,9 +79,11 @@ pub(super) async fn read(
         return Err(unavailable("governor lacks complete original admissions"));
     };
     let mut excluded = Vec::new();
+    let mut admissions = Vec::new();
     for record in &facts.records {
-        let (endpoint, position) = match record {
+        let (endpoint, position, origin) = match record {
             MlsRosterRecord::Genesis {
+                genesis_event_ref,
                 actor_id,
                 endpoint,
                 authorization_event_ref,
@@ -94,9 +97,11 @@ pub(super) async fn read(
                     signature_key_base64url: leaf_signature_key_base64url.to_string(),
                 },
                 0,
+                genesis_event_ref,
             ),
             MlsRosterRecord::Add {
                 claim_attestation: claim,
+                commit_event_ref,
                 commit_stream_position,
                 ..
             } => (
@@ -107,23 +112,28 @@ pub(super) async fn read(
                     signature_key_base64url: claim.leaf_signature_key_base64url.to_string(),
                 },
                 *commit_stream_position,
+                commit_event_ref,
             ),
             MlsRosterRecord::Recovery {
                 recovery_source,
+                commit_event,
                 covering_commit,
                 ..
             } => (
                 recovery_source.attestation.replacement.clone(),
                 covering_commit.stream_position,
+                &commit_event.event_id,
             ),
         };
         if &endpoint.actor_id == actor
             && position <= base_commit.stream_position
             && endpoint.authorization_event_ref != auth.replacement.authorization_event_ref
-            && !excluded.contains(&endpoint)
         {
             endpoint.validate().map_err(unavailable)?;
-            excluded.push(endpoint);
+            admissions.push((origin.clone(), endpoint.clone()));
+            if !excluded.contains(&endpoint) {
+                excluded.push(endpoint);
+            }
         }
     }
     if excluded.is_empty() {
@@ -187,6 +197,7 @@ pub(super) async fn read(
     };
     Ok(History {
         excluded,
+        admissions,
         evidence,
         current_cut,
         old_leaf_present,

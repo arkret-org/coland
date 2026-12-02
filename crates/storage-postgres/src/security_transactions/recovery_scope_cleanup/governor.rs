@@ -115,6 +115,15 @@ pub(in super::super) async fn reconcile(
             )
             .map_err(unavailable)
         };
+        if let Ok(Response::Retired(retired)) = &result {
+            let delivery = &retired.delivery_attestation;
+            if delivery.expires_at <= chrono::Utc::now()
+                || &delivery.governance_station_id != governor.service
+                || delivery.governance_generation != governor.generation
+            {
+                return Err(unavailable("original delivery is no longer current"));
+            }
+        }
         held.finish().await?;
         return result;
     }
@@ -355,22 +364,39 @@ async fn removals(
     history: &history::History,
     key: &str,
 ) -> PersistenceResult<bool> {
-    // A missing leaf or expired claim is insufficient. Each formerly admitted
-    // original key must have a verified consumed Remove or transition to a
-    // newer key of that same leaf that was itself subsequently removed.
-    for e in &history.excluded {
-        let row=sql_query("WITH RECURSIVE keys(key,pos,ord) AS (SELECT $3::text,0::bigint,-1::bigint UNION
-            SELECT p.target_after_signature_key,p.commit_stream_position,p.consumed_proposal_ordinal FROM keys k
-            JOIN mls_consumed_proposal_provenance p ON p.scope_key=$1 AND p.proposal_type=2
-            AND p.target_before_actor_id=$2 AND p.target_after_actor_id=$2 AND p.target_before_signature_key=k.key
-            AND (p.commit_stream_position,p.consumed_proposal_ordinal)>(k.pos,k.ord))
-            SELECT to_jsonb(EXISTS(SELECT 1 FROM keys k JOIN mls_consumed_proposal_provenance p ON p.scope_key=$1
-            AND p.proposal_type=3 AND p.target_before_actor_id=$2 AND p.target_before_signature_key=k.key
-            AND (p.commit_stream_position,p.consumed_proposal_ordinal)>(k.pos,k.ord))) AS payload")
-            .bind::<Text,_>(key).bind::<Jsonb,_>(json!(e.actor_id)).bind::<Text,_>(&e.signature_key_base64url)
-            .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if row.payload != true {
-            return Ok(false);
+    // Re-adding the same signing key starts a new leaf creation. A Remove for
+    // the older creation must never discharge the later admission.
+    for (origin, endpoint) in &history.admissions {
+        let row = sql_query(
+            "SELECT jsonb_build_array(p.commit_event_ref,p.commit_stream_position) AS payload
+             FROM mls_removed_leaf_origins r
+             JOIN mls_consumed_proposal_provenance p
+               ON p.scope_key=r.scope_key AND p.commit_event_ref=r.removal_event_ref
+              AND p.consumed_proposal_ordinal=r.removal_ordinal
+             WHERE r.scope_key=$1 AND r.origin_event_ref=$2 AND r.origin_signature_key=$3
+               AND p.proposal_type=3 AND p.target_before_actor_id=$4",
+        )
+        .bind::<Text, _>(key)
+        .bind::<Text, _>(origin.as_str())
+        .bind::<Text, _>(&endpoint.signature_key_base64url)
+        .bind::<Jsonb, _>(json!(endpoint.actor_id))
+        .get_result::<JsonPayloadRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+        let Some(row) = row else { return Ok(false) };
+        let (event_ref, position): (EventId, u64) =
+            serde_json::from_value(row.payload).map_err(unavailable)?;
+        let scope: ScopeRef = serde_json::from_str(key).map_err(unavailable)?;
+        let (removed, commit) = original_in_scope(conn, &event_ref, &scope).await?;
+        if removed.kind != EventKind::MlsCommit
+            || commit.stream_ref != history.current_cut.stream_ref
+            || commit.stream_position != position
+            || position > history.current_cut.stream_position
+        {
+            return Err(unavailable(
+                "Remove differs from its accepted original or cut",
+            ));
         }
     }
     Ok(true)

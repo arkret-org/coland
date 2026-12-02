@@ -76,6 +76,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::SidecarContextAttach
         | EventKind::AgentSidecarExchangeControl
         | EventKind::RealmOrganization
+        | EventKind::RealmOwnerTransfer
         | EventKind::RealmLink
         | EventKind::RealmJoinRule
         | EventKind::RealmHistoryAccess
@@ -1016,6 +1017,7 @@ mod tests {
             EventKind::DirectConversationBound,
             EventKind::MemberIdentityUpdate,
             EventKind::RealmOrganization,
+            EventKind::RealmOwnerTransfer,
             EventKind::RealmLink,
             EventKind::RealmJoinRule,
             EventKind::RealmHistoryAccess,
@@ -1096,6 +1098,7 @@ mod tests {
             EventKind::MlsCommit,
             EventKind::MemberIdentityUpdate,
             EventKind::RealmOrganization,
+            EventKind::RealmOwnerTransfer,
             EventKind::RealmLink,
             EventKind::RealmJoinRule,
             EventKind::RealmHistoryAccess,

@@ -691,6 +691,11 @@ fn claim_request_with_lifetime(
             .unwrap(),
         },
     };
+    sign_native_claim(&mut request, &method);
+    request
+}
+
+fn sign_native_claim(request: &mut KeyPackagesClaimRequestBody, method: &DidUrl) {
     let input = keypackage_claim_authorization_signing_bytes(
         &request.unsigned_request(),
         &request.service_binding,
@@ -709,7 +714,6 @@ fn claim_request_with_lifetime(
     )
     .unwrap();
     request.validate_shape().unwrap();
-    request
 }
 
 pub(super) async fn run(

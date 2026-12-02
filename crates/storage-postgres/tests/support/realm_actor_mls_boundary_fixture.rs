@@ -1451,15 +1451,17 @@ pub(super) async fn realm_actor_mls_boundary(
 ) {
     assert_eq!(&candidate.actor_id, &authority.actor_id);
     assert_eq!(device, &authority.device_id);
+    if matches!(case, BoundaryCase::HumanPcrHandoff) {
+        boxed_step(|| boundary_human_pcr_handoff(fixture, package,candidate,device,authority,child)).await;
+        return;
+    }
     let mut group =
         boxed_step(|| genesis(fixture, package, candidate, device, authority, child)).await;
     match case {
         BoundaryCase::WorkerPublicationBudget => {
             boxed_step(|| boundary_worker_publication_and_budget(fixture, authority)).await
         }
-        BoundaryCase::HumanPcrHandoff => {
-            boxed_step(|| boundary_human_pcr_handoff(fixture, authority)).await
-        }
+        BoundaryCase::HumanPcrHandoff => unreachable!("handled before MLS Genesis"),
         BoundaryCase::ClaimExpiry => {
             boxed_step(|| boundary_claim_expiry(fixture, package, authority, child, false)).await
         }
@@ -1661,7 +1663,11 @@ async fn boundary_refresh_accepted_human_pcr(human: &mut Fixture) {
 
 async fn boundary_human_pcr_handoff(
     fixture: &Fixture,
+    package:&AppletPackage,
+    candidate:&RealmActorCreatePayload,
+    device:&DeviceId,
     authority: &coland_storage::AppletManagedDeviceAuthority,
+    child:&GrantId,
 ) {
     use diesel_async::RunQueryDsl as _;
     #[derive(diesel::QueryableByName)]
@@ -1749,14 +1755,77 @@ async fn boundary_human_pcr_handoff(
         StatusCode::OK,
         "actual local Human joins the native requester's public Realm: {value}"
     );
+    let joined: arkret_wire::AuthoritySubmitResponseBody = serde_json::from_value(value).unwrap();
+    let arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. } = joined else {
+        panic!("local Human membership was not accepted")
+    };
+    // A native committer can add an existing Human's first leaf. The Human
+    // joins before MLS Genesis and explicitly authorizes that device allocation.
+    boxed_step(|| genesis(fixture, package, candidate, device, authority, child)).await;
     // Upload uses this Human's own true session/Device, not the native key.
     let reference = boxed_step(|| boundary_publish_human(&human)).await;
-    let command = claim_request_with_lifetime(
+    let mut command = claim_request_with_lifetime(
         authority,
         &human,
         reference.as_str(),
         chrono::Duration::minutes(4),
     );
+    use arkret_wire::{MlsJoinSigner, MlsLeafAllocation, MlsWelcomeRecipientEndpoint};
+    let current = coland_storage_postgres::PgMlsGroupCurrentStore {
+        pool: fixture.pool.clone(),
+    }
+    .current(&command.effective_scope)
+    .await
+    .unwrap()
+    .unwrap()
+    .value;
+    let method = human.pcr.history.device_verification_method.clone();
+    let committer_method =
+        DidUrl::new(format!("{}#{}", authority.native_did, authority.device_id)).unwrap();
+    let mut grant = MlsLeafAllocation {
+        nonce: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            rand::random::<[u8; 32]>(),
+        ))
+        .unwrap(),
+        genesis_event_ref: current.genesis_event_ref,
+        target_membership_commit_id: commit.commit_id.clone(),
+        effective_scope: command.effective_scope.clone(),
+        mls_group_id: command.mls_group_id.clone(),
+        target: MlsJoinSigner {
+            actor_id: ActorId::account(human.pcr.history.account.clone()),
+            endpoint: MlsWelcomeRecipientEndpoint::Device {
+                device_id: human.pcr.history.founding_device_id.clone(),
+            },
+            authorization_event_ref: human.pcr.history.events[1].event_id.clone(),
+            verification_method: method.clone(),
+        },
+        committer: MlsJoinSigner {
+            actor_id: authority.actor_id.clone(),
+            endpoint: MlsWelcomeRecipientEndpoint::Device {
+                device_id: authority.device_id.clone(),
+            },
+            authorization_event_ref: authority.authorization_ref.event_id.clone(),
+            verification_method: committer_method.clone(),
+        },
+        issued_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        expires_at: command.expires_at,
+        replaced_leaf: None,
+        maintenance_authority_event_ref: None,
+        signature: None,
+    };
+    grant.signature = Some(
+        arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &human.pcr.history.founding_device_signing_seed,
+            method.as_str(),
+            &grant.signing_bytes().unwrap(),
+        )
+        .unwrap(),
+    );
+    command.target_membership_commit_id = Some(commit.commit_id);
+    command.leaf_allocation_digest =
+        Some(arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&grant).unwrap()).unwrap());
+    command.leaf_allocation = Some(Box::new(grant));
+    sign_native_claim(&mut command, &committer_method);
     let mut monitor = fixture.pool.get().await.unwrap();
     let before_body = diesel::sql_query(IDLE_TRANSACTIONS)
         .load::<ReaderPid>(&mut monitor)

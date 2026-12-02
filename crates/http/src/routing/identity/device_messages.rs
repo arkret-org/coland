@@ -1204,6 +1204,32 @@ mod tests {
         )
     }
 
+    async fn save_private_owner(
+        state: &AppState,
+        principal: &str,
+        localpart: &str,
+    ) -> arkret_wire::AccountId {
+        let account_id = arkret_wire::AccountId::new(
+            arkret_wire::DidCoreId::new(principal).unwrap(),
+            state.service_core_id().clone(),
+        );
+        state
+            .identities()
+            .save_account(AccountProfileState {
+                pk: coland_storage::AccountPk(0),
+                account_id: account_id.clone(),
+                principal_id: arkret_wire::DidCoreId::new(principal).unwrap(),
+                localpart: localpart.to_owned(),
+                display_name: None,
+                biography: None,
+                avatar_blob_ref: None,
+                created_at: now(),
+            })
+            .await
+            .expect("holder account saved");
+        account_id
+    }
+
     fn account_data_update(sender: DeviceMessageSender) -> ActorPrivateDeviceUpdate {
         ActorPrivateDeviceUpdate::AccountData {
             sender,
@@ -1231,6 +1257,8 @@ mod tests {
         let state = station(true);
         let (controller, controller_device) = accepted_principal(&state).await;
         let (agent, agent_device) = accepted_principal(&state).await;
+        save_private_owner(&state, &controller, "controller").await;
+        save_private_owner(&state, &agent, "other-principal").await;
 
         let origin_sender = DeviceMessageSender::Account {
             sender_account_id: arkret_wire::AccountId::new(
@@ -1281,24 +1309,7 @@ mod tests {
     async fn production_service_fanout_reaches_every_active_holder_device_and_is_readable() {
         let state = station(false);
         let (holder, holder_device) = accepted_principal(&state).await;
-        let account_id = arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new(holder.clone()).unwrap(),
-            state.service_core_id().clone(),
-        );
-        state
-            .identities()
-            .save_account(AccountProfileState {
-                pk: coland_storage::AccountPk(0),
-                account_id: account_id.clone(),
-                principal_id: arkret_wire::DidCoreId::new(holder.clone()).unwrap(),
-                localpart: "holder".to_owned(),
-                display_name: None,
-                biography: None,
-                avatar_blob_ref: None,
-                created_at: now(),
-            })
-            .await
-            .expect("holder account saved");
+        let account_id = save_private_owner(&state, &holder, "holder").await;
         // A directory row that no accepted `ak.device.authorize` stands behind
         // is not an active device and must not be reached. The directory write
         // path only ever creates such a row unverified.

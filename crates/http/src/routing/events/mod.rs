@@ -2,6 +2,8 @@ use coland_services::identity::SessionIdentityState as SessionRecord;
 use salvo::prelude::*;
 
 mod account_authority_private;
+#[cfg(test)]
+mod agent_fixture;
 pub(crate) mod event_log;
 pub(crate) mod pcr_history;
 pub(crate) mod peer;

@@ -480,7 +480,6 @@ mod tests {
     const BOB: &str = "ak:did_core:web:bob.example";
     const CAROL: &str = "ak:did_core:web:carol.example";
     const DAVE: &str = "ak:did_core:web:dave.example";
-    const AGENT: &str = "ak:did_core:webvh:z6mkalicesummary";
     const OTHER_STATION: &str = "ak:did_core:web:other-station.example";
 
     fn test_config() -> crate::config::AppConfig {
@@ -842,6 +841,21 @@ mod tests {
     async fn watch_all_message_row_is_persisted_with_its_source_identity() {
         let state = test_state();
         let (alice, bob) = (actor(ALICE), actor(BOB));
+        let owner = bob.as_account_id().unwrap();
+        state
+            .identities()
+            .save_account(coland_services::identity::AccountProfileState {
+                pk: coland_storage::AccountPk(0),
+                principal_id: owner.principal_id.clone(),
+                account_id: owner.clone(),
+                localpart: "notification-recipient".into(),
+                display_name: None,
+                biography: None,
+                avatar_blob_ref: None,
+                created_at: chrono::Utc::now(),
+            })
+            .await
+            .unwrap();
         let basis = watching(basis(&[&alice, &bob]), &[(&bob, "all")]);
         let delivered = message("000000009952", alice.clone(), &[]);
         fan_out(&state, &delivered.source(), &basis).await;
@@ -861,55 +875,10 @@ mod tests {
         assert!(notifications_for(&state, &alice).await.is_empty());
     }
 
-    async fn put_agent(state: &AppState, agent: &str, controller: &str, verification_method: &str) {
-        let controller_account = actor(controller).as_account_id().unwrap().clone();
-        state
-            .identities()
-            .save_account(coland_services::identity::AccountProfileState {
-                // The store assigns the primary key.
-                pk: coland_storage::AccountPk(0),
-                principal_id: controller_account.principal_id.clone(),
-                account_id: controller_account.clone(),
-                localpart: "controller".to_owned(),
-                display_name: None,
-                biography: None,
-                avatar_blob_ref: None,
-                created_at: chrono::Utc::now(),
-            })
-            .await
-            .unwrap();
-        let mut record = coland_services::identity::AgentPairingState::new(
-            agent.to_owned(),
-            controller.to_owned(),
-            REALM.to_owned(),
-            arkret_wire::DidUrl::new(verification_method.to_owned()).unwrap(),
-            arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
-            chrono::Utc::now(),
-        );
-        record.agent_slug = Some("summary".to_owned());
-        record.display_name = Some("Summary".to_owned());
-        record.controller_account_pk = Some(
-            state
-                .identities()
-                .account(&controller_account)
-                .await
-                .expect("controller account lookup")
-                .expect("controller account was just saved")
-                .pk,
-        );
-        state
-            .agent_pairings()
-            .save_agent(record)
-            .await
-            .expect("agent record");
-    }
-
-    async fn set_selection(
+    async fn set_realm_selection(
         state: &AppState,
-        scope: Value,
-        scope_kind: &str,
-        scope_key: String,
-        third_party_mention_delivery_allowed: bool,
+        agent: &DidCoreId,
+        accept: bool,
         expected_version: u64,
     ) {
         assert!(
@@ -917,16 +886,16 @@ mod tests {
                 .agent_participations()
                 .compare_and_swap_selection(
                     json!({
-                        "agent_id": AGENT,
-                        "scope_kind": scope_kind,
-                        "scope_key": scope_key,
+                        "agent_id": agent,
+                        "scope_kind": "realm",
+                        "scope_key": realm_scope_key(REALM),
                         "realm_id": REALM,
-                        "scope": scope,
+                        "scope": {"kind": "realm", "realm_id": REALM},
                         "version": expected_version + 1,
                         "message_creation_allowed": true,
                         "reaction_addition_allowed": false,
                         "reaction_removal_allowed": false,
-                        "third_party_mention_delivery_allowed": third_party_mention_delivery_allowed,
+                        "third_party_mention_delivery_allowed": accept,
                         "acting_on_behalf_allowed": false,
                     }),
                     expected_version
@@ -936,31 +905,16 @@ mod tests {
         );
     }
 
-    async fn set_realm_selection(state: &AppState, accept: bool, expected_version: u64) {
-        set_selection(
-            state,
-            json!({"kind": "realm", "realm_id": REALM}),
-            "realm",
-            realm_scope_key(REALM),
-            accept,
-            expected_version,
-        )
-        .await;
-    }
-
     #[tokio::test]
     async fn selection_changes_do_not_replay_mentions_or_supply_missing_accepted_current() {
-        let state = test_state();
-        let (controller, third_party, agent) = (actor(ALICE), actor(BOB), actor(AGENT));
+        let (fixture, state) =
+            Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
+        let owner = &fixture.controller.history.account;
+        let controller = ActorId::account(owner.clone());
+        let third_party = actor_at(BOB, fixture.station.as_str());
+        let agent = ActorId::account(fixture.agent.clone());
         let basis = basis(&[&controller, &third_party, &agent]);
-        put_agent(
-            &state,
-            AGENT,
-            ALICE,
-            "did:webvh:z6mkalicesummary:agents.example#managed-controller",
-        )
-        .await;
-        set_realm_selection(&state, false, 0).await;
+        set_realm_selection(&state, &fixture.agent.principal_id, false, 0).await;
 
         let suppressed = message("000000009982", third_party.clone(), &[&agent]);
         fan_out(&state, &suppressed.source(), &basis).await;
@@ -970,7 +924,11 @@ mod tests {
         fan_out(&state, &by_controller.source(), &basis).await;
         assert!(notifications_for(&state, &agent).await.is_empty());
 
-        let foreign_controller = message("000000009986", actor_at(ALICE, OTHER_STATION), &[&agent]);
+        let foreign_controller = message(
+            "000000009986",
+            actor_at(owner.principal_id.as_str(), OTHER_STATION),
+            &[&agent],
+        );
         fan_out(&state, &foreign_controller.source(), &basis).await;
         assert_eq!(
             notifications_for(&state, &agent).await.len(),
@@ -978,7 +936,7 @@ mod tests {
             "the same principal at another Station does not bypass the third-party mention gate"
         );
 
-        set_realm_selection(&state, true, 1).await;
+        set_realm_selection(&state, &fixture.agent.principal_id, true, 1).await;
         let after_flip = notifications_for(&state, &agent).await;
         assert_eq!(
             after_flip.len(),

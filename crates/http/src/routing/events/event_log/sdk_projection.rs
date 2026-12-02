@@ -591,7 +591,14 @@ mod refs_limit_tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:bob.example".to_owned()).unwrap(),
             state.service_core_id(),
         ));
-        let mut record = visibility_record("ak.contact.requested", json!({}));
+        let mut record = visibility_record(
+            "ak.contact.requested",
+            json!({"scope_ref": arkret_wire::ScopeRef::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(
+                    &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [13; 32]),
+                ),
+            }}),
+        );
         record.actor_id = bob.to_string();
         let mut contact = coland_domain::identity::ContactRecord {
             requester_id: bob,

@@ -1,5 +1,6 @@
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use coland_storage_postgres::Db;
+use coland_test_support::agent_origin::OriginFixture;
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::json;
 
@@ -8,21 +9,14 @@ use super::*;
 const ALICE_DID: &str = "did:webvh:z6mkalice:alice.example";
 const ALICE_CORE_ID: &str = "ak:did_core:webvh:z6mkalice";
 const AGENT_CORE_ID: &str = "ak:did_core:webvh:z6mkfixtureagent";
-/// The Agent's own DID. `controller_authorization_ref` is a DID URL on the
-/// Agent document, so it must project back to `AGENT_CORE_ID`.
-const AGENT_DID: &str = "did:webvh:z6mkfixtureagent:agent.example";
-
-fn fixture_actor(principal: &str) -> arkret_wire::ActorId {
+fn fixture_actor(station: arkret_wire::DidCoreId, principal: &str) -> arkret_wire::ActorId {
     let principal = match principal {
         "ak:did_core:web:alice.example" => ALICE_CORE_ID,
         "ak:did_core:web:agent.example" => AGENT_CORE_ID,
         principal => principal,
     };
     let principal = arkret_wire::DidCoreId::new(principal).unwrap();
-    arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        principal,
-        crate::test_event::station_id(),
-    ))
+    arkret_wire::ActorId::account(arkret_wire::AccountId::new(principal, station))
 }
 
 fn test_config() -> crate::config::AppConfig {
@@ -64,11 +58,15 @@ fn op(
         kind.as_ref(),
         payload,
     );
+    let actor = |value: serde_json::Value| match value.as_str() {
+        Some(principal) => fixture_actor(crate::test_event::station_id(), principal),
+        None => serde_json::from_value(value).unwrap(),
+    };
     if let Some(executed_by) = executed_by {
-        operation.context.executed_by = Some(fixture_actor(executed_by.as_str().unwrap()));
+        operation.context.executed_by = Some(actor(executed_by));
     }
     if let Some(sender) = sender {
-        operation.context.sender = fixture_actor(sender.as_str().unwrap());
+        operation.context.sender = actor(sender);
     }
     operation
 }
@@ -143,14 +141,14 @@ async fn install_constrained_grant(
     let store = state.test_persistence();
     let grants = store.capability_grant_current_states();
     grants
-        .seed_test_realm_root(&realm_id, &fixture_actor(&issuer))
+        .seed_test_realm_root(&realm_id, &fixture_actor(state.service_core_id(), &issuer))
         .await
         .expect("fixture Realm root");
     let resource = crate::authz::resource_selector(&realm_id, &resource).expect("fixture resource");
     let grant_id = grants
         .seed_test_grant(&coland_storage::TestCapabilityGrant {
             realm_id,
-            subject: fixture_actor(&subject),
+            subject: fixture_actor(state.service_core_id(), &subject),
             actions,
             resources: vec![resource],
             constraints,
@@ -298,21 +296,6 @@ async fn register_agent_selection(
     reply: bool,
     acting_on_behalf_allowed: bool,
 ) {
-    let mut record = coland_services::identity::AgentPairingState::new(
-        agent_id.to_owned(),
-        ALICE_CORE_ID.to_owned(),
-        "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K".to_owned(),
-        arkret_wire::DidUrl::new(format!("{AGENT_DID}#managed-controller")).unwrap(),
-        AgentLifecycleState::Active,
-        chrono::Utc::now(),
-    );
-    record.display_name = Some("Summary".to_owned());
-    record.agent_slug = Some("summary".to_owned());
-    state
-        .agent_pairings()
-        .save_agent(record)
-        .await
-        .expect("agent record");
     assert!(
         state
             .agent_participations()
@@ -337,10 +320,10 @@ async fn register_agent_selection(
     );
 }
 
-fn agent_context(agent_id: &str, authorization_ref: &str) -> serde_json::Value {
+fn agent_context(fixture: &OriginFixture, authorization_ref: &str) -> serde_json::Value {
     json!({
-        "agent_id": agent_id,
-        "operator_or_controller": ALICE_CORE_ID,
+        "agent_id": fixture.agent.principal_id,
+        "operator_or_controller": fixture.controller.history.account.principal_id,
         "authorization_ref": authorization_ref,
         "execution_purpose": "test_action",
     })
@@ -349,7 +332,7 @@ fn agent_context(agent_id: &str, authorization_ref: &str) -> serde_json::Value {
 fn message_creation_allowed(
     realm_id: arkret_identifiers::RealmId,
     seed: &str,
-    agent_id: &str,
+    fixture: &OriginFixture,
     authorization_ref: &str,
 ) -> Operation {
     op(
@@ -357,9 +340,9 @@ fn message_creation_allowed(
         seed,
         arkret_wire::EventKind::MessageCreate,
         json!({
-            "sender": agent_id,
+            "sender": arkret_wire::ActorId::account(fixture.agent.clone()),
             "content": [{"type": "text", "text": "agent reply"}],
-            "agent_context": agent_context(agent_id, authorization_ref),
+            "agent_context": agent_context(fixture, authorization_ref),
         }),
     )
 }
@@ -367,13 +350,13 @@ fn message_creation_allowed(
 fn act_on_behalf_message(
     realm_id: arkret_identifiers::RealmId,
     seed: &str,
-    agent_id: &str,
+    fixture: &OriginFixture,
     authorization_ref: Option<&str>,
     approval: Option<(&str, &str)>,
 ) -> Operation {
     let mut payload = json!({
-        "sender": "ak:did_core:web:alice.example",
-        "executed_by": agent_id,
+        "sender": arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
+        "executed_by": arkret_wire::ActorId::account(fixture.agent.clone()),
         "content": [{"type": "text", "text": "approved"}],
     });
     if let Some(authorization_ref) = authorization_ref {
@@ -381,7 +364,7 @@ fn act_on_behalf_message(
         object.insert("authorization_ref".to_owned(), json!(authorization_ref));
         object.insert(
             "agent_context".to_owned(),
-            agent_context(agent_id, authorization_ref),
+            agent_context(fixture, authorization_ref),
         );
     }
     if let Some((request_id, approval_nonce)) = approval {
@@ -420,17 +403,17 @@ fn insert_resolved_agent_action(state: &AppState, message: &Operation, resolutio
 
 #[tokio::test]
 async fn act_on_behalf_agent_requires_participation_bit() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AT2g1B8NlsTQnu9kxPR0nPvh-bVNWGGMseceRnfLYwih".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, false).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::MessageCreate.as_str().to_owned()],
@@ -439,7 +422,7 @@ async fn act_on_behalf_agent_requires_participation_bit() {
     let message = act_on_behalf_message(
         realm_id,
         "000000000701",
-        agent,
+        &fixture,
         Some(grant.grant_id.as_str()),
         None,
     );
@@ -454,17 +437,17 @@ async fn act_on_behalf_agent_requires_participation_bit() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_requires_authorization_ref_covering_action() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AZeoe8skvYdUZma_1pH3dCWvAy7ap4MWYRpM5f16O5yw".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::ReactionAdd.as_str().to_owned()],
@@ -473,7 +456,7 @@ async fn act_on_behalf_agent_requires_authorization_ref_covering_action() {
     let message = act_on_behalf_message(
         realm_id,
         "000000000702",
-        agent,
+        &fixture,
         Some(grant.grant_id.as_str()),
         None,
     );
@@ -488,20 +471,20 @@ async fn act_on_behalf_agent_requires_authorization_ref_covering_action() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_non_message_write_requires_authorization_ref() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AVRRrROGV2ARk6OPXu6lATgiM5XQyZ_JcgwRjMC3Im1B".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let operation = op(
         realm_id,
         "0000000007a2",
         arkret_wire::EventKind::StrandCreate,
         json!({
-            "sender": "ak:did_core:web:alice.example",
-            "executed_by": agent,
+            "sender": arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
+            "executed_by": arkret_wire::ActorId::account(fixture.agent.clone()),
             "object": {
                 "id": "ak:strand:AVdfqhxRnk4959EgJEklIslgnTpVrvncd17v-s916y6P",
                 "metadata": {"title": "Work"}
@@ -519,17 +502,17 @@ async fn act_on_behalf_agent_non_message_write_requires_authorization_ref() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_strand_write_requires_agent_context() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AUfNT7qSwkDpB8SgZULB6UEnLA6DCqyGx6yfhKn-RnJj".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::StrandCreate.as_str().to_owned()],
@@ -540,8 +523,8 @@ async fn act_on_behalf_agent_strand_write_requires_agent_context() {
         "0000000007c1",
         arkret_wire::EventKind::StrandCreate,
         json!({
-            "sender": "ak:did_core:web:alice.example",
-            "executed_by": agent,
+            "sender": arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
+            "executed_by": arkret_wire::ActorId::account(fixture.agent.clone()),
             "authorization_ref": grant.grant_id,
             "object": {
                 "id": "ak:strand:AS9MRCiS8US6IL2jyf4nBx20bazdnIA8RcwS3yCwHc-h",
@@ -560,20 +543,20 @@ async fn act_on_behalf_agent_strand_write_requires_agent_context() {
 
 #[tokio::test]
 async fn agent_member_target_uses_sender_for_agent_write_detection() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AeMbHcOGMt3VgaQzdMnK0nUaMYOGvt35z9V139HW8NEU".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let operation = op(
         realm_id,
         "0000000007b1",
         arkret_wire::EventKind::MemberState,
         json!({
-            "sender": "ak:did_core:web:alice.example",
-            "member_id": fixture_actor(agent),
+            "sender": arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
+            "member_id": arkret_wire::ActorId::account(fixture.agent.clone()),
             "membership": "join",
             "realm_id": "ak:realm:AeMbHcOGMt3VgaQzdMnK0nUaMYOGvt35z9V139HW8NEU"
         }),
@@ -586,17 +569,17 @@ async fn agent_member_target_uses_sender_for_agent_write_detection() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_relation_write_rejects_context_authorization_mismatch() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:ASX9zvSqYNXNYx7VQIbISCPKKTvGMcKOCnY1RxTDpEgU".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let envelope_grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::RelationCreate.as_str().to_owned()],
@@ -605,7 +588,7 @@ async fn act_on_behalf_agent_relation_write_rejects_context_authorization_mismat
     let context_grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::RelationCreate.as_str().to_owned()],
@@ -616,10 +599,10 @@ async fn act_on_behalf_agent_relation_write_rejects_context_authorization_mismat
         "0000000007c2",
         arkret_wire::EventKind::RelationCreate,
         json!({
-            "sender": "ak:did_core:web:alice.example",
-            "executed_by": agent,
+            "sender": arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
+            "executed_by": arkret_wire::ActorId::account(fixture.agent.clone()),
             "authorization_ref": envelope_grant.grant_id,
-            "agent_context": agent_context(agent, context_grant.grant_id.as_str()),
+            "agent_context": agent_context(&fixture, context_grant.grant_id.as_str()),
             "relation_id": "ak:relation:AT9MgV4wqtfFSX-ooCQnZocjO8g6OURDSEk1JujmyrNf",
             "relation_kind": "references",
             "from_ref": "ak:strand:AT9MgV4wqtfFSX-ooCQnZocjO8g6OURDSEk1JujmyrNf",
@@ -707,17 +690,17 @@ async fn act_on_behalf_private_approval_cannot_replace_exact_consumption() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_unknown_kind_rejects_authorization_action() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AUKn_6c6DSK-7snjal8Dk5AtaL1dGSwfNAhvsig6jsbY".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec!["*".to_owned()],
@@ -729,10 +712,10 @@ async fn act_on_behalf_agent_unknown_kind_rejects_authorization_action() {
         "0000000007c5",
         "ak.agent.unknown.write",
         json!({
-            "sender": "ak:did_core:web:alice.example",
-            "executed_by": agent,
+            "sender": arkret_wire::ActorId::account(fixture.controller.history.account.clone()),
+            "executed_by": arkret_wire::ActorId::account(fixture.agent.clone()),
             "authorization_ref": grant_id.as_str(),
-            "agent_context": agent_context(agent, grant_id.as_str()),
+            "agent_context": agent_context(&fixture, grant_id.as_str()),
         }),
     );
 
@@ -746,17 +729,17 @@ async fn act_on_behalf_agent_unknown_kind_rejects_authorization_action() {
 
 #[tokio::test]
 async fn reply_agent_unknown_kind_fails_closed_at_participation_registry() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AeAr0dq27Y12394LKAb3Xv0CnKBcTVG6R0EQTJCQbIe6".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec!["*".to_owned()],
@@ -768,8 +751,8 @@ async fn reply_agent_unknown_kind_fails_closed_at_participation_registry() {
         "0000000007c6",
         "ak.agent.unknown.reply",
         json!({
-            "sender": agent,
-            "agent_context": agent_context(agent, grant_id.as_str()),
+            "sender": arkret_wire::ActorId::account(fixture.agent.clone()),
+            "agent_context": agent_context(&fixture, grant_id.as_str()),
         }),
     );
 
@@ -783,17 +766,17 @@ async fn reply_agent_unknown_kind_fails_closed_at_participation_registry() {
 
 #[tokio::test]
 async fn reply_agent_lifecycle_state_blocks_writes_even_with_participation() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:Ad_TMwzMUtHlpgBlzEjvQtjThJ2GNykuHvEjDxchCErV".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, false).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::MessageCreate.as_str().to_owned()],
@@ -812,7 +795,7 @@ async fn reply_agent_lifecycle_state_blocks_writes_even_with_participation() {
         .await
         .expect("agent record update");
     let operation =
-        message_creation_allowed(realm_id, "0000000007c7", agent, grant.grant_id.as_str());
+        message_creation_allowed(realm_id, "0000000007c7", &fixture, grant.grant_id.as_str());
 
     assert_eq!(
         validate_agent_reply_participation(&state, &[operation], covering_committed_at())
@@ -824,24 +807,24 @@ async fn reply_agent_lifecycle_state_blocks_writes_even_with_participation() {
 
 #[tokio::test]
 async fn reply_agent_projected_deactivation_blocks_writes_even_with_active_record() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AVvje1NQM-IzvlES2WgCeHRlHlw9b_oeEp3ZmYauIeIj".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, false).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::MessageCreate.as_str().to_owned()],
     )
     .await;
     let operation =
-        message_creation_allowed(realm_id, "0000000007c8", agent, grant.grant_id.as_str());
+        message_creation_allowed(realm_id, "0000000007c8", &fixture, grant.grant_id.as_str());
     state.test_projection().lock().agent_lifecycles.insert(
         operation.context.sender.canonical_key().unwrap(),
         arkret_models_collaboration::agent_operations::AgentLifecycleState::Deactivated,
@@ -1139,17 +1122,17 @@ async fn profile_accountability_is_judged_at_the_commit_time_coordinate() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_selection_and_grant_do_not_replace_accepted_current_or_approval() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AY3EjcWF5Gxh89mCnOZzpF_bpwVEmMWIXv9IkSHmVmMD".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::MessageCreate.as_str().to_owned()],
@@ -1158,7 +1141,7 @@ async fn act_on_behalf_agent_selection_and_grant_do_not_replace_accepted_current
     let message = act_on_behalf_message(
         realm_id,
         "000000000703",
-        agent,
+        &fixture,
         Some(grant.grant_id.as_str()),
         Some(("request-703", "nonce-703")),
     );
@@ -1197,7 +1180,7 @@ async fn agent_action_approval_event(
         .install_genesis_authority(&coland_storage::CurrentRealmAuthority {
             realm_id: realm_id.clone(),
             generation: 0,
-            service_id: crate::test_event::station_id(),
+            service_id: state.service_core_id(),
             authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
                 realm_id.event_id(),
             ),
@@ -1205,14 +1188,13 @@ async fn agent_action_approval_event(
         })
         .await
         .expect("genesis authority installs");
-    let mut event = crate::test_event::raw_event_at(
+    let mut event = arkret_wire::test_support::raw_event_at(
         arkret_wire::EventKind::AgentActionApprove.as_str(),
         arkret_wire::ScopeRef::Realm {
             realm_id: realm_id.clone(),
         },
         arkret_wire::DidCoreId::new(controller).unwrap(),
-        0,
-        arkret_identifiers::Hlc::new("019041000000-0000-aabbccdd").unwrap(),
+        state.service_core_id(),
         payload,
         created_at,
     )
@@ -1236,7 +1218,7 @@ async fn admit_agent_action_approval(
         .authority_commits()
         .admit_event_for_test(
             event,
-            &crate::test_event::station_id(),
+            &state.service_core_id(),
             state.service_verification_method("notary-key").unwrap(),
             state.notary_signing_key().as_ref(),
             committed_at,
@@ -1309,7 +1291,7 @@ async fn act_on_behalf_with_committed_confirmation(
     realm_seed: u8,
     seed: &str,
     request_id: &str,
-    confirm: impl FnOnce(&Operation, &mut serde_json::Value) -> (&'static str, &'static str),
+    confirm: impl FnOnce(&Operation, &mut serde_json::Value) -> Option<(&'static str, &'static str)>,
 ) -> Result<(), &'static str> {
     act_on_behalf_covered_at(
         covering_committed_at(),
@@ -1326,19 +1308,19 @@ async fn act_on_behalf_covered_at(
     realm_seed: u8,
     seed: &str,
     request_id: &str,
-    confirm: impl FnOnce(&Operation, &mut serde_json::Value) -> (&'static str, &'static str),
+    confirm: impl FnOnce(&Operation, &mut serde_json::Value) -> Option<(&'static str, &'static str)>,
 ) -> Result<(), &'static str> {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [realm_seed; 32],
     ));
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::MessageCreate.as_str().to_owned()],
@@ -1347,13 +1329,16 @@ async fn act_on_behalf_covered_at(
     let message = act_on_behalf_message(
         realm_id.clone(),
         seed,
-        agent,
+        &fixture,
         Some(grant.grant_id.as_str()),
         Some((request_id, CONFIRMED_APPROVAL_NONCE)),
     );
     let mut payload =
         agent_action_approve_payload(&realm_id, request_id, agent, &message.context.event_id);
-    let (controller, controller_did) = confirm(&message, &mut payload);
+    let (controller, controller_did) = confirm(&message, &mut payload).unwrap_or((
+        fixture.controller.history.account.principal_id.as_str(),
+        fixture.controller.history.did.as_str(),
+    ));
     let confirmation =
         commit_agent_action_approval(&state, &realm_id, controller, controller_did, payload).await;
     insert_resolved_agent_action(&state, &message, confirmation.as_str());
@@ -1369,7 +1354,7 @@ async fn act_on_behalf_approval_window_is_judged_by_the_covering_commit() {
         0x7a,
         "00000000070a",
         "request-70a",
-        |_, _| (ALICE_CORE_ID, ALICE_DID),
+        |_, _| None,
     )
     .await
     .expect("an Event covered exactly at expires_at is inside the window");
@@ -1379,7 +1364,7 @@ async fn act_on_behalf_approval_window_is_judged_by_the_covering_commit() {
             0x7b,
             "00000000070b",
             "request-70b",
-            |_, _| (ALICE_CORE_ID, ALICE_DID),
+            |_, _| None,
         )
         .await
         .unwrap_err(),
@@ -1452,11 +1437,9 @@ async fn late_confirmation_is_refused_with_zero_writes() {
 
 #[tokio::test]
 async fn act_on_behalf_committed_controller_confirmation_authorizes_exact_event() {
-    act_on_behalf_with_committed_confirmation(0x75, "000000000705", "request-705", |_, _| {
-        (ALICE_CORE_ID, ALICE_DID)
-    })
-    .await
-    .expect("the exact committed controller confirmation authorizes this Event");
+    act_on_behalf_with_committed_confirmation(0x75, "000000000705", "request-705", |_, _| None)
+        .await
+        .expect("the exact committed controller confirmation authorizes this Event");
 }
 
 #[tokio::test]
@@ -1476,7 +1459,7 @@ async fn act_on_behalf_committed_confirmation_of_another_event_is_missing() {
                     )
                     .as_str()
                 );
-                (ALICE_CORE_ID, ALICE_DID)
+                None
             },
         )
         .await
@@ -1490,10 +1473,12 @@ async fn act_on_behalf_confirmation_committed_by_another_account_is_missing() {
     // A committed approval only counts when the Event sender, as controller,
     // issued it; another Account's confirmation cannot stand in.
     assert_eq!(
-        act_on_behalf_with_committed_confirmation(0x77, "000000000707", "request-707", |_, _| (
-            "ak:did_core:webvh:z6mkbob",
-            "did:webvh:z6mkbob:bob.example"
-        ),)
+        act_on_behalf_with_committed_confirmation(
+            0x77,
+            "000000000707",
+            "request-707",
+            |_, _| Some(("ak:did_core:webvh:z6mkbob", "did:webvh:z6mkbob:bob.example")),
+        )
         .await
         .unwrap_err(),
         "dependency_missing"
@@ -1502,17 +1487,17 @@ async fn act_on_behalf_confirmation_committed_by_another_account_is_missing() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_requires_fresh_approval_request() {
-    let state = test_state();
+    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
     let realm_id = arkret_identifiers::RealmId::new(
         "ak:realm:AXmGXr7blOycfvMmgehmJJCEpeYG165UnBvugl6pO_40".to_owned(),
     )
     .unwrap();
-    let agent = AGENT_CORE_ID;
+    let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
         &state,
         realm_id.to_string(),
-        "ak:did_core:web:alice.example".to_owned(),
+        fixture.controller.history.account.principal_id.to_string(),
         agent.to_owned(),
         realm_id.to_string(),
         vec![arkret_wire::EventKind::MessageCreate.as_str().to_owned()],
@@ -1521,7 +1506,7 @@ async fn act_on_behalf_agent_requires_fresh_approval_request() {
     let message = act_on_behalf_message(
         realm_id,
         "000000000704",
-        agent,
+        &fixture,
         Some(grant.grant_id.as_str()),
         Some(("request-704", "nonce-704")),
     );

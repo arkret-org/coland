@@ -1575,11 +1575,18 @@ async fn sync_snapshot_emits_device_list_baseline_changes_and_left_principals() 
     let state = AppState::new(config, coland_storage_postgres::Db { pool: None });
     let store = state.test_persistence();
     let caller_genesis = PcrGenesisFixture::new(state.service_did());
+    let mut actor_genesis = PcrGenesisFixture::new(state.service_did());
+    // Registration must precede the PCR and membership commits that publish private device lists.
+    for genesis in [&caller_genesis, &actor_genesis] {
+        genesis
+            .register_private_owner(store.as_ref())
+            .await
+            .unwrap();
+    }
     let caller_device = caller_genesis
         .admit_founding_device(store.as_ref())
         .await
         .expect("caller PCR genesis admitted");
-    let mut actor_genesis = PcrGenesisFixture::new(state.service_did());
     actor_genesis
         .admit_into(store.as_ref())
         .await

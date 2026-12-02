@@ -1035,8 +1035,6 @@ mod tests {
     #[tokio::test]
     async fn project_strand_membership_alone_cannot_prepare_a_personal_sidecar() {
         let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-        // This store serves the project Station. The founder's PCR has another owner.
-        database.bind_device_inventory_station("ak:did_core:web:project-reader.example");
         let pool = database.pool();
         let discussion = source_context_test_realm::open_human_discussion(
             &pool,
@@ -1045,7 +1043,9 @@ mod tests {
         .await;
         let state = AppState::new(
             crate::config::AppConfig::test_default(),
-            coland_storage_postgres::Db { pool: Some(pool) },
+            coland_storage_postgres::Db {
+                pool: Some(pool.clone()),
+            },
         );
         state.test_projection().lock().strands.clear();
         let realm = discussion.head.authority_commit.event.realm_id;
@@ -1054,12 +1054,32 @@ mod tests {
             strand_id: discussion.strand_id,
         };
         let account = controller.as_account_id().unwrap();
+        let current = state.authority_commits();
         assert!(
-            state
-                .authority_commits()
+            current
                 .sidecar_context_prepare_current(&realm, account, &context)
                 .await
-                .is_err()
+                .unwrap()
+                .is_none()
+        );
+        // Lose only the held registration resolution. The accepted project membership still exists.
+        use diesel_async::RunQueryDsl as _;
+        let mut conn = pool.get().await.unwrap();
+        let removed = diesel::sql_query("DELETE FROM principal_resolution_current_states WHERE principal_id=$1 AND station_id=$2")
+            .bind::<diesel::sql_types::Text, _>(account.principal_id.as_str())
+            .bind::<diesel::sql_types::Text, _>(account.station_id.as_str())
+            .execute(&mut conn).await.unwrap();
+        assert_eq!(removed, 1);
+        drop(conn);
+        let error = current
+            .sidecar_context_prepare_current(&realm, account, &context)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("account has no accepted human registration anchor"),
+            "{error}"
         );
         assert!(state.projections().snapshot().strands.is_empty());
     }

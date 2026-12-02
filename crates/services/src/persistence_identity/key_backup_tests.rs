@@ -71,7 +71,7 @@ impl RootFixture {
         .await
     }
 
-    async fn with_station(
+    pub(super) async fn with_station(
         pool: PgPool,
         recovery_words: Option<String>,
         station: arkret_wire::Did,

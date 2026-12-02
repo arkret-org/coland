@@ -22,6 +22,7 @@ mod history_material;
 
 mod claim_fence;
 mod scope_cleanup;
+mod scope_cleanup_peer;
 
 fn random() -> arkret_wire::Base64UrlString {
     arkret_wire::Base64UrlString::new(

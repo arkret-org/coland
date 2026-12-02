@@ -48,7 +48,8 @@ pub(super) async fn status(
 ) -> AccountStatusRecord {
     let account = &fixture.pcr.history.account;
     let key = ed25519_dalek::SigningKey::from_bytes(&[94; 32]);
-    let method = arkret_wire::DidUrl::new("did:web:backup-test.example#status").unwrap();
+    let method =
+        arkret_wire::DidUrl::new(format!("{}#status", fixture.pcr.history.station_did)).unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let record = sign_account_status_record(
         UnsignedAccountStatusRecord {

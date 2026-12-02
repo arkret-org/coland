@@ -4398,8 +4398,19 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             if original.is_none() {
                 #[derive(diesel::QueryableByName)]
                 struct Existing { #[diesel(sql_type=diesel::sql_types::Bool)] present: bool }
-                let existing = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events WHERE envelope->>'event_id' IN ($1,$2)) AS present")
-                    .bind::<Text,_>(replicas[0].event.event_id.as_str()).bind::<Text,_>(replicas[1].event.event_id.as_str())
+                // Forwarding retains queued envelopes before either source Commit arrives.
+                // Only a prior installation or a terminal envelope conflicts with a new pair.
+                let existing = sql_query(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM canonical_events e
+                        WHERE e.id IN ($1,$2)
+                          AND (e.state <> 'queued' OR EXISTS (
+                              SELECT 1 FROM realm_commits c WHERE c.event_pk=e.pk
+                          ))
+                    ) AS present",
+                )
+                    .bind::<Binary, _>(replicas[0].event.event_id.token_bytes().to_vec())
+                    .bind::<Binary, _>(replicas[1].event.event_id.token_bytes().to_vec())
                     .get_result::<Existing>(&mut *conn).await?;
                 if existing.present { return Err(PersistenceError::Conflict("revision_unavailable: existing source slot has no complete unit fence".to_owned()).into()); }
             }

@@ -220,7 +220,6 @@ pub(super) async fn refuse_unrouted_event(
 /// whether its producer was resolved locally or from a forward.
 pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> ServiceResult<()> {
     let event = &request.event;
-    refuse_deferred_call_payload(event)?;
     if self_event_route(&event.kind)? != SelfEventRoute::GuardedUnit {
         return Err(ServiceError::UnsupportedEventKind(format!(
             "{} is admitted only on its producer's own Station",
@@ -249,18 +248,6 @@ pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> 
     {
         return Err(ServiceError::Conflict(
             "this Event kind has no source target cut in its signed scope".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn refuse_deferred_call_payload(event: &arkret_wire::Event) -> ServiceResult<()> {
-    if event.kind == arkret_wire::EventKind::CallState
-        && event.payload.contains_key("mute_override")
-    {
-        return Err(ServiceError::protocol(
-            arkret_wire::ErrorCode::SchemaViolation,
-            "mute_override is deferred in v1",
         ));
     }
     Ok(())
@@ -561,7 +548,6 @@ impl AuthorityProtocolPort for AppState {
         let event = &request.event;
         super::authority_forward::refuse_bare_mls_commit(event)?;
         super::authority_self_event_unit::validate_replay_event_identity(event)?;
-        refuse_deferred_call_payload(event)?;
         refuse_actor_private_event(&event.kind)?;
         if let Some(outcome) =
             crate::boxed_future(|| super::authority_pcr::submit_self(self, session, &request))

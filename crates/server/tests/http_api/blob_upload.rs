@@ -166,9 +166,10 @@ async fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned_body(
         .body(json!({"blob_ref":blob_ref,"purpose":"media_inline"}).to_string())
         .send(&app_from_state(state))
         .await;
-    assert_eq!(presign.status_code.unwrap().as_u16(), 403);
+    // The upload is Realm-less and is not registered for public distribution.
+    assert_eq!(presign.status_code.unwrap().as_u16(), 404);
     let body: Value = presign.take_json().await.unwrap();
-    assert_eq!(problem_code(&body), "capability_denied");
+    assert_eq!(problem_code(&body), "not_found");
 }
 
 enum Part<'a> {

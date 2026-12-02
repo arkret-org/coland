@@ -624,6 +624,7 @@ fn forwarding_station_signs_fresh_retained_evidence_the_governance_station_verif
             coland_test_support::app_config(),
         );
         let fixture = PcrGenesisFixture::new(forwarder.service_did());
+        fixture.register_private_owner(forwarder.test_persistence().as_ref()).await.unwrap();
         fixture
             .admit(&forwarder)
             .await
@@ -737,6 +738,10 @@ fn forwarding_device_refusal_precedes_the_local_queue_write() {
             coland_test_support::app_config(),
         );
         let fixture = PcrGenesisFixture::new(forwarder.service_did());
+        fixture
+            .register_private_owner(forwarder.test_persistence().as_ref())
+            .await
+            .unwrap();
         fixture
             .admit(&forwarder)
             .await

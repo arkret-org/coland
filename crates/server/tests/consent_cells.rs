@@ -325,7 +325,7 @@ async fn explicit_four_scope_current_rejects_any_and_future_native_and_mimi_wire
         let invalid = signed_consent_event(
             &holder,
             arkret_wire::EventKind::ConsentReplace,
-            serde_json::json!({"peer":peer,"expected_current":{"state":"present","revision":accepted["revision"]},
+            serde_json::json!({"peer":peer,"expected_current":{"state":"present","commit_id":accepted["revision"]["commit_id"]},
                 "permissions":[{"consent_scope":rejected_scope}]}),
         );
         let (status, body) = consent_command(&app, &token, invalid).await;
@@ -403,14 +403,14 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     let replacement = signed_consent_event(
         &holder,
         arkret_wire::EventKind::ConsentReplace,
-        serde_json::json!({"peer":peer,"expected_current":{"state":"present","revision":first["revision"]},"permissions":[{"consent_scope":"voice_call"}]}),
+        serde_json::json!({"peer":peer,"expected_current":{"state":"present","commit_id":first["revision"]["commit_id"]},"permissions":[{"consent_scope":"voice_call"}]}),
     );
     let next = admit_consent_fixture(&state, replacement).await;
     assert_eq!(next["permission_scopes"], serde_json::json!(["voice_call"]));
     let empty = signed_consent_event(
         &holder,
         arkret_wire::EventKind::ConsentReplace,
-        serde_json::json!({"peer":peer,"expected_current":{"state":"present","revision":next["revision"]},"permissions":[]}),
+        serde_json::json!({"peer":peer,"expected_current":{"state":"present","commit_id":next["revision"]["commit_id"]},"permissions":[]}),
     );
     let (status, body) = consent_command(&app, &token, empty.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");

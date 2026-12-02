@@ -240,7 +240,6 @@ pub fn protocol_router() -> Router {
             Router::with_path("mls/group-state-material/query")
                 .post(resolve_self_mls_group_state_material),
         )
-        .push(Router::with_path("mls/claim-finality/query").post(peer_claim_finality))
         .push(
             Router::with_path("mls/roster-authority/query")
                 .post(mls_roster_read::resolve_self_mls_roster_authority),

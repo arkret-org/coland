@@ -137,9 +137,10 @@ async fn tus_requires_and_freezes_storage_encryption_until_finalize_body() {
         .body(json!({"blob_ref":outcome["blob_ref"],"purpose":"media_inline"}).to_string())
         .send(&app_from_state(state))
         .await;
-    assert_eq!(presign.status_code.unwrap().as_u16(), 403);
+    // The upload is Realm-less and is not registered for public distribution.
+    assert_eq!(presign.status_code.unwrap().as_u16(), 404);
     let denied: Value = presign.take_json().await.unwrap();
-    assert_eq!(problem_code(&denied), "capability_denied");
+    assert_eq!(problem_code(&denied), "not_found");
 }
 
 #[test]

@@ -52,7 +52,7 @@ fn backup_value(
         "actor_id": ActorId::account(fixture.history.account.clone()),
         "backup_kind": "secret_storage",
         "backup_version": "kb_1",
-        "created_at": "2026-09-09T00:00:00.000Z",
+        "created_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
         "series_id": series_id,
         "series_sequence": 0,
         "encryption": {
@@ -62,7 +62,7 @@ fn backup_value(
         },
         "domain_separation": {"subdomain": "secret_storage"},
         "contents": [{"item_kind": "recovery_key_share", "secret_id": label}],
-        "ciphertext": "AAAA",
+        "ciphertext": arkret_canonical::base64url_encode(label.as_bytes()),
         "ciphertext_digest": test_hash(label),
         "signature_proof": {
             "device_id": fixture.history.founding_device_id,
@@ -86,6 +86,10 @@ async fn erase_fixture() -> EraseFixture {
     let (state, pool) = coland_test_support::app_state_with_pool(coland_test_support::app_config());
     let persistence = state.test_persistence();
     let mut fixture = PcrGenesisFixture::new(state.service_did());
+    fixture
+        .register_private_owner(persistence.as_ref())
+        .await
+        .unwrap();
     let authorizer = fixture
         .admit_founding_device(persistence.as_ref())
         .await

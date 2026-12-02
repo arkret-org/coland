@@ -341,16 +341,37 @@ async fn freeze(
         .service_verification_method("notary-key")
         .map_err(|error| error.to_string())?;
     let signing_key = state.notary_signing_key();
-    match state
-        .authority_commits()
-        .freeze_account_realm_window(
+    let commits = state.authority_commits();
+    let freeze_window = || {
+        commits.freeze_account_realm_window(
             &request,
             &verification_method,
             signing_key.as_ref(),
             crate::wire::now(),
         )
-        .await
+    };
+    let mut frozen = freeze_window().await;
+    if baseline_revision.is_some()
+        && frozen.as_ref().is_err_and(|error| {
+            error.conflict_code() == Some(coland_storage::ConflictCode::DependencyMissing)
+        })
+        && commits
+            .current_authority(realm)
+            .await
+            .map_err(|error| error.to_string())?
+            .is_some_and(|authority| authority.service_id != state.service_core_id())
     {
+        if crate::state::refresh_account_snapshot(state, realm, account)
+            .await
+            .is_err()
+        {
+            return Ok(Freeze::Unavailable(
+                RealmDetailErrorCode::TemporarilyUnavailable,
+            ));
+        }
+        frozen = freeze_window().await;
+    }
+    match frozen {
         Ok(Some(window)) => {
             let heads = std::iter::once(&window.window)
                 .chain(window.additional_windows.iter())
@@ -388,8 +409,13 @@ async fn freeze(
             }))
         }
         Err(error)
-            if error.conflict_code()
-                == Some(coland_storage::ConflictCode::TemporarilyUnavailable) =>
+            if matches!(
+                error.conflict_code(),
+                Some(
+                    coland_storage::ConflictCode::TemporarilyUnavailable
+                        | coland_storage::ConflictCode::DependencyMissing
+                )
+            ) =>
         {
             Ok(Freeze::Unavailable(
                 RealmDetailErrorCode::TemporarilyUnavailable,

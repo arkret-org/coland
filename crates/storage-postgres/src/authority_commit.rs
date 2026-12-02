@@ -4763,7 +4763,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             stream_ref: serde_json::Value,
         }
         let mut conn = pg_conn(&self.pool).await?;
-        sql_query("SELECT c.stream_ref FROM replica_stream_anchors a JOIN realm_commits c ON c.commit_id=a.join_commit_id WHERE a.anchor_commit_id IS NULL OR NOT EXISTS(SELECT 1 FROM replica_authorization_cuts cut WHERE cut.realm_id=a.realm_id AND cut.source_stream_ref=jsonb_build_object('kind','realm','realm_id',a.realm_id)) ORDER BY a.stream_key")
+        sql_query("SELECT c.stream_ref FROM replica_stream_anchors a JOIN realm_commits c ON c.commit_id=a.join_commit_id WHERE a.anchor_commit_id IS NULL OR a.pin_refresh_pending OR NOT EXISTS(SELECT 1 FROM replica_authorization_cuts cut WHERE cut.realm_id=a.realm_id AND cut.source_stream_ref=jsonb_build_object('kind','realm','realm_id',a.realm_id)) ORDER BY a.stream_key")
             .load::<StreamRow>(&mut conn).await.map_err(PersistenceError::database)?.into_iter().map(|row| decode_json(row.stream_ref, "pending replica stream")).collect()
     }
 

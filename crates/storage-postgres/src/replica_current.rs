@@ -20,6 +20,8 @@
 //! Event id, the public RFC 9420 tracker); a member Station keeps none of
 //! them and never reads them.
 
+pub(crate) mod pin_disclosure;
+
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
@@ -139,6 +141,18 @@ async fn guard_snapshot_revisions(
     conn: &mut AsyncPgConnection,
     realm_id: &arkret_wire::RealmId,
     entries: &[arkret_wire::CurrentState],
+) -> PersistenceResult<()> {
+    guard_snapshot_revisions_at_cut(conn, realm_id, entries, None).await
+}
+
+async fn guard_snapshot_revisions_at_cut(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+    entries: &[arkret_wire::CurrentState],
+    disclosure: Option<(
+        &pin_disclosure::DisclosureCut,
+        &pin_disclosure::DisclosureCut,
+    )>,
 ) -> PersistenceResult<()> {
     use arkret_wire::CurrentSelector as S;
     let terminal = diesel::sql_query(
@@ -400,27 +414,19 @@ async fn guard_snapshot_revisions(
                 use arkret_models_collaboration::objects::productivity::PinCurrentValue;
                 let incoming: PinCurrentValue =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
-                incoming.validate_for_scope(pin_scope).map_err(malformed)?;
+                incoming
+                    .validate_at(source_stream_ref, revision)
+                    .map_err(malformed)?;
                 let subject =
                     arkret_canonical::canonical_json_string(pin_scope).map_err(malformed)?;
                 let old = diesel::sql_query("SELECT current_commit_id,current_stream_position,source_stream_ref,value FROM pin_current_states WHERE realm_id=$1 AND pin_scope_key=$2 FOR UPDATE")
                     .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(&subject)
                     .get_result::<ExistingCurrent>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
                 if let Some(old) = old {
-                    let retained: PinCurrentValue =
-                        serde_json::from_value(old.value.clone()).map_err(malformed)?;
-                    if old.source_stream_ref != source
-                        || old.current_stream_position > incoming_position
-                        || retained
-                            .assertions()
-                            .iter()
-                            .any(|assertion| !incoming.assertions().contains(assertion))
-                        || (old.current_stream_position == incoming_position
-                            && (old.current_commit_id != revision.commit_id.as_str()
-                                || old.value != *value))
-                    {
-                        return Err(PersistenceError::Conflict("failed_precondition: Pin snapshot changes its source, revision or retained assertions".into()));
-                    }
+                    let advanced = disclosure.is_some_and(|(cut, previous)| {
+                        cut.advances_for(previous, source_stream_ref)
+                    });
+                    pin_disclosure::compare(&old, entry, advanced)?;
                 }
             }
             _ => {}
@@ -705,6 +711,7 @@ pub(crate) async fn install_snapshot_in_connection(
         head,
         std::slice::from_ref(head),
         entries,
+        None,
         installed_at,
     )
     .await
@@ -716,6 +723,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
     head: &arkret_wire::CommitStreamHead,
     visible_heads: &[arkret_wire::CommitStreamHead],
     entries: &[arkret_wire::CurrentState],
+    disclosure: Option<&pin_disclosure::DisclosureCut>,
     installed_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     crate::call_state_current_states::validate_capture_current_pairs(entries)?;
@@ -846,8 +854,23 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             "snapshot cannot erase a receipt policy in a still authorized scope",
         ));
     }
-    crate::replica_authorization::guard_current_rows(conn, realm_id, entries).await?;
-    guard_snapshot_revisions(conn, realm_id, entries).await?;
+    match disclosure {
+        Some(cut) => {
+            let previous = pin_disclosure::previous_cut(conn, realm_id).await?;
+            pin_disclosure::guard_observed_rows(conn, realm_id, entries, cut).await?;
+            guard_snapshot_revisions_at_cut(
+                conn,
+                realm_id,
+                entries,
+                previous.as_ref().map(|old| (cut, old)),
+            )
+            .await?;
+        }
+        None => {
+            crate::replica_authorization::guard_current_rows(conn, realm_id, entries).await?;
+            guard_snapshot_revisions(conn, realm_id, entries).await?;
+        }
+    }
     for source_head in visible_heads {
         if source_head.stream_ref.realm_id() != realm_id {
             return Err(malformed("a visible head crosses Realm"));
@@ -857,13 +880,21 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
         let source =
             serde_json::to_value(&source_head.stream_ref).map_err(PersistenceError::database)?;
         for table in MEMBER_STATION_FAMILIES {
-            if *table == "message_reactions_current_states" {
+            if matches!(
+                *table,
+                "message_reactions_current_states" | "pin_current_states"
+            ) {
                 // A tail may have advanced a row beyond its last Snapshot
                 // observation. Its retained source stream, not a historical
                 // covering Commit or stale observation revision, owns it.
-                diesel::sql_query("DELETE FROM message_reactions_current_states WHERE realm_id=$1 AND source_stream_ref=$2")
-                    .bind::<Text, _>(realm_id.as_str()).bind::<Jsonb, _>(&source)
-                    .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+                diesel::sql_query(format!(
+                    "DELETE FROM {table} WHERE realm_id=$1 AND source_stream_ref=$2"
+                ))
+                .bind::<Text, _>(realm_id.as_str())
+                .bind::<Jsonb, _>(&source)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?;
                 continue;
             }
             diesel::sql_query(format!("DELETE FROM {table} WHERE realm_id=$1 AND current_commit_id IN (SELECT current_commit_id FROM replica_authorization_rows WHERE realm_id=$1 AND source_stream_ref=$2)"))
@@ -1078,10 +1109,10 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             S::Pin { pin_scope } => {
                 let set: arkret_models_collaboration::objects::productivity::PinCurrentValue =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
-                set.validate_for_scope(pin_scope).map_err(malformed)?;
+                set.validate_at(source_stream_ref, revision).map_err(malformed)?;
                 let subject =
                     arkret_canonical::canonical_json_string(pin_scope).map_err(malformed)?;
-                let changed = diesel::sql_query("INSERT INTO pin_current_states (realm_id,pin_scope_key,pin_scope,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$8,$4,$5,$6,$7) ON CONFLICT(realm_id,pin_scope_key) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at WHERE pin_current_states.source_stream_ref=EXCLUDED.source_stream_ref AND EXCLUDED.value->'assertions' @> pin_current_states.value->'assertions' AND (pin_current_states.current_stream_position<EXCLUDED.current_stream_position OR (pin_current_states.current_stream_position=EXCLUDED.current_stream_position AND pin_current_states.current_commit_id=EXCLUDED.current_commit_id AND pin_current_states.value=EXCLUDED.value))")
+                let changed = diesel::sql_query("INSERT INTO pin_current_states (realm_id,pin_scope_key,pin_scope,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$8,$4,$5,$6,$7) ON CONFLICT(realm_id,pin_scope_key) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at WHERE pin_current_states.source_stream_ref=EXCLUDED.source_stream_ref AND (pin_current_states.current_stream_position<EXCLUDED.current_stream_position OR (pin_current_states.current_stream_position=EXCLUDED.current_stream_position AND pin_current_states.current_commit_id=EXCLUDED.current_commit_id AND pin_current_states.value=EXCLUDED.value))")
                     .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(&subject)
                     .bind::<Jsonb,_>(serde_json::to_value(pin_scope).map_err(malformed)?)
                     .bind::<Text,_>(row.commit_id).bind::<BigInt,_>(row.stream_position)
@@ -1783,8 +1814,9 @@ pub(crate) async fn advance_in_connection(
         arkret_wire::EventKind::PinAdd
         | arkret_wire::EventKind::PinRemove
         | arkret_wire::EventKind::PinReorder => {
-            crate::pin_current_states::commit_pin_in_connection(conn, event, commit, false, None)
-                .await?;
+            // Only the governor can fold its complete roster. Receipt and unrelated
+            // projections advance while the member Station refreshes this one home.
+            crate::pin_current_states::invalidate_replica_home(conn, event, commit).await?;
         }
         arkret_wire::EventKind::SpaceCreate => {
             let values = crate::space_current_states::space_create_current_values(event)?;
@@ -2517,11 +2549,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pin_snapshot_guard_keeps_assertions_and_exact_stream_before_replacement() {
-        use arkret_models_collaboration::exact_current_state::CanonicalEventDot;
-        use arkret_models_collaboration::objects::productivity::{
-            PinAddPayload, PinAssertionEntry, PinAssertionPayload, PinCurrentValue,
-        };
+    async fn pin_snapshot_guard_accepts_a_newer_empty_roster_only_on_its_own_stream() {
+        use arkret_models_collaboration::objects::productivity::{PinCurrentValue, PinEntry};
         use arkret_wire::{
             CommitStreamRef, CurrentRevision, CurrentSelector, CurrentState, EventId, PinScope,
             RealmCommitId, RealmId,
@@ -2535,14 +2564,10 @@ mod tests {
             realm_id: realm.clone(),
         };
         let commit = RealmCommitId::from_digest([0x42; 32]);
-        let set = PinCurrentValue::new(vec![PinAssertionEntry {
-            tag_id: CanonicalEventDot::new(event.clone(), 0).unwrap(),
-            value: PinAssertionPayload::Add(Box::new(PinAddPayload {
-                pin_scope: home.clone(),
-                target_ref: arkret_wire::MessageId::from_event_id(&event).to_string(),
-                rank: "a0".into(),
-                note: None,
-            })),
+        let set = PinCurrentValue::new(vec![PinEntry {
+            target_ref: arkret_wire::MessageId::from_event_id(&event).to_string(),
+            rank: "a0".into(),
+            note_source: None,
         }])
         .unwrap();
         let value = serde_json::to_value(set).unwrap();
@@ -2562,6 +2587,16 @@ mod tests {
         guard_snapshot_revisions(&mut conn, &realm, std::slice::from_ref(&entry))
             .await
             .unwrap();
+        let mut removed = entry.clone();
+        let CurrentState::Value {
+            revision, value, ..
+        } = &mut removed;
+        revision.stream_position = 8;
+        revision.commit_id = RealmCommitId::from_digest([0x45; 32]);
+        *value = serde_json::json!({"entries": []});
+        guard_snapshot_revisions(&mut conn, &realm, &[removed])
+            .await
+            .unwrap();
         for mutation in 0..4 {
             let mut changed = entry.clone();
             let CurrentState::Value {
@@ -2572,8 +2607,7 @@ mod tests {
             } = &mut changed;
             match mutation {
                 0 => {
-                    revision.stream_position = 8;
-                    value["assertions"] = serde_json::json!([]);
+                    value["entries"] = serde_json::json!([]);
                 }
                 1 => {
                     revision.stream_position = 8;

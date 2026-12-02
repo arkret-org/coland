@@ -4140,9 +4140,7 @@ impl RealmAuthorizationCut {
             event.kind,
             EventKind::PinAdd | EventKind::PinRemove | EventKind::PinReorder
         ) && let Ok(payload) =
-            arkret_models_collaboration::objects::productivity::PinAssertionPayload::from_event(
-                event,
-            )
+            arkret_models_collaboration::objects::productivity::PinOperation::from_event(event)
         {
             let target = match payload.pin_scope() {
                 arkret_wire::PinScope::Strand { id } => {

@@ -40,9 +40,12 @@ pub(super) fn validate_key_backup_body_typed(
     actor_id: &arkret_wire::ActorId,
     backup: &KeyBackup,
 ) -> Result<(), AppError> {
-    backup
-        .validate()
-        .map_err(|error| schema_error(format!("invalid key backup: {error}")))?;
+    backup.validate().map_err(|error| {
+        if error.error_code() == Some(arkret_wire::ErrorCode::UnsupportedHpkeSuite) {
+            return crate::app_error!(UnsupportedHpkeSuite, error.to_string());
+        }
+        schema_error(format!("invalid key backup: {error}"))
+    })?;
     if backup.backup_id.as_str() != backup_id.as_str() {
         return Err(crate::app_error!(
             SchemaViolation,

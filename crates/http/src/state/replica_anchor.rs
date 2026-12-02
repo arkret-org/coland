@@ -135,6 +135,10 @@ impl Drop for ConvergenceInFlight {
 }
 
 pub(crate) fn spawn_converge_stream(state: &AppState, stream: CommitStreamRef) {
+    spawn_stream_convergence(state, stream, false);
+}
+
+fn spawn_stream_convergence(state: &AppState, stream: CommitStreamRef, refresh_pending: bool) {
     let key = (
         state.service_id().to_owned(),
         arkret_canonical::canonical_json_string(&stream).unwrap_or_default(),
@@ -151,7 +155,7 @@ pub(crate) fn spawn_converge_stream(state: &AppState, stream: CommitStreamRef) {
     let state = state.clone();
     tokio::spawn(async move {
         let _in_flight = in_flight;
-        if let Err(reason) = converge(&state, &stream).await {
+        if let Err(reason) = converge(&state, &stream, refresh_pending).await {
             tracing::warn!(?stream, %reason, "held replica did not converge");
         }
     });
@@ -189,7 +193,7 @@ pub fn spawn_pending_anchor_sweeper(state: AppState) -> Option<tokio::task::Join
             match state.authority_commits().pending_replica_streams().await {
                 Ok(pending) => {
                     for stream in pending {
-                        spawn_converge_stream(&state, stream);
+                        spawn_stream_convergence(&state, stream, true);
                     }
                 }
                 Err(error) => {
@@ -200,7 +204,11 @@ pub fn spawn_pending_anchor_sweeper(state: AppState) -> Option<tokio::task::Join
     }))
 }
 
-async fn converge(state: &AppState, stream: &CommitStreamRef) -> Result<(), String> {
+async fn converge(
+    state: &AppState,
+    stream: &CommitStreamRef,
+    refresh_pending: bool,
+) -> Result<(), String> {
     let realm_id = stream.realm_id();
     let commits = state.authority_commits();
     let Some(anchor) = commits
@@ -237,11 +245,12 @@ async fn converge(state: &AppState, stream: &CommitStreamRef) -> Result<(), Stri
     // through the same nonce-bound, exact-opening-join bootstrap verifier.
     // Fill first so a terminal membership Commit is still held even when a
     // fresh bootstrap correctly refuses the no-longer-current opening join.
-    if commits
-        .replica_authorization_head(stream)
-        .await
-        .map_err(temporary)?
-        .is_none()
+    if (refresh_pending && anchor.anchored_head.is_some())
+        || commits
+            .replica_authorization_head(stream)
+            .await
+            .map_err(temporary)?
+            .is_none()
     {
         let readers = commits
             .replica_bootstrap_readers(stream, &state.service_core_id())

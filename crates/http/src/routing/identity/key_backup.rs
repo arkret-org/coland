@@ -344,6 +344,20 @@ mod tests {
     }
 
     #[test]
+    fn recovery_public_key_returns_unsupported_hpke_suite_for_p256() {
+        let mut enc = recovery_public_key_encryption();
+        enc["aead"]["name"] = json!("aes_256_gcm");
+        enc["aead"].as_object_mut().unwrap().remove("aead_profile");
+        enc["hpke_suite"] = json!("ak.hpke_x25519_aead_aes256gcm.v1");
+        let mut body = key_backup_body("secret_storage", enc);
+        validate_key_backup_body(BACKUP_ID, ACTOR, &body).unwrap();
+
+        body["encryption"]["hpke_suite"] = json!("ak.hpke_p256_aead_aes256gcm.v1");
+        let err = validate_key_backup_body(BACKUP_ID, ACTOR, &body).unwrap_err();
+        assert_eq!(err.code, ErrorCode::UnsupportedHpkeSuite);
+    }
+
+    #[test]
     fn auth_data_rejects_missing_device_trust_anchor() {
         let mut body = key_backup_body("secret_storage", passphrase_encryption());
         body["signature_proof"]

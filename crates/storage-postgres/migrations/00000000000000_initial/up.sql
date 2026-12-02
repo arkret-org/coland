@@ -1341,6 +1341,8 @@ CREATE TABLE public.replica_stream_anchors (
     realm_id text NOT NULL,
     join_commit_id text NOT NULL UNIQUE REFERENCES public.realm_commits(commit_id),
     member_account_id jsonb NOT NULL,
+    pin_snapshot_disclosure jsonb,
+    pin_refresh_pending boolean NOT NULL DEFAULT FALSE,
     anchor_commit_id text,
     anchor_stream_position bigint CHECK (anchor_stream_position >= 0),
     anchored_at timestamptz,
@@ -5693,7 +5695,7 @@ CREATE TABLE agent_action_approval_current_states (
 );
 CREATE INDEX agent_action_approval_target_idx ON agent_action_approval_current_states(realm_id,approved_event_id,controller_actor_key);
 
--- Every Pin home keeps its exact accepting stream and immutable assertion set.
+-- Every Pin home keeps its exact accepting stream and effective roster, including an empty roster after removal.
 CREATE TABLE pin_current_states (
     realm_id TEXT NOT NULL,
     pin_scope_key TEXT NOT NULL,

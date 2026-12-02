@@ -1,7 +1,7 @@
-//! Shared Pin admission and its immutable dot-set projection at one Commit cut.
+//! Shared Pin admission and its effective ordered roster at one Commit cut.
 
 use arkret_models_collaboration::objects::productivity::{
-    PinAssertionEntry, PinAssertionPayload, PinCurrentValue,
+    PinApplyError, PinCurrentValue, PinOperation,
 };
 use arkret_wire::{CommitStreamRef, EventKind, PinScope, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -12,18 +12,14 @@ use serde_json::Value;
 
 #[derive(diesel::QueryableByName)]
 struct CurrentRow {
+    #[diesel(sql_type = Text)]
+    current_commit_id: String,
     #[diesel(sql_type = Jsonb)]
     value: Value,
     #[diesel(sql_type = Jsonb)]
     stream_ref: Value,
     #[diesel(sql_type = BigInt)]
     current_stream_position: i64,
-}
-
-#[derive(diesel::QueryableByName)]
-struct EventRow {
-    #[diesel(sql_type = Jsonb)]
-    envelope: Value,
 }
 
 fn absent() -> PersistenceError {
@@ -56,7 +52,7 @@ async fn object_scope(
         return Err(absent());
     };
     let query = format!(
-        "SELECT s.value,c.stream_ref,s.current_stream_position FROM {table} s JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.{key}=$2 FOR SHARE OF s"
+        "SELECT s.current_commit_id,s.value,c.stream_ref,s.current_stream_position FROM {table} s JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.{key}=$2 FOR SHARE OF s"
     );
     let row = diesel::sql_query(query)
         .bind::<Text, _>(realm.as_str())
@@ -100,7 +96,6 @@ pub(crate) async fn commit_pin_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::RealmCommit,
-    authorize: bool,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
     if !matches!(
@@ -111,37 +106,31 @@ pub(crate) async fn commit_pin_in_connection(
     }
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let payload = PinAssertionPayload::from_event(event)
+    let payload = PinOperation::from_event(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let home = payload.pin_scope().clone();
-    let effective = if authorize {
-        pin_scope_in_connection(conn, &event.realm_id, &home).await?
-    } else {
-        event.scope_ref.clone()
-    };
+    let effective = pin_scope_in_connection(conn, &event.realm_id, &home).await?;
     let stream = CommitStreamRef::from_scope(&effective, Some(event.realm_id.clone()))
         .map_err(PersistenceError::database)?;
-    if effective != event.scope_ref
+    if commit.realm_id != event.realm_id
+        || effective != event.scope_ref
         || stream != commit.stream_ref
         || commit.event_ref != event.event_id
     {
         return Err(absent());
     }
-    if authorize {
-        crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
-            conn, event, commit, prepared,
-        )
-        .await?;
-
-        let target = object_scope(conn, &event.realm_id, payload.target_ref()).await?;
-        if target != effective && !matches!(target, ScopeRef::Realm { .. }) {
-            return Err(absent());
-        }
+    crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+        conn, event, commit, prepared,
+    )
+    .await?;
+    let target = object_scope(conn, &event.realm_id, payload.target_ref()).await?;
+    if target != effective && !matches!(target, ScopeRef::Realm { .. }) {
+        return Err(absent());
     }
     let subject =
         arkret_canonical::canonical_json_string(&home).map_err(PersistenceError::database)?;
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
-    let prior = diesel::sql_query("SELECT value,source_stream_ref AS stream_ref,current_stream_position FROM pin_current_states WHERE realm_id=$1 AND pin_scope_key=$2 FOR UPDATE")
+    let prior = diesel::sql_query("SELECT current_commit_id,value,source_stream_ref AS stream_ref,current_stream_position FROM pin_current_states WHERE realm_id=$1 AND pin_scope_key=$2 FOR UPDATE")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&subject)
         .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let mut value = match prior {
@@ -154,54 +143,40 @@ pub(crate) async fn commit_pin_in_connection(
                     "failed_precondition: pin source prefix differs".into(),
                 ));
             }
-            serde_json::from_value::<PinCurrentValue>(row.value)
-                .map_err(PersistenceError::database)?
+            let value: PinCurrentValue =
+                serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            let revision = arkret_wire::CurrentRevision {
+                commit_id: row
+                    .current_commit_id
+                    .parse()
+                    .map_err(PersistenceError::database)?,
+                stream_position: u64::try_from(row.current_stream_position)
+                    .map_err(PersistenceError::database)?,
+            };
+            value
+                .validate_at(&stream, &revision)
+                .map_err(PersistenceError::database)?;
+            value
         }
-        None => PinCurrentValue::new(Vec::new()).map_err(PersistenceError::database)?,
+        None => PinCurrentValue::default(),
+    };
+    let source = arkret_wire::CommittedEventRef {
+        event_id: event.event_id.clone(),
+        commit_id: commit.commit_id.clone(),
+        stream_ref: stream.clone(),
+        stream_position: commit.stream_position,
     };
     value
-        .validate_for_scope(&home)
-        .map_err(PersistenceError::database)?;
-    if authorize && (event.kind == EventKind::PinReorder || payload.expected_rank().is_some()) {
-        // One exact projection home belongs to one accepting stream. Read the
-        // newest assertion for this target from that proved stream prefix;
-        // canonical dot order is never used as a winner.
-        let prior = diesel::sql_query("SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.state='committed' AND e.kind IN ('ak.pin.add','ak.pin.remove','ak.pin.reorder') AND e.envelope->'payload'->'pin_scope'=$2 AND e.envelope->'payload'->>'target_ref'=$3 AND c.stream_ref=$4 AND c.stream_position<$5 ORDER BY c.stream_position DESC LIMIT 1")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&home).map_err(PersistenceError::database)?)
-            .bind::<Text,_>(payload.target_ref()).bind::<Jsonb,_>(serde_json::to_value(&stream).map_err(PersistenceError::database)?)
-            .bind::<BigInt,_>(position).get_result::<EventRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-        let rank = prior
-            .as_ref()
-            .filter(|row| {
-                row.envelope.get("kind").and_then(Value::as_str)
-                    != Some(arkret_wire::CapabilityActionId::PIN_REMOVE)
-            })
-            .and_then(|row| row.envelope.pointer("/payload/rank"))
-            .and_then(Value::as_str);
-        if event.kind == EventKind::PinReorder && rank.is_none() {
-            return Err(PersistenceError::Conflict(
-                "pin_target_not_pinned: target has no live add assertion".into(),
-            ));
-        }
-        if payload
-            .expected_rank()
-            .is_some_and(|expected| rank != Some(expected))
-        {
-            return Err(PersistenceError::Conflict(
-                "failed_precondition: pin expected_rank differs".into(),
-            ));
-        }
-    }
-    value
-        .add_assertion(PinAssertionEntry {
-            tag_id: arkret_models_collaboration::exact_current_state::CanonicalEventDot::new(
-                event.event_id.clone(),
-                0,
-            )
-            .map_err(PersistenceError::database)?,
-            value: payload,
-        })
-        .map_err(PersistenceError::database)?;
+        .apply(&payload, &source)
+        .map_err(|error| match error {
+            PinApplyError::TargetNotPinned => PersistenceError::Conflict(
+                "pin_target_not_pinned: target is absent from the current roster".into(),
+            ),
+            PinApplyError::ExpectedRankMismatch => {
+                PersistenceError::Conflict("failed_precondition: pin expected_rank differs".into())
+            }
+            PinApplyError::Invalid(error) => PersistenceError::SchemaViolation(error.to_string()),
+        })?;
     diesel::sql_query("INSERT INTO pin_current_states (realm_id,pin_scope_key,pin_scope,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$8,$4,$5,$6,$7) ON CONFLICT(realm_id,pin_scope_key) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&subject)
         .bind::<Jsonb,_>(serde_json::to_value(&home).map_err(PersistenceError::database)?)
@@ -209,6 +184,49 @@ pub(crate) async fn commit_pin_in_connection(
         .bind::<Jsonb,_>(serde_json::to_value(&value).map_err(PersistenceError::database)?)
         .bind::<Timestamptz,_>(commit.committed_at)
         .bind::<Jsonb,_>(serde_json::to_value(&stream).map_err(PersistenceError::database)?)
+        .execute(conn).await.map_err(PersistenceError::database)?;
+    Ok(())
+}
+
+/// A member's signed snapshot discloses only that reader's Pin entries.
+/// Preserve the verified successor and mark its one home for a fresh snapshot.
+pub(crate) async fn invalidate_replica_home(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::RealmCommit,
+) -> PersistenceResult<()> {
+    arkret_schema::validate_event_for_submit(event)
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let operation = PinOperation::from_event(event)
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let stream = CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
+        .map_err(PersistenceError::database)?;
+    if commit.realm_id != event.realm_id
+        || commit.event_ref != event.event_id
+        || commit.stream_ref != stream
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "Pin replica differs from its accepted source".into(),
+        ));
+    }
+    let home = operation.pin_scope();
+    let scope_key =
+        arkret_canonical::canonical_json_string(home).map_err(PersistenceError::database)?;
+    let source = serde_json::to_value(&stream).map_err(PersistenceError::database)?;
+    diesel::sql_query("DELETE FROM pin_current_states WHERE realm_id=$1 AND pin_scope_key=$2 AND source_stream_ref=$3")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&scope_key).bind::<Jsonb,_>(&source)
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    let selector = arkret_wire::CurrentSelector::Pin {
+        pin_scope: home.clone(),
+    };
+    diesel::sql_query("DELETE FROM replica_authorization_rows WHERE realm_id=$1 AND selector=$2 AND source_stream_ref=$3")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(selector).map_err(PersistenceError::database)?).bind::<Jsonb,_>(&source)
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    let anchor = crate::authority_commit::stream_key(&CommitStreamRef::Realm {
+        realm_id: event.realm_id.clone(),
+    })?;
+    diesel::sql_query("UPDATE replica_stream_anchors SET pin_refresh_pending=TRUE WHERE realm_id=$1 AND stream_key=$2")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&anchor)
         .execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
 }

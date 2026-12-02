@@ -150,6 +150,16 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
     crate::boxed_future(|| uow.commit_event(add.clone()))
         .await
         .unwrap();
+    assert_pin_snapshot(
+        &pool,
+        &realm,
+        &home,
+        &target,
+        &add.authority_commit.commit,
+        &case("accepted_order_effective_roster")["expected_ranks_after_each_write"][0],
+    )
+    .await;
+
     let stale = crate::boxed_future(|| {
         ordinary_realm::source_request(
             &pool,
@@ -193,6 +203,16 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
     crate::boxed_future(|| uow.commit_event(reorder.clone()))
         .await
         .unwrap();
+    assert_pin_snapshot(
+        &pool,
+        &realm,
+        &home,
+        &target,
+        &reorder.authority_commit.commit,
+        &case("accepted_order_effective_roster")["expected_ranks_after_each_write"][1],
+    )
+    .await;
+
     let remove = crate::boxed_future(|| {
         ordinary_realm::source_request(
             &pool,
@@ -209,6 +229,16 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
     crate::boxed_future(|| uow.commit_event(remove.clone()))
         .await
         .unwrap();
+    assert_pin_snapshot(
+        &pool,
+        &realm,
+        &home,
+        &target,
+        &remove.authority_commit.commit,
+        &case("accepted_order_effective_roster")["expected_ranks_after_each_write"][2],
+    )
+    .await;
+
     let resurrect = crate::boxed_future(|| {
         ordinary_realm::source_request(
             &pool,
@@ -238,32 +268,6 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         count(&pool, "realm_commits", &realm).await - baseline,
         case("reorder_after_remove")["expected_committed_writes"]
             .as_i64()
-            .unwrap()
-    );
-    let snapshot = coland_storage_postgres::account_snapshot_material(
-        &pool,
-        &realm,
-        &arkret_wire::AccountId::new(founder(), ordinary_realm::station()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let pin = snapshot
-        .current_state_entries
-        .iter()
-        .find_map(|entry| match entry {
-            arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::Pin { .. },
-                value,
-                ..
-            } => Some(value),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(
-        pin["assertions"].as_array().unwrap().len() as u64,
-        case("dot_set_keeps_add_reorder_remove")["expected_assertion_count"]
-            .as_u64()
             .unwrap()
     );
     let other = Box::pin(open_discussion(&pool, "foreign-pin-target")).await;
@@ -301,8 +305,55 @@ pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
         ("reorder_after_remove", 2),
         ("foreign_or_hidden_target", 3),
         ("stale_rank", 2),
-        ("dot_set_keeps_add_reorder_remove", 1),
+        ("accepted_order_effective_roster", 9),
     ]
+}
+
+async fn assert_pin_snapshot(
+    pool: &PgPool,
+    realm: &arkret_wire::RealmId,
+    scope: &Value,
+    target: &arkret_wire::MessageId,
+    covering: &arkret_wire::RealmCommit,
+    ranks: &Value,
+) {
+    let account = arkret_wire::AccountId::new(founder(), ordinary_realm::station());
+    let snapshot = crate::boxed_future(|| {
+        coland_storage_postgres::account_snapshot_material(pool, realm, &account)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let (stream, revision, value) = snapshot
+        .current_state_entries
+        .iter()
+        .find_map(|entry| match entry {
+            arkret_wire::CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::Pin { pin_scope },
+                source_stream_ref,
+                revision,
+                value,
+            } if serde_json::to_value(pin_scope).unwrap() == *scope => {
+                Some((source_stream_ref, revision, value))
+            }
+            _ => None,
+        })
+        .expect("every accepted Pin write has a current row, including an empty roster");
+    let expected: Vec<_> = ranks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rank| json!({"target_ref":target,"rank":rank}))
+        .collect();
+    assert_eq!(value, &json!({"entries":expected}));
+    assert_eq!(stream, &covering.stream_ref);
+    assert_eq!(
+        revision,
+        &arkret_wire::CurrentRevision {
+            commit_id: covering.commit_id.clone(),
+            stream_position: covering.stream_position
+        }
+    );
 }
 
 async fn count(pool: &PgPool, table: &str, realm_id: &arkret_wire::RealmId) -> i64 {

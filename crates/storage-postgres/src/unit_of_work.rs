@@ -3920,7 +3920,6 @@ async fn commit_content_current_states_inner(
         conn,
         event,
         commit,
-        true,
         event_approvals,
     ))
     .await?;

@@ -1865,23 +1865,29 @@ pub(super) async fn install_replica_anchor_in_connection(
         snapshot.clone(),
     )
     .await?;
+    let pin_cut = crate::replica_current::pin_disclosure::DisclosureCut::from_snapshot(
+        member_account_id,
+        snapshot,
+    );
     crate::replica_current::install_snapshot_at_heads_in_connection(
         conn,
         &install.realm_id,
         snapshot_head,
         &install.visible_stream_heads,
         &install.current_state_entries,
+        Some(&pin_cut),
         installed_at,
     )
     .await?;
     sql_query(
         "UPDATE replica_stream_anchors SET anchor_commit_id = $2, \
-         anchor_stream_position = $3, anchored_at = $4 WHERE stream_key = $1",
+         anchor_stream_position = $3, anchored_at = $4, pin_snapshot_disclosure=$5, pin_refresh_pending=FALSE WHERE stream_key = $1",
     )
     .bind::<Text, _>(&key)
     .bind::<Text, _>(snapshot_head.commit_id.as_str())
     .bind::<BigInt, _>(to_i64(snapshot_head.stream_position, "anchor position")?)
     .bind::<Timestamptz, _>(installed_at)
+    .bind::<Jsonb,_>(serde_json::to_value(&pin_cut).map_err(PersistenceError::database)?)
     .execute(&mut *conn)
     .await?;
     crate::account_summary::publish_realm_account_summary_in_connection(conn, &install.realm_id)

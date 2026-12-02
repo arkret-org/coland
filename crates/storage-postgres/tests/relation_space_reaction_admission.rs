@@ -22,7 +22,7 @@ mod reaction_scale;
 mod reaction_capacity;
 
 #[tokio::test]
-async fn pin_grants_are_explicit_and_assertions_preserve_removals_with_atomic_cas() {
+async fn pin_grants_are_explicit_and_accepted_order_drives_the_current_roster_with_atomic_cas() {
     let cases = ordinary_realm::case_future(
         coland_storage_postgres::pin_conformance::run_pin_admission_fixture,
     )

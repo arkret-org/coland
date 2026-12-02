@@ -15,6 +15,7 @@ use arkret_wire::{
     RealmId, StreamHistoryFloor,
 };
 use diesel::sql_types::Text as SqlText;
+mod pins;
 
 use super::{
     AsyncConnection, AsyncPgConnection, Bool, Jsonb, OptionalExtension, PersistenceError,
@@ -229,6 +230,7 @@ struct KindRow {
 /// What one cut says about the Realm and the caller beyond its candidate
 /// material.
 pub(crate) struct DisclosureFacts {
+    readable_pin_notes: pins::ReadableNotes,
     /// Content carriers withheld by retention or redaction at this same cut.
     pub(crate) withheld_content_commits: std::collections::BTreeSet<String>,
     /// Original accepted Message creation scopes, including revised carriers.
@@ -739,7 +741,9 @@ fn anchor_bootstrap_join(
         CurrentState::Value { selector: CurrentSelector::MessageRevision { .. }, source_stream_ref, revision, .. }
         if source_stream_ref == stream && revision.stream_position < floor_position
     ));
-    Ok(())
+    pins::restrict(material, |_, _, note| {
+        &note.stream_ref != stream || note.stream_position >= floor_position
+    })
 }
 
 /// The Account's disclosed material on the caller's cut.
@@ -1095,13 +1099,49 @@ fn disclose_snapshot_candidate_at_facts(
     let mut disclosed = if let Some((controller_account, owner_facts)) = &facts.owner {
         let owner_material =
             disclose_to_account(material.clone(), controller_account, owner_facts)?;
+        // Pin rosters can have distinct authorized subsets at the same revision.
+        // Start this family from the controller's entries, then narrow for the Agent.
+        for row in &mut material.current_state_entries {
+            let CurrentState::Value {
+                selector: selector @ CurrentSelector::Pin { .. },
+                value,
+                ..
+            } = row
+            else {
+                continue;
+            };
+            if let Some(owner_value) =
+                owner_material
+                    .current_state_entries
+                    .iter()
+                    .find_map(|owner| {
+                        let CurrentState::Value {
+                            selector: owner_selector,
+                            value,
+                            ..
+                        } = owner;
+                        (owner_selector == selector).then_some(value)
+                    })
+            {
+                *value = owner_value.clone();
+            }
+        }
         let mut agent_material = disclose_to_actor(material, actor, &facts.caller)?;
         agent_material
             .visible_stream_heads
             .retain(|head| owner_material.visible_stream_heads.contains(head));
-        agent_material
-            .current_state_entries
-            .retain(|row| owner_material.current_state_entries.contains(row));
+        agent_material.current_state_entries.retain(|row| {
+            owner_material.current_state_entries.iter().any(|owner| {
+                let CurrentState::Value { selector, .. } = row;
+                let CurrentState::Value {
+                    selector: owner_selector,
+                    ..
+                } = owner;
+                row == owner
+                    || (matches!(selector, CurrentSelector::Pin { .. })
+                        && selector == owner_selector)
+            })
+        });
         // Even an exact row subset must independently retain its required
         // genesis, membership, subjects and complete current-family closure.
         disclose_to_actor(agent_material, actor, &facts.caller)?
@@ -1300,7 +1340,18 @@ async fn disclosure_facts_in_connection(
     let withheld_content_commits =
         crate::committed_disclosure::withheld_commit_ids_in_connection(conn, &content_commits)
             .await?;
+    let readable_pin_notes = crate::boxed_future(|| {
+        pins::readable_notes(
+            conn,
+            &material.current_state_entries,
+            actor,
+            caller_floor.as_ref(),
+            &sidecar_floors,
+        )
+    })
+    .await?;
     Ok(DisclosureFacts {
+        readable_pin_notes,
         withheld_content_commits,
         message_streams,
         call_creations,
@@ -2027,10 +2078,10 @@ pub(crate) fn disclose_to_actor(
                 > = serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 position_subjects.push((board_space_id, strand_id, position));
             }
-            CurrentSelector::Pin { pin_scope } => {
+            CurrentSelector::Pin { .. } => {
                 let set: arkret_models_collaboration::objects::productivity::PinCurrentValue =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                set.validate_for_scope(pin_scope)
+                set.validate_at(source_stream_ref, revision)
                     .map_err(PersistenceError::database)?;
             }
             CurrentSelector::SchemaDefinition { schema_id } => {
@@ -2315,6 +2366,12 @@ pub(crate) fn disclose_to_actor(
         history_access,
         stream_floors,
     };
+    pins::restrict(&mut material, |home, target, source| {
+        facts
+            .readable_pin_notes
+            .get(&source.commit_id)
+            .is_some_and(|(scope, id, allowed)| scope == home && id == target && allowed == source)
+    })?;
     Ok(material)
 }
 
@@ -2594,6 +2651,7 @@ mod tests {
             },
         };
         let facts = DisclosureFacts {
+            readable_pin_notes: Default::default(),
             withheld_content_commits: Default::default(),
             message_streams: [(
                 MessageId::from_event_id(&event_id(0x33)),
@@ -2675,6 +2733,7 @@ mod tests {
         material.visible_stream_heads[0].stream_position = 13;
         material.visible_stream_heads[0].commit_id = RealmCommitId::from_digest([14; 32]);
         let facts = DisclosureFacts {
+            readable_pin_notes: Default::default(),
             withheld_content_commits: Default::default(),
             message_streams: [
                 (
@@ -2751,6 +2810,66 @@ mod tests {
                 "stream_position": 1
             }
         }]})
+    }
+
+    #[test]
+    fn pin_snapshot_preserves_visible_position_without_history_and_filters_note_separately() {
+        let (bob, mut material, mut facts) = joined_fixture();
+        let home = arkret_wire::PinScope::Realm { id: realm_id() };
+        let visible = MessageId::from_event_id(&event_id(0x46));
+        let hidden = MessageId::from_event_id(&event_id(0x33));
+        let stream = CommitStreamRef::Realm {
+            realm_id: realm_id(),
+        };
+        let note = arkret_wire::CommittedEventRef {
+            event_id: event_id(0x77),
+            commit_id: RealmCommitId::from_digest([13; 32]),
+            stream_ref: stream.clone(),
+            stream_position: 12,
+        };
+        let pin = row(
+            CurrentSelector::Pin {
+                pin_scope: home.clone(),
+            },
+            13,
+            json!({"entries":[{"rank":"a0","target_ref":hidden},
+                              {"rank":"b0","target_ref":visible,"note_source":note}]}),
+        );
+        material.current_state_entries.push(pin.clone());
+        let visible_only = json!({"entries":[{"rank":"b0","target_ref":visible}]});
+        let get = |cut: &coland_storage::RealmStateSnapshotMaterial| {
+            cut.current_state_entries
+                .iter()
+                .find_map(|row| match row {
+                    CurrentState::Value {
+                        selector: CurrentSelector::Pin { .. },
+                        revision,
+                        value,
+                        ..
+                    } => Some((revision.clone(), value.clone())),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let disclosed = disclose_to_account(material.clone(), &bob, &facts).unwrap();
+        let CurrentState::Value { revision, .. } = &pin;
+        assert_eq!(get(&disclosed), (revision.clone(), visible_only.clone()));
+
+        facts.readable_pin_notes.insert(
+            note.commit_id.clone(),
+            (home, visible.to_string(), note.clone()),
+        );
+        let mut disclosed = disclose_to_account(material.clone(), &bob, &facts).unwrap();
+        assert_eq!(get(&disclosed).1["entries"][0]["note_source"], json!(note));
+        let head = disclosed.visible_stream_heads[0].clone();
+        anchor_bootstrap_join(&mut disclosed, &stream, &head.commit_id, 13, 13).unwrap();
+        assert_eq!(get(&disclosed), (revision.clone(), visible_only));
+
+        facts
+            .withheld_content_commits
+            .insert(RealmCommitId::from_digest([14; 32]).to_string());
+        let disclosed = disclose_to_account(material, &bob, &facts).unwrap();
+        assert_eq!(get(&disclosed), (revision.clone(), json!({"entries":[]})));
     }
 
     #[test]

@@ -588,17 +588,163 @@ fn indexed_cut_rows(
         .collect()
 }
 
+fn is_pin_row(row: &arkret_wire::CurrentState) -> bool {
+    matches!(
+        row,
+        arkret_wire::CurrentState::Value {
+            selector: arkret_wire::CurrentSelector::Pin { .. },
+            ..
+        }
+    )
+}
+
+fn same_pin_on_new_cut(
+    signed: &arkret_wire::CurrentState,
+    previous: &arkret_wire::CurrentState,
+    signed_cut: &crate::replica_current::pin_disclosure::DisclosureCut,
+    prior_cut: &crate::replica_current::pin_disclosure::DisclosureCut,
+) -> PersistenceResult<bool> {
+    use arkret_models_collaboration::objects::productivity::PinCurrentValue;
+    use arkret_wire::CurrentState::Value;
+    let Value {
+        selector,
+        source_stream_ref,
+        revision,
+        value,
+    } = signed;
+    let Value {
+        selector: old_selector,
+        revision: old_revision,
+        source_stream_ref: old_source,
+        value: old_value,
+    } = previous;
+    if !matches!(selector, arkret_wire::CurrentSelector::Pin { .. })
+        || selector != old_selector
+        || source_stream_ref != old_source
+        || revision != old_revision
+        || !signed_cut.advances_for(prior_cut, source_stream_ref)
+    {
+        return Ok(false);
+    }
+    let incoming: PinCurrentValue =
+        serde_json::from_value(value.clone()).map_err(|e| undisclosable(&e.to_string()))?;
+    let retained: PinCurrentValue =
+        serde_json::from_value(old_value.clone()).map_err(|e| undisclosable(&e.to_string()))?;
+    incoming
+        .validate_at(source_stream_ref, revision)
+        .map_err(|e| undisclosable(&e.to_string()))?;
+    retained
+        .validate_at(old_source, old_revision)
+        .map_err(|e| undisclosable(&e.to_string()))?;
+    incoming
+        .validate_disclosure_change(&retained)
+        .map_err(|e| undisclosable(&e.to_string()))?;
+    Ok(true)
+}
+
+/// A shared replica cut may belong to another hosted reader. An Account's
+/// own verified originals remain its evidence of the previously disclosed Pin
+/// values. Read only their Pin rows and cut coordinates, never their history.
+async fn guard_account_pin_originals(
+    conn: &mut AsyncPgConnection,
+    account: &arkret_wire::AccountId,
+    snapshot: &arkret_wire::RealmStateSnapshot,
+) -> PersistenceResult<()> {
+    use arkret_wire::CurrentState;
+
+    use crate::replica_current::pin_disclosure::DisclosureCut;
+    if !snapshot.current_state_entries.iter().any(is_pin_row) {
+        return Ok(());
+    }
+    #[derive(QueryableByName)]
+    struct PriorPins {
+        #[diesel(sql_type=Jsonb)]
+        heads: Value,
+        #[diesel(sql_type=Jsonb)]
+        floors: Value,
+        #[diesel(sql_type=Jsonb)]
+        pins: Value,
+    }
+    let observations = sql_query(
+        "SELECT s.snapshot_json->'visible_stream_heads' AS heads, s.snapshot_json->'retention_and_history_floor' AS floors, \
+         jsonb_path_query_array(s.snapshot_json, '$.current_state_entries[*] ? (@.selector.kind == \"pin\")') AS pins \
+         FROM realm_state_snapshot_issuances i JOIN realm_state_snapshots s ON s.snapshot_id=i.snapshot_id \
+         WHERE i.account_id=$1 AND s.realm_id=$2 AND s.governance_generation=$3 \
+         AND s.snapshot_json->>'purpose'='full_recovery' AND s.snapshot_json->'current_state_entries' @> '[{\"selector\":{\"kind\":\"pin\"}}]'::jsonb"
+    ).bind::<Text,_>(account_key(account)?).bind::<Text,_>(snapshot.realm_id.as_str())
+     .bind::<super::BigInt,_>(i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?)
+     .load::<PriorPins>(conn).await.map_err(PersistenceError::database)?;
+    let incoming = indexed_cut_rows(&snapshot.current_state_entries)?;
+    let cut = DisclosureCut::from_snapshot(account, snapshot);
+    for observed in observations {
+        let material = coland_storage::RealmStateSnapshotMaterial {
+            purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
+            history_basis: None,
+            realm_id: snapshot.realm_id.clone(),
+            governance_generation: snapshot.governance_generation,
+            visible_stream_heads: serde_json::from_value(observed.heads)
+                .map_err(PersistenceError::database)?,
+            current_state_entries: serde_json::from_value(observed.pins)
+                .map_err(PersistenceError::database)?,
+            retention_and_history_floor: serde_json::from_value(observed.floors)
+                .map_err(PersistenceError::database)?,
+        };
+        let previous_cut = DisclosureCut::from_material(account, &material);
+        for (key, row) in indexed_cut_rows(&material.current_state_entries)? {
+            let Some(
+                candidate @ CurrentState::Value {
+                    revision, value, ..
+                },
+            ) = incoming.get(&key).copied()
+            else {
+                continue;
+            };
+            let CurrentState::Value {
+                revision: old,
+                value: previous,
+                ..
+            } = row;
+            if revision.stream_position < old.stream_position
+                || (revision.stream_position == old.stream_position
+                    && revision.commit_id != old.commit_id)
+            {
+                return Err(undisclosable(
+                    "the Account's verified Pin revision regressed or changed Commit",
+                ));
+            }
+            if revision != old || value == previous {
+                continue;
+            }
+            if !same_pin_on_new_cut(candidate, row, &cut, &previous_cut)? {
+                return Err(undisclosable(
+                    "two Pin disclosures for this Account disagree at the same or an older cut",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A network read may overlap local replica advancement. All rows already
 /// covered by the signed heads must match, and every still-visible subject
 /// known before the request must remain present without revision regression.
 pub(crate) fn require_observed_cut(
+    account: &arkret_wire::AccountId,
     snapshot: &arkret_wire::RealmStateSnapshot,
     minimum: &coland_storage::RealmStateSnapshotMaterial,
     current: &coland_storage::RealmStateSnapshotMaterial,
+    shared_pin_observed_by_reader: bool,
 ) -> PersistenceResult<()> {
     use arkret_wire::CurrentState::Value;
     let project = |material: &coland_storage::RealmStateSnapshotMaterial| {
         let mut selected = material.clone();
+        if !shared_pin_observed_by_reader
+            && snapshot.purpose == arkret_wire::RealmSnapshotPurpose::FullRecovery
+        {
+            selected
+                .current_state_entries
+                .retain(|row| !is_pin_row(row));
+        }
         if let Some(basis) = &snapshot.history_basis {
             let member = arkret_wire::CurrentSelector::MemberState {
                 actor_id: arkret_wire::ActorId::account(basis.account_id.clone()),
@@ -671,6 +817,16 @@ pub(crate) fn require_observed_cut(
             )));
         }
     }
+    use crate::replica_current::pin_disclosure::DisclosureCut;
+    let full_recovery = snapshot.purpose == arkret_wire::RealmSnapshotPurpose::FullRecovery
+        && minimum.purpose == snapshot.purpose
+        && current.purpose == snapshot.purpose
+        && snapshot.history_basis.is_none()
+        && minimum.history_basis.is_none()
+        && current.history_basis.is_none();
+    let signed_cut = DisclosureCut::from_snapshot(account, snapshot);
+    let minimum_cut = DisclosureCut::from_material(account, minimum);
+    let current_cut = DisclosureCut::from_material(account, current);
     let signed_rows = indexed_cut_rows(&snapshot.current_state_entries)?;
     let current_rows = indexed_cut_rows(&current.current_state_entries)?;
     let known_rows = indexed_cut_rows(&minimum.current_state_entries)?;
@@ -687,16 +843,26 @@ pub(crate) fn require_observed_cut(
         else {
             return Err(undisclosable("a current row has no signed stream head"));
         };
-        if revision.stream_position <= head.stream_position
-            && signed_rows.get(key).copied() != Some(*row)
-        {
+        if revision.stream_position <= head.stream_position {
+            if let Some(signed) = signed_rows.get(key).copied()
+                && (signed == *row
+                    || (full_recovery
+                        && same_pin_on_new_cut(signed, row, &signed_cut, &current_cut)?))
+            {
+                continue;
+            }
             return Err(undisclosable(&format!(
                 "a covered current row differs: subject={key}, revision={revision:?}, signed_head={head:?}"
             )));
         }
     }
     for (key, row) in &signed_rows {
-        if !current_rows.contains_key(key) {
+        let Value { selector, .. } = *row;
+        // A member replica can lack a Pin baseline. The original goes through
+        // current target and note disclosure again before it can be archived.
+        if !current_rows.contains_key(key)
+            && !(full_recovery && matches!(selector, arkret_wire::CurrentSelector::Pin { .. }))
+        {
             return Err(undisclosable(&format!(
                 "a signed subject is not currently disclosed: {key}"
             )));
@@ -704,14 +870,24 @@ pub(crate) fn require_observed_cut(
         let Value {
             revision, value, ..
         } = *row;
-        if let Some(Value {
-            revision: known,
-            value: known_value,
-            ..
-        }) = known_rows.get(key).copied()
+        if let Some(
+            previous @ Value {
+                revision: known,
+                value: known_value,
+                ..
+            },
+        ) = known_rows.get(key).copied()
             && (revision.stream_position < known.stream_position
                 || (revision.stream_position == known.stream_position
-                    && (revision.commit_id != known.commit_id || value != known_value)))
+                    && (revision.commit_id != known.commit_id
+                        || (value != known_value
+                            && !(full_recovery
+                                && same_pin_on_new_cut(
+                                    row,
+                                    previous,
+                                    &signed_cut,
+                                    &minimum_cut,
+                                )?)))))
         {
             return Err(undisclosable(&format!(
                 "a signed row regresses the known revision: {key}"
@@ -809,7 +985,19 @@ pub(crate) async fn install_verified_account_snapshot(
             if genesis_original.is_some() {
                 require_fresh_sidecar_join(snapshot, &material, account)?;
             }
-            require_observed_cut(snapshot, minimum, &material)?;
+            let local_pin_reader =
+                crate::replica_current::pin_disclosure::previous_cut(conn, &snapshot.realm_id)
+                    .await?;
+            let shared_pin_observed_by_reader = local_pin_reader
+                .as_ref()
+                .is_none_or(|cut| cut.belongs_to(account));
+            require_observed_cut(
+                account,
+                snapshot,
+                minimum,
+                &material,
+                shared_pin_observed_by_reader,
+            )?;
             let signer = arkret_identity::verification_method_did(
                 snapshot.signature.verification_method.as_str(),
             )
@@ -826,12 +1014,40 @@ pub(crate) async fn install_verified_account_snapshot(
                 );
             }
             coland_storage::enforce_inline_realm_state_snapshot_capacity(snapshot)?;
-            crate::replica_authorization::guard_current_rows(
-                conn,
-                &snapshot.realm_id,
-                &snapshot.current_state_entries,
-            )
-            .await?;
+            if snapshot.purpose == arkret_wire::RealmSnapshotPurpose::FullRecovery {
+                use crate::replica_current::pin_disclosure::{DisclosureCut, guard_observed_rows};
+                let cut = DisclosureCut::from_snapshot(account, snapshot);
+                if shared_pin_observed_by_reader {
+                    guard_observed_rows(
+                        conn,
+                        &snapshot.realm_id,
+                        &snapshot.current_state_entries,
+                        &cut,
+                    )
+                    .await?;
+                } else {
+                    let shared: Vec<_> = snapshot
+                        .current_state_entries
+                        .iter()
+                        .filter(|row| !is_pin_row(row))
+                        .cloned()
+                        .collect();
+                    crate::replica_authorization::guard_current_rows(
+                        conn,
+                        &snapshot.realm_id,
+                        &shared,
+                    )
+                    .await?;
+                }
+                guard_account_pin_originals(conn, account, snapshot).await?;
+            } else {
+                crate::replica_authorization::guard_current_rows(
+                    conn,
+                    &snapshot.realm_id,
+                    &snapshot.current_state_entries,
+                )
+                .await?;
+            }
             recheck_disclosure_in_connection(conn, account, issuer, snapshot).await?;
             if let Some((genesis, fact)) = genesis_original {
                 crate::authority_commit::replica::retain_bootstrap_genesis_in_connection(
@@ -928,10 +1144,32 @@ pub(crate) async fn served_current_snapshot(
     .load::<SnapshotJsonRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
+    let shared_pin_incomplete = material.purpose == arkret_wire::RealmSnapshotPurpose::FullRecovery
+        && crate::replica_current::pin_disclosure::window_basis(conn, &material.realm_id, account)
+            .await?
+            .is_some_and(|basis| basis.other_reader || basis.pending);
     for row in rows {
         let snapshot: arkret_wire::RealmStateSnapshot =
             serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
-        if coland_storage::signed_snapshot_matches_material(&snapshot, material) {
+        // The archived original belongs to this Account. Another hosted
+        // reader's Pin rows cannot replace it, even at an identical cut.
+        let same_account_cut = shared_pin_incomplete
+            && snapshot.realm_id == material.realm_id
+            && snapshot.purpose == material.purpose
+            && snapshot.history_basis == material.history_basis
+            && snapshot.governance_generation == material.governance_generation
+            && snapshot.visible_stream_heads == material.visible_stream_heads
+            && snapshot.retention_and_history_floor == material.retention_and_history_floor
+            && snapshot
+                .current_state_entries
+                .iter()
+                .filter(|row| !is_pin_row(row))
+                .eq(material
+                    .current_state_entries
+                    .iter()
+                    .filter(|row| !is_pin_row(row)));
+        if coland_storage::signed_snapshot_matches_material(&snapshot, material) || same_account_cut
+        {
             if derived_snapshot_id(&snapshot)? != snapshot.snapshot_id {
                 return Err(undisclosable("the stored snapshot identity changed"));
             }
@@ -1751,7 +1989,7 @@ pub(crate) async fn freeze_account_realm_window(
             else {
                 return Ok(None);
             };
-            let Some(material) = crate::boxed_future(|| {
+            let Some(mut material) = crate::boxed_future(|| {
                 crate::snapshot_disclosure_gate::account_snapshot_material_in_connection(
                     conn,
                     &request.realm_id,
@@ -1776,6 +2014,21 @@ pub(crate) async fn freeze_account_realm_window(
                 &material,
             )
             .await?;
+            if tenure.service_id != request.issuer.as_str()
+                && let Some(pin) = crate::replica_current::pin_disclosure::window_basis(conn, &request.realm_id, &request.account).await?
+                && (pin.pending || pin.other_reader)
+            {
+                if request.delivered_heads.is_empty() {
+                    // This window promises complete current coverage. The caller
+                    // obtains this reader's signed baseline before retrying.
+                    let Some(original) = crate::boxed_future(|| served_current_snapshot(conn, &request.account, &request.issuer, &material)).await? else {
+                        return Err(PersistenceError::Conflict("dependency_missing: Pin window requires its reader's complete signed snapshot".into()).into());
+                    };
+                    material.current_state_entries = original.current_state_entries;
+                } else if pin.other_reader {
+                    material.current_state_entries.retain(|row| !is_pin_row(row));
+                }
+            }
             let (selected_heads, streams_limited) = select_window_heads(
                 &request.realm_id,
                 &material.visible_stream_heads,
@@ -2341,6 +2594,136 @@ mod tests {
             chrono::Utc::now(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn observed_pin_disclosure_changes_only_on_a_newer_account_cut() {
+        use arkret_wire::{CurrentRevision, CurrentSelector, CurrentState, MessageId, PinScope};
+        let alice = account("ak:did_core:web:alice.example");
+        let mut snapshot = signed_snapshot();
+        let source = &snapshot.visible_stream_heads[0];
+        let target = MessageId::from_event_id(&EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [0x35; 32],
+        ));
+        let prior_row = CurrentState::Value {
+            selector: CurrentSelector::Pin {
+                pin_scope: PinScope::Realm {
+                    id: snapshot.realm_id.clone(),
+                },
+            },
+            source_stream_ref: source.stream_ref.clone(),
+            revision: CurrentRevision {
+                commit_id: source.commit_id.clone(),
+                stream_position: source.stream_position,
+            },
+            value: serde_json::json!({"entries": [{"target_ref":target, "rank":"a0"}]}),
+        };
+        let minimum = coland_storage::RealmStateSnapshotMaterial {
+            purpose: snapshot.purpose,
+            history_basis: snapshot.history_basis.clone(),
+            realm_id: snapshot.realm_id.clone(),
+            governance_generation: snapshot.governance_generation,
+            visible_stream_heads: snapshot.visible_stream_heads.clone(),
+            current_state_entries: vec![prior_row.clone()],
+            retention_and_history_floor: snapshot.retention_and_history_floor.clone(),
+        };
+        let mut filtered = prior_row;
+        let CurrentState::Value { value, .. } = &mut filtered;
+        *value = serde_json::json!({"entries":[]});
+        snapshot.current_state_entries = vec![filtered.clone()];
+        assert!(require_observed_cut(&alice, &snapshot, &minimum, &minimum, true).is_err());
+
+        snapshot.visible_stream_heads[0].stream_position += 1;
+        snapshot.visible_stream_heads[0].commit_id = RealmCommitId::from_digest([0x57; 32]);
+        let mut current = minimum.clone();
+        current.visible_stream_heads = snapshot.visible_stream_heads.clone();
+        current.current_state_entries = vec![filtered];
+        require_observed_cut(&alice, &snapshot, &minimum, &current, true).unwrap();
+        let CurrentState::Value { value, .. } = &mut snapshot.current_state_entries[0];
+        *value = serde_json::json!({"entries":[{"target_ref":target,"rank":"b0"}]});
+        current.current_state_entries = snapshot.current_state_entries.clone();
+        assert!(require_observed_cut(&alice, &snapshot, &minimum, &current, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn observed_pin_originals_are_isolated_by_account() {
+        use arkret_wire::{CurrentRevision, CurrentSelector, CurrentState, MessageId, PinScope};
+        let database = crate::test_database::TestDatabase::lease().await;
+        let mut conn = database.pool().get().await.unwrap();
+        let alice = account("ak:did_core:web:alice.example");
+        let bob = account("ak:did_core:web:bob.example");
+        let base = signed_snapshot();
+        let head = &base.visible_stream_heads[0];
+        let target = MessageId::from_event_id(&EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [0x64; 32],
+        ));
+        let sign = |value| {
+            let material = coland_storage::RealmStateSnapshotMaterial {
+                purpose: base.purpose,
+                history_basis: None,
+                realm_id: base.realm_id.clone(),
+                governance_generation: base.governance_generation,
+                visible_stream_heads: base.visible_stream_heads.clone(),
+                retention_and_history_floor: base.retention_and_history_floor.clone(),
+                current_state_entries: vec![CurrentState::Value {
+                    selector: CurrentSelector::Pin {
+                        pin_scope: PinScope::Realm {
+                            id: base.realm_id.clone(),
+                        },
+                    },
+                    source_stream_ref: head.stream_ref.clone(),
+                    revision: CurrentRevision {
+                        commit_id: head.commit_id.clone(),
+                        stream_position: head.stream_position,
+                    },
+                    value,
+                }],
+            };
+            coland_services::authority_commit::build_signed_realm_state_snapshot(
+                &material,
+                DidUrl::new("did:web:station.example#notary-key").unwrap(),
+                &ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]),
+                base.created_at,
+            )
+            .unwrap()
+        };
+        let visible = sign(serde_json::json!({"entries":[{"target_ref":target,"rank":"a0"}]}));
+        let hidden = sign(serde_json::json!({"entries":[]}));
+        issue_actor_in_connection(
+            &mut conn,
+            &arkret_wire::ActorId::account(alice.clone()),
+            &visible,
+        )
+        .await
+        .unwrap();
+        guard_account_pin_originals(&mut conn, &bob, &hidden)
+            .await
+            .unwrap();
+        issue_actor_in_connection(
+            &mut conn,
+            &arkret_wire::ActorId::account(bob.clone()),
+            &hidden,
+        )
+        .await
+        .unwrap();
+        assert!(
+            guard_account_pin_originals(&mut conn, &bob, &visible)
+                .await
+                .is_err()
+        );
+        assert!(
+            guard_account_pin_originals(&mut conn, &alice, &hidden)
+                .await
+                .is_err()
+        );
+        guard_account_pin_originals(&mut conn, &alice, &visible)
+            .await
+            .unwrap();
+        guard_account_pin_originals(&mut conn, &bob, &hidden)
+            .await
+            .unwrap();
     }
 
     #[test]

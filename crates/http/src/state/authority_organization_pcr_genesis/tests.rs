@@ -50,8 +50,13 @@ impl salvo::Handler for OriginHandler {
             .cloned();
         if let Some(bytes) = bytes {
             res.status_code = Some(StatusCode::OK);
+            let content_type = if req.uri().path().ends_with(".jsonl") {
+                "application/jsonl"
+            } else {
+                "application/json"
+            };
             res.headers_mut()
-                .insert("content-type", "application/jsonl".parse().unwrap());
+                .insert("content-type", content_type.parse().unwrap());
             res.write_body(bytes).unwrap();
         } else {
             res.status_code = Some(StatusCode::NOT_FOUND);
@@ -114,10 +119,16 @@ impl NativeOrigin {
                 bytes
             })
             .collect();
-        self.histories
-            .write()
-            .unwrap()
-            .insert(url.path().to_owned(), bytes);
+        let document_url =
+            url::Url::parse(&arkret_identity::DidWebvhResolver::document_url(&did).unwrap())
+                .unwrap();
+        let document = &entries.last().unwrap()["state"];
+        let mut published = self.histories.write().unwrap();
+        published.insert(url.path().to_owned(), bytes);
+        published.insert(
+            document_url.path().to_owned(),
+            arkret_canonical::canonical_json_bytes(document).unwrap(),
+        );
     }
     fn publish_fixture(&self, fixture: &OrganizationFixture) {
         self.publish(&fixture.write.organization_log_entries);
@@ -460,10 +471,9 @@ async fn accepted_executor_device(
     diesel::sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING")
         .bind::<diesel::sql_types::Text,_>(state.service_core_id().as_str()).execute(&mut *conn).await.unwrap();
     drop(conn);
-    fixture
-        .admit_founding_device(&PgPersistenceStore::new(pool.clone()))
-        .await
-        .unwrap();
+    let persistence = PgPersistenceStore::new(pool.clone());
+    fixture.admit_founding_device(&persistence).await.unwrap();
+    fixture.register_private_owner(&persistence).await.unwrap();
     fixture
 }
 

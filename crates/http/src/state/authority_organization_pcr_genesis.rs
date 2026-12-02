@@ -225,7 +225,12 @@ pub(super) async fn admit_forwarded(
             producer_service_resolution.as_ref(),
             at,
         )
-        .map_err(invalid)?;
+        .map_err(|error| {
+            ServiceError::protocol(
+                error.error_code().unwrap_or(ErrorCode::FailedPrecondition),
+                error,
+            )
+        })?;
     let fact = arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::OrganizationGenesis(fact);
     let transaction = state
         .authority_commits()

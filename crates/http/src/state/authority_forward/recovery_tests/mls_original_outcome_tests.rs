@@ -286,6 +286,8 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
             crate::state::authority_forward::tests::forwarded_request(0x7b) else { unreachable!() };
         let device = ordinary.producer_device_evidence.unwrap();
         let core = &device.device_projection_attestation.attestation;
+        let issued_at = arkret_canonical::format_timestamp_canonical(core.attested_at);
+        let expires_at = arkret_canonical::format_timestamp_canonical(core.expires_at);
         let digest = format!("sha256:{}", "0".repeat(64));
         let agent: arkret_models_identity::AgentProducerEvidence = serde_json::from_value(serde_json::json!({
             "authenticated_signer_evidence":{
@@ -293,7 +295,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
                 "verification_method":device.device_projection_attestation.proof.verification_method,
                 "public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":arkret_canonical::base64url_encode([1u8;32])},
                 "authority_commit_id":core.event_authorization.authorization_ref.commit_id,
-                "resolved_at":core.attested_at
+                "resolved_at":issued_at
             },
             "agent_authority_state_evidence":{
                 "schema":arkret_wire::SchemaId::AGENT_AUTHORITY_STATE_EVIDENCE_V1,
@@ -301,7 +303,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
                 "attestation":{
                     "authority_id":core.account_id.station_id,
                     "verification_method":device.device_projection_attestation.proof.verification_method,
-                    "state_digest":digest,"issued_at":core.attested_at,"expires_at":core.expires_at,
+                    "state_digest":digest,"issued_at":issued_at,"expires_at":expires_at,
                     "proof":{"kind":"detached_jws","jws":"invalid-negative-fixture"}
                 }
             },
@@ -311,7 +313,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
                 "basis":{"kind":"account_binding_default","binding_version":1,"binding_receipt_digest":digest},
                 "basis_digest":digest,"authority_id":core.account_id.station_id,
                 "verification_method":device.device_projection_attestation.proof.verification_method,
-                "issued_at":core.attested_at,"expires_at":core.expires_at,
+                "issued_at":issued_at,"expires_at":expires_at,
                 "proof":{"kind":"detached_jws","jws":"invalid-negative-fixture"}
             },
             "authority_resolution":device.service_resolution

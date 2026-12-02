@@ -316,8 +316,8 @@ mod tests {
     fn registry_declared_create_rejects_carried_object_id_with_stable_reason() {
         for (kind, payload) in [
             (
-                "ak.circle.create",
-                json!({"object": {"id": "ak:circle:AV1bzsPGpTD74Cq12d9EOrCkieTddiSndS0kDtK1W2hM"}}),
+                "ak.strand.create",
+                json!({"object": {"id": "ak:strand:AV1bzsPGpTD74Cq12d9EOrCkieTddiSndS0kDtK1W2hM"}}),
             ),
             (
                 "ak.message.create",

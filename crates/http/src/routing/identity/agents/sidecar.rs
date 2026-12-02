@@ -1035,6 +1035,8 @@ mod tests {
     #[tokio::test]
     async fn project_strand_membership_alone_cannot_prepare_a_personal_sidecar() {
         let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+        // This store serves the project Station. The founder's PCR has another owner.
+        database.bind_device_inventory_station("ak:did_core:web:project-reader.example");
         let pool = database.pool();
         let discussion = source_context_test_realm::open_human_discussion(
             &pool,
@@ -1052,7 +1054,6 @@ mod tests {
             strand_id: discussion.strand_id,
         };
         let account = controller.as_account_id().unwrap();
-        // Only the source Realm exists in this store; no owning Human PCR exists.
         assert!(
             state
                 .authority_commits()
@@ -1078,8 +1079,6 @@ mod tests {
         let realm = discussion.realm_id();
         let actor = discussion.head.authority_commit.event.actor_id.clone();
         let controller = actor.as_account_id().unwrap().clone();
-        let at =
-            discussion.head.authority_commit.commit.committed_at + chrono::Duration::seconds(1);
         let uow = PgEventCommitUnitOfWork::new(pool.clone());
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         let context = SidecarContextRef::Strand {
@@ -1092,48 +1091,41 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let create = source_context_test_realm::next_request_for_actor(
+        let create = Box::pin(source_context_test_realm::private_create(
+            &pool,
             &discussion.head.authority_commit,
-            arkret_wire::EventKind::SidecarCreate,
-            actor.clone(),
-            json!({}),
-            at,
-        );
-        Box::pin(uow.commit_event(create.clone())).await.unwrap();
+            &controller,
+        ))
+        .await;
+        let create = Box::pin(source_context_test_realm::source_pcr_request(&pool, create)).await;
+        let home = create.authority_commit.event.realm_id.clone();
+        assert_ne!(home, realm);
+        let at = create.authority_commit.commit.committed_at;
         let genesis = create.authority_commit.event.event_id.clone();
         let sidecar = SidecarId::from_event_id(&genesis);
         let scope = arkret_wire::ScopeRef::Sidecar {
-            realm_id: realm.clone(),
+            realm_id: home,
             sidecar_id: sidecar.clone(),
         };
-        let mut opening = source_context_test_realm::event_for_actor(
-            arkret_wire::EventKind::SidecarContextAttach,
-            scope.clone(),
-            actor.clone(),
-            serde_json::to_value(SidecarContextAttachPayload {
-                sidecar_id: sidecar.clone(),
-                source_context_ref: context.clone(),
-                version: 1,
-                predecessor_event_ref: None,
-            })
-            .unwrap(),
-            at + chrono::Duration::seconds(1),
+        let mut first = source_context_test_realm::attach_request(
+            &create,
+            &sidecar,
+            serde_json::to_value(&context).unwrap(),
+            1,
+            None,
+            &genesis,
         );
-        opening.semantic_refs = vec![arkret_wire::SemanticRef::new(genesis.to_string(), "after")];
-        source_context_test_realm::reseal(&mut opening);
-        let mut first = source_context_test_realm::request_for_event(
-            &create.authority_commit,
-            opening,
-            at + chrono::Duration::seconds(1),
-        );
-        first.authority_commit.commit.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-            realm_id: realm.clone(),
-            sidecar_id: sidecar.clone(),
-        };
-        first.authority_commit.commit.stream_position = 0;
-        first.authority_commit.commit.previous_commit_ref = None;
-        let first = Box::pin(source_context_test_realm::source_request(&pool, first)).await;
-        Box::pin(uow.commit_event(first.clone())).await.unwrap();
+        first.authority_commit.commit.authority_ref =
+            create.authority_commit.commit.authority_ref.clone();
+        let first = Box::pin(source_context_test_realm::source_pcr_request(&pool, first)).await;
+        Box::pin(
+            uow.commit_event_batch(source_context_test_realm::sidecar_batch(
+                create,
+                first.clone(),
+            )),
+        )
+        .await
+        .unwrap();
         let (accepted_genesis, current) = store
             .sidecar_context_prepare_current(&realm, &controller, &context)
             .await
@@ -1210,7 +1202,7 @@ mod tests {
         second.authority_commit.commit.stream_position = 1;
         second.authority_commit.commit.previous_commit_ref =
             Some(first.authority_commit.commit.commit_id.clone());
-        let second = Box::pin(source_context_test_realm::source_request(&pool, second)).await;
+        let second = Box::pin(source_context_test_realm::source_pcr_request(&pool, second)).await;
         let mut stale = second.clone();
         stale.authority_commit.event.created_at += chrono::Duration::seconds(1);
         source_context_test_realm::reseal(&mut stale.authority_commit.event);
@@ -1223,7 +1215,7 @@ mod tests {
         stale.authority_commit.commit.stream_position = 2;
         stale.authority_commit.commit.previous_commit_ref =
             Some(second.authority_commit.commit.commit_id.clone());
-        let stale = Box::pin(source_context_test_realm::source_request(&pool, stale)).await;
+        let stale = Box::pin(source_context_test_realm::source_pcr_request(&pool, stale)).await;
         Box::pin(uow.commit_event(second.clone())).await.unwrap();
         #[derive(diesel::QueryableByName)]
         struct Count {
@@ -1265,7 +1257,7 @@ mod tests {
         wrong_previous.authority_commit.commit.stream_position = 2;
         wrong_previous.authority_commit.commit.previous_commit_ref =
             Some(second.authority_commit.commit.commit_id.clone());
-        let wrong_previous = Box::pin(source_context_test_realm::source_request(
+        let wrong_previous = Box::pin(source_context_test_realm::source_pcr_request(
             &pool,
             wrong_previous,
         ))
@@ -1415,9 +1407,10 @@ mod tests {
             sidecar_id.as_str().strip_prefix("ak:sidecar:"),
             event.event_id.as_str().strip_prefix("ak:event:")
         );
-        // sidecar_create_payload is closed and empty; encryption is activated
-        // by the Sidecar's own ak.mls.genesis (sidecar.md section 2).
-        assert!(event.payload.is_empty());
+        assert_eq!(
+            serde_json::to_value(&event.payload).unwrap(),
+            json!({ "source_realm_id": realm_id })
+        );
     }
 
     #[test]

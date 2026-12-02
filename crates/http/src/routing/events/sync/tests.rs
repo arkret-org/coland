@@ -26,7 +26,7 @@ async fn account_detail_unavailable_realm_does_not_block_an_independent_window()
     let genesis = PcrGenesisFixture::new(state.service_did());
     let device = genesis.admit_founding_device(store.as_ref()).await.unwrap();
     let account = &genesis.history.account;
-    let mut session = roster_session(&state, account.principal_id.as_str());
+    let mut session = cursor_session_for_account(&state, account).await;
     session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
         device_id: device.device_id,
     };
@@ -150,7 +150,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
     let genesis = PcrGenesisFixture::new(state.service_did());
     let device = genesis.admit_founding_device(store.as_ref()).await.unwrap();
     let account = &genesis.history.account;
-    let mut session = roster_session(&state, account.principal_id.as_str());
+    let mut session = cursor_session_for_account(&state, account).await;
     session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
         device_id: device.device_id,
     };
@@ -267,7 +267,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
     let peer = PcrGenesisFixture::new(state.service_did());
     let device = peer.admit_founding_device(store.as_ref()).await.unwrap();
     let account = &peer.history.account;
-    let mut session = roster_session(&state, account.principal_id.as_str());
+    let mut session = cursor_session_for_account(&state, account).await;
     session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
         device_id: device.device_id,
     };
@@ -857,20 +857,29 @@ async fn active_cursor_owner(state: &AppState) -> SessionIdentityState {
         arkret_wire::DidCoreId::new(ROSTER_ACTOR).unwrap(),
         state.service_core_id(),
     );
-    state
-        .identities()
-        .save_account(coland_services::identity::AccountProfileState {
-            pk: coland_storage::AccountPk(0),
-            principal_id: account.principal_id.clone(),
-            account_id: account.clone(),
-            localpart: "cursor-owner".into(),
-            display_name: None,
-            biography: None,
-            avatar_blob_ref: None,
-            created_at: now(),
-        })
-        .await
-        .unwrap();
+    cursor_session_for_account(state, &account).await
+}
+
+async fn cursor_session_for_account(
+    state: &AppState,
+    account: &arkret_wire::AccountId,
+) -> SessionIdentityState {
+    if state.identities().account(account).await.unwrap().is_none() {
+        state
+            .identities()
+            .save_account(coland_services::identity::AccountProfileState {
+                pk: coland_storage::AccountPk(0),
+                principal_id: account.principal_id.clone(),
+                account_id: account.clone(),
+                localpart: "cursor-owner".into(),
+                display_name: None,
+                biography: None,
+                avatar_blob_ref: None,
+                created_at: now(),
+            })
+            .await
+            .unwrap();
+    }
     roster_session(state, account.principal_id.as_str())
 }
 
@@ -1029,7 +1038,7 @@ async fn sync_snapshot_excludes_public_realms_without_exact_account_membership()
         .admit_founding_device(state.test_persistence().as_ref())
         .await
         .unwrap();
-    let mut session = roster_session(&state, genesis.history.account.principal_id.as_str());
+    let mut session = cursor_session_for_account(&state, &genesis.history.account).await;
     session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
         device_id: device.device_id,
     };
@@ -1577,7 +1586,7 @@ async fn sync_snapshot_emits_device_list_baseline_changes_and_left_principals() 
         .expect("actor PCR genesis admitted");
     let caller = caller_genesis.history.account.clone();
     let actor = actor_genesis.history.account.clone();
-    let mut session = roster_session(&state, caller.principal_id.as_str());
+    let mut session = cursor_session_for_account(&state, &caller).await;
     session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
         device_id: caller_device.device_id,
     };
@@ -1819,7 +1828,7 @@ async fn events_query_cursor_rejects_bare_event_id_cursor() {
 #[tokio::test]
 async fn events_query_cursor_uses_stream_purpose_and_binds_filter_digest() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let filter_a = sync_filter_digest(Some(&json!({
         "operation_id": "ak.self.committed_event.read.scan.v1",
         "realms": [ROSTER_REALM],
@@ -1935,7 +1944,7 @@ fn sync_filter_digest_normalizes_events_query_scope_collections() {
 #[tokio::test]
 async fn renewed_issuance_uses_fresh_handle_and_keeps_old_token_valid() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let positions = BTreeMap::from([("ak:realm:dedup-test".to_owned(), 7i64)]);
     let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1989,7 +1998,7 @@ async fn renewed_issuance_uses_fresh_handle_and_keeps_old_token_valid() {
 #[tokio::test]
 async fn account_cursor_roundtrips_station_cas_replay_position() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let token = sync_token_for_account_positions(
         &state,
         Some(&session),
@@ -2063,7 +2072,7 @@ async fn account_cursor_is_bound_to_its_account_and_filter() {
 #[tokio::test]
 async fn presenting_a_newer_cursor_preserves_older_retry_authority() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let positions = BTreeMap::from([("ak:realm:prune-test".to_owned(), 1i64)]);
     let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -2099,7 +2108,7 @@ async fn presenting_a_newer_cursor_preserves_older_retry_authority() {
 #[tokio::test]
 async fn revoked_cursor_returns_revoked_error() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let token = sync_token_for_client_sync(
         &state,
         Some(&session),
@@ -2144,7 +2153,7 @@ async fn revoked_cursor_returns_revoked_error() {
 #[tokio::test]
 async fn cursor_issuance_and_revocation_security_boundaries() {
     let state = test_state();
-    let mut first = roster_session(&state, "ak:did_core:web:alice.example");
+    let mut first = active_cursor_owner(&state).await;
     first.token_hash = "session-one".into();
     let mut second = first.clone();
     second.token_hash = "session-two".into();
@@ -2277,7 +2286,7 @@ async fn barrier_cursor_requires_readable_exact_committed_history() {
     let genesis = PcrGenesisFixture::new(state.service_did());
     let device = genesis.admit_founding_device(store.as_ref()).await.unwrap();
     let account = genesis.history.account.clone();
-    let mut session = roster_session(&state, account.principal_id.as_str());
+    let mut session = cursor_session_for_account(&state, &account).await;
     session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
         device_id: device.device_id,
     };
@@ -2368,7 +2377,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
     let genesis = PcrGenesisFixture::new(state.service_did());
     let device = genesis.admit_founding_device(store.as_ref()).await.unwrap();
     let account = genesis.history.account.clone();
-    let mut session = roster_session(&state, account.principal_id.as_str());
+    let mut session = cursor_session_for_account(&state, &account).await;
     session.endpoint = coland_services::identity::SessionEndpointState::HumanDevice {
         device_id: device.device_id,
     };
@@ -2528,8 +2537,12 @@ async fn cursor_revoke_http_rejects_unowned_unknown_and_tampered_targets_without
     )
     .await;
     let decoded = arkret_hlc::Cursor::decode(&token).unwrap();
-    let mut foreign_session = session.clone();
-    foreign_session.actor = "ak:did_core:web:foreign.example".into();
+    let foreign_account = arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new("ak:did_core:web:foreign.example").unwrap(),
+        state.service_core_id(),
+    );
+    let mut foreign_session = cursor_session_for_account(&state, &foreign_account).await;
+    foreign_session.endpoint = session.endpoint.clone();
     let foreign = sync_token_for_client_sync(
         &state,
         Some(&foreign_session),
@@ -2654,7 +2667,7 @@ async fn cursor_revoke_http_rejects_unowned_unknown_and_tampered_targets_without
 #[tokio::test]
 async fn expired_revocation_entry_is_pruned_and_does_not_block() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let token = sync_token_for_client_sync(
         &state,
         Some(&session),
@@ -2702,7 +2715,7 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
 #[tokio::test]
 async fn selected_unreadable_realm_is_an_explicit_unavailable_detail() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let realm = "ak:realm:AQVZRUJrSSC16EodjmqL6mBFC9TGwv6oxx-sQlJzlvxS";
     let body: AccountSubscribeParameters = serde_json::from_value(
         json!({"filter": {"realm_ids": [realm], "max_window_event_count": 2}}),
@@ -2743,7 +2756,7 @@ async fn first_detail_continuation_starts_an_account_baseline_after_retention_ad
     )
     .await
     .unwrap();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let body: AccountSubscribeParameters = serde_json::from_value(json!({
         "filter": {"realm_ids": [ROSTER_REALM]}
     }))
@@ -2791,7 +2804,7 @@ async fn first_detail_continuation_starts_an_account_baseline_after_retention_ad
 #[tokio::test]
 async fn account_and_device_queue_cursors_reject_cross_operation_resume() {
     let state = test_state();
-    let session = roster_session(&state, "ak:did_core:web:alice.example");
+    let session = active_cursor_owner(&state).await;
     let now = chrono::Utc::now().timestamp_millis();
     let account = sync_token_for_client_sync(
         &state,

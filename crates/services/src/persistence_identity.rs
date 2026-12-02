@@ -1419,6 +1419,32 @@ impl crate::identity::RecoverySessionPort for PersistenceRecoverySessions {
 
 #[async_trait::async_trait]
 impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransactions {
+    async fn reconcile_peer_recovery_scope(
+        &self,
+        source: &coland_storage::RecoveryScopeCleanupSource,
+        caller: &arkret_wire::DidCoreId,
+        governor: &coland_storage::RecoveryScopeCleanupGovernor<'_>,
+    ) -> crate::ServiceResult<arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody> {
+        Ok(self
+            .0
+            .security_transactions()
+            .reconcile_peer_recovery_scope(source, caller, governor)
+            .await?)
+    }
+
+    async fn accept_recovery_scope_cleanup(
+        &self,
+        reader: coland_storage::RecoveryScopeCleanupReader<'_>,
+        request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
+        delivery: &coland_storage::RecoveryScopeCleanupDelivery<'_>,
+    ) -> crate::ServiceResult<coland_storage::RecoveryScopeCleanupAdmission> {
+        Ok(self
+            .0
+            .security_transactions()
+            .accept_recovery_scope_cleanup(reader, request, delivery)
+            .await?)
+    }
+
     async fn reserve_recovery_scope_cleanup(
         &self,
         reader: coland_storage::RecoveryScopeCleanupReader<'_>,

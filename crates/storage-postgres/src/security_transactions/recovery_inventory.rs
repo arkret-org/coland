@@ -337,7 +337,7 @@ fn allowed_publication(
         || usize::try_from(blob.size_bytes).map_or(true, |size| size > limit))
 }
 
-fn verified_leaves(
+pub(super) fn verified_leaves(
     tracker: &arkret_mls::MlsPublicGroupTracker,
     reference: &BlobRef,
 ) -> PersistenceResult<Vec<arkret_mls::MlsPublicEndpointLeaf>> {
@@ -533,7 +533,7 @@ async fn entry(
 
 /// One request may allocate several packages. Each one needs its own accepted
 /// Add, not just the first Welcome or a terminal allocation ledger state.
-async fn claim_commits(
+pub(super) async fn claim_commits(
     conn: &mut AsyncPgConnection,
     scope: &ScopeRef,
     source: &Value,

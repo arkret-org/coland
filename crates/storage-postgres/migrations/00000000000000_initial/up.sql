@@ -3393,6 +3393,42 @@ CREATE TABLE content_recovery_cleanup_challenges (
     CHECK((observed_state IS NULL OR observed_state='failed_precondition') = (response_bytes IS NULL))
 );
 
+-- Retained only by the issuing governor. Each obligation owns its original
+-- scope evidence and excludes superseded endpoint authorizations permanently.
+CREATE TABLE content_recovery_scope_obligations (
+    intent_id BIGINT PRIMARY KEY REFERENCES content_recovery_cleanup_intents(id),
+    authorization_event_ref TEXT NOT NULL,
+    scope_key TEXT COLLATE "C" NOT NULL,
+    genesis_event_ref TEXT NOT NULL,
+    first_challenge TEXT NOT NULL,
+    excluded_endpoints JSONB NOT NULL CHECK(jsonb_typeof(excluded_endpoints)='array'),
+    first_native_evidence JSONB NOT NULL CHECK(jsonb_typeof(first_native_evidence)='object'),
+    retirement_proof JSONB,
+    retirement_source BYTEA,
+    retirement_resolution JSONB,
+    retirement_evidence JSONB,
+    UNIQUE(authorization_event_ref,scope_key,genesis_event_ref),
+    FOREIGN KEY(intent_id,first_challenge) REFERENCES content_recovery_cleanup_challenges(intent_id,challenge_base64url),
+    CHECK((retirement_proof IS NULL)=(retirement_source IS NULL)
+      AND (retirement_proof IS NULL)=(retirement_resolution IS NULL)
+      AND (retirement_proof IS NULL)=(retirement_evidence IS NULL))
+);
+CREATE INDEX content_recovery_scope_obligations_by_scope ON content_recovery_scope_obligations(scope_key);
+
+-- H keeps the exact response, its independently qualified route, and both
+-- method histories at the time of the first successful native observation.
+CREATE TABLE content_recovery_cleanup_receipts (
+    intent_id BIGINT NOT NULL,
+    challenge TEXT NOT NULL,
+    accepted_at TIMESTAMPTZ NOT NULL,
+    self_request JSONB NOT NULL,
+    peer_response BYTEA,
+    authority_bundle JSONB NOT NULL,
+    original_resolution JSONB,
+    delivery_resolution JSONB,
+    PRIMARY KEY(intent_id,challenge),
+    FOREIGN KEY(intent_id,challenge) REFERENCES content_recovery_cleanup_challenges(intent_id,challenge_base64url)
+);
 -- Call after the current reader/source and exact inventory/target checks.
 -- Reserve separately from the scope write so a domain refusal keeps its I.
 CREATE FUNCTION reserve_content_recovery_cleanup_intent(
@@ -3471,9 +3507,12 @@ $$;
 CREATE TABLE content_recovery_scope_results (
     authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref) ON DELETE CASCADE,
     scope_key TEXT NOT NULL,
-    winning_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
-    scope_cleanup JSONB NOT NULL CHECK((scope_cleanup->>'state'='rekeyed'
-        AND scope_cleanup->'winning_commit'->>'commit_id'=winning_commit_id) IS TRUE),
+    winning_commit_id TEXT REFERENCES realm_commits(commit_id),
+    scope_cleanup JSONB NOT NULL CHECK((CASE scope_cleanup->>'state'
+        WHEN 'rekeyed' THEN winning_commit_id IS NOT NULL AND scope_cleanup->'winning_commit'->>'commit_id'=winning_commit_id
+        WHEN 'removed' THEN winning_commit_id IS NULL AND scope_cleanup->'retirement_proof'->>'state'='removed'
+        WHEN 'terminated' THEN winning_commit_id IS NULL AND scope_cleanup->'retirement_proof'->>'state'='terminated'
+        ELSE FALSE END) IS TRUE),
     PRIMARY KEY (authorization_event_ref, scope_key)
 );
 ALTER TABLE content_recovery_episodes ADD CONSTRAINT recovery_inventory_same_episode

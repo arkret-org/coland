@@ -565,15 +565,49 @@ pub type RecoveryScopeCleanupIssuer<'a> = dyn Fn(&RecoveryScopeCleanupReservatio
     + Sync
     + 'a;
 
+/// Current governor signing material stays inside the receiving Station.
+pub struct RecoveryScopeCleanupGovernor<'a> {
+    pub service: &'a arkret_wire::DidCoreId,
+    pub generation: u64,
+    pub method: &'a arkret_wire::DidUrl,
+    pub resolution: &'a arkret_models_identity::AuthenticatedServiceResolution,
+    pub assertion_expires_at: chrono::DateTime<chrono::Utc>,
+    pub sign: &'a (dyn Fn(&[u8]) -> [u8; 64] + Send + Sync),
+}
+
+pub struct RecoveryScopeCleanupDelivery<'a> {
+    pub response: Option<&'a arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>,
+    pub authority: &'a arkret_identity::VerifiedRealmAuthority,
+    pub bundle: &'a arkret_wire::RealmAuthorityBundle,
+    pub original_resolution: Option<&'a arkret_models_identity::AuthenticatedServiceResolution>,
+    pub delivery_resolution: Option<&'a arkret_models_identity::AuthenticatedServiceResolution>,
+}
+
 pub enum RecoveryScopeCleanupAdmission {
     NotFound,
     CurrentStatusRequired,
     Reserved(RecoveryScopeCleanupReservation),
     Issued(RecoveryScopeCleanupSource),
+    Accepted(arkret_models_crypto::ContentRecoveryScopeCleanupSelfResponseBody),
+    FailedPrecondition,
 }
 
 #[async_trait]
 pub trait SecurityTransactionStore: Send + Sync {
+    async fn reconcile_peer_recovery_scope(
+        &self,
+        source: &crate::RecoveryScopeCleanupSource,
+        caller: &arkret_wire::DidCoreId,
+        governor: &crate::RecoveryScopeCleanupGovernor<'_>,
+    ) -> PersistenceResult<arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>;
+
+    async fn accept_recovery_scope_cleanup(
+        &self,
+        reader: crate::RecoveryScopeCleanupReader<'_>,
+        request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
+        delivery: &crate::RecoveryScopeCleanupDelivery<'_>,
+    ) -> PersistenceResult<crate::RecoveryScopeCleanupAdmission>;
+
     async fn reserve_recovery_scope_cleanup(
         &self,
         reader: RecoveryScopeCleanupReader<'_>,

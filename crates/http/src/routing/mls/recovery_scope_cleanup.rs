@@ -1,0 +1,347 @@
+//! The private self reader and authenticated peer operation use separate native cuts.
+use arkret_models_crypto::{
+    ContentRecoveryScopeCleanupAuthorization as Authorization,
+    ContentRecoveryScopeCleanupAuthorizationUnsigned as Unsigned,
+    ContentRecoveryScopeCleanupRequestBody as RequestBody,
+    ContentRecoveryScopeCleanupResponseBody as PeerResponse,
+    ContentRecoveryScopeCleanupSelfResponseBody as SelfResponse, ContentScopeRetirementProof,
+};
+use arkret_wire::{ErrorCode, ServiceOperationId};
+use coland_storage::{
+    RecoveryScopeCleanupAdmission as Admission, RecoveryScopeCleanupDelivery as Delivery,
+    RecoveryScopeCleanupGovernor as Governor, RecoveryScopeCleanupIssuer as Issuer,
+    RecoveryScopeCleanupReader as Reader, RecoveryScopeCleanupSource as Source,
+};
+
+use super::*;
+use crate::routing::events::pcr_history;
+use crate::routing::realm_join::{LocatedRealmAuthority, resolve_verified_authority_of_service};
+
+fn missing() -> AppError {
+    AppError::indistinguishable_not_found("recovery scope not found")
+}
+fn unavailable() -> AppError {
+    crate::app_error!(
+        RevisionUnavailable,
+        "native recovery scope cannot be verified"
+    )
+}
+fn failed() -> AppError {
+    crate::app_error!(
+        FailedPrecondition,
+        "recovery scope requires the ordinary rekey path"
+    )
+}
+fn service_error(error: coland_services::ServiceError) -> AppError {
+    use coland_services::ServiceError;
+    match error {
+        ServiceError::NotFound(_) => missing(),
+        ServiceError::SchemaViolation(_) => {
+            crate::app_error!(SchemaViolation, "invalid recovery scope request")
+        }
+        ServiceError::Conflict(detail) => coland_storage::ConflictCode::from_detail(&detail)
+            .and_then(|c| ErrorCode::from_wire(c.as_str()))
+            .map(|c| AppError::from_rejection(c, "recovery scope cannot be reconciled"))
+            .unwrap_or_else(unavailable),
+        _ => unavailable(),
+    }
+}
+
+enum Bound {
+    Human(coland_storage::HumanPcrHistoryReader),
+    Agent(coland_storage::AccountContentDeliveryInput),
+}
+impl Bound {
+    fn reader(&self) -> Reader<'_> {
+        match self {
+            Self::Human(r) => Reader::Human(r),
+            Self::Agent(i) => Reader::Agent(i),
+        }
+    }
+    async fn native(
+        &mut self,
+        state: &AppState,
+        session: &SessionRecord,
+        request: &RequestBody,
+        issuer: Option<&Issuer<'_>>,
+        delivery: Option<&Delivery<'_>>,
+    ) -> Result<Admission, AppError> {
+        for attempt in 0..2 {
+            let native = state.security_transactions();
+            let result = if let Some(confirmed) = delivery {
+                native
+                    .accept_recovery_scope_cleanup(self.reader(), request, confirmed)
+                    .await
+            } else {
+                native
+                    .reserve_recovery_scope_cleanup(self.reader(), request, issuer)
+                    .await
+            }
+            .map_err(service_error)?;
+            match result {
+                Admission::NotFound => return Err(missing()),
+                Admission::CurrentStatusRequired => {
+                    let Self::Human(reader) = self else {
+                        return Err(missing());
+                    };
+                    if attempt == 1 {
+                        return Err(unavailable());
+                    }
+                    pcr_history::resolve_current_status(state, session, reader)
+                        .await
+                        .map_err(|_| unavailable())?;
+                }
+                other => return Ok(other),
+            }
+        }
+        Err(unavailable())
+    }
+}
+
+async fn locate(
+    state: &AppState,
+    scope: &arkret_wire::ScopeRef,
+) -> Result<LocatedRealmAuthority, AppError> {
+    let realm = scope.realm_id();
+    let cached = state
+        .authority_commits()
+        .current_authority(realm)
+        .await
+        .map_err(service_error)?
+        .ok_or_else(unavailable)?;
+    if cached.service_id == state.service_core_id() {
+        return resolve_verified_authority_of_service(state, realm, &cached.service_id).await;
+    }
+    use arkret_models_collaboration::governance::realm_join_intake::{
+        AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
+    };
+    let hint = RealmJoinCandidate {
+        service_kind: RealmJoinCandidateServiceKind::Station,
+        service_id: cached.service_id.clone(),
+        endpoint_url: None,
+        source: AuthorityLocatorSource::Cache,
+    };
+    let nonce =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(rand::random::<
+            [u8; 32],
+        >()))
+        .map_err(|_| unavailable())?;
+    let located =
+        crate::routing::realm_join::resolve_verified_authority(state, realm, &[hint], &nonce)
+            .await?;
+    let held = located.current_authority();
+    if held.generation < cached.generation
+        || (held.generation == cached.generation && held != cached)
+    {
+        return Err(unavailable());
+    }
+    Ok(located)
+}
+
+#[salvo::oapi::endpoint(operation_id="ak.self.mls.command.reconcile_recovery_scope",request_body=RequestBody,tags("mls.rs"))]
+pub(super) async fn reconcile(
+    aa: AuthArgs,
+    depot: &mut Depot,
+    req: &mut Request,
+) -> JsonResult<SelfResponse> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let session = aa
+        .authenticated_session(state, req)
+        .await
+        .map_err(|_| missing())?;
+    let request = req.parse_json::<RequestBody>().await.map_err(|_| {
+        crate::app_error!(SchemaViolation, "invalid recovery scope cleanup request")
+    })?;
+    request.validate().map_err(|_| {
+        crate::app_error!(SchemaViolation, "invalid recovery scope cleanup request")
+    })?;
+    let mut bound = if session.agent_session().is_some() {
+        Bound::Agent(
+            crate::routing::events::own_agent_operation(
+                state,
+                &session,
+                ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
+            )
+            .await
+            .map_err(|_| missing())?,
+        )
+    } else {
+        Bound::Human(
+            pcr_history::standard_reader(state, &session)
+                .await
+                .map_err(|_| missing())?,
+        )
+    };
+    let reserved = bound.native(state, &session, &request, None, None).await?;
+    let located = locate(state, &request.effective_scope).await?;
+    let destination = located.authority.current_service_id();
+    let source = match reserved {
+        Admission::Issued(original) => original,
+        Admission::Reserved(_) => {
+            let method = state
+                .service_verification_method("notary-key")
+                .map_err(|_| unavailable())?;
+            let history=crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await?;
+            let key = state.notary_signing_key();
+            let until = located
+                .authority
+                .current_assertion_expires_at()
+                .ok_or_else(unavailable)?;
+            let issue=|reserved:&coland_storage::RecoveryScopeCleanupReservation|->coland_storage::PersistenceResult<Source>{
+                let err=|message:String|coland_storage::PersistenceError::Conflict(format!("revision_unavailable: cleanup issuer {message}"));
+                let at=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+                let expires=(at+chrono::Duration::seconds(300)).min(until);
+                let unsigned=Unsigned{replacement:&reserved.replacement,inventory_digest:&request.inventory_digest,
+                    inventory_entry:&reserved.inventory_entry,destination_service_id:destination,
+                    predecessor_authorization_event_refs:&reserved.predecessor_authorization_event_refs,nonce_base64url:&request.nonce_base64url,
+                    delivery_challenge_base64url:&request.delivery_challenge_base64url,verification_method:&method,attested_at:at,expires_at:expires};
+                let bytes=Authorization::signing_bytes_for(&unsigned).map_err(|e|err(e.to_string()))?;
+                let signature=arkret_signatures::keypackages::keypackage_signature_from_bytes(method.as_str(),&key.sign(&bytes).to_bytes()).map_err(|e|err(e.to_string()))?;
+                Ok(Source{attestation:Authorization{replacement:reserved.replacement.clone(),inventory_digest:request.inventory_digest.clone(),
+                    inventory_entry:reserved.inventory_entry.clone(),destination_service_id:destination.clone(),predecessor_authorization_event_refs:reserved.predecessor_authorization_event_refs.clone(),
+                    nonce_base64url:request.nonce_base64url.clone(),delivery_challenge_base64url:request.delivery_challenge_base64url.clone(),
+                    verification_method:method.clone(),attested_at:at,expires_at:expires,signature},origin_resolution:history.clone()})
+            };
+            let Admission::Issued(original) = bound
+                .native(state, &session, &request, Some(&issue), None)
+                .await?
+            else {
+                return Err(unavailable());
+            };
+            original
+        }
+        _ => return Err(unavailable()),
+    };
+    arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
+        &source,
+        &state.service_core_id(),
+        destination,
+        chrono::Utc::now(),
+    )
+    .map_err(|_| unavailable())?;
+    let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(|_| unavailable())?;
+    let peer = crate::routing::federation::outbox::signed_peer_request(
+        state,
+        destination.as_str(),
+        arkret_wire::PATH_PEER_MLS_RECOVERY_SCOPE_CLEANUP,
+        &bytes,
+        2 * 1024 * 1024,
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let response = if peer.status == 200 {
+        Some(serde_json::from_slice::<PeerResponse>(&peer.body).map_err(|_| unavailable())?)
+    } else {
+        let problem = serde_json::from_slice::<arkret_wire::problem_details::Problem>(&peer.body)
+            .map_err(|_| unavailable())?;
+        let code = problem.error_code().ok_or_else(unavailable)?;
+        if code != ErrorCode::FailedPrecondition {
+            return Err(AppError::from_rejection(
+                code,
+                "governor refused recovery scope cleanup",
+            ));
+        }
+        None
+    };
+    let current = locate(state, &request.effective_scope).await?;
+    if current.authority.current_service_id() != destination {
+        return Err(unavailable());
+    }
+    let (original_history, delivery_history) =
+        if let Some(PeerResponse::Retired(result)) = &response {
+            let (ContentScopeRetirementProof::Removed {
+                governance_station_id,
+                ..
+            }
+            | ContentScopeRetirementProof::Terminated {
+                governance_station_id,
+                ..
+            }) = &result.cleanup.retirement_proof;
+            let fetch = crate::routing::identity::agents::evidence::fetch_service_resolution;
+            let original = fetch(state, governance_station_id, None)
+                .await
+                .map_err(|_| unavailable())?;
+            let delivery = if governance_station_id == destination {
+                original.clone()
+            } else {
+                fetch(state, destination, None)
+                    .await
+                    .map_err(|_| unavailable())?
+            };
+            (Some(original), Some(delivery))
+        } else {
+            (None, None)
+        };
+    let delivery = Delivery {
+        response: response.as_ref(),
+        authority: &current.authority,
+        bundle: &current.bundle,
+        original_resolution: original_history.as_ref(),
+        delivery_resolution: delivery_history.as_ref(),
+    };
+    match bound
+        .native(state, &session, &request, None, Some(&delivery))
+        .await?
+    {
+        Admission::Accepted(value) => json_ok(value),
+        Admission::FailedPrecondition => Err(failed()),
+        _ => Err(unavailable()),
+    }
+}
+
+#[salvo::oapi::endpoint(operation_id="ak.peer.mls.command.reconcile_recovery_scope",request_body=Source,tags("mls.rs"))]
+pub(super) async fn reconcile_peer(
+    depot: &mut Depot,
+    req: &mut Request,
+) -> JsonResult<PeerResponse> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let peer = crate::routing::events::peer::authenticated_peer_context(state, req, true).await?;
+    let source = req
+        .parse_json::<Source>()
+        .await
+        .map_err(|_| crate::app_error!(SchemaViolation, "invalid recovery cleanup source"))?;
+    let local = state.service_core_id();
+    arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
+        &source,
+        &peer.source_service_id,
+        &local,
+        chrono::Utc::now(),
+    )
+    .map_err(|_| missing())?;
+    let located = resolve_verified_authority_of_service(
+        state,
+        source
+            .attestation
+            .inventory_entry
+            .effective_scope
+            .realm_id(),
+        &local,
+    )
+    .await?;
+    let history =
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
+            .await?;
+    let method = state
+        .service_verification_method("notary-key")
+        .map_err(|_| unavailable())?;
+    let key = state.notary_signing_key();
+    let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
+    let governor = Governor {
+        service: &local,
+        generation: located.authority.current_generation(),
+        method: &method,
+        resolution: &history,
+        assertion_expires_at: located
+            .authority
+            .current_assertion_expires_at()
+            .ok_or_else(unavailable)?,
+        sign: &signer,
+    };
+    json_ok(
+        state
+            .security_transactions()
+            .reconcile_peer_recovery_scope(&source, &peer.source_service_id, &governor)
+            .await
+            .map_err(service_error)?,
+    )
+}

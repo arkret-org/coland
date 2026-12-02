@@ -1,4 +1,8 @@
 //! Reserve the stable origin intent before routing or signing an outer source.
+pub(super) mod governor;
+mod history;
+mod proof;
+mod receipt;
 use arkret_models_crypto::{
     ContentRecoveryScopeCleanupAuthorization, ContentRecoveryScopeCleanupRequestBody,
 };
@@ -24,6 +28,7 @@ pub(super) async fn reserve(
     reader: Reader<'_>,
     request: &ContentRecoveryScopeCleanupRequestBody,
     issuer: Option<&coland_storage::RecoveryScopeCleanupIssuer<'_>>,
+    delivery: Option<&coland_storage::RecoveryScopeCleanupDelivery<'_>>,
 ) -> PersistenceResult<Admission> {
     request
         .validate()
@@ -64,11 +69,14 @@ pub(super) async fn reserve(
         .ok_or_else(|| unavailable("prepared inventory original is unavailable"))?;
     let digest = arkret_crypto::content_history::recovery_inventory_digest(&inventory)
         .map_err(unavailable)?;
-    let entry = inventory.entries.into_iter().find(|entry| {
+    let entry = inventory.entries.iter().find(|entry| {
         entry.effective_scope == request.effective_scope
             && entry.genesis_event_ref == request.genesis_event_ref
     });
-    let Some(entry) = entry.filter(|_| digest == request.inventory_digest) else {
+    let Some(entry) = entry
+        .filter(|_| digest == request.inventory_digest)
+        .cloned()
+    else {
         episode.held.finish().await?;
         return Ok(Admission::NotFound);
     };
@@ -140,7 +148,12 @@ pub(super) async fn reserve(
     .optional()
     .map_err(PersistenceError::database)?;
     let result = if let Some(original) = existing {
-        Admission::Issued(serde_json::from_slice(&original.source_bytes).map_err(unavailable)?)
+        let source = serde_json::from_slice(&original.source_bytes).map_err(unavailable)?;
+        if let Some(delivery) = delivery {
+            receipt::accept(conn, intent_id, request, &inventory, &source, delivery).await?
+        } else {
+            Admission::Issued(source)
+        }
     } else if let Some(issue) = issuer.filter(|_| was_reserved) {
         let source = issue(&reservation)?;
         let attestation = &source.attestation;

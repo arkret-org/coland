@@ -260,7 +260,24 @@ pub(crate) async fn read_in_connection(
             group_state_event: Some(full),
         } => full,
     };
-    let payload: MlsGenesisPayload = serde_json::to_value(&genesis.event.payload)
+    original_facts(conn, request, &genesis.event).await
+}
+
+/// The caller has independently authorized its operation and selected the
+/// accepted Genesis. The full native roster remains private to this read cut.
+pub(crate) async fn original_facts(
+    conn: &mut AsyncPgConnection,
+    request: &MlsRosterAuthorityReadRequestBody,
+    genesis: &arkret_wire::Event,
+) -> PersistenceResult<MlsRosterAuthorityRead> {
+    if genesis.kind != EventKind::MlsGenesis
+        || genesis.event_id != request.genesis_event_ref
+        || genesis.scope_ref != request.effective_scope
+        || genesis.realm_id != request.realm_id
+    {
+        return Ok(unavailable());
+    }
+    let payload: MlsGenesisPayload = serde_json::to_value(&genesis.payload)
         .ok()
         .and_then(|value| serde_json::from_value(value).ok())
         .ok_or_else(|| PersistenceError::Internal("stored roster Genesis invalid".to_owned()))?;
@@ -356,7 +373,7 @@ pub(crate) async fn read_in_connection(
     }
     let mut records = vec![MlsRosterRecord::Genesis {
         genesis_event_ref: request.genesis_event_ref.clone(),
-        actor_id: genesis.event.actual_signer().clone(),
+        actor_id: genesis.actual_signer().clone(),
         leaf_signature_key_base64url: payload.creator_leaf_authority.leaf_signature_key_base64url,
         endpoint: payload.creator_leaf_authority.endpoint,
         authorization_event_ref: payload.creator_leaf_authority.authorization_event_ref,

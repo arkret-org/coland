@@ -312,6 +312,8 @@ DROP TABLE IF EXISTS content_recovery_census_sources;
 DROP FUNCTION IF EXISTS record_content_recovery_cleanup_observation(BIGINT,TEXT,TEXT,TEXT,BYTEA);
 DROP FUNCTION IF EXISTS bind_content_recovery_cleanup_challenge(BIGINT,TEXT,TEXT,BYTEA);
 DROP FUNCTION IF EXISTS reserve_content_recovery_cleanup_intent(TEXT,JSONB,TEXT,JSONB,TEXT,TEXT,TEXT[]);
+DROP TABLE IF EXISTS content_recovery_cleanup_receipts;
+DROP TABLE IF EXISTS content_recovery_scope_obligations;
 DROP TABLE IF EXISTS content_recovery_cleanup_challenges;
 DROP TABLE IF EXISTS content_recovery_cleanup_intents;
 DROP TABLE IF EXISTS content_recovery_scope_results;

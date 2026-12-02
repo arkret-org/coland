@@ -62,7 +62,9 @@ pub(crate) async fn guard_transition(
     let scope = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
     let rows = sql_query(
         "SELECT excluded_endpoints AS payload FROM content_recovery_group_commits
-         WHERE scope_key=$1 AND step='external' AND excluded_endpoints <> '[]'::jsonb",
+         WHERE scope_key=$1 AND step='external' AND excluded_endpoints <> '[]'::jsonb
+         UNION ALL SELECT excluded_endpoints AS payload FROM content_recovery_scope_obligations
+         WHERE scope_key=$1",
     )
     .bind::<Text, _>(&scope)
     .get_results::<JsonPayloadRow>(&mut *conn)

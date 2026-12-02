@@ -78,6 +78,7 @@ mod mls_keypackage_native;
 mod mls_keypackage_upload;
 
 mod mls_roster_read;
+mod recovery_scope_cleanup;
 
 const LAST_RESORT_KEYPACKAGE_MAX_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
 
@@ -245,6 +246,9 @@ pub fn protocol_router() -> Router {
                 .post(mls_roster_read::resolve_self_mls_roster_authority),
         )
         .push(
+            Router::with_path("mls/recovery-scope-cleanup").post(recovery_scope_cleanup::reconcile),
+        )
+        .push(
             Router::with_path("mls/content-recoveries/{authorization_event_ref}")
                 .get(read_content_recovery_preparation),
         )
@@ -339,6 +343,10 @@ pub(crate) fn peer_router() -> Router {
         .push(
             Router::with_path("mls/group-state-material")
                 .post(resolve_peer_mls_group_state_material),
+        )
+        .push(
+            Router::with_path("mls/recovery-scope-cleanup")
+                .post(recovery_scope_cleanup::reconcile_peer),
         )
         .push(Router::with_path("mls/claim-finality/query").post(peer_claim_finality))
         .push(

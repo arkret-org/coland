@@ -633,13 +633,31 @@ async fn insert_step_attempt(
 
 #[async_trait]
 impl SecurityTransactionStore for PgSecurityTransactionStore {
+    async fn reconcile_peer_recovery_scope(
+        &self,
+        source: &coland_storage::RecoveryScopeCleanupSource,
+        caller: &arkret_wire::DidCoreId,
+        governor: &coland_storage::RecoveryScopeCleanupGovernor<'_>,
+    ) -> PersistenceResult<arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody> {
+        recovery_scope_cleanup::governor::reconcile(&self.pool, source, caller, governor).await
+    }
+
+    async fn accept_recovery_scope_cleanup(
+        &self,
+        reader: coland_storage::RecoveryScopeCleanupReader<'_>,
+        request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
+        delivery: &coland_storage::RecoveryScopeCleanupDelivery<'_>,
+    ) -> PersistenceResult<coland_storage::RecoveryScopeCleanupAdmission> {
+        recovery_scope_cleanup::reserve(&self.pool, reader, request, None, Some(delivery)).await
+    }
+
     async fn reserve_recovery_scope_cleanup(
         &self,
         reader: coland_storage::RecoveryScopeCleanupReader<'_>,
         request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
         issuer: Option<&coland_storage::RecoveryScopeCleanupIssuer<'_>>,
     ) -> PersistenceResult<coland_storage::RecoveryScopeCleanupAdmission> {
-        recovery_scope_cleanup::reserve(&self.pool, reader, request, issuer).await
+        recovery_scope_cleanup::reserve(&self.pool, reader, request, issuer, None).await
     }
 
     async fn prepare_content_recoveries(

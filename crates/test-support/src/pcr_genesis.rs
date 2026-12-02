@@ -91,13 +91,14 @@ impl PcrGenesisFixture {
     /// one principal can hold a PCR at each of several Stations.
     #[must_use]
     pub fn new_with(station_did: arkret_wire::Did, options: DeviceHistoryFixtureOptions) -> Self {
+        let root_seed = options.root_seed;
         let history = DeviceHistoryFixture::new_with(station_did, options);
         let station = history.account.station_id.clone();
         let at = history.commits[0].committed_at;
         let evidence = arkret_signatures::webvh::sign_registration_did_evidence_draft(
             &history.inception,
             at,
-            &[70; 32],
+            &root_seed,
         )
         .expect("fixture registration DID evidence")
         .accept(at)
@@ -142,14 +143,14 @@ impl PcrGenesisFixture {
                 issued_at: at,
                 expires_at: at + chrono::TimeDelta::minutes(5),
                 verification_key_multibase: arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-                    &ed25519_dalek::SigningKey::from_bytes(&[70; 32])
+                    &ed25519_dalek::SigningKey::from_bytes(&root_seed)
                         .verifying_key()
                         .to_bytes(),
                 ),
                 signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             })
             .expect("identity creation control proof body"),
-            &[70; 32],
+            &root_seed,
         )
         .expect("identity creation control signature");
         let submission = PcrGenesisAdmissionInput {

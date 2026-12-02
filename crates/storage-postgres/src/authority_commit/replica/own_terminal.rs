@@ -172,7 +172,7 @@ pub(super) async fn receive(
             .get_result::<Flag>(conn).await?.present { return Err(conflict(ConflictCode::DuplicateConflict,"terminal original differs")); }
         return Ok(Some(CommittedReplicaOutcome::Duplicate));
     }
-    sql_query("DELETE FROM mls_welcome_deliveries w WHERE w.realm_id=$1 AND w.state='queued'
+    sql_query("UPDATE mls_welcome_deliveries w SET state='invalidated' WHERE w.realm_id=$1 AND w.state='queued'
         AND w.delivery_json->'recipient_actor_id'=$2 AND own_terminal_covers_commit(w.commit_event_pk,$2)")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(event.actor_id)).execute(conn).await?;
     if let Some(join) = retired {

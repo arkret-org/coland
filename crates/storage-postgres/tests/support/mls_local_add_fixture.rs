@@ -35,7 +35,7 @@ pub async fn add(
     )
     .unwrap();
     Box::pin(add_for_identity(
-        pool, mls, previous, recipient, &identity, claim_id, revision, original,
+        pool, mls, previous, recipient, &identity, claim_id, revision, original, None,
     ))
     .await
 }
@@ -50,6 +50,7 @@ pub async fn add_for_identity(
     claim_id: &str,
     revision: u64,
     original: Option<(&MlsKeyPackageRecord, &VerifiedMlsWelcome)>,
+    allocation: Option<&arkret_wire::MlsLeafAllocation>,
 ) -> (EventCommitRequest, MlsKeyPackageRecord) {
     let base = &previous.authority_commit.event.event_id;
     let epoch = previous.authority_commit.mls_state.as_ref().unwrap().epoch;
@@ -147,6 +148,7 @@ pub async fn add_for_identity(
         leaf.leaf_signature_key,
         recipient.authorization_ref.event_id.clone(),
         original_claim,
+        allocation,
     );
     let receipt = &batch.claim_receipt;
     let key = MlsWelcomeClaimLedgerKey {
@@ -201,7 +203,7 @@ pub async fn add_for_identity(
         arkret_models_collaboration::authority_commit::MlsAddClaimSource {
             claim_attestation: batch.claims[0].claim_attestation.clone(),
             claim_issuer_resolution: resolution,
-            leaf_allocation: None,
+            leaf_allocation: allocation.cloned().map(Box::new),
         },
     );
     request.authority_commit.welcomes = vec![verified];

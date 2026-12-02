@@ -631,6 +631,17 @@ pub(crate) async fn commit_revocation_in_connection(
         .bind::<Timestamptz, _>(transition.committed_at)
         .execute(&mut *conn)
         .await?;
+        // Enqueue holds this same device lock and checks the revocation gate.
+        sql_query(
+            "UPDATE mls_welcome_deliveries SET state='invalidated' \
+             WHERE recipient=$1 AND recipient_endpoint_kind='device' AND recipient_device_id=$2 \
+               AND recipient_device_authorization=$3 AND state='queued'",
+        )
+        .bind::<Text, _>(transition.selector.principal_id.as_str())
+        .bind::<Text, _>(transition.selector.device_id.as_str())
+        .bind::<Jsonb, _>(&selector)
+        .execute(&mut *conn)
+        .await?;
         sql_query(
             "INSERT INTO device_revocation_cleanup_intents \
              (event_id,committed_ref,selector,created_at) VALUES ($1,$2,$3,$4)",

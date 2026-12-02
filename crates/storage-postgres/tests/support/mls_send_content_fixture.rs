@@ -37,7 +37,11 @@ pub async fn enroll(
     pool: &PgPool,
     mls: &MlsFixture,
     mut previous: Box<EventCommitRequest>,
-    endpoints: [(&DeviceRevocationGateSelector, [u8; 32]); 2],
+    endpoints: [(
+        &DeviceRevocationGateSelector,
+        [u8; 32],
+        arkret_wire::MlsLeafAllocation,
+    ); 2],
 ) -> Box<Enrolled> {
     let groups = PgMlsGroupCurrentStore { pool: pool.clone() };
     let commits = PgAuthorityCommitStore { pool: pool.clone() };
@@ -45,7 +49,7 @@ pub async fn enroll(
     let mut target_stale = None;
     let mut target_current = None;
     let mut sibling_current = None;
-    for (index, (recipient, seed)) in endpoints.into_iter().enumerate() {
+    for (index, (recipient, seed, grant)) in endpoints.into_iter().enumerate() {
         let current = groups
             .current(&previous.authority_commit.event.scope_ref)
             .await
@@ -69,6 +73,7 @@ pub async fn enroll(
                 &claim_id(),
                 current.value.current_key_access_revision,
                 None,
+                Some(&grant),
             ))
             .await
             .0,

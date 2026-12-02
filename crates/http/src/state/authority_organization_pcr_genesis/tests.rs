@@ -154,6 +154,7 @@ fn station_at(base: Option<&str>) -> (AppState, PgPool, Arc<dyn coland_storage::
     external.notary_signing_key_seed = Some([83; 32]);
     external.seed_demo_data = false;
     external.development_mode = true;
+    external.did_resolver_allow_methods.push("webvh".into());
     if let Some(base) = base {
         external.public_base_url = base.to_owned();
     }
@@ -162,6 +163,7 @@ fn station_at(base: Option<&str>) -> (AppState, PgPool, Arc<dyn coland_storage::
     let config = crate::config::AppConfig {
         public_base_url: external.public_base_url.clone(),
         notary_signing_key_seed: Some([83; 32]),
+        did_resolver_allow_methods: external.did_resolver_allow_methods.clone(),
         seed_demo_data: false,
         development_mode: true,
         ..crate::config::AppConfig::test_default()

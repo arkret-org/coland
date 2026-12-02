@@ -97,6 +97,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         ))
         .await;
         let other_actor = ActorId::account(other.pcr.history.account.clone());
+        register_local_account(&receiver.pool, &other).await;
         let mut other_join = Box::pin(foreign_request(
             &receiver.state,
             &other,

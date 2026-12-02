@@ -320,6 +320,7 @@ async fn run(departure: Option<&str>) {
         receiver.state.service_did(),
     ))
     .await;
+    register_local_account(&receiver.pool, &member).await;
     let actor = ActorId::account(member.pcr.history.account.clone());
     let mut join = Box::pin(foreign_request(
         &receiver.state,

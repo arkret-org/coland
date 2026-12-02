@@ -1085,6 +1085,7 @@ mod tests {
         let routed = [
             EventKind::MlsHistoryRequest,
             EventKind::MlsHistoryGrant,
+            EventKind::MlsHistoryRecovery,
             EventKind::RealmActorStatusSet,
             EventKind::RealmActorRecoverySet,
             EventKind::AppletBridgeError,
@@ -1165,6 +1166,7 @@ mod tests {
             EventKind::SidecarContextAttach,
             EventKind::AgentSidecarExchangeControl,
             EventKind::SidecarCreate,
+            EventKind::SidecarMemberState,
             EventKind::SpaceUpdate,
         ];
         let unique_routed: std::collections::BTreeSet<_> =

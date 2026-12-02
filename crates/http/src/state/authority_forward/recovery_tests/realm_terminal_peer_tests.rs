@@ -80,6 +80,7 @@ async fn peer_forwarded_destroy_reaches_the_shared_cut_and_leaves_zero_writes() 
         origin.service_did(),
     ))
     .await;
+    register_local_account(&origin_pool, &human).await;
     let previous = governor.unit.transactions.last().unwrap();
     let candidate = Box::pin(foreign_request(
         &origin,

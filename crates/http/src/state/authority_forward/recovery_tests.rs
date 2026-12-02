@@ -170,14 +170,14 @@ async fn foreign_request(
     request
 }
 
-async fn authenticated_context(
+async fn register_local_account(
     pool: &PgPool,
     human: &historical_human::HumanFixture,
-) -> SessionIdentityState {
+) -> AccountPk {
     use coland_storage::IdentityStoreRegistry;
     let account = &human.pcr.history.account;
     let persistence = PgPersistenceStore::new(pool.clone());
-    let pk = persistence
+    persistence
         .accounts()
         .put(&AccountRecord {
             pk: AccountPk(0),
@@ -190,7 +190,15 @@ async fn authenticated_context(
             created_at: Utc::now(),
         })
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn authenticated_context(
+    pool: &PgPool,
+    human: &historical_human::HumanFixture,
+) -> SessionIdentityState {
+    let pk = register_local_account(pool, human).await;
+    let account = &human.pcr.history.account;
     let device = human.pcr.history.founding_device_id.clone();
     SessionIdentityState {
         token_hash: "authenticated-state-port-public-fixture".into(),

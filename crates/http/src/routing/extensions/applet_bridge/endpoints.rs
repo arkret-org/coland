@@ -1758,7 +1758,7 @@ mod revoke_saga_tests {
     }
 
     #[test]
-    fn exact_current_membership_generation_is_removed_but_another_scope_is_not() {
+    fn exact_current_membership_generation_is_removed_and_cross_realm_winner_is_refused() {
         let target_scope = realm_scope();
         let member = managed_actor("ak:did_core:webvh:z6mkfixtureBot");
         let managed = std::collections::BTreeSet::from([member.clone()]);
@@ -1782,18 +1782,20 @@ mod revoke_saga_tests {
             &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [78; 32]),
         ));
         let other = current_join_event(other_scope, &member, TARGET_GRANT);
-        assert!(
-            classify_current_managed_membership(
-                APPLET_ID,
-                &target_scope,
-                &managed,
-                &member.to_string(),
-                other.event_id.as_str(),
-                &other,
-                &reason,
-            )
-            .unwrap()
-            .is_none()
+        let error = classify_current_managed_membership(
+            APPLET_ID,
+            &target_scope,
+            &managed,
+            &member.to_string(),
+            other.event_id.as_str(),
+            &other,
+            &reason,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, arkret_wire::ErrorCode::Conflict);
+        assert_eq!(
+            error.reason_detail.as_deref(),
+            Some("applet_install_projection_incomplete")
         );
     }
 

@@ -458,6 +458,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
     ))
     .await;
     let previous = owner.unit.transactions.last().unwrap();
+    register_local_account(&receiver.pool, &member).await;
     let mut join = Box::pin(foreign_request(&receiver.state, &member, &owner, previous, EventKind::MemberState,
         serde_json::json!({"realm_id":previous.event.realm_id,"member_id":ActorId::account(member.pcr.history.account.clone()),"membership":"join","reason":"terminal replica holder"}))).await;
     seal_service_commit(&mut join.authority_commit.commit, &source.state);

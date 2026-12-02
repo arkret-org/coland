@@ -57,7 +57,6 @@ pub(super) async fn read(
     if epoch != entry.epoch
         || head_commit.stream_ref != base_commit.stream_ref
         || head_commit.stream_position < base_commit.stream_position
-        || head_commit.commit_id != group.current_commit_id
     {
         return Err(unavailable(
             "inventory or current MLS cut differs from original",
@@ -203,13 +202,42 @@ pub(super) async fn read(
             ));
         }
     }
+    // A departure advances key_access_revision at the membership Commit without
+    // changing the RFC tree, MLS epoch or current_mls_commit_event_ref.
+    let projection = if head_commit.commit_id == group.current_commit_id {
+        head_commit.clone()
+    } else {
+        let projected = sql_query(
+            "SELECT commit_json->'event_ref' AS payload FROM realm_commits
+            WHERE commit_id=$1 AND realm_id=$2",
+        )
+        .bind::<Text, _>(group.current_commit_id.as_str())
+        .bind::<Text, _>(group.realm_id.as_str())
+        .get_result::<JsonPayloadRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(coland_storage::PersistenceError::database)?
+        .ok_or_else(|| unavailable("group projection has no covering original"))?;
+        let id: EventId = serde_json::from_value(projected.payload).map_err(unavailable)?;
+        let (_, covered) = original_in_scope(conn, &id, scope).await?;
+        covered
+    };
+    if projection.commit_id != group.current_commit_id
+        || projection.stream_position != group.current_stream_position
+        || projection.stream_ref != head_commit.stream_ref
+        || projection.stream_position < head_commit.stream_position
+    {
+        return Err(unavailable(
+            "group projection differs from its independently accepted cut",
+        ));
+    }
     let evidence = json!({"genesis":genesis.event_id,"basis":base_commit,"head":head_commit,
-        "records":facts.records,"public_tree_ref":group.value.public_tree_ref});
+        "projection":projection,"records":facts.records,"public_tree_ref":group.value.public_tree_ref});
     let current_cut = CommittedEventRef {
-        event_id: head.event_id,
-        commit_id: head_commit.commit_id,
-        stream_ref: head_commit.stream_ref,
-        stream_position: head_commit.stream_position,
+        event_id: projection.event_ref,
+        commit_id: projection.commit_id,
+        stream_ref: projection.stream_ref,
+        stream_position: projection.stream_position,
     };
     Ok(History {
         excluded,

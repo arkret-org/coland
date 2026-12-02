@@ -3362,6 +3362,111 @@ CREATE TABLE content_recovery_group_commits (
 );
 CREATE INDEX content_recovery_group_exclusions_by_scope
     ON content_recovery_group_commits(scope_key) WHERE step='external';
+-- Recovery §10.1 reserves I even when its first domain observation is a refusal.
+-- The origin's namespace spans every destination. A co-located governor still
+-- owns a separate reservation, acquired only after its native target checks.
+CREATE TABLE content_recovery_cleanup_intents (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    custodian TEXT NOT NULL CHECK(custodian IN ('origin','governor')),
+    replacement JSONB NOT NULL,
+    actor_id JSONB GENERATED ALWAYS AS (replacement->'actor_id') STORED NOT NULL,
+    authorization_event_ref TEXT GENERATED ALWAYS AS (replacement->>'authorization_event_ref') STORED NOT NULL,
+    inventory_digest TEXT NOT NULL CHECK(inventory_digest ~ '^sha256:[0-9a-f]{64}$'),
+    inventory_entry JSONB NOT NULL,
+    effective_scope JSONB GENERATED ALWAYS AS (inventory_entry->'effective_scope') STORED NOT NULL,
+    genesis_event_ref TEXT GENERATED ALWAYS AS (inventory_entry->>'genesis_event_ref') STORED NOT NULL,
+    nonce_base64url TEXT NOT NULL CHECK(nonce_base64url ~ '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'),
+    request_digest TEXT NOT NULL CHECK(request_digest ~ '^sha256:[0-9a-f]{64}$'),
+    predecessor_authorization_event_refs TEXT[] NOT NULL,
+    UNIQUE(custodian, actor_id, authorization_event_ref, nonce_base64url),
+    UNIQUE(custodian, actor_id, authorization_event_ref, effective_scope, genesis_event_ref)
+);
+
+CREATE TABLE content_recovery_cleanup_challenges (
+    intent_id BIGINT NOT NULL REFERENCES content_recovery_cleanup_intents(id),
+    challenge_base64url TEXT NOT NULL CHECK(challenge_base64url ~ '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'),
+    authorization_digest TEXT NOT NULL CHECK(authorization_digest ~ '^sha256:[0-9a-f]{64}$'),
+    source_bytes BYTEA NOT NULL CHECK(octet_length(source_bytes)>0),
+    observed_state TEXT CHECK(observed_state IN ('failed_precondition','pending','retired')),
+    response_bytes BYTEA,
+    PRIMARY KEY(intent_id,challenge_base64url),
+    CHECK((observed_state IS NULL OR observed_state='failed_precondition') = (response_bytes IS NULL))
+);
+
+-- Call after the current reader/source and exact inventory/target checks.
+-- Reserve separately from the scope write so a domain refusal keeps its I.
+CREATE FUNCTION reserve_content_recovery_cleanup_intent(
+    role_name TEXT, endpoint JSONB, inventory TEXT, entry JSONB, nonce TEXT,
+    digest TEXT, predecessors TEXT[]
+) RETURNS BIGINT LANGUAGE plpgsql AS $$
+DECLARE
+    retained content_recovery_cleanup_intents%ROWTYPE;
+BEGIN
+    INSERT INTO content_recovery_cleanup_intents
+        (custodian,replacement,inventory_digest,inventory_entry,nonce_base64url,request_digest,
+         predecessor_authorization_event_refs)
+    VALUES(role_name,endpoint,inventory,entry,nonce,digest,predecessors)
+    ON CONFLICT DO NOTHING;
+    SELECT * INTO retained FROM content_recovery_cleanup_intents
+    WHERE custodian=role_name AND actor_id=endpoint->'actor_id'
+      AND authorization_event_ref=endpoint->>'authorization_event_ref' AND nonce_base64url=nonce
+    FOR UPDATE;
+    IF NOT FOUND OR (retained.replacement,retained.inventory_digest,retained.inventory_entry,
+                     retained.request_digest,retained.predecessor_authorization_event_refs)
+        IS DISTINCT FROM (endpoint,inventory,entry,digest,predecessors) THEN
+        RAISE EXCEPTION 'duplicate_conflict: recovery cleanup intent binding changed';
+    END IF;
+    RETURN retained.id;
+END;
+$$;
+
+-- An equivalent verified resolution may accompany the same signed attestation.
+-- Preserve the complete first body for crash recovery. A new signature for a
+-- used challenge is a different source even when it commits to the same I.
+CREATE FUNCTION bind_content_recovery_cleanup_challenge(
+    intent BIGINT, challenge TEXT, digest TEXT, original BYTEA
+) RETURNS content_recovery_cleanup_challenges LANGUAGE plpgsql AS $$
+DECLARE
+    retained content_recovery_cleanup_challenges%ROWTYPE;
+BEGIN
+    INSERT INTO content_recovery_cleanup_challenges
+        (intent_id,challenge_base64url,authorization_digest,source_bytes)
+    VALUES(intent,challenge,digest,original) ON CONFLICT DO NOTHING;
+    SELECT * INTO STRICT retained FROM content_recovery_cleanup_challenges
+    WHERE intent_id=intent AND challenge_base64url=challenge FOR UPDATE;
+    IF retained.authorization_digest<>digest THEN
+        RAISE EXCEPTION 'duplicate_conflict: recovery cleanup challenge has another source';
+    END IF;
+    RETURN retained;
+END;
+$$;
+
+-- Only a successfully verified observation or a deterministic first domain
+-- refusal can finish a challenge. A fresh challenge can advance the same I.
+CREATE FUNCTION record_content_recovery_cleanup_observation(
+    intent BIGINT, challenge TEXT, digest TEXT, outcome TEXT, response BYTEA
+) RETURNS VOID LANGUAGE plpgsql AS $$
+DECLARE
+    retained content_recovery_cleanup_challenges%ROWTYPE;
+BEGIN
+    SELECT * INTO STRICT retained FROM content_recovery_cleanup_challenges
+    WHERE intent_id=intent AND challenge_base64url=challenge FOR UPDATE;
+    IF retained.authorization_digest<>digest OR
+       (retained.observed_state IS NOT NULL AND
+        (retained.observed_state,retained.response_bytes) IS DISTINCT FROM (outcome,response)) THEN
+        RAISE EXCEPTION 'duplicate_conflict: recovery cleanup observation changed';
+    END IF;
+    IF outcome IS NULL THEN
+        RAISE EXCEPTION 'recovery cleanup observation requires a domain result';
+    END IF;
+    IF retained.observed_state IS NULL THEN
+        UPDATE content_recovery_cleanup_challenges
+        SET observed_state=outcome,response_bytes=response
+        WHERE intent_id=intent AND challenge_base64url=challenge;
+    END IF;
+END;
+$$;
+
 -- Personal results belong to the native Account episode, including remote Realms.
 CREATE TABLE content_recovery_scope_results (
     authorization_event_ref TEXT NOT NULL REFERENCES content_recovery_episodes(authorization_event_ref) ON DELETE CASCADE,

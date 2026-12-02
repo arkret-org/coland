@@ -99,7 +99,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
         home.clone(),
         "station".into(),
         serde_json::from_value(inception.log_entry["state"].clone()).unwrap(),
-        vec![inception.log_entry],
+        vec![inception.log_entry.clone()],
         vec![],
         chrono::Utc::now(),
     )

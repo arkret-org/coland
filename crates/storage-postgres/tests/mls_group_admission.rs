@@ -653,7 +653,9 @@ async fn consumed_proposals_freeze_with_winning_commit_and_same_tuple_replacemen
         actor.clone(),
         arkret_wire::DeviceId::new(&target.selector.device_id).unwrap(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-            ed25519_dalek::SigningKey::from_bytes(&target.seed),
+            ed25519_dalek::SigningKey::from_bytes(
+                &target.source.history.founding_device_signing_seed,
+            ),
         ),
     )
     .unwrap();
@@ -829,7 +831,7 @@ async fn realm_mls_material_peer_uses_joined_target_cut_not_prejoin_genesis_cut(
     let home = home_database.pool();
     let remote_station = local_station(&home).await;
     let persistence = coland_storage_postgres::PgPersistenceStore::new(home.clone());
-    let mut target_history = pcr_genesis::PcrGenesisFixture::new_with(
+    let target_history = pcr_genesis::PcrGenesisFixture::new_with(
         historical_claim_issuer_resolution()
             .normalized_did_document
             .id,
@@ -1697,6 +1699,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
 async fn grant_message_create(
     pool: &PgPool,
     previous: &coland_storage::AuthorityCommitTransaction,
+    founder: &arkret_wire::ActorId,
     subject: &arkret_wire::ActorId,
 ) -> EventCommitRequest {
     #[derive(diesel::QueryableByName)]
@@ -1716,12 +1719,11 @@ async fn grant_message_create(
         .unwrap()
         .authority_event_ref
     };
-    let founder = previous.event.actor_id.clone();
     let at = previous.commit.committed_at;
-    let grant = ordinary_realm::next_request(
+    let grant = ordinary_realm::next_request_for_actor(
         previous,
         arkret_wire::EventKind::CapabilityGrant,
-        founder.signing_principal_id(),
+        founder.clone(),
         serde_json::json!({
             "grant": {
                 "schema": "ak.schema.capability.v1",
@@ -1741,6 +1743,7 @@ async fn grant_message_create(
         }),
         at,
     );
+    let grant = Box::pin(ordinary_realm::source_request(pool, grant)).await;
     PgEventCommitUnitOfWork::new(pool.clone())
         .commit_event(grant.clone())
         .await
@@ -1823,6 +1826,7 @@ async fn case_the_send_gate_refuses_a_revoked_device_at_the_mls_group_cut() {
         Box::pin(grant_message_create(
             &pool,
             &join.authority_commit,
+            &discussion.head.authority_commit.event.actor_id,
             &recipient_actor(&revoked),
         ))
         .await,
@@ -2784,8 +2788,7 @@ struct RetryTarget {
     selector: DeviceRevocationGateSelector,
     join: arkret_wire::RealmCommitId,
     genesis: EventCommitRequest,
-    method: arkret_wire::DidUrl,
-    seed: [u8; 32],
+    source: Box<pcr_genesis::PcrGenesisFixture>,
 }
 
 async fn mls_retry_base(
@@ -2830,8 +2833,7 @@ async fn mls_retry_base(
         selector: recipient,
         join: join.authority_commit.commit.commit_id,
         genesis: genesis.clone(),
-        method: source.history.device_verification_method,
-        seed: source.history.founding_device_signing_seed,
+        source: Box::new(source),
     };
     (genesis, target, mls)
 }
@@ -2849,7 +2851,9 @@ async fn mls_retry_commit(
         recipient_actor(recipient),
         arkret_wire::DeviceId::new(&recipient.device_id).unwrap(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-            ed25519_dalek::SigningKey::from_bytes(&target.seed),
+            ed25519_dalek::SigningKey::from_bytes(
+                &target.source.history.founding_device_signing_seed,
+            ),
         ),
     )
     .unwrap();
@@ -2875,8 +2879,8 @@ async fn mls_retry_commit(
         &target.genesis,
         &target.join,
         recipient,
-        &target.method,
-        target.seed,
+        &target.source.history.device_verification_method,
+        target.source.history.founding_device_signing_seed,
         replaced,
     );
     let (request, _) = Box::pin(mls_local_add_fixture::add_for_identity(
@@ -3482,6 +3486,7 @@ async fn mls_source_results_survive_generic_cache_gc_and_follow_actual_source_de
     let keys = coland_storage_postgres::PgIdempotencyStore { pool: pool.clone() };
     // This is deliberately an unbound cache-control row, not an accepted unit.
     let mut cache = original.clone();
+    cache.authenticated_actor = recipient_actor(&recipient.selector);
     cache.idempotency_key = uuid::Uuid::now_v7().to_string();
     keys.record(&cache).await.unwrap();
     assert!(mls_result_source_pk(&pool, &cache).await.is_none());
@@ -3610,36 +3615,27 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
             .id,
     ))
     .await;
-    join(&pool, &other.head, &recipient_actor(&recipient.selector)).await;
-    let other_genesis = Box::new(
-        mls.with_installation(
-            ordinary_realm::next_request(
-                &other.head.authority_commit,
-                arkret_wire::EventKind::MlsGenesis,
-                other
-                    .head
-                    .authority_commit
-                    .event
-                    .actor_id
-                    .signing_principal_id(),
-                mls.genesis_payload(&other.realm_id(), other.committed_at()),
-                other.committed_at(),
-            ),
-            None,
-            0,
-        ),
-    );
-    PgEventCommitUnitOfWork::new(pool.clone())
-        .commit_event((*other_genesis).clone())
-        .await
-        .unwrap();
+    let other_fixture = MlsFixture::new(pool.clone(), &other.head.authority_commit);
+    let (other_join, other_genesis) = Box::pin(join_before_mls_genesis(
+        &pool,
+        &other,
+        &other_fixture,
+        &recipient.source,
+        &recipient.selector,
+    ))
+    .await;
+    let other_recipient = RetryTarget {
+        join: other_join.authority_commit.commit.commit_id,
+        genesis: other_genesis.clone(),
+        ..recipient
+    };
     let id = claim_id();
     let mut other_mls = Box::new(
         Box::pin(mls_retry_commit(
             &pool,
-            &mls,
+            &other_fixture,
             &other_genesis,
-            &recipient,
+            &other_recipient,
             &id,
             0,
         ))

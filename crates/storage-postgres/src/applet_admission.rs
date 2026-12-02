@@ -606,6 +606,13 @@ async fn choose_installation_id(
     // caller cannot publish this planned ID or any source before that succeeds.
     let coland_storage::AppletAdmissionRequest::Install(body) = &input.request;
     let Some(old) = old else {
+        // Another scope can win the insert-only Station identity while this new
+        // installation is being prepared. Its caller must re-read the winner.
+        if identity.is_some() && input.expected_identity.is_none() {
+            return Err(PersistenceError::Conflict(
+                "cas_conflict: Applet identity was installed in another scope".to_owned(),
+            ));
+        }
         return Ok(uuid::Uuid::now_v7().to_string());
     };
     let active = matches!(

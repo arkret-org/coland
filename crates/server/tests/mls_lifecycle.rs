@@ -40,7 +40,7 @@ use arkret_models_crypto::{
     KeyPackagesClaimQueryRequestBody, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
     KeyPackagesUploadResponseBody, MlsGovernanceBindingPayload,
 };
-use arkret_wire::{AccountId, ActorId, EventKind, MlsWelcomeDelivery, RealmId, ScopeRef};
+use arkret_wire::{AccountId, ActorId, EventKind, MlsWelcomeDelivery, ScopeRef};
 use base64::Engine as _;
 use coland_http::config::AppConfig;
 use coland_http::service;
@@ -520,6 +520,7 @@ async fn retain_public_blob(state: &AppState, bytes: &[u8]) -> coland_storage::M
 
 async fn native_claim_source(
     state: &AppState,
+    persistence: &dyn PersistenceStore,
     outcome: &KeyPackagesClaimResponseBody,
     welcome: &MlsWelcomeDelivery,
     leaf_key: arkret_wire::Base64UrlString,
@@ -547,11 +548,56 @@ async fn native_claim_source(
         .unwrap()
         .claim_attestation;
     assert_eq!(proof.leaf_signature_key_base64url, leaf_key);
-    arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-        claim_attestation: proof.clone(),
-        claim_issuer_resolution: resolution,
-        leaf_allocation: None,
-    }
+    let source = persistence
+        .mls_key_packages()
+        .claim_source_for_add(&welcome.keypackage_claim_ref)
+        .await
+        .unwrap()
+        .expect("durable source for the accepted claim");
+    assert_eq!(&source.claim_attestation, proof);
+    source
+}
+
+fn first_leaf_allocation(
+    target: &Member,
+    committer: &Member,
+    join: &EventCommitRequest,
+    genesis: &EventCommitRequest,
+) -> arkret_wire::MlsLeafAllocation {
+    let scope = &genesis.authority_commit.event.scope_ref;
+    let signer = |member: &Member| arkret_wire::MlsJoinSigner {
+        actor_id: member.actor.clone(),
+        endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            device_id: member.device.clone(),
+        },
+        authorization_event_ref: member.authorize_event_id.clone(),
+        verification_method: member.method.clone(),
+    };
+    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let mut grant = arkret_wire::MlsLeafAllocation {
+        nonce: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0x51; 32]))
+            .unwrap(),
+        genesis_event_ref: genesis.authority_commit.event.event_id.clone(),
+        target_membership_commit_id: join.authority_commit.commit.commit_id.clone(),
+        effective_scope: scope.clone(),
+        mls_group_id: scope.canonical_mls_group_id().unwrap(),
+        target: signer(target),
+        committer: signer(committer),
+        issued_at: at,
+        expires_at: at + chrono::Duration::minutes(5),
+        replaced_leaf: None,
+        maintenance_authority_event_ref: None,
+        signature: None,
+    };
+    grant.signature = Some(
+        arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &target.seed,
+            target.method.as_str(),
+            &grant.signing_bytes().unwrap(),
+        )
+        .unwrap(),
+    );
+    grant
 }
 
 /// A self claim for Bob's device package, signed by Alice's device over the
@@ -560,8 +606,7 @@ fn claim_request(
     requester: &Member,
     target: &Member,
     station: &arkret_wire::DidCoreId,
-    realm_id: &RealmId,
-    mls_group_id: &str,
+    grant: &arkret_wire::MlsLeafAllocation,
     claim_request_id: [u8; 16],
     lifetime: chrono::Duration,
 ) -> KeyPackagesClaimRequestBody {
@@ -572,9 +617,12 @@ fn claim_request(
         "target_account_id": target.account,
         "target_device_ids": [target.device],
         "requester_account_id": requester.account,
-        "intended_realm_id": realm_id,
-        "effective_scope": ScopeRef::Realm { realm_id: realm_id.clone() },
-        "mls_group_id": mls_group_id,
+        "intended_realm_id": grant.effective_scope.realm_id(),
+        "effective_scope": grant.effective_scope,
+        "mls_group_id": grant.mls_group_id,
+        "target_membership_commit_id": grant.target_membership_commit_id,
+        "leaf_allocation": grant,
+        "leaf_allocation_digest": arkret_canonical::canonical_sha256(grant).unwrap(),
         "claim_purpose": "realm_membership",
         "required_capabilities": ["ak.content.v1"],
         "expires_at": arkret_canonical::format_timestamp_canonical(signed_at + lifetime),
@@ -859,13 +907,70 @@ async fn mls_lifecycle_body() {
         "unsupported_ciphersuite"
     );
 
-    // Claim: one CAS, exact replay, conflicting reuse, a genuinely new attempt.
+    // Genesis: Alice's epoch-0 group with herself as the only leaf.
+    let alice_identity = alice.mls_identity();
+    let genesis_binding = MlsGovernanceBindingPayload::new(scope.clone(), None, 0, 0, 0).unwrap();
+    let mut alice_group = alice_identity
+        .create_group_with_governance_binding(&scope, &genesis_binding)
+        .unwrap();
+    let (group_info, tree) = alice_group.public_group_state_bytes().unwrap();
+    let tracker = MlsPublicGroupTracker::from_external(&group_info, &tree, group_id.as_str(), 0)
+        .expect("Genesis public state");
+    let genesis_state = tracker.export_state().unwrap();
+    let genesis_blobs = vec![
+        retain_public_blob(&state, &group_info).await,
+        retain_public_blob(&state, &tree).await,
+    ];
+    let genesis = commit_next(
+        &pool,
+        &join.authority_commit,
+        &state,
+        EventKind::MlsGenesis,
+        &alice,
+        json!({
+            "cipher_suite": ACTIVE_SUITE,
+            "group_info_ref": blob_ref(&group_info),
+            "ratchet_tree_ref": blob_ref(&tree),
+            "creator_leaf_authority": arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
+                leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(
+                    arkret_canonical::base64url_encode(alice.key.verifying_key().as_bytes()),
+                ).unwrap(),
+                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+                    device_id: alice.device.clone(),
+                },
+                authorization_event_ref: alice.authorize_event_id.clone(),
+            },
+            "governance_binding": genesis_binding,
+            "created_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
+        }),
+        Some(MlsStateInstallation {
+            recovery_source: None,
+            effective_scope: scope.clone(),
+            base: None,
+            epoch: 0,
+            public_state: genesis_state.clone(),
+            member_principals: arkret_mls::validate_public_group_state(
+                &group_info, &tree, group_id.as_str(), 0,
+            ).unwrap().into_iter().map(|leaf| leaf.actor_id).collect(),
+            consumed_proposals: Vec::new(),
+            public_blobs: genesis_blobs,
+        }),
+    )
+    .await;
+    alice_group
+        .install_local_creator_binding(alice.actor.clone(), Some(alice.authorize_event_id.clone()))
+        .unwrap();
+    let genesis_ref = genesis.authority_commit.event.event_id.clone();
+
+    // Bob joined before Genesis and signs his first leaf allocation for Alice.
+    let grant = first_leaf_allocation(&bob, &alice, &join, &genesis);
+
+    // Claim once, replay the original, then check conflicting reuse.
     let request = claim_request(
         &alice,
         &bob,
         &station,
-        &realm_id,
-        group_id.as_str(),
+        &grant,
         [0x51; 16],
         chrono::Duration::minutes(4),
     );
@@ -947,8 +1052,7 @@ async fn mls_lifecycle_body() {
         &alice,
         &bob,
         &station,
-        &realm_id,
-        group_id.as_str(),
+        &grant,
         [0x51; 16],
         chrono::Duration::minutes(3),
     );
@@ -981,61 +1085,6 @@ async fn mls_lifecycle_body() {
         assert_eq!(refused.problem(), "keypackage_unknown");
         assert_eq!(refused.status, StatusCode::NOT_FOUND);
     }
-
-    // Genesis: Alice's epoch-0 group with herself as the only leaf.
-    let alice_identity = alice.mls_identity();
-    let genesis_binding = MlsGovernanceBindingPayload::new(scope.clone(), None, 0, 0, 0).unwrap();
-    let mut alice_group = alice_identity
-        .create_group_with_governance_binding(&scope, &genesis_binding)
-        .unwrap();
-    let (group_info, tree) = alice_group.public_group_state_bytes().unwrap();
-    let tracker = MlsPublicGroupTracker::from_external(&group_info, &tree, group_id.as_str(), 0)
-        .expect("Genesis public state");
-    let genesis_state = tracker.export_state().unwrap();
-    let genesis_blobs = vec![
-        retain_public_blob(&state, &group_info).await,
-        retain_public_blob(&state, &tree).await,
-    ];
-    let genesis = commit_next(
-        &pool,
-        &join.authority_commit,
-        &state,
-        EventKind::MlsGenesis,
-        &alice,
-        json!({
-            "cipher_suite": ACTIVE_SUITE,
-            "group_info_ref": blob_ref(&group_info),
-            "ratchet_tree_ref": blob_ref(&tree),
-            "creator_leaf_authority": arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
-                leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(
-                    arkret_canonical::base64url_encode(alice.key.verifying_key().as_bytes()),
-                ).unwrap(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
-                    device_id: alice.device.clone(),
-                },
-                authorization_event_ref: alice.authorize_event_id.clone(),
-            },
-            "governance_binding": genesis_binding,
-            "created_at": arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
-        }),
-        Some(MlsStateInstallation {
-            recovery_source: None,
-            effective_scope: scope.clone(),
-            base: None,
-            epoch: 0,
-            public_state: genesis_state.clone(),
-            member_principals: arkret_mls::validate_public_group_state(
-                &group_info, &tree, group_id.as_str(), 0,
-            ).unwrap().into_iter().map(|leaf| leaf.actor_id).collect(),
-            consumed_proposals: Vec::new(),
-            public_blobs: genesis_blobs,
-        }),
-    )
-    .await;
-    alice_group
-        .install_local_creator_binding(alice.actor.clone(), Some(alice.authorize_event_id.clone()))
-        .unwrap();
-    let genesis_ref = genesis.authority_commit.event.event_id.clone();
 
     // The inline Add Commit whose Welcome names the HTTP claim's ledger row.
     let add_binding =
@@ -1175,8 +1224,15 @@ async fn mls_lifecycle_body() {
         .into_iter()
         .find(|leaf| leaf.actor_id == bob.actor)
         .unwrap();
-    let source =
-        native_claim_source(&state, &outcome, &welcome, recipient_leaf.signature_key).await;
+    let source = native_claim_source(
+        &state,
+        persistence.as_ref(),
+        &outcome,
+        &welcome,
+        recipient_leaf.signature_key,
+    )
+    .await;
+    assert_eq!(source.leaf_allocation.as_deref(), Some(&grant));
     commit_request.authority_commit.welcomes = vec![VerifiedMlsWelcome {
         delivery: welcome.clone(),
         claim: Some(MlsWelcomeClaimLedgerKey {

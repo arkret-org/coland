@@ -670,8 +670,18 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
     .send(&app_from_state(state.clone()))
     .await;
     let audits: Value = response.take_json().await.unwrap();
-    assert!(audits["entries"].as_array().unwrap().iter().any(
-        |entry| entry["payload"]["operator_actor_id"]["account_id"]["station_id"]
-            == state.service_core_id().as_str()
-    ));
+    // Deployment-local audit rows retain the operator coordinate and erase business payloads.
+    let operator = arkret_wire::project_did_to_core_id(
+        &arkret_wire::Did::new("did:web:alice.example").unwrap(),
+    )
+    .unwrap();
+    let entries = audits["entries"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["action"] == "admin.capabilities.query"
+                && entry["actor_id"] == operator.as_str()
+                && entry["outcome"] == "accepted")
+    );
+    assert!(entries.iter().all(|entry| entry.get("payload").is_none()));
 }

@@ -1,8 +1,9 @@
 //! The same native preparation and current Device protect cleanup reservation.
 use arkret_models_crypto::{ContentRecoveryInventory, ContentRecoveryScopeCleanupRequestBody};
+use coland_storage::RecoveryScopeCleanupReader::Human;
 use coland_storage::{
     ConflictCode, HumanPcrHistoryReader, RecoveryScopeCleanupAdmission as Admission,
-    RecoveryScopeCleanupReader::Human, SecurityTransactionStore,
+    SecurityTransactionStore,
 };
 
 pub(super) async fn exercise(

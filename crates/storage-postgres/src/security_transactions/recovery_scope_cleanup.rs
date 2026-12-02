@@ -112,7 +112,7 @@ pub(super) async fn reserve(
         .get_result::<crate::JsonPayloadRow>(&mut *conn)
         .await
         .map_err(|err| match &err {
-            diesel::result::Error::DatabaseError(_, info)
+            horme::Error::Query(diesel::result::Error::DatabaseError(_, info))
                 if info.message().starts_with("duplicate_conflict:") =>
             {
                 PersistenceError::Conflict(info.message().to_owned())

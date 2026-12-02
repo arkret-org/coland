@@ -138,9 +138,24 @@ pub(crate) async fn guard_transition(
                 {
                     continue;
                 }
-                // For remote delivery H verifies the claim. Its original authorized
-                // Device key must sign both KeyPackage and LeafNode (§9.2.1), and
-                // the governor has already checked every new leaf against that key.
+                // The governor holds the authority attached to the consumed Add, including
+                // when the package and its private delivery ledger live at another Station.
+                let authority = welcome.claim_source.as_ref().ok_or_else(|| {
+                    PersistenceError::Conflict(
+                        "revision_unavailable: missing authority for fenced endpoint admission"
+                            .into(),
+                    )
+                })?;
+                let attestation = &authority.claim_attestation;
+                if attestation.actor_id != old.actor_id
+                    || attestation.endpoint != old.endpoint
+                    || attestation.claim_id != welcome.delivery.keypackage_claim_ref
+                    || attestation.authorization_event_ref == old.authorization_event_ref
+                {
+                    return Err(PersistenceError::Conflict(
+                        "failed_precondition: excluded recovery endpoint authorization".into(),
+                    ));
+                }
                 let Some(claim) = &welcome.claim else {
                     continue;
                 };

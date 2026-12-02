@@ -79,7 +79,7 @@ pub(super) async fn read(
         return Err(unavailable("governor lacks complete original admissions"));
     };
     let mut excluded = Vec::new();
-    let mut admissions = Vec::new();
+    let mut admitted_records = Vec::new();
     for record in &facts.records {
         let (endpoint, position, origin) = match record {
             MlsRosterRecord::Genesis {
@@ -126,14 +126,30 @@ pub(super) async fn read(
             ),
         };
         if &endpoint.actor_id == actor
-            && position <= base_commit.stream_position
             && endpoint.authorization_event_ref != auth.replacement.authorization_event_ref
         {
             endpoint.validate().map_err(unavailable)?;
-            admissions.push((origin.clone(), endpoint.clone()));
-            if !excluded.contains(&endpoint) {
-                excluded.push(endpoint);
+            if position <= base_commit.stream_position && !excluded.contains(&endpoint) {
+                excluded.push(endpoint.clone());
             }
+            admitted_records.push((origin.clone(), endpoint));
+        }
+    }
+    // A late Add under an old authorization can be accepted between H's basis and
+    // G's first observation. Every separate admission needs its own genuine Remove.
+    let admissions: Vec<_> = admitted_records
+        .into_iter()
+        .filter(|(_, admitted)| {
+            excluded.iter().any(|old| {
+                old.actor_id == admitted.actor_id
+                    && old.endpoint == admitted.endpoint
+                    && old.authorization_event_ref == admitted.authorization_event_ref
+            })
+        })
+        .collect();
+    for (_, admitted) in &admissions {
+        if !excluded.contains(admitted) {
+            excluded.push(admitted.clone());
         }
     }
     if excluded.is_empty() {

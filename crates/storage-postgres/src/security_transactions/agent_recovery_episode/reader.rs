@@ -341,5 +341,5 @@ pub(in super::super) async fn inventory(
     let Some((read, scope)) = qualify(pool, input, authorization, operation).await? else {
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
-    Ok(scope.guard(recovery_inventory::read_qualified(read, authorization, reference).await?))
+    Ok(scope.guard(recovery_inventory::read_qualified(read, reference).await?))
 }

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::{PgAuthorityCommitStore, PgTransactionError, pg_conn};
 
 mod owner_transfer;
+mod recovery_scope;
 
 // Personal Sidecars stay at their controller. Their embedded Realm id alone
 // never makes their private admission records eligible for a project handoff.
@@ -455,9 +456,13 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
         );
     }
     let owner_transfer_acceptances = owner_transfer::export(conn, realm).await?;
-    Ok(
-        json!({"format":"realm-management-postgres-v1","realm_id":realm,"tables":tables,"owner_transfer_acceptances":owner_transfer_acceptances}),
-    )
+    let mut archive = json!({"format":"realm-management-postgres-v1","realm_id":realm,
+        "tables":tables,"owner_transfer_acceptances":owner_transfer_acceptances});
+    let cleanup = recovery_scope::export(conn, realm).await?;
+    if !cleanup.is_empty() {
+        archive["recovery_scope_cleanup"] = Value::Array(cleanup);
+    }
+    Ok(archive)
 }
 
 /// Handoff preserves historical upload authority, even after that Device expires
@@ -651,7 +656,9 @@ impl PgAuthorityCommitStore {
             || arkret_canonical::sha256_digest(bytes) != manifest.state_digest.as_str()
             || archive["format"] != "realm-management-postgres-v1"
             || archive["realm_id"] != json!(manifest.realm_id)
-            || archive.as_object().is_none_or(|value| value.len() != 4)
+            || archive.as_object().is_none_or(|object| {
+                object.len() != 4 + usize::from(object.contains_key("recovery_scope_cleanup"))
+            })
         {
             return Err(invalid(
                 "archive identity, canonical bytes or digest mismatch",
@@ -721,6 +728,9 @@ impl PgAuthorityCommitStore {
                 }
             }
             owner_transfer::import(conn, &manifest.realm_id, &archive["owner_transfer_acceptances"]).await?;
+            if let Some(cleanup) = archive.get("recovery_scope_cleanup") {
+                recovery_scope::import(conn, &manifest.realm_id, cleanup).await?;
+            }
             verify_import(conn,manifest).await?;
             Ok(())
         }).await.map_err(PgTransactionError::into_persistence)

@@ -109,7 +109,6 @@ pub(super) async fn read(
 ) -> PersistenceResult<HumanPcrHistoryRead<Vec<u8>>> {
     read_qualified(
         content_recovery_preparation::qualify(pool, reader, authorization).await?,
-        authorization,
         reference,
     )
     .await
@@ -117,7 +116,6 @@ pub(super) async fn read(
 
 pub(super) async fn read_qualified(
     qualified: content_recovery_preparation::EpisodeRead,
-    authorization: &EventId,
     reference: &BlobRef,
 ) -> PersistenceResult<HumanPcrHistoryRead<Vec<u8>>> {
     use coland_storage::AccountContentDeliveryGuard as _;

@@ -75,6 +75,7 @@ pub(in super::super) async fn reconcile(
     if &authority.service_id != governor.service || authority.generation != governor.generation {
         return Err(unavailable("current governing tenure changed"));
     }
+    crate::realm_management_archive::require_unfrozen(conn, scope.realm_id()).await?;
     let key = crate::mls_group_current_states::scope_key(scope)?;
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?

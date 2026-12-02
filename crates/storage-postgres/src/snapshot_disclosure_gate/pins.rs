@@ -1,9 +1,11 @@
 //! Per-reader projection of current Pin entries before a Snapshot is signed.
 
-use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
 use arkret_models_collaboration::objects::productivity::{PinAddPayload, PinCurrentValue};
 use arkret_wire::{CommittedEventRef, CommittedEventView, PinScope, RealmCommitId};
-use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
 
 pub(super) type ReadableNotes = BTreeMap<RealmCommitId, (PinScope, String, CommittedEventRef)>;
 

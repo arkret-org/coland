@@ -2,8 +2,7 @@
 use std::collections::BTreeMap;
 
 pub use coland_domain::reducer::{
-    CommitStreamProjection, MorphProjection, ObjectLifecycleState, ProjectionEffect,
-    ProjectionState, ServerHlc, morph_document_body,
+    CommitStreamProjection, ObjectLifecycleState, ProjectionEffect, ProjectionState, ServerHlc,
 };
 
 use super::{
@@ -30,16 +29,6 @@ pub struct ObjectCurrentSnapshot {
 #[async_trait]
 pub trait ObjectCurrentSnapshotStore: Send + Sync {
     async fn snapshot(&self) -> PersistenceResult<ObjectCurrentSnapshot>;
-}
-/// Durable Morph projection store (mirror of `projection_morphs` table).
-#[async_trait]
-pub trait MorphProjectionStore: Send + Sync {
-    async fn get(&self, morph_id: &str) -> PersistenceResult<Option<MorphProjectionRecord>>;
-    async fn put(&self, record: &MorphProjectionRecord) -> PersistenceResult<()>;
-    async fn list_for_realm(&self, realm_id: &str)
-    -> PersistenceResult<Vec<MorphProjectionRecord>>;
-    async fn snapshot_all(&self) -> PersistenceResult<Vec<MorphProjectionRecord>>;
-    async fn delete(&self, morph_id: &str) -> PersistenceResult<()>;
 }
 
 /// Authoritative current Relation value for one typed primary conflict domain.
@@ -1565,33 +1554,6 @@ mod capability_grant_current_state_tests {
             crate::GrantEvaluation::Allowed(_)
         ));
     }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MorphProjectionRecord {
-    pub morph_id: String,
-    pub realm_id: String,
-    pub morph_kind: String,
-    pub title: Option<String>,
-    pub fields: serde_json::Value,
-    pub schema_refs: serde_json::Value,
-    pub facets: serde_json::Value,
-    pub versions: serde_json::Value,
-    /// Canonical content slot; exactly one of the two is present on an active
-    /// object and both are absent once `state=redacted` (common-fields.md 5.2).
-    pub content: Option<serde_json::Value>,
-    pub encrypted_content: Option<serde_json::Value>,
-    pub state: String,
-    pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Wire spelling of the business-progression stage, absent when the object
-    /// carries no stage (`common-fields.md` §5.3).
-    pub stage: Option<String>,
-    /// Reducer-derived timestamp of the last real stage transition; never
-    /// present without `stage`.
-    pub stage_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub created_by: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_by: Option<String>,
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 /// Projection-side event log (append-only, index/debug surfaces).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

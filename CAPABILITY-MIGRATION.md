@@ -240,7 +240,7 @@ peer-merge graph.
   `apply_invites.rs` and `apply_history_access.rs` are wired and compile. Join
   bootstrap itself is still missing its assembler (see the unchecked invariant
   above).
-- [~] Sidecars, Spaces, Strands, Morphs, and applet integration.
+- [~] Sidecars, Spaces, Strands, and applet integration.
   `crates/domain/src/reducer/apply_objects/` is wired and compiles. The Sidecar
   projection no longer carries an encryption profile; a Sidecar scope activates
   RFC 9420 through its own accepted `ak.mls.genesis`.

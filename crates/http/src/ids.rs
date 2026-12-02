@@ -23,7 +23,7 @@ use uuid::Uuid;
 /// form is produced by the single shared primitive.
 /// Generators exist only for producer-allocated kinds. The event-derived kinds
 /// (`realm`, `space`, `event`, `relation`, `strand`, `message`,
-/// `morph`, `view`, `actor_profile`) have no generator at all: their ids come
+/// `view`, `actor_profile`) have no generator at all: their ids come
 /// from the create Event, so a server that minted one would be naming an object
 /// no receiver can agree with (spec `zh/models/common-fields.md` section 6.0).
 pub fn generate(kind: &str) -> String {

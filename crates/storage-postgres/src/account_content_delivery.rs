@@ -434,7 +434,6 @@ struct DeliveryClockProof {
         arkret_wire::WireResourceSelector,
         Vec<&'static str>,
     )>,
-    native_projection_reads: Vec<crate::morph_projection_reads::NativeTimeProof>,
     native_reply: Option<NativeReplyTimeProof>,
     reads: Vec<ContentReadTimeProof>,
 }
@@ -628,28 +627,6 @@ impl DeliveryClockProof {
         }) {
             tracing::warn!(
                 diagnostic = "positive_actions",
-                "owned content handoff clock refused"
-            );
-            return false;
-        }
-        if !self
-            .native_projection_reads
-            .iter()
-            .all(|(cut, source, fact)| {
-                cut.time_sources_unchanged(self.checked_at, now)
-                    && cut
-                        .require_native_projection_read(
-                            &fact.target,
-                            &fact.facts,
-                            fact.action,
-                            source.clone(),
-                            now,
-                        )
-                        .is_ok()
-            })
-        {
-            tracing::warn!(
-                diagnostic = "native_projection_read",
                 "owned content handoff clock refused"
             );
             return false;
@@ -1287,9 +1264,6 @@ async fn acquire_realm_actor_material(
         || !input.committed_events.is_empty()
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.morph_lists.is_empty()
-        || !input.morph_documents.is_empty()
-        || !input.morph_absences.is_empty()
         || !input.realm_exports.is_empty()
         || !input.snapshots.is_empty()
         || !input.future_materials.is_empty()
@@ -1486,7 +1460,6 @@ async fn validate_private_delivery_credentials(
             accountability: Vec::new(),
             policies: Vec::new(),
             positive_actions: Vec::new(),
-            native_projection_reads: Vec::new(),
             native_reply: None,
             reads: Vec::new(),
         });
@@ -1573,9 +1546,6 @@ async fn acquire_remote_watch_delivery(
         || !input.committed_events.is_empty()
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.morph_lists.is_empty()
-        || !input.morph_documents.is_empty()
-        || !input.morph_absences.is_empty()
         || !input.realm_lifecycle_reads.is_empty()
         || !input.realm_link_reads.is_empty()
         || !input.realm_exports.is_empty()
@@ -1838,9 +1808,6 @@ pub(crate) async fn acquire_native_message_reply_preparation(
         || input.qualified_agent_scope_evidence.is_none()
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.morph_lists.is_empty()
-        || !input.morph_documents.is_empty()
-        || !input.morph_absences.is_empty()
         || !input.realm_lifecycle_reads.is_empty()
         || !input.realm_link_reads.is_empty()
         || !input.realm_exports.is_empty()
@@ -2094,7 +2061,7 @@ async fn native_reply_time_proof_in_connection(
             .iter()
             .find(|observation| observation.record().account_id == *human);
         Box::pin(
-            crate::morph_projection_reads::require_accepted_human_identity(
+            crate::human_account_identity::require_accepted_human_identity(
                 &mut *conn,
                 human,
                 pcr,
@@ -2203,7 +2170,6 @@ struct QueuedContentFacts {
         arkret_wire::RealmId,
         Vec<(arkret_wire::Event, CapabilityActionId)>,
     >,
-    native_projection_reads: Vec<crate::morph_projection_reads::NativeTimeProof>,
     positive_actions: Vec<(
         crate::realm_authorization_cut::RealmAuthorizationCut,
         arkret_wire::WireResourceSelector,
@@ -2234,7 +2200,6 @@ async fn revalidate_projection_inputs_in_connection(
     } = authority;
     let QueuedContentFacts {
         object_sources,
-        native_projection_reads,
         positive_actions,
         blob_scope_operations: _,
         blob_source_actions: _,
@@ -2364,145 +2329,6 @@ async fn revalidate_projection_inputs_in_connection(
                 "queued projection list differs from the current complete cut",
             ));
         }
-    }
-    for (realm, include_terminal, output) in &input.morph_lists {
-        if !realms.contains(realm) {
-            continue;
-        }
-        let controller = delivery_reader_in_connection(&mut *conn, realm, &actor, at)
-            .await?
-            .ok_or_else(|| unavailable("Morph controller is unavailable"))?;
-        let owner = controller
-            .as_account_id()
-            .ok_or_else(|| unavailable("Morph controller is not an Account"))?;
-        let (fresh, facts) = Box::pin(crate::morph_projection_reads::list_in_connection(
-            &mut *conn,
-            realm,
-            &actor,
-            station,
-            *include_terminal,
-            at,
-        ))
-        .await?
-        .ok_or_else(|| unavailable("Morph list has no current actor cut"))?;
-        if arkret_canonical::canonical_json_bytes(&fresh).map_err(PersistenceError::database)?
-            != arkret_canonical::canonical_json_bytes(output).map_err(PersistenceError::database)?
-        {
-            return Err(unavailable(
-                "Morph list changed before publication, including empty output",
-            ));
-        }
-        let (owner_output, _) = Box::pin(crate::morph_projection_reads::list_in_connection(
-            &mut *conn,
-            realm,
-            &controller,
-            station,
-            *include_terminal,
-            at,
-        ))
-        .await?
-        .ok_or_else(|| unavailable("Morph list has no current controller cut"))?;
-        for row in &output.morphs {
-            let Some(owner_row) = owner_output
-                .morphs
-                .iter()
-                .find(|candidate| candidate.morph_id == row.morph_id)
-            else {
-                return Err(unavailable("controller cannot see a returned Morph row"));
-            };
-            if arkret_canonical::canonical_json_bytes(row).map_err(PersistenceError::database)?
-                != arkret_canonical::canonical_json_bytes(owner_row)
-                    .map_err(PersistenceError::database)?
-            {
-                return Err(unavailable(
-                    "controller's Morph row differs from the exact returned content",
-                ));
-            }
-        }
-        native_projection_reads.extend(
-            Box::pin(crate::morph_projection_reads::qualify_delivery_facts(
-                &mut *conn, account, owner, facts, at,
-            ))
-            .await?,
-        );
-    }
-    for (realm, morph, output) in &input.morph_documents {
-        if !realms.contains(realm) {
-            continue;
-        }
-        let controller = delivery_reader_in_connection(&mut *conn, realm, &actor, at)
-            .await?
-            .ok_or_else(|| unavailable("document controller is unavailable"))?;
-        let owner = controller
-            .as_account_id()
-            .ok_or_else(|| unavailable("document controller is not an Account"))?;
-        let (fresh, facts) = Box::pin(crate::morph_projection_reads::document_in_connection(
-            &mut *conn, realm, morph, &actor, station, at,
-        ))
-        .await?
-        .ok_or_else(|| unavailable("document has no current actor cut"))?;
-        if arkret_canonical::canonical_json_bytes(&fresh).map_err(PersistenceError::database)?
-            != arkret_canonical::canonical_json_bytes(output).map_err(PersistenceError::database)?
-        {
-            return Err(unavailable(
-                "complete document output changed before publication",
-            ));
-        }
-        let (owner_output, _) = Box::pin(crate::morph_projection_reads::document_in_connection(
-            &mut *conn,
-            realm,
-            morph,
-            &controller,
-            station,
-            at,
-        ))
-        .await?
-        .ok_or_else(|| unavailable("document has no current controller cut"))?;
-        if !crate::morph_projection_reads::owner_covers_document(output, &owner_output)? {
-            return Err(unavailable(
-                "controller cannot see every returned document component",
-            ));
-        }
-        native_projection_reads.extend(
-            Box::pin(crate::morph_projection_reads::qualify_delivery_facts(
-                &mut *conn, account, owner, facts, at,
-            ))
-            .await?,
-        );
-    }
-    for (realm, morph) in &input.morph_absences {
-        if !realms.contains(realm) {
-            continue;
-        }
-        let controller = delivery_reader_in_connection(&mut *conn, realm, &actor, at)
-            .await?
-            .ok_or_else(|| unavailable("document absence controller is unavailable"))?;
-        let owner = controller
-            .as_account_id()
-            .ok_or_else(|| unavailable("document absence controller is not an Account"))?;
-        let facts = Box::pin(
-            crate::morph_projection_reads::document_absence_in_connection(
-                &mut *conn, realm, morph, &actor, station, at,
-            ),
-        )
-        .await?;
-        Box::pin(
-            crate::morph_projection_reads::document_absence_in_connection(
-                &mut *conn,
-                realm,
-                morph,
-                &controller,
-                station,
-                at,
-            ),
-        )
-        .await?;
-        native_projection_reads.extend(
-            Box::pin(crate::morph_projection_reads::qualify_delivery_facts(
-                &mut *conn, account, owner, facts, at,
-            ))
-            .await?,
-        );
     }
     for (request, outcome) in &input.exact_reads {
         if !realms.contains(&request.realm_id) {
@@ -2709,7 +2535,6 @@ async fn revalidate_content_inputs_in_connection(
     } = authority;
     let QueuedContentFacts {
         object_sources,
-        native_projection_reads: _,
         positive_actions: _,
         blob_scope_operations,
         blob_source_actions,
@@ -3189,14 +3014,7 @@ async fn acquire_with_native_reply(
     }
     if realms.is_empty() {
         guard.finish().await?;
-        if let Some(held) = Box::pin(crate::realm_reads::ordinary_delivery_guard(
-            pool, account, station, &input,
-        ))
-        .await?
-        {
-            return Ok(Some(held));
-        }
-        return Box::pin(crate::morph_projection_reads::ordinary_delivery_guard(
+        return Box::pin(crate::realm_reads::ordinary_delivery_guard(
             pool, account, station, &input,
         ))
         .await;
@@ -3219,7 +3037,7 @@ async fn acquire_owned_delivery_guard(
 ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
     // Discover immutable PCR bindings without taking subordinate row locks.
     // Keep the original business-then-Agent-then-Human hierarchy. Original
-    // ordinary Morph also sorts its business/PCR cuts together, so added PCR
+    // Other readers may hold the business and PCR cuts together, so added PCR
     // acquisitions must never wait while this business cut is already held.
     let mut native_human_pcrs = std::collections::BTreeMap::new();
     if let Some(reply) = reply.as_ref() {
@@ -3227,7 +3045,7 @@ async fn acquire_owned_delivery_guard(
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
         for human in humans {
-            let pcr = crate::morph_projection_reads::human_realm_in_connection(
+            let pcr = crate::human_account_identity::human_realm_in_connection(
                 guard.connection(),
                 &human,
             )
@@ -3263,7 +3081,7 @@ async fn acquire_owned_delivery_guard(
     if reply.is_some() {
         // Agent-control writers lock Agent PCR before controller PCR. Preserve
         // that hierarchy; sort all additional Human PCRs within their class.
-        // NOWAIT prevents a cycle with the original ordinary Morph cut order.
+        // NOWAIT prevents a cycle with a reader holding the opposite cut order.
         // A refusal drops this guard and its entire transaction, never granting
         // authority without the complete cut or retrying a provider request.
         let mut pcrs = vec![endpoint.pcr_realm_id.clone()];
@@ -3379,7 +3197,6 @@ async fn acquire_owned_delivery_guard(
     })?;
     let QueuedContentFacts {
         mut object_sources,
-        native_projection_reads,
         positive_actions,
         blob_scope_operations,
         blob_source_actions,
@@ -3480,18 +3297,9 @@ async fn acquire_owned_delivery_guard(
         accountability: Vec::new(),
         policies: Vec::new(),
         positive_actions,
-        native_projection_reads,
         native_reply: None,
         reads: Vec::new(),
     };
-    for (_, _, fact) in &clock.native_projection_reads {
-        clock.scope_operations.push((
-            actor.clone(),
-            fact.target.clone(),
-            fact.facts.clone(),
-            fact.action,
-        ));
-    }
     for realm in &realms {
         if direct_delivery_in_connection(guard.connection(), realm).await? {
             let cut = Box::pin(crate::realm_authorization_cut::RealmAuthorizationCut::read(

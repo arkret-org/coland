@@ -264,143 +264,6 @@ fn strand_description_and_synthesis_are_projected_and_updated_independently() {
     );
 }
 
-// ── Morph lifecycle state-machine tests ──
-
-#[test]
-fn morph_lifecycle_round_trip() {
-    let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    let morph_id = "ak:morph:AS1d_Z6XKI-1kUKHJzhW03e-rwaqgz8YKTgrTuK1QHRX";
-
-    let create_effect = state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphCreate,
-            realm_id,
-            serde_json::json!({
-                "object": {
-                    "id": morph_id,
-                    "realm_id": realm_id,
-                    "morph_kind": "task",
-                    "metadata": { "title": "Backfill" },
-                    "created_by": account_actor("ak:did_core:web:alice.example"),
-                }
-            }),
-        ),
-        &hlc,
-    );
-    assert!(matches!(
-        create_effect,
-        ProjectionEffect::MorphLifecycle {
-            new_state: ObjectLifecycleState::Active,
-            ..
-        }
-    ));
-    assert_eq!(state.morphs[morph_id].state, ObjectLifecycleState::Active);
-
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphArchive,
-            realm_id,
-            serde_json::json!({ "target_ref": morph_id }),
-        ),
-        &hlc,
-    );
-    assert_eq!(state.morphs[morph_id].state, ObjectLifecycleState::Archived);
-
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphRestore,
-            realm_id,
-            serde_json::json!({ "target_ref": morph_id }),
-        ),
-        &hlc,
-    );
-    assert_eq!(state.morphs[morph_id].state, ObjectLifecycleState::Active);
-}
-
-#[test]
-fn morph_lifecycle_preflight_rejects_illegal_transitions() {
-    let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    let morph_id = "ak:morph:AUG8WH2O5_vvqyBBXa6ohDqo0UIPecDCuYTH5WNez0yG";
-
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphCreate,
-            realm_id,
-            serde_json::json!({
-                "object": {
-                    "id": morph_id,
-                    "realm_id": realm_id,
-                    "morph_kind": "task",
-                    "metadata": { "title": "Backfill" },
-                    "created_by": account_actor("ak:did_core:web:alice.example"),
-                }
-            }),
-        ),
-        &hlc,
-    );
-
-    // restore on Active → morph_not_archived
-    let restore_op = make_operation(
-        arkret_wire::EventKind::MorphRestore,
-        realm_id,
-        serde_json::json!({ "target_ref": morph_id }),
-    );
-    assert_eq!(
-        state.check_morph_lifecycle_transition(&restore_op),
-        Err("morph_not_archived")
-    );
-
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphArchive,
-            realm_id,
-            serde_json::json!({ "target_ref": morph_id }),
-        ),
-        &hlc,
-    );
-    let archive_again = make_operation(
-        arkret_wire::EventKind::MorphArchive,
-        realm_id,
-        serde_json::json!({ "target_ref": morph_id }),
-    );
-    assert_eq!(
-        state.check_morph_lifecycle_transition(&archive_again),
-        Err("morph_not_active")
-    );
-
-    // Update on Archived → morph_not_active
-    let update_op = make_operation(
-        arkret_wire::EventKind::MorphUpdate,
-        realm_id,
-        serde_json::json!({
-            "morph_id": morph_id,
-            "patch": { "metadata.title": "Edit blocked" }
-        }),
-    );
-    assert_eq!(
-        state.check_morph_lifecycle_transition(&update_op),
-        Err("morph_not_active")
-    );
-}
-
-#[test]
-fn morph_lifecycle_preflight_tolerates_unknown_morph() {
-    let state = ProjectionState::new();
-    let archive_unknown = make_operation(
-        arkret_wire::EventKind::MorphArchive,
-        "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
-        serde_json::json!({ "target_ref": "ak:morph:nope-not-here" }),
-    );
-    assert_eq!(
-        state.check_morph_lifecycle_transition(&archive_unknown),
-        Ok(())
-    );
-}
-
 // ── Strand position events (move / reorder) ──
 
 fn create_position_spaces(state: &mut ProjectionState, hlc: &ServerHlc, realm_id: &str) {
@@ -571,7 +434,7 @@ fn strand_position_events_queue_unknown_strand() {
     assert!(state.strands[strand_id].updated_at.is_some());
 }
 
-// ── ak.redaction -> Strand / Morph terminal-state push ──
+// ── ak.redaction -> Strand terminal-state push ──
 
 /// `ak.redaction` carrying `target_ref: ak:strand:...` flips the
 /// StrandProjection state to Redacted (terminal) per spec
@@ -643,63 +506,6 @@ fn strand_content_slot_is_materialized_and_cleared_by_redaction() {
     );
 }
 
-/// Same invariant on the E2EE side and on Morph: `encrypted_content` is the
-/// only slot present while active, and redaction clears it.
-#[test]
-fn morph_encrypted_content_slot_is_materialized_and_cleared_by_redaction() {
-    let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphCreate,
-            realm_id,
-            serde_json::json!({
-                "object": {
-                    "realm_id": realm_id,
-                    "morph_kind": "task",
-                    "encrypted_content": {"scheme": "mls_rfc9420", "ciphertext": "Y2lwaGVy"},
-                    "created_by": account_actor("ak:did_core:web:alice.example"),
-                }
-            }),
-        ),
-        &hlc,
-    );
-
-    let morph_id = state
-        .morphs
-        .keys()
-        .next()
-        .expect("create materialized a Morph")
-        .clone();
-    let created = &state.morphs[&morph_id];
-    assert_eq!(created.state, ObjectLifecycleState::Active);
-    assert!(
-        created.encrypted_content.is_some() && created.content.is_none(),
-        "an active E2EE Morph MUST materialize exactly the encrypted slot"
-    );
-
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::Redaction,
-            realm_id,
-            serde_json::json!({
-                "target_ref": morph_id,
-                "sender": "ak:did_core:web:alice.example",
-            }),
-        ),
-        &hlc,
-    );
-
-    let redacted = &state.morphs[&morph_id];
-    assert_eq!(redacted.state, ObjectLifecycleState::Redacted);
-    assert!(
-        redacted.content.is_none() && redacted.encrypted_content.is_none(),
-        "state=redacted MUST clear both content slots in the same transition"
-    );
-}
-
 #[test]
 fn redaction_with_strand_target_ref_flips_to_redacted() {
     let mut state = ProjectionState::new();
@@ -763,60 +569,14 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
     assert!(state.strands[strand_id].state.is_terminal());
 }
 
-/// Same for Morph via `target_ref: ak:morph:...`.
-#[test]
-fn redaction_with_morph_target_ref_flips_to_redacted() {
-    let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new("test");
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    let morph_id = "ak:morph:AZmU4Qxl4gM7TMnZH9Rg-nhGrZKjik5PC0e5O60tqnRj";
-
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphCreate,
-            realm_id,
-            serde_json::json!({
-                "object": {
-                    "id": morph_id,
-                    "realm_id": realm_id,
-                    "morph_kind": "task",
-                    "metadata": { "title": "Sensitive task" },
-                    "created_by": account_actor("ak:did_core:web:alice.example"),
-                }
-            }),
-        ),
-        &hlc,
-    );
-    let effect = state.apply(
-        &make_operation(
-            arkret_wire::EventKind::Redaction,
-            realm_id,
-            serde_json::json!({
-                "target_ref": morph_id,
-                "sender": "ak:did_core:web:alice.example",
-            }),
-        ),
-        &hlc,
-    );
-    assert!(matches!(
-        effect,
-        ProjectionEffect::MorphLifecycle {
-            new_state: ObjectLifecycleState::Redacted,
-            ..
-        }
-    ));
-    assert_eq!(state.morphs[morph_id].state, ObjectLifecycleState::Redacted);
-}
-
 /// Preflight rejects `ak.redaction` against an already-terminal
-/// Strand with `strand_already_terminal`. Mirror for Morph also covered.
+/// Strand with `strand_already_terminal`.
 #[test]
 fn redaction_preflight_rejects_against_already_terminal() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test");
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     let strand_id = "ak:strand:Af26wSYmVuaAU2oycakc40XzzWvvIBtczB9u8WHCju7C";
-    let morph_id = "ak:morph:Ab3bL3vz55RjfKkZe1F1bZrx5n61CznPWoHlcPph9VpZ";
 
     // Materialise + redact a Strand once (legal first redaction).
     state.apply(
@@ -860,45 +620,6 @@ fn redaction_preflight_rejects_against_already_terminal() {
     assert_eq!(
         state.check_redaction_target_transition(&second_redact),
         Err("strand_already_terminal")
-    );
-
-    // Same path for Morph.
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::MorphCreate,
-            realm_id,
-            serde_json::json!({
-                "object": {
-                    "id": morph_id,
-                    "realm_id": realm_id,
-                    "morph_kind": "task",
-                    "metadata": { "title": "Task" },
-                    "created_by": account_actor("ak:did_core:web:alice.example"),
-                }
-            }),
-        ),
-        &hlc,
-    );
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::Redaction,
-            realm_id,
-            serde_json::json!({
-                "target_ref": morph_id,
-            }),
-        ),
-        &hlc,
-    );
-    let second_morph_redact = make_operation(
-        arkret_wire::EventKind::Redaction,
-        realm_id,
-        serde_json::json!({
-            "target_ref": morph_id,
-        }),
-    );
-    assert_eq!(
-        state.check_redaction_target_transition(&second_morph_redact),
-        Err("morph_already_terminal")
     );
 }
 

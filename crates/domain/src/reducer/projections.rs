@@ -8,10 +8,8 @@
 use std::collections::BTreeMap;
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
-use arkret_models_collaboration::events_payloads::ContentBlock;
 use arkret_models_collaboration::objects::profiles::StrandTrack;
 use arkret_wire::{AppletId, DidCoreId, EventId, Hash, ObjectStage};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -316,58 +314,6 @@ pub struct SidecarContextProjection {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Server-side Morph state cache. Mirrors `projection_morphs` table.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MorphProjection {
-    pub morph_id: String,
-    pub realm_id: String,
-    pub morph_kind: String,
-    pub title: Option<String>,
-    pub fields: BTreeMap<String, Value>,
-    pub schema_refs: Vec<String>,
-    pub facets: BTreeMap<String, BTreeMap<String, Value>>,
-    pub versions: Vec<DocumentVersionProjection>,
-    /// Canonical content slot (`models/common-fields.md` §5.2). Exactly one of
-    /// `content` / `encrypted_content` is present on an `active` object, and
-    /// **both MUST be absent once `state=redacted`** — that absence is what
-    /// makes "the content really was cleared" verifiable from a single
-    /// materialized object instead of by replaying the event stream.
-    ///
-    /// Typed as the SDK [`ContentBlock`]: the morph payload validator has
-    /// already decoded the create Event through
-    /// `arkret_models_collaboration::objects::profiles::Morph`, so the
-    /// projection stores the same decoded shape instead of raw JSON.
-    pub content: Option<ContentBlock>,
-    /// E2EE counterpart of `content`; mutually exclusive with it.
-    pub encrypted_content: Option<Value>,
-    pub state: ObjectLifecycleState,
-    pub state_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Optional business stage initialized and updated by `ak.morph.stage.set`.
-    pub stage: Option<ObjectStage>,
-    /// Reducer-derived timestamp of the most recent real stage transition.
-    pub stage_changed_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub created_by: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_by: Option<String>,
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-/// Materialized version row for document-shaped Morphs.
-///
-/// This is intentionally projection-side state: the canonical source remains
-/// the ordered `ak.morph.create` / `ak.morph.update` event stream, while the
-/// read API exposes a compact version list for clients that need to hydrate a
-/// document view without replaying the whole history.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentVersionProjection {
-    pub version_id: String,
-    pub event_id: String,
-    pub author: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub body_digest: String,
-    pub body: Value,
-}
-
 /// Server-side Applet registry entry. Populated by
 /// `ak.applet.registration` (creates) and `ak.applet.discovery` (refreshes
 /// discovery freshness). Spec `extensions/applet-integration.md` doesn't pin
@@ -391,9 +337,9 @@ pub struct AppletProjection {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// State enum shared by Strand and Morph projections (mirrors SDK
+/// State enum shared by Strand projections (mirrors SDK
 /// `arkret_wire::ObjectState`). Unlike `SpaceContainerLifecycleState` which has
-/// a single `Tombstoned` terminal, Strand / Morph use `Redacted` as their terminal
+/// a single `Tombstoned` terminal, Strand use `Redacted` as their terminal
 /// state per spec §5.1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ObjectLifecycleState {
@@ -412,7 +358,7 @@ impl ObjectLifecycleState {
         }
     }
 
-    /// Terminal state per spec §5.1: Strand / Morph use `redacted` as their
+    /// Terminal state per spec §5.1: Strand use `redacted` as their
     /// unrecoverable terminal.
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Redacted)

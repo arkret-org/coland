@@ -601,39 +601,6 @@ impl crate::events::AppletPort for PersistenceEventReader {
 
 #[async_trait::async_trait]
 impl crate::events::ProjectionWritePort for PersistenceProjectionWriter {
-    async fn store_morph_projection(
-        &self,
-        record: &crate::events::MorphProjectionRecord,
-    ) -> crate::ServiceResult<()> {
-        let record = coland_storage::MorphProjectionRecord {
-            morph_id: record.morph_id.clone(),
-            realm_id: record.realm_id.clone(),
-
-            morph_kind: record.morph_kind.clone(),
-            title: record.title.clone(),
-            fields: encode_mls_contract(&record.fields, "Morph fields")?,
-            schema_refs: encode_mls_contract(&record.schema_refs, "Morph schema_refs")?,
-            facets: encode_mls_contract(&record.facets, "Morph facets")?,
-            versions: encode_mls_contract(&record.versions, "Morph versions")?,
-            content: record
-                .content
-                .as_ref()
-                .map(|content| encode_mls_contract(content, "Morph content"))
-                .transpose()?,
-            encrypted_content: record.encrypted_content.clone(),
-            state: record.state.clone(),
-            state_changed_at: record.state_changed_at,
-            stage: record.stage.clone(),
-            stage_changed_at: record.stage_changed_at,
-            created_by: record.created_by.clone(),
-            created_at: record.created_at,
-            updated_by: record.updated_by.clone(),
-            updated_at: record.updated_at,
-        };
-        self.persistence.morph_projections().put(&record).await?;
-        Ok(())
-    }
-
     async fn store_realm_organization_statement(
         &self,
         record: &crate::events::RealmOrganizationStatementRecord,
@@ -680,15 +647,6 @@ impl crate::events::MlsGroupReadPort for PersistenceMlsGroupReader {
     ) -> crate::ServiceResult<()> {
         Ok(self.0.mls_groups().seed_test_current(record).await?)
     }
-}
-
-fn encode_mls_contract<T: serde::Serialize>(
-    value: &T,
-    field: &str,
-) -> crate::ServiceResult<serde_json::Value> {
-    serde_json::to_value(value).map_err(|error| {
-        crate::ServiceError::Internal(format!("MLS {field} encode failed: {error}"))
-    })
 }
 
 #[async_trait::async_trait]

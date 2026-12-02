@@ -441,13 +441,6 @@ fn apply_strand_stage_set_dispatch(
 ) -> ProjectionEffect {
     s.apply_strand_stage_set(op, op.created_at)
 }
-fn apply_morph_stage_set_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_morph_stage_set(op, op.created_at)
-}
 fn apply_strand_position_touch_dispatch(
     s: &mut ProjectionState,
     op: &Operation,
@@ -461,35 +454,6 @@ fn apply_strand_track_touch_dispatch(
     _hlc: &ServerHlc,
 ) -> ProjectionEffect {
     s.apply_strand_track_touch(op, op.created_at)
-}
-
-fn apply_morph_create_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_morph_create(op, op.created_at)
-}
-fn apply_morph_update_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_morph_update(op, op.created_at)
-}
-fn apply_morph_archive_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_morph_lifecycle(op, op.created_at, ObjectLifecycleTransition::Archive)
-}
-fn apply_morph_restore_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_morph_lifecycle(op, op.created_at, ObjectLifecycleTransition::Restore)
 }
 
 fn apply_realm_history_access_dispatch(

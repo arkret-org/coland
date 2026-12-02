@@ -77,11 +77,6 @@ pub enum ProjectionEffect {
         strand_id: String,
         new_state: ObjectLifecycleState,
     },
-    /// Morph lifecycle transition accepted. Same shape as Strand.
-    MorphLifecycle {
-        morph_id: String,
-        new_state: ObjectLifecycleState,
-    },
     /// Applet registry projection updated (registration or discovery).
     AppletProjectionUpdated {
         applet_id: AppletId,
@@ -301,7 +296,7 @@ pub(crate) enum SpaceContainerLifecycleTransition {
     Tombstone,
 }
 
-/// Strand / Morph lifecycle transition picker. Mirror of
+/// Strand lifecycle transition picker. Mirror of
 /// `SpaceContainerLifecycleTransition` but for the two-event family (no tombstone).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ObjectLifecycleTransition {

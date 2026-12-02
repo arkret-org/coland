@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,7 +10,6 @@ use coland_domain::reducer::{
 };
 use coland_storage::{PersistenceResult, PersistenceStore};
 use parking_lot::{Mutex, MutexGuard};
-use serde_json::Value;
 
 use crate::hydration::{HydrationProjectionAdapter, hydrate_projections_from_persistence};
 
@@ -20,10 +18,6 @@ pub mod tombstone;
 /// A confirmed metadata mutation is awaiting reconstruction at its exact head.
 fn projection_event_ref(operation: &Operation) -> String {
     operation.context.event_id.to_string()
-}
-
-pub fn morph_document_body(fields: &BTreeMap<String, Value>) -> Option<Value> {
-    coland_domain::reducer::morph_document_body(fields)
 }
 
 pub fn check_realm_link_admissible(

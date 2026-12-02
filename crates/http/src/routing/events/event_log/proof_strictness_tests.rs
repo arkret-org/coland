@@ -551,7 +551,7 @@ fn event_payload_validator_enforces_patch_family_schema() {
     let catalog = arkret_schema_conformance::event_payload_validator_catalog().unwrap();
     let patch_kinds = [
         "ak.strand.update",
-        "ak.morph.update",
+        "ak.strand.update",
         "ak.space.update",
         "ak.profile.update",
     ];
@@ -574,13 +574,13 @@ fn event_payload_validator_enforces_patch_family_schema() {
             }),
         ),
         (
-            "ak.morph.update",
+            "ak.strand.update",
             json!({
-                "morph_id": "ak:morph:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
                 "patch": { "metadata.title": { "$op": "set", "value": "Roadmap" } }
             }),
             json!({
-                "morph_id": "ak:morph:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
                 "patch": { "metadata.title": { "$op": "replace", "value": "Roadmap" } }
             }),
         ),

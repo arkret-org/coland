@@ -444,34 +444,6 @@ impl AuthorityCommitApplication {
             .realm_asset_privacy_policy_current(realm)
             .await?)
     }
-    pub async fn morph_list_for_actor(
-        &self,
-        realm: &arkret_wire::RealmId,
-        actor: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-        include_terminal: bool,
-    ) -> ServiceResult<Option<arkret_models_collaboration::objects::query_projection::MorphPage>>
-    {
-        Ok(self
-            .store()
-            .morph_list_for_actor(realm, actor, station, include_terminal)
-            .await?)
-    }
-
-    pub async fn document_morph_for_actor(
-        &self,
-        realm: &arkret_wire::RealmId,
-        morph: &arkret_wire::MorphId,
-        actor: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<
-        Option<arkret_models_collaboration::objects::query_projection::DocumentMorphView>,
-    > {
-        Ok(self
-            .store()
-            .document_morph_for_actor(realm, morph, actor, station)
-            .await?)
-    }
 
     pub async fn owned_agent_authorization_check(
         &self,

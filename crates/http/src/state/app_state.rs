@@ -1577,7 +1577,7 @@ impl AppState {
     /// Touch the (now async) persistence store to finish boot:
     ///   * seed the demo account + Realm metadata when `seed_demo_data` is on,
     ///   * hydrate the Realm directory from persisted `ak.realm.create` events,
-    ///   * hydrate Space-container/Strand/Morph projections from durable rows.
+    ///   * hydrate Space-container/Strand projections from durable rows.
     ///
     /// Extracted out of the synchronous `new` constructor so the DB work runs
     /// in an async context (driven from `main`); see the diesel-async

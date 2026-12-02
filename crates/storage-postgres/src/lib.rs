@@ -127,6 +127,7 @@ mod call_state_current_states;
 #[cfg(test)]
 #[path = "../tests/support/historical_human.rs"]
 mod historical_human;
+mod human_account_identity;
 mod invite_locators;
 mod invite_new_source_ledger;
 mod issued_realm_snapshots;
@@ -160,7 +161,6 @@ mod mls_keypackage_publication;
 mod mls_keypackage_revocation;
 mod mls_roster_authority_read;
 mod moderation_state_current_states;
-mod morph_projection_reads;
 mod notifications;
 mod object_projection_reads;
 mod object_redaction_current_states;

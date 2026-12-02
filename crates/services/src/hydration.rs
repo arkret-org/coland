@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_identifiers::{DidCoreId, RealmId};
-use arkret_models_collaboration::events_payloads::{ContentBlock, RealmPurpose};
+use arkret_models_collaboration::events_payloads::RealmPurpose;
 use arkret_models_collaboration::governance::plaintext_visibility::PlaintextVisibleServicesPayload;
 use arkret_wire::{CommitStreamRef, Event, PlaintextDataClassKind};
 use coland_domain::reducer::ProjectionState;
@@ -958,8 +958,7 @@ pub async fn hydrate_projections_from_persistence(
     projection_adapter: &dyn HydrationProjectionAdapter,
 ) -> coland_storage::PersistenceResult<()> {
     use coland_domain::reducer::{
-        MorphProjection, ObjectLifecycleState, SpaceContainerLifecycleState,
-        SpaceContainerProjection, StrandProjection, object_stage_from_wire_value,
+        ObjectLifecycleState, SpaceContainerLifecycleState, SpaceContainerProjection, StrandProjection,
     };
 
     let hydration_hlc = coland_domain::hlc::ServerHlc::new("coland:projection-hydration");
@@ -991,14 +990,6 @@ pub async fn hydrate_projections_from_persistence(
         )?;
     }
 
-    fn parse_object_state(value: &str) -> Option<ObjectLifecycleState> {
-        match value {
-            "active" => Some(ObjectLifecycleState::Active),
-            "archived" => Some(ObjectLifecycleState::Archived),
-            "redacted" => Some(ObjectLifecycleState::Redacted),
-            _ => None,
-        }
-    }
     // Realm metadata is the durable mirror used by the regular Realm index.
     // Restore the reducer-side Realm cache from the same source as well: the
     // capability reducer reads `realm_states.owner` when checking a root
@@ -1128,57 +1119,7 @@ pub async fn hydrate_projections_from_persistence(
         );
     }
     proj.strands.extend(canonical_strands.clone());
-    if let Ok(rows) = persistence.morph_projections().snapshot_all().await {
-        for record in rows {
-            let Some(state) = parse_object_state(&record.state) else {
-                tracing::warn!(
-                    morph_id = %record.morph_id,
-                    state = %record.state,
-                    "skipping morph projection row with unknown state during hydrate"
-                );
-                continue;
-            };
-            let content = match record.content.map(ContentBlock::from_value).transpose() {
-                Ok(content) => content,
-                Err(error) => {
-                    tracing::warn!(
-                        morph_id = %record.morph_id,
-                        error = %error,
-                        "skipping morph projection row with undecodable content during hydrate"
-                    );
-                    continue;
-                }
-            };
-            proj.morphs.insert(
-                record.morph_id.clone(),
-                MorphProjection {
-                    morph_id: record.morph_id,
-                    realm_id: record.realm_id,
-
-                    morph_kind: record.morph_kind,
-                    title: record.title,
-                    fields: serde_json::from_value(record.fields).unwrap_or_default(),
-                    schema_refs: serde_json::from_value(record.schema_refs).unwrap_or_default(),
-                    facets: serde_json::from_value(record.facets).unwrap_or_default(),
-                    versions: serde_json::from_value(record.versions).unwrap_or_default(),
-                    content,
-                    encrypted_content: record.encrypted_content,
-                    state,
-                    state_changed_at: record.state_changed_at,
-                    stage: record
-                        .stage
-                        .as_deref()
-                        .and_then(object_stage_from_wire_value),
-                    stage_changed_at: record.stage_changed_at,
-                    created_by: record.created_by,
-                    created_at: record.created_at,
-                    updated_by: record.updated_by,
-                    updated_at: record.updated_at,
-                },
-            );
-        }
-    }
-    // MLS KeyPackage projection — the claim selector reads ONLY this in-memory
+    // MLS KeyPackage projection â€” the claim selector reads ONLY this in-memory
     // map (`routing/mls.rs`), so without this rehydration the admin can never
     // claim a joined invitee_id's KeyPackage after a restart and admission stalls
     // ("waiting for a Welcome"). The durable `mls_key_packages` table is the
@@ -1547,7 +1488,7 @@ async fn hydrate_realm_directory_records(
             // explicit bootstrap `ak.member.state`, not by `ak.realm.create`.
             // Losing that transition silently breaks admin-side MLS admission: the
             // admin's synced roster shows only itself, `other_joined` stays
-            // false, and a newly-joined invitee_id is never claimed/Welcomed —
+            // false, and a newly-joined invitee_id is never claimed/Welcomed â€”
             // stuck "waiting for a Welcome" forever. Mirrors the live
             // projection in `routing/events/projection/realm.rs`.
             hydrate_realm_member_state_event(realms, record);
@@ -1686,7 +1627,7 @@ pub fn hydrate_realm_member_state_event(
     // authority used for membership or delivery admission.
     let member = member.signing_principal_id().clone();
     let Some(entry) = realms.get_mut(&realm_id) else {
-        // No directory entry yet (create event not seen / pruned) — nothing to
+        // No directory entry yet (create event not seen / pruned) â€” nothing to
         // attach the membership to.
         return;
     };

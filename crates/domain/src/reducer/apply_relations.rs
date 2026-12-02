@@ -121,9 +121,6 @@ impl ProjectionState {
         if let Some(space) = self.space_containers.get(ref_id) {
             return Some(space.realm_id.as_str());
         }
-        if let Some(morph) = self.morphs.get(ref_id) {
-            return Some(morph.realm_id.as_str());
-        }
         None
     }
 
@@ -438,7 +435,7 @@ fn apply_relation_patch(
     if let Some(rank) = patch_string_value(patch, "rank") {
         relation.rank = rank;
     }
-    apply_morph_fields_patch(&mut relation.fields, patch);
+    apply_relation_fields_patch(&mut relation.fields, patch);
 }
 
 fn relation_primary_domain_key(domain: &RelationPrimaryConflictDomain) -> String {
@@ -486,7 +483,6 @@ fn relation_scope_check_object(relation: &ColandRelationState) -> Value {
 fn relation_endpoint_needs_projection(endpoint: &str) -> bool {
     arkret_identifiers::SpaceId::new(endpoint).is_ok()
         || arkret_identifiers::StrandId::new(endpoint).is_ok()
-        || arkret_identifiers::MorphId::new(endpoint).is_ok()
         || arkret_identifiers::RelationId::new(endpoint).is_ok()
         || arkret_identifiers::EventId::new(endpoint).is_ok()
         || arkret_identifiers::MessageId::new(endpoint).is_ok()

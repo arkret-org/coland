@@ -184,7 +184,7 @@ async fn admit_context_attach(
         ));
     };
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
-    if crate::morph_projection_reads::human_realm_in_connection(conn, account).await?
+    if crate::human_account_identity::human_realm_in_connection(conn, account).await?
         != event.realm_id
     {
         return Err(denied("Sidecar attachment requires the owning Human PCR"));
@@ -284,7 +284,7 @@ pub(crate) async fn prepare_context_current(
     let mut conn = crate::pg_conn(pool).await?;
     conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
         sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *conn).await?;
-        let home=crate::morph_projection_reads::human_realm_in_connection(conn,controller).await?;
+        let home=crate::human_account_identity::human_realm_in_connection(conn,controller).await?;
         let realm=&home;
         let realm_stream = serde_json::to_value(CommitStreamRef::Realm { realm_id: realm.clone() })
             .map_err(PersistenceError::database)?;
@@ -385,7 +385,7 @@ async fn admit_enrollment(
         return Err(denied("private enrollment scope or controller differs"));
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm_id).await?;
-    if crate::morph_projection_reads::human_realm_in_connection(conn, owner).await? != *realm_id
+    if crate::human_account_identity::human_realm_in_connection(conn, owner).await? != *realm_id
         || crate::sidecar_membership_provenance::controller_in_connection(
             conn, realm_id, sidecar_id,
         )
@@ -472,7 +472,7 @@ pub(crate) async fn admit_in_connection(
     let body = event
         .as_sidecar_create()
         .map_err(PersistenceError::database)?;
-    if crate::morph_projection_reads::human_realm_in_connection(conn, controller).await?
+    if crate::human_account_identity::human_realm_in_connection(conn, controller).await?
         != event.realm_id
         || body.source_realm_id == event.realm_id
     {

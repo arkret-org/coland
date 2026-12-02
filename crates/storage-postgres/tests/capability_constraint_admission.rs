@@ -769,7 +769,7 @@ async fn grant_admission_requires_the_registered_strand_field_allowance_without_
         }]),
         serde_json::json!([{
             "constraint_kind":"field_access", "effect":"allow",
-            "applies_to_actions":["ak.morph.update"],
+            "applies_to_actions":["ak.space.update"],
             "allowed_write_fields":["content", "encrypted_content"]
         }]),
     ] {
@@ -778,7 +778,7 @@ async fn grant_admission_requires_the_registered_strand_field_allowance_without_
             &discussion,
             &discussion.head.authority_commit,
             &member,
-            &["ak.strand.update", "ak.morph.update"],
+            &["ak.strand.update", "ak.space.update"],
             constraints,
         )
         .await;

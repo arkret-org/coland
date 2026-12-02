@@ -362,7 +362,7 @@ pub(crate) async fn ordinary_delivery_guard(
         .execute(&mut **conn)
         .await
         .map_err(PersistenceError::database)?;
-    let pcr = crate::morph_projection_reads::human_realm_in_connection(conn, account).await?;
+    let pcr = crate::human_account_identity::human_realm_in_connection(conn, account).await?;
     let mut realms = input
         .realms
         .iter()
@@ -382,7 +382,7 @@ pub(crate) async fn ordinary_delivery_guard(
     for realm in &realms {
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     }
-    crate::morph_projection_reads::require_accepted_human_identity(
+    crate::human_account_identity::require_accepted_human_identity(
         conn,
         account,
         &pcr,

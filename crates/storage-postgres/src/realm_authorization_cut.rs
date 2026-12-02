@@ -2148,65 +2148,6 @@ impl RealmAuthorizationCut {
         Ok((target, facts))
     }
 
-    /// Qualify the exact fields of one native Morph projection. Current
-    /// membership is a precondition; it does not manufacture a MorphRead grant.
-    /// This registered read has no quota operation identity, so only an
-    /// unreserved literal/profile path or the explicitly registered owner path
-    /// can qualify it. All named global refusals still apply first.
-    pub(crate) fn require_native_projection_read(
-        &self,
-        target: &WireResourceSelector,
-        facts: &OperationFacts,
-        action: CapabilityActionId,
-        source: Option<IssuerAuthorityRef>,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<()> {
-        target.validate().map_err(PersistenceError::database)?;
-        if target.realm_id.as_ref() != Some(&self.realm_id)
-            || self.actor_membership.as_deref() != Some("join")
-            || self.lifecycle.terminal
-            || facts.read_fields.is_none()
-        {
-            return Err(capability_denied(
-                "native Morph read has no complete current target facts",
-            ));
-        }
-        if !matches!(
-            action,
-            CapabilityActionId::MorphRead
-                | CapabilityActionId::ObjectReadContent
-                | CapabilityActionId::ObjectReadMetadata
-                | CapabilityActionId::ObjectReadHistory
-        ) {
-            return Err(capability_denied(
-                "unregistered native projection read action",
-            ));
-        }
-        // MorphRead is not a supported OwnedAgent authority-source action.
-        // Only its independent literal/explicit owner path may qualify it.
-        let source = if action == CapabilityActionId::MorphRead {
-            None
-        } else {
-            source
-        };
-        let operation = AuthorizationOperation {
-            actor: &self.actor,
-            actions: &[action.as_str()],
-            target,
-            facts,
-            at,
-        };
-        let evaluation = self.evaluate_current_sources(&operation, &[], source)?;
-        let owner = self.actor_is_root_controller()
-            && arkret_policy::owner_may_author_action(action.as_str()).unwrap_or(false);
-        if evaluation.is_refusal() || (!owner && evaluation.unreserved().is_empty()) {
-            return Err(capability_denied(
-                "native Morph read lacks an unreserved registered action path",
-            ));
-        }
-        Ok(())
-    }
-
     /// Provider input reads Message content in addition to its Event envelope.
     /// Resolve positive authority only on the actual Message, while preserving
     /// the original global refusals on every known signed resource alias.
@@ -4179,12 +4120,7 @@ impl RealmAuthorizationCut {
         let family = kind
             .strip_prefix("ak.")
             .and_then(|rest| rest.split('.').next())
-            .filter(|family| {
-                matches!(
-                    *family,
-                    "strand" | "message" | "morph" | "space" | "relation"
-                )
-            })
+            .filter(|family| matches!(*family, "strand" | "message" | "space" | "relation"))
             .map(str::to_owned);
         let payload_id = |field: &str| {
             event

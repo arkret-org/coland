@@ -247,7 +247,7 @@ pub(super) async fn get_read_cursors(
 fn validate_read_scope(scope: &ReadCursorScope) -> Result<(), AppError> {
     // A read cursor supports only the realm/space/strand/thread subset of
     // the shared read-scope discriminator family (read-cursor.schema.json §2.2).
-    // The view/message/morph kinds belong only to receipts.
+    // The view/message kinds belong only to receipts.
     if !scope.kind.valid_for_read_cursor() {
         return Err(AppError::param_invalid(
             "read_scope.kind must be one of realm/space/strand/thread for a read cursor",

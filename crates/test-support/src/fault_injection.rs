@@ -601,9 +601,6 @@ impl coland_storage::EventProjectionStoreRegistry for FaultInjectingStore {
     fn object_current_snapshot(&self) -> &dyn coland_storage::ObjectCurrentSnapshotStore {
         self.inner.object_current_snapshot()
     }
-    fn morph_projections(&self) -> &dyn coland_storage::MorphProjectionStore {
-        self.inner.morph_projections()
-    }
     fn relation_current_states(&self) -> &dyn coland_storage::RelationCurrentStateStore {
         self.inner.relation_current_states()
     }

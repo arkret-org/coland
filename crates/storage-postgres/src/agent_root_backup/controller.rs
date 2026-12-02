@@ -32,7 +32,7 @@ pub(crate) async fn put_controller(
     }
     let mut held = DeliveryGuard::begin(pool).await?;
     let conn = held.connection();
-    let owner_pcr = crate::morph_projection_reads::human_realm_in_connection(conn, owner).await?;
+    let owner_pcr = crate::human_account_identity::human_realm_in_connection(conn, owner).await?;
     crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &owner_pcr).await?;
     if !crate::sidecar_access::is_owning_station_in_connection(conn, owner).await? {

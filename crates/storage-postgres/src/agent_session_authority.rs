@@ -593,7 +593,7 @@ async fn read_at_cut(
     use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
     let personal = purpose == Some(RealmPurpose::PrincipalControl)
         && matches!(target.scope, ScopeRef::Realm { .. })
-        && crate::morph_projection_reads::human_realm_in_connection(
+        && crate::human_account_identity::human_realm_in_connection(
             conn,
             &request.controller_account_id,
         )

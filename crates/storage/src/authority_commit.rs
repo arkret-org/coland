@@ -1652,17 +1652,6 @@ pub struct AccountContentDeliveryInput {
         arkret_models_collaboration::objects::query_projection::SpacePage,
         arkret_models_collaboration::objects::query_projection::StrandPage,
     )>,
-    pub morph_lists: Vec<(
-        arkret_wire::RealmId,
-        bool,
-        arkret_models_collaboration::objects::query_projection::MorphPage,
-    )>,
-    pub morph_documents: Vec<(
-        arkret_wire::RealmId,
-        arkret_wire::MorphId,
-        arkret_models_collaboration::objects::query_projection::DocumentMorphView,
-    )>,
-    pub morph_absences: Vec<(arkret_wire::RealmId, arkret_wire::MorphId)>,
     pub account_status_observations: Vec<AccountStatusCurrentObservation>,
     pub realm_lifecycle_reads: Vec<arkret_models_collaboration::governance::realm_governance::RealmLifecycleView>,
     pub realm_link_reads: Vec<(arkret_models_collaboration::governance::realm_governance::RealmLinkList, Option<Vec<String>>)>,
@@ -3283,34 +3272,6 @@ pub trait AuthorityCommitStore: Send + Sync {
         let _ = (realm_id, actor, include_terminal);
         Err(crate::PersistenceError::Internal(
             "accepted object projection delivery read is unavailable".into(),
-        ))
-    }
-
-    /// Native current Morph values rebuilt from complete accepted source chains.
-    async fn morph_list_for_actor(
-        &self,
-        _realm: &arkret_wire::RealmId,
-        _actor: &arkret_wire::ActorId,
-        _station: &arkret_wire::DidCoreId,
-        _include_terminal: bool,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::objects::query_projection::MorphPage>>
-    {
-        Err(crate::PersistenceError::Internal(
-            "native Morph list is unavailable".into(),
-        ))
-    }
-
-    async fn document_morph_for_actor(
-        &self,
-        _realm: &arkret_wire::RealmId,
-        _morph: &arkret_wire::MorphId,
-        _actor: &arkret_wire::ActorId,
-        _station: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::objects::query_projection::DocumentMorphView>,
-    > {
-        Err(crate::PersistenceError::Internal(
-            "native document Morph is unavailable".into(),
         ))
     }
 

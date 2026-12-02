@@ -30,7 +30,7 @@ pub struct EmptyResponseBody {}
 
 /// The SDK response retains its schema while its publication owns a live cut.
 pub struct GuardedJson<T> {
-    value: Result<T, arkret_wire::problem_details::Problem>,
+    value: T,
     guard: Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
 }
 
@@ -40,23 +40,7 @@ pub fn guarded_json_ok<T>(
     value: T,
     guard: Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
 ) -> GuardedJsonResult<T> {
-    Ok(GuardedJson {
-        value: Ok(value),
-        guard,
-    })
-}
-
-/// Publish an authorized absence with the same held cut as a successful body.
-pub fn guarded_json_not_found<T>(
-    guard: Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
-) -> GuardedJsonResult<T> {
-    let error = AppError::not_found("document Morph not found");
-    let problem = arkret_server::ProtocolRejection::new(error.code, error.message.to_string())
-        .into_problem(arkret_identifiers::new_prefixed_uuid7("ak:request:"));
-    Ok(GuardedJson {
-        value: Err(problem),
-        guard,
-    })
+    Ok(GuardedJson { value, guard })
 }
 
 impl<T: salvo::oapi::ToSchema> salvo::oapi::ToResponses for GuardedJson<T> {
@@ -73,36 +57,11 @@ impl<T: salvo::oapi::ToSchema> salvo::oapi::EndpointOutRegister for GuardedJson<
 
 impl<T: Serialize + Send> salvo::Scribe for GuardedJson<T> {
     fn render(self, res: &mut salvo::Response) {
-        let (value, mut guard) = match (self.value, self.guard) {
-            (Ok(value), None) => {
-                salvo::Scribe::render(Json(value), res);
-                return;
-            }
-            (Err(problem), None) => {
-                let status = salvo::http::StatusCode::from_u16(problem.status)
-                    .expect("registry status codes are valid HTTP statuses");
-                crate::error::render_problem_envelope(res, status, problem);
-                return;
-            }
-            (value, Some(guard)) => (value, guard),
+        let Some(mut guard) = self.guard else {
+            salvo::Scribe::render(Json(self.value), res);
+            return;
         };
-        let (value, content_type) = match value {
-            Ok(value) => (
-                arkret_canonical::canonical_json_bytes(&value),
-                "application/json; charset=utf-8",
-            ),
-            Err(problem) => {
-                res.status_code(
-                    salvo::http::StatusCode::from_u16(problem.status)
-                        .expect("registry status codes are valid HTTP statuses"),
-                );
-                (
-                    arkret_canonical::canonical_json_bytes(&problem),
-                    "application/problem+json",
-                )
-            }
-        };
-        let bytes = match value {
+        let bytes = match arkret_canonical::canonical_json_bytes(&self.value) {
             Ok(bytes) => bytes::Bytes::from(bytes),
             Err(_) => {
                 salvo::Scribe::render(salvo::http::StatusError::internal_server_error(), res);
@@ -111,7 +70,7 @@ impl<T: Serialize + Send> salvo::Scribe for GuardedJson<T> {
         };
         res.headers_mut().insert(
             salvo::http::header::CONTENT_TYPE,
-            salvo::http::HeaderValue::from_static(content_type),
+            salvo::http::HeaderValue::from_static("application/json; charset=utf-8"),
         );
         res.stream(async_stream::stream! {
             if !guard.prepare_handoff().await {
@@ -134,7 +93,7 @@ mod guarded_publication_tests {
     use futures_util::StreamExt;
     use salvo::Scribe as _;
 
-    use super::guarded_json_not_found;
+    use super::guarded_json_ok;
 
     struct HeldGuard {
         permit: tokio::sync::OwnedSemaphorePermit,
@@ -154,7 +113,7 @@ mod guarded_publication_tests {
     }
 
     #[tokio::test]
-    async fn authorized_absence_releases_cut_only_after_actual_404_body_frame() {
+    async fn authorized_read_releases_cut_only_after_body_frame() {
         let lock = Arc::new(tokio::sync::Semaphore::new(1));
         let finished = Arc::new(AtomicBool::new(false));
         let guard = HeldGuard {
@@ -163,19 +122,16 @@ mod guarded_publication_tests {
             allowed: true,
         };
         let mut response = salvo::Response::new();
-        guarded_json_not_found::<serde_json::Value>(Some(Box::new(guard)))
+        guarded_json_ok("authorized", Some(Box::new(guard)))
             .unwrap()
             .render(&mut response);
-        assert_eq!(
-            response.status_code,
-            Some(salvo::http::StatusCode::NOT_FOUND)
-        );
         assert!(lock.clone().try_acquire_owned().is_err());
         let mut body = response.take_body();
         let frame = body.next().await.unwrap().unwrap().into_data().unwrap();
-        let problem: arkret_wire::problem_details::Problem =
-            serde_json::from_slice(&frame).unwrap();
-        assert_eq!(problem.error_code(), Some(arkret_wire::ErrorCode::NotFound));
+        assert_eq!(
+            serde_json::from_slice::<String>(&frame).unwrap(),
+            "authorized"
+        );
         assert!(!finished.load(Ordering::SeqCst));
         assert!(lock.clone().try_acquire_owned().is_err());
         assert!(body.next().await.is_none());
@@ -184,7 +140,7 @@ mod guarded_publication_tests {
     }
 
     #[tokio::test]
-    async fn changed_time_authority_never_yields_a_404_absence_body() {
+    async fn changed_time_authority_never_yields_the_body() {
         let lock = Arc::new(tokio::sync::Semaphore::new(1));
         let finished = Arc::new(AtomicBool::new(false));
         let guard = HeldGuard {
@@ -193,7 +149,7 @@ mod guarded_publication_tests {
             allowed: false,
         };
         let mut response = salvo::Response::new();
-        guarded_json_not_found::<serde_json::Value>(Some(Box::new(guard)))
+        guarded_json_ok("authorized", Some(Box::new(guard)))
             .unwrap()
             .render(&mut response);
         let mut body = response.take_body();

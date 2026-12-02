@@ -944,30 +944,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    projection_morphs (pk) {
-        pk -> Int8,
-        id -> Bytea,
-        realm_id -> Text,
-        morph_kind -> Text,
-        title -> Nullable<Text>,
-        state -> Text,
-        state_changed_at -> Nullable<Timestamptz>,
-        stage -> Nullable<Text>,
-        stage_changed_at -> Nullable<Timestamptz>,
-        created_by -> Jsonb,
-        updated_by -> Nullable<Jsonb>,
-        fields -> Jsonb,
-        schema_refs -> Jsonb,
-        facets -> Jsonb,
-        versions -> Jsonb,
-        content -> Nullable<Jsonb>,
-        encrypted_content -> Nullable<Jsonb>,
-        created_at -> Timestamptz,
-        updated_at -> Nullable<Timestamptz>,
-    }
-}
-
-diesel::table! {
     push_devices (id) {
         id -> Text,
         actor_id -> Nullable<Text>,
@@ -1424,7 +1400,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     principal_resolutions,
     policy_current_states,
     projection_events,
-    projection_morphs,
     push_devices,
     push_hard_logout_journal,
     push_registration_handoff_intents,

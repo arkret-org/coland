@@ -67,7 +67,7 @@ async fn current(
     {
         return Err(denied());
     }
-    let realm = crate::morph_projection_reads::human_realm_in_connection(conn, owner).await?;
+    let realm = crate::human_account_identity::human_realm_in_connection(conn, owner).await?;
     crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &realm).await?;
     if let Some(sidecar) = sidecar

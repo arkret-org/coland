@@ -6360,37 +6360,6 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .await
     }
 
-    async fn morph_list_for_actor(
-        &self,
-        realm: &arkret_wire::RealmId,
-        actor: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-        include_terminal: bool,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::objects::query_projection::MorphPage>>
-    {
-        crate::morph_projection_reads::list_for_actor(
-            &self.pool,
-            realm,
-            actor,
-            station,
-            include_terminal,
-        )
-        .await
-    }
-
-    async fn document_morph_for_actor(
-        &self,
-        realm: &arkret_wire::RealmId,
-        morph: &arkret_wire::MorphId,
-        actor: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::objects::query_projection::DocumentMorphView>,
-    > {
-        crate::morph_projection_reads::document_for_actor(&self.pool, realm, morph, actor, station)
-            .await
-    }
-
     async fn realm_export_for_actor(
         &self,
         realm_id: &arkret_wire::RealmId,

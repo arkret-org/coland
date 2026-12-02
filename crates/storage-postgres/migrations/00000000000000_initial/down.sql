@@ -305,7 +305,6 @@ DROP TABLE IF EXISTS invite_directed_invitee_current_states CASCADE;
 DROP TABLE IF EXISTS event_approval_private_audit CASCADE;
 DROP TABLE IF EXISTS policy_action_current_states CASCADE;
 DROP TABLE IF EXISTS policy_current_states CASCADE;
-DROP TABLE IF EXISTS projection_morphs CASCADE;
 DROP TABLE IF EXISTS push_devices CASCADE;
 DROP TABLE IF EXISTS push_registration_handoff_intents CASCADE;
 DROP TABLE IF EXISTS push_hard_logout_journal CASCADE;

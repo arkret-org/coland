@@ -430,7 +430,6 @@ fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Even
         }),
         "object" => target.object_ref.as_ref().is_some_and(|expected| {
             let fields: &[&str] = match event.kind {
-                EventKind::MorphUpdate => &["morph_id"],
                 EventKind::ProfileUpdate | EventKind::ProfileRealmOverride => &["actor_profile_id"],
                 EventKind::StrandUpdate | EventKind::StrandTracksUpdate => &["strand_id"],
                 _ => &["target_ref", "object_ref"],

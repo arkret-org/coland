@@ -145,7 +145,7 @@ async fn require_personal_root_writer(
                 .await?
                 .ok_or_else(denied)?;
         if !crate::sidecar_access::is_owning_station_in_connection(conn, &owner).await?
-            || crate::morph_projection_reads::human_realm_in_connection(conn, &owner).await?
+            || crate::human_account_identity::human_realm_in_connection(conn, &owner).await?
                 != *realm_id
         {
             return Err(denied());

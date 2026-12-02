@@ -2,6 +2,7 @@
 pub(super) mod governor;
 mod history;
 mod proof;
+pub(crate) use proof::verify_original_retirement;
 mod receipt;
 use arkret_models_crypto::{
     ContentRecoveryScopeCleanupAuthorization, ContentRecoveryScopeCleanupRequestBody,

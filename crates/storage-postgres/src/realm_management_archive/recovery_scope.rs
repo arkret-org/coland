@@ -4,7 +4,6 @@ use arkret_models_crypto::{
     ContentEndpoint, ContentRecoveryInventoryEntry,
     ContentRecoveryScopeCleanupAuthorization as Auth,
     ContentRecoveryScopeCleanupResponseBody as Response, ContentRetiredScopeCleanup,
-    ContentScopeRetirementProof,
 };
 use arkret_wire::{EventId, Hash, RealmId, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult, RecoveryScopeCleanupSource as Source};
@@ -177,58 +176,14 @@ impl ArchivedIntent {
             (None, None, None, None) => Ok(()),
             (Some(cleanup), Some(source), Some(resolution), Some(evidence)) => {
                 self.bind_source(source)?;
-                cleanup.validate_shape().map_err(invalid)?;
-                let proof = &cleanup.retirement_proof;
-                let (ContentScopeRetirementProof::Removed {
-                    attested_at,
-                    verification_method,
-                    signature,
-                    governance_station_id,
-                    request_digest,
-                    ..
+                if !evidence.is_object() || !self.challenges.iter().any(|c| c.source == *source) {
+                    return Err(invalid(
+                        "original retirement source or coverage evidence absent",
+                    ));
                 }
-                | ContentScopeRetirementProof::Terminated {
-                    attested_at,
-                    verification_method,
-                    signature,
-                    governance_station_id,
-                    request_digest,
-                    ..
-                }) = proof;
-                if !evidence.is_object()
-                    || request_digest != &self.request_digest
-                    || resolution.service_kind != "station"
-                    || resolution.service_id != *governance_station_id
-                    || source.attestation.destination_service_id != *governance_station_id
-                    || *attested_at < source.attestation.attested_at
-                    || *attested_at >= source.attestation.expires_at
-                    || !self.challenges.iter().any(|c| c.source == *source)
-                {
-                    return Err(invalid("incomplete original retirement source or method"));
-                }
-                let doc = arkret_identity::authenticated_service_document_at(
-                    resolution,
-                    governance_station_id,
-                    *attested_at,
-                )
-                .map_err(invalid)?;
-                arkret_identity::validate_verification_method_relationship(
-                    &doc,
-                    verification_method,
-                    &doc.id,
-                    arkret_identity::DidVerificationRelationship::AssertionMethod,
-                )
-                .map_err(invalid)?;
-                let key =
-                    arkret_identity::public_key_material_from_document(&doc, verification_method)
-                        .map_err(invalid)?;
-                if !arkret_signatures::proof::verify_detached_ed25519_signature(
-                    &key,
-                    &proof.signing_bytes().map_err(invalid)?,
-                    signature.signature.as_str(),
-                ) {
-                    return Err(invalid("governor's archived retirement signature changed"));
-                }
+                crate::security_transactions::verify_original_retirement(
+                    cleanup, source, resolution,
+                )?;
                 Ok(())
             }
             _ => Err(invalid("partial archived retirement")),

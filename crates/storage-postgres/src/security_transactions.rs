@@ -29,6 +29,7 @@ mod recovery_cleanup;
 mod recovery_inventory;
 mod recovery_predecessor;
 mod recovery_scope_cleanup;
+pub(crate) use recovery_scope_cleanup::verify_original_retirement;
 mod recovery_unit;
 pub(crate) mod rekey_exclusions;
 mod replacement_freshness;

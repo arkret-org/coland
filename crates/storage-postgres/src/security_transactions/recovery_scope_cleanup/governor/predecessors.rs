@@ -10,20 +10,23 @@ use serde_json::{Value, json};
 use super::{admissions_closed, unavailable};
 use crate::{AsyncPgConnection, JsonPayloadRow};
 
-async fn original_source(
+pub(super) async fn original_source(
     conn: &mut AsyncPgConnection,
     digest: &str,
     actor: &arkret_wire::ActorId,
     scope: &arkret_wire::ScopeRef,
     genesis: &arkret_wire::EventId,
 ) -> PersistenceResult<Option<Value>> {
-    Ok(sql_query("SELECT jsonb_build_object('source',convert_from(o.retirement_source,'UTF8')::jsonb,
+    let row=sql_query("SELECT jsonb_build_object('source',convert_from(o.retirement_source,'UTF8')::jsonb,
         'proof',o.retirement_proof,'evidence',o.retirement_evidence,'method',o.retirement_resolution) AS payload
         FROM content_recovery_cleanup_intents i JOIN content_recovery_scope_obligations o ON o.intent_id=i.id
         WHERE i.custodian='governor' AND i.request_digest=$1 AND i.actor_id=$2 AND i.effective_scope=$3
         AND i.genesis_event_ref=$4 AND o.retirement_proof IS NOT NULL FOR SHARE OF o,i")
         .bind::<Text,_>(digest).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(genesis.as_str())
-        .get_result::<JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?.map(|row|row.payload))
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(row) = row else { return Ok(None) };
+    super::proof::verify_held(conn, &row.payload).await?;
+    Ok(Some(row.payload))
 }
 
 fn verified_source(value: &Value) -> PersistenceResult<Source> {

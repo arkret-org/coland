@@ -240,6 +240,21 @@ async fn observe(
         if retained["native"].is_null() || retained["resolution"].is_null() {
             return Err(unavailable("incomplete original retirement"));
         }
+        let digest = auth.intent_digest().map_err(unavailable)?;
+        let held = predecessors::original_source(
+            conn,
+            digest.as_str(),
+            actor,
+            scope,
+            &entry.genesis_event_ref,
+        )
+        .await?
+        .ok_or_else(|| unavailable("original retirement source is absent"))?;
+        if held["proof"] != *result || held["evidence"] != retained["native"] {
+            return Err(unavailable(
+                "retained retirement does not match its original",
+            ));
+        }
         predecessors::settle(conn, source, &cleanup, &retained["native"], false).await?;
         return Ok(Some(proof::deliver(auth, caller, cleanup, governor)?));
     }

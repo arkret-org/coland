@@ -138,6 +138,67 @@ async fn locate(
     Ok(located)
 }
 
+struct OriginSigner {
+    destination: arkret_wire::DidCoreId,
+    method: arkret_wire::DidUrl,
+    history: arkret_models_identity::AuthenticatedServiceResolution,
+    key: std::sync::Arc<ed25519_dalek::SigningKey>,
+    authority_expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl OriginSigner {
+    fn sign(
+        &self,
+        request: &RequestBody,
+        reservation: &coland_storage::RecoveryScopeCleanupReservation,
+    ) -> coland_storage::PersistenceResult<Source> {
+        let unavailable = |error: String| {
+            coland_storage::PersistenceError::Conflict(format!(
+                "revision_unavailable: cleanup issuer {error}"
+            ))
+        };
+        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let expires = (at + chrono::Duration::seconds(300)).min(self.authority_expires_at);
+        let unsigned = Unsigned {
+            replacement: &reservation.replacement,
+            inventory_digest: &request.inventory_digest,
+            inventory_entry: &reservation.inventory_entry,
+            destination_service_id: &self.destination,
+            predecessor_authorization_event_refs: &reservation.predecessor_authorization_event_refs,
+            nonce_base64url: &request.nonce_base64url,
+            delivery_challenge_base64url: &request.delivery_challenge_base64url,
+            verification_method: &self.method,
+            attested_at: at,
+            expires_at: expires,
+        };
+        let bytes = Authorization::signing_bytes_for(&unsigned)
+            .map_err(|error| unavailable(error.to_string()))?;
+        let signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
+            self.method.as_str(),
+            &self.key.sign(&bytes).to_bytes(),
+        )
+        .map_err(|error| unavailable(error.to_string()))?;
+        Ok(Source {
+            attestation: Authorization {
+                replacement: reservation.replacement.clone(),
+                inventory_digest: request.inventory_digest.clone(),
+                inventory_entry: reservation.inventory_entry.clone(),
+                destination_service_id: self.destination.clone(),
+                predecessor_authorization_event_refs: reservation
+                    .predecessor_authorization_event_refs
+                    .clone(),
+                nonce_base64url: request.nonce_base64url.clone(),
+                delivery_challenge_base64url: request.delivery_challenge_base64url.clone(),
+                verification_method: self.method.clone(),
+                attested_at: at,
+                expires_at: expires,
+                signature,
+            },
+            origin_resolution: self.history.clone(),
+        })
+    }
+}
+
 #[salvo::oapi::endpoint(operation_id="ak.self.mls.command.reconcile_recovery_scope",request_body=RequestBody,tags("mls.rs"))]
 pub(super) async fn reconcile(
     aa: AuthArgs,
@@ -178,29 +239,15 @@ pub(super) async fn reconcile(
     let source = match reserved {
         Admission::Issued(original) => original,
         Admission::Reserved(_) => {
-            let method = state
-                .service_verification_method("notary-key")
-                .map_err(|_| unavailable())?;
-            let history=crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await?;
-            let key = state.notary_signing_key();
-            let until = located
-                .authority
-                .current_assertion_expires_at()
-                .ok_or_else(unavailable)?;
-            let issue=|reserved:&coland_storage::RecoveryScopeCleanupReservation|->coland_storage::PersistenceResult<Source>{
-                let err=|message:String|coland_storage::PersistenceError::Conflict(format!("revision_unavailable: cleanup issuer {message}"));
-                let at=arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-                let expires=(at+chrono::Duration::seconds(300)).min(until);
-                let unsigned=Unsigned{replacement:&reserved.replacement,inventory_digest:&request.inventory_digest,
-                    inventory_entry:&reserved.inventory_entry,destination_service_id:destination,
-                    predecessor_authorization_event_refs:&reserved.predecessor_authorization_event_refs,nonce_base64url:&request.nonce_base64url,
-                    delivery_challenge_base64url:&request.delivery_challenge_base64url,verification_method:&method,attested_at:at,expires_at:expires};
-                let bytes=Authorization::signing_bytes_for(&unsigned).map_err(|e|err(e.to_string()))?;
-                let signature=arkret_signatures::keypackages::keypackage_signature_from_bytes(method.as_str(),&key.sign(&bytes).to_bytes()).map_err(|e|err(e.to_string()))?;
-                Ok(Source{attestation:Authorization{replacement:reserved.replacement.clone(),inventory_digest:request.inventory_digest.clone(),
-                    inventory_entry:reserved.inventory_entry.clone(),destination_service_id:destination.clone(),predecessor_authorization_event_refs:reserved.predecessor_authorization_event_refs.clone(),
-                    nonce_base64url:request.nonce_base64url.clone(),delivery_challenge_base64url:request.delivery_challenge_base64url.clone(),
-                    verification_method:method.clone(),attested_at:at,expires_at:expires,signature},origin_resolution:history.clone()})
+            let signer = OriginSigner {
+                destination: destination.clone(),
+                method: state.service_verification_method("notary-key").map_err(|_| unavailable())?,
+                history: crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await?,
+                key: state.notary_signing_key(),
+                authority_expires_at: located.authority.current_assertion_expires_at().ok_or_else(unavailable)?,
+            };
+            let issue = |reservation: &coland_storage::RecoveryScopeCleanupReservation| {
+                signer.sign(&request, reservation)
             };
             let Admission::Issued(original) = bound
                 .native(state, &session, &request, Some(&issue), None)

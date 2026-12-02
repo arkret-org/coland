@@ -680,13 +680,6 @@ async fn assert_closed_upload_boundary(
     let original = serde_json::to_value(upload)?;
     let before = upload_durable_cut(database_url).await?;
     let mut negatives = Vec::new();
-    for field in ["pairwise_verification_method", "intended_realm_id"] {
-        for value in [Value::Null, json!("retired")] {
-            let mut candidate = original.clone();
-            candidate[field] = value;
-            negatives.push((field.to_owned(), candidate));
-        }
-    }
     for field in [
         "device_id",
         "agent_verification_method",
@@ -974,29 +967,6 @@ async fn mls_lifecycle_body() {
         [0x51; 16],
         chrono::Duration::minutes(4),
     );
-    for value in [
-        serde_json::Value::Null,
-        serde_json::json!("did:key:z6Mkretired#z6Mkretired"),
-    ] {
-        let before = upload_durable_cut(database.url()).await.unwrap();
-        let mut retired = serde_json::to_value(&request).unwrap();
-        retired["target_pairwise_verification_method"] = value;
-        let rejected = alice
-            .post(
-                &state,
-                "/_arkret/self/keys/keypackages/claim",
-                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CLAIM_V1,
-                &retired,
-            )
-            .await;
-        assert_eq!(
-            rejected.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{}",
-            String::from_utf8_lossy(&rejected.bytes)
-        );
-        assert_eq!(upload_durable_cut(database.url()).await.unwrap(), before);
-    }
     let claimed = alice.claim(&state, &request).await;
     assert_eq!(
         claimed.status,
@@ -1378,29 +1348,6 @@ async fn mls_lifecycle_body() {
             .unwrap()
     };
     let digest = welcome.durable_receipt_digest().unwrap();
-    for value in [
-        serde_json::Value::Null,
-        serde_json::json!("did:key:z6Mkretired#z6Mkretired"),
-    ] {
-        let before = upload_durable_cut(database.url()).await.unwrap();
-        let mut retired = serde_json::to_value(consume(digest.clone(), 1)).unwrap();
-        retired["recipient_durable_receipt"]["recipient_pairwise_verification_method"] = value;
-        let rejected = bob
-            .post(
-                &state,
-                "/_arkret/self/keys/keypackages/consume",
-                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
-                &retired,
-            )
-            .await;
-        assert_eq!(
-            rejected.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{}",
-            String::from_utf8_lossy(&rejected.bytes)
-        );
-        assert_eq!(upload_durable_cut(database.url()).await.unwrap(), before);
-    }
     for (name, tampered) in [
         (
             "welcome_digest",

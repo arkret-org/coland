@@ -7,7 +7,6 @@ const TEST_STRAND: &str = "ak:strand:ATXlnYLuNA5AB7Pide0IGeEtDJ6YeQ19_FUbKXtjQhu
 const TEST_STRAND_2: &str = "ak:strand:AbGG69lPDSbhcQKggUhmn2pvWMDjx2tZmKL9GHisS290";
 const TEST_SPACE: &str = "ak:space:ATu1E_hCvaxzpXDswPMlN3ypwETWAa7O994Etg387rA6";
 const TEST_RELATION: &str = "ak:relation:AZEvldDJcWI9IRHqP2BMibDDfc59Ax_LwrbsrQmeD6Ml";
-const TEST_CIRCLE: &str = "ak:circle:AQk4t8f1mPAFEQjKNzmTl_TZMxmpSbc_1ldQlxRUZBZ7";
 const TEST_ISSUER: &str = "ak:did_core:web:alice.example";
 const TEST_SUBJECT: &str = "ak:did_core:web:bob.example";
 const TEST_STATION: &str = "ak:did_core:web:coland.example";
@@ -57,7 +56,7 @@ fn relation_create_effective_scope_ban_is_owned_by_the_payload_schema() {
             "kind": "references",
             "from_ref": TEST_STRAND,
             "to_ref": TEST_STRAND_2,
-            "effective_scope": {"kind": "circle", "circle_id": TEST_CIRCLE}
+            "effective_scope": {"kind": "realm", "realm_id": TEST_REALM}
         }}),
     );
     assert_eq!(validate_relation_operation_payload(&stamped), Ok(()));
@@ -75,7 +74,7 @@ fn relation_update_rejects_effective_scope_patch_paths() {
     );
     assert_eq!(validate_relation_operation_payload(&canonical), Ok(()));
 
-    for path in ["effective_scope", "effective_scope.circle_id"] {
+    for path in ["effective_scope", "effective_scope.realm_id"] {
         let patched = wire_operation(
             arkret_wire::EventKind::RelationUpdate,
             json!({"relation_id": TEST_RELATION, "patch": {path: {"$op": "set", "value": "x"}}}),

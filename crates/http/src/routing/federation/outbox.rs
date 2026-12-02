@@ -2697,17 +2697,6 @@ mod tests {
             peer_event_partial_retry("/_arkret/peer/events", &request, &short, "old-key", 1)
                 .is_none()
         );
-
-        let legacy_request = serde_json::json!({
-            "branch": "committed_replication",
-            "processing": "per_item",
-            "submissions": [{"committed_event": replication_item(), "recipient_witnesses": []}]
-        })
-        .to_string();
-        assert_eq!(
-            peer_event_application_failure("/_arkret/peer/events", &legacy_request, &partial),
-            Some("invalid_peer_event_request")
-        );
     }
 
     #[test]

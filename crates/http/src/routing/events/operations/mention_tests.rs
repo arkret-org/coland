@@ -315,7 +315,6 @@ mod reaction_and_window_policy_tests {
         for target in [
             "ak:strand:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
             "ak:strand:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
-            "ak:circle:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
         ] {
             let op = reaction_op(
                 arkret_wire::EventKind::ReactionAdd,

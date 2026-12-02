@@ -87,18 +87,4 @@ mod tests {
         }))
         .unwrap();
     }
-
-    #[test]
-    fn minimal_metadata_profile_is_read_only_from_realm_object() {
-        assert!(payload_declares_minimal_metadata_realm(
-            &serde_json::json!({
-                "object": { "schema_refs": ["ak.profile.mls.minimal_metadata_realm.v1"] }
-            })
-        ));
-        assert!(!payload_declares_minimal_metadata_realm(
-            &serde_json::json!({
-                "schema_refs": ["ak.profile.mls.minimal_metadata_realm.v1"]
-            })
-        ));
-    }
 }

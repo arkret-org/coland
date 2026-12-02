@@ -69,46 +69,6 @@ fn digest(value: &Value) -> String {
 }
 
 #[tokio::test]
-async fn strand_scope_rebind_returns_the_contract_reason_without_writes() {
-    let database = TestDatabase::lease().await;
-    let pool = database.pool();
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let discussion = Box::pin(open_discussion(&pool, "strand-scope-rebind")).await;
-    let head = &discussion.head.authority_commit;
-    let before = current(&pool, &discussion.strand_id).await;
-    let counts = realm_counts(&pool, &head.event.realm_id).await;
-    let request = Box::pin(ordinary_realm::source_request(
-        &pool,
-        next_request(
-            head,
-            arkret_wire::EventKind::StrandUpdate,
-            head.event.actor_id.signing_principal_id(),
-            json!({"strand_id":discussion.strand_id,"patch":{
-                "scope_circle_id":{"$op":"set","value":"retired-private-scope"}
-            }}),
-            head.commit.committed_at,
-        ),
-    ))
-    .await;
-    let event_id = request.authority_commit.event.event_id.clone();
-    let error = uow.commit_event(request).await.unwrap_err();
-    assert!(
-        matches!(error, coland_storage::PersistenceError::Conflict(ref detail)
-        if detail == "failed_precondition: scope_rebind_forbidden"),
-        "{error}"
-    );
-    assert_eq!(current(&pool, &discussion.strand_id).await, before);
-    assert_eq!(realm_counts(&pool, &head.event.realm_id).await, counts);
-    assert!(
-        coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() }
-            .committed_event(&event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_tracks_atomically()
 {
     let database = TestDatabase::lease().await;

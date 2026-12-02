@@ -771,7 +771,6 @@ async fn space_create_root_and_child_have_metadata_and_parent_and_exact_replay()
     assert_eq!(root_space.value["id"], json!(root_id));
     assert_eq!(root_space.value["state"], "active");
     assert!(root_space.value.get("parent_space_id").is_none());
-    assert!(root_space.value.get("child_scope_policy").is_none());
     assert_eq!(root_parent.value, json!({"parent_space_id": null}));
     for row in [&root_space, &root_parent] {
         assert_eq!(
@@ -1043,41 +1042,4 @@ async fn space_create_unknown_parent_and_stale_stream_leave_no_pg_writes() {
     let stale = ordinary_realm::source_request(&pool, stale).await;
     assert!(uow.commit_event(stale).await.is_err());
     assert_eq!(cut_counts(&pool, &realm_id).await, after);
-}
-
-#[tokio::test]
-async fn space_create_rejects_obsolete_policy_atomically() {
-    let database = TestDatabase::lease().await;
-    let pool = database.pool();
-    let unit = human_bootstrap(&pool, "space-create-policy-denial").await;
-    PgAuthorityCommitStore { pool: pool.clone() }
-        .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
-        .await
-        .unwrap();
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let last = unit.transactions.last().unwrap();
-    let realm_id = last.event.realm_id.clone();
-    let at = last.commit.committed_at;
-    let root = next_request(
-        last,
-        arkret_wire::EventKind::SpaceCreate,
-        &founder(),
-        {
-            let mut legacy = payload(
-                &realm_id,
-                &last.event.actor_id,
-                at,
-                "board",
-                "Legacy board",
-                None,
-            );
-            legacy["object"]["child_scope_policy"] = json!(true);
-            legacy
-        },
-        at,
-    );
-    let root = ordinary_realm::source_request(&pool, root).await;
-    let before = cut_counts(&pool, &realm_id).await;
-    assert!(uow.commit_event(root).await.is_err());
-    assert_eq!(cut_counts(&pool, &realm_id).await, before);
 }

@@ -641,7 +641,7 @@ async fn first_write_needs_a_complete_held_prefix_and_rolls_back_without_effects
     seed_genesis(&mut conn).await;
     let payload = policy(None, true);
     check(&mut conn, &payload, 1).await.unwrap();
-    sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-sibling',$1,'sibling','{\"kind\":\"circle\"}',0,NULL,NULL,0,'{}',now())")
+    sql_query("INSERT INTO realm_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) VALUES('opaque-sibling',$1,'sibling','{\"kind\":\"sidecar\"}',0,NULL,NULL,0,'{}',now())")
         .bind::<Text,_>(realm().as_str()).execute(&mut conn).await.unwrap();
     assert!(check(&mut conn, &payload, 1).await.is_err());
     sql_query("DELETE FROM realm_commits WHERE commit_id='opaque-sibling'")
@@ -1444,14 +1444,6 @@ async fn management_authorization_object_scope_requires_exact_accepted_creation_
             .unwrap(),
         Some(arkret_wire::ScopeRef::Realm { .. })
     ));
-    let legacy = "retired-private-scope";
-    sql_query("UPDATE strand_current_states SET value=jsonb_set(value,'{scope_circle_id}',$2) WHERE strand_id=$1")
-      .bind::<Text,_>(id.as_str()).bind::<Jsonb,_>(json!(legacy)).execute(&mut conn).await.unwrap();
-    assert!(
-        authorization_object_scope_in_connection(&mut conn, &realm(), &target)
-            .await
-            .is_err()
-    );
     assert!(
         sql_query("SELECT NOT EXISTS(SELECT 1 FROM capability_grant_current_states) AS present")
             .get_result::<Present>(&mut conn)

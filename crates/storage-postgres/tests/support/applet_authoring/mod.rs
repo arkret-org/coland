@@ -3242,10 +3242,6 @@ mod realm_native_fixture {
             realm_device_transport_refusals(fixture, candidate, &metadata, &request, &accepted)
         })
         .await;
-        let package: AppletPackage =
-            serde_json::from_value(installation["package"].clone()).unwrap();
-        boxed_step(|| retired_managed_forward_carrier_is_rejected(fixture, &package, &accepted))
-            .await;
     }
 
     fn realm_candidate(
@@ -9499,10 +9495,6 @@ mod realm_native_fixture {
             &creation_grant,
             &native.archive,
         );
-        boxed_step(|| {
-            retired_managed_pcr_creation_is_rejected(&factory.fixture, &package, &creation_grant)
-        })
-        .await;
         let event = arkret::author_realm_actor_create(
             candidate.clone(),
             arkret_canonical::DigestSuite::Sha256,

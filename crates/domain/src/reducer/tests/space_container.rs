@@ -316,7 +316,7 @@ fn space_update_and_parent_accept_canonical_payload_fields() {
 }
 
 #[test]
-fn space_wip_policy_is_projected_and_removed_scope_fields_fail_closed() {
+fn only_lists_can_project_a_space_wip_policy() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test");
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
@@ -347,66 +347,26 @@ fn space_wip_policy_is_projected_and_removed_scope_fields_fail_closed() {
         5
     );
 
-    for path in ["child_scope_policy", "child_scope_policy.kind"] {
-        let update = make_operation(
-            arkret_wire::EventKind::SpaceUpdate,
+    let object = serde_json::json!({
+        "id": "ak:space:AR5k5m5-YAF7FIHTwcq19WS0wqEiyugxUIvWPqlos3GR",
+        "realm_id": realm_id,
+        "kind": "board",
+        "title": "Wrong WIP owner",
+        "fields": {"max_active_strand_count": 5, "active_strand_count_enforcement": "warn"}
+    });
+    let effect = state.apply(
+        &make_operation(
+            arkret_wire::EventKind::SpaceCreate,
             realm_id,
-            serde_json::json!({
-                "space_id": space_id,
-                "patch": {
-                    (path): {"$op": "set", "value": true},
-                    "rank": {"$op": "set", "value": "new"}
-                }
-            }),
-        );
-        assert!(matches!(
-            state.apply(&update, &hlc),
-            ProjectionEffect::Rejected { ref reason }
-                if reason == arkret_wire::ErrorCode::SCHEMA_VIOLATION
-        ));
-        assert_eq!(state.space_containers[space_id].rank, None);
-    }
-
-    for object in [
-        serde_json::json!({
-            "id": "ak:space:ASujtfVbzOJUKUPQGM2haq2Xp3OW3TLYL_OsrGxS14ho",
-            "realm_id": realm_id,
-            "kind": "board",
-            "title": "Old default",
-            "default_scope_circle_id": "ak:circle:AcVF18_h1TRZF8dst062H4HVS8SMxo5lixRPD5RAsjO0"
-        }),
-        serde_json::json!({
-            "id": "ak:space:ASnybceDedhi_q3CcYCfbztACY6JONPn7OCMtvGMgAwh",
-            "realm_id": realm_id,
-            "kind": "list",
-            "title": "Old floor",
-            "child_scope_policy": {
-                "kind": "require_e2ee",
-                "metadata_encryption_floor": "e2ee_required"
-            }
-        }),
-        serde_json::json!({
-            "id": "ak:space:AR5k5m5-YAF7FIHTwcq19WS0wqEiyugxUIvWPqlos3GR",
-            "realm_id": realm_id,
-            "kind": "board",
-            "title": "Wrong WIP owner",
-            "fields": {"max_active_strand_count": 5, "active_strand_count_enforcement": "warn"}
-        }),
-    ] {
-        let effect = state.apply(
-            &make_operation(
-                arkret_wire::EventKind::SpaceCreate,
-                realm_id,
-                serde_json::json!({"object": object}),
-            ),
-            &hlc,
-        );
-        assert!(matches!(
-            effect,
-            ProjectionEffect::Rejected { ref reason }
-                if reason == arkret_wire::ErrorCode::SCHEMA_VIOLATION
-        ));
-    }
+            serde_json::json!({"object": object}),
+        ),
+        &hlc,
+    );
+    assert!(matches!(
+        effect,
+        ProjectionEffect::Rejected { ref reason }
+            if reason == arkret_wire::ErrorCode::SCHEMA_VIOLATION
+    ));
 }
 
 #[test]

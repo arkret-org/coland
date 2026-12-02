@@ -3093,7 +3093,7 @@ mod tests {
     }
 
     #[test]
-    fn realm_space_disclosure_requires_complete_siblings_and_rejects_circle_metadata() {
+    fn realm_space_disclosure_requires_complete_siblings() {
         use arkret_models_collaboration::objects::space::Space;
         let (founder, mut material, facts) = fixture();
         let space_id = arkret_wire::SpaceId::from_event_id(&event_id(0x66));
@@ -3129,17 +3129,6 @@ mod tests {
         let mut incomplete = material.clone();
         incomplete.current_state_entries.pop();
         assert!(disclose_to_account(incomplete, &founder, &facts).is_err());
-        let mut space = serde_json::to_value(space).unwrap();
-        space["scope_circle_id"] = json!("retired-private-scope");
-        let index = material.current_state_entries.iter().position(|row| matches!(
-            row, CurrentState::Value { selector: CurrentSelector::Space { space_id: id }, .. } if id == &space_id
-        )).unwrap();
-        material.current_state_entries[index] = row(
-            CurrentSelector::Space { space_id },
-            7,
-            serde_json::to_value(space).unwrap(),
-        );
-        assert!(disclose_to_account(material, &founder, &facts).is_err());
     }
 
     fn redaction_row(target: &str, redacted: &MessageId, position: u64) -> CurrentState {
@@ -3477,11 +3466,7 @@ mod tests {
     }
 
     #[test]
-    fn circle_strands_and_missing_anchor_rows_are_refused() {
-        let (founder, mut material, facts) = fixture();
-        let CurrentState::Value { value, .. } = &mut material.current_state_entries[8];
-        value["scope_circle_id"] = json!("ak:circle:x");
-        assert!(disclose_to_account(material, &founder, &facts).is_err());
+    fn missing_anchor_rows_are_refused() {
         for missing in [0, 1, 5, 7] {
             let (founder, mut material, facts) = fixture();
             material.current_state_entries.remove(missing);

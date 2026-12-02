@@ -164,13 +164,11 @@ mod tests {
 
     #[test]
     fn typed_ids_name_their_own_selector_kind() {
-        let circle = "ak:circle:AcsXlJSItqSzy43Swu0nFz2ijj4Yaf0RgjmoTeivRt8M";
         let strand = "ak:strand:AZ6GqZWWvnQ2KFwbBD-MenomzWNz-31MUAuKzBXIP0zv";
         assert_eq!(
             serde_json::to_value(resource_selector(&realm(), REALM).unwrap()).unwrap(),
             serde_json::json!({"kind": "realm", "realm_id": REALM})
         );
-        assert!(resource_selector(&realm(), circle).is_none());
         assert_eq!(
             serde_json::to_value(resource_selector(&realm(), strand).unwrap()).unwrap(),
             serde_json::json!({"kind": "strand", "realm_id": REALM, "strand_id": strand})

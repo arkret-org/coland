@@ -403,11 +403,8 @@ fn insert_resolved_agent_action(state: &AppState, message: &Operation, resolutio
 
 #[tokio::test]
 async fn act_on_behalf_agent_requires_participation_bit() {
-    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
-    let realm_id = arkret_identifiers::RealmId::new(
-        "ak:realm:AT2g1B8NlsTQnu9kxPR0nPvh-bVNWGGMseceRnfLYwih".to_owned(),
-    )
-    .unwrap();
+    let (fixture, state, realm_id) =
+        Box::pin(crate::routing::events::agent_fixture::joined_agent()).await;
     let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, false).await;
     let grant = install_projected_grant(
@@ -437,11 +434,8 @@ async fn act_on_behalf_agent_requires_participation_bit() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_requires_authorization_ref_covering_action() {
-    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
-    let realm_id = arkret_identifiers::RealmId::new(
-        "ak:realm:AZeoe8skvYdUZma_1pH3dCWvAy7ap4MWYRpM5f16O5yw".to_owned(),
-    )
-    .unwrap();
+    let (fixture, state, realm_id) =
+        Box::pin(crate::routing::events::agent_fixture::joined_agent()).await;
     let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
@@ -502,11 +496,8 @@ async fn act_on_behalf_agent_non_message_write_requires_authorization_ref() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_strand_write_requires_agent_context() {
-    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
-    let realm_id = arkret_identifiers::RealmId::new(
-        "ak:realm:AUfNT7qSwkDpB8SgZULB6UEnLA6DCqyGx6yfhKn-RnJj".to_owned(),
-    )
-    .unwrap();
+    let (fixture, state, realm_id) =
+        Box::pin(crate::routing::events::agent_fixture::joined_agent()).await;
     let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(
@@ -569,11 +560,8 @@ async fn agent_member_target_uses_sender_for_agent_write_detection() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_relation_write_rejects_context_authorization_mismatch() {
-    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
-    let realm_id = arkret_identifiers::RealmId::new(
-        "ak:realm:ASX9zvSqYNXNYx7VQIbISCPKKTvGMcKOCnY1RxTDpEgU".to_owned(),
-    )
-    .unwrap();
+    let (fixture, state, realm_id) =
+        Box::pin(crate::routing::events::agent_fixture::joined_agent()).await;
     let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let envelope_grant = install_projected_grant(
@@ -1122,11 +1110,8 @@ async fn profile_accountability_is_judged_at_the_commit_time_coordinate() {
 
 #[tokio::test]
 async fn act_on_behalf_agent_selection_and_grant_do_not_replace_accepted_current_or_approval() {
-    let (fixture, state) = Box::pin(crate::routing::events::agent_fixture::admitted_agent()).await;
-    let realm_id = arkret_identifiers::RealmId::new(
-        "ak:realm:AY3EjcWF5Gxh89mCnOZzpF_bpwVEmMWIXv9IkSHmVmMD".to_owned(),
-    )
-    .unwrap();
+    let (fixture, state, realm_id) =
+        Box::pin(crate::routing::events::agent_fixture::joined_agent()).await;
     let agent = fixture.agent.principal_id.as_str();
     register_agent_selection(&state, &realm_id, agent, true, true).await;
     let grant = install_projected_grant(

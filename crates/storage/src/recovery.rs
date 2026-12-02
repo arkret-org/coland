@@ -588,9 +588,9 @@ pub struct RecoveryScopeCleanupDelivery<'a> {
 pub enum RecoveryScopeCleanupAdmission {
     NotFound,
     CurrentStatusRequired,
-    Reserved(RecoveryScopeCleanupReservation),
-    Issued(RecoveryScopeCleanupSource),
-    Accepted(arkret_models_crypto::ContentRecoveryScopeCleanupSelfResponseBody),
+    Reserved(Box<RecoveryScopeCleanupReservation>),
+    Issued(Box<RecoveryScopeCleanupSource>),
+    Accepted(Box<arkret_models_crypto::ContentRecoveryScopeCleanupSelfResponseBody>),
     FailedPrecondition,
 }
 

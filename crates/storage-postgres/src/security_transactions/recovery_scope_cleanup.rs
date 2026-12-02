@@ -155,7 +155,7 @@ pub(super) async fn reserve(
         if let Some(delivery) = delivery {
             receipt::accept(conn, intent_id, request, &inventory, &source, delivery).await?
         } else {
-            Admission::Issued(source)
+            Admission::Issued(Box::new(source))
         }
     } else if let Some(issue) = issuer.filter(|_| was_reserved) {
         let source = issue(&reservation)?;
@@ -194,9 +194,9 @@ pub(super) async fn reserve(
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
-        Admission::Issued(source)
+        Admission::Issued(Box::new(source))
     } else {
-        Admission::Reserved(reservation)
+        Admission::Reserved(Box::new(reservation))
     };
     let now = chrono::Utc::now();
     if episode.expires_at <= now || scope.is_some_and(|s| !s.permits(now)) {

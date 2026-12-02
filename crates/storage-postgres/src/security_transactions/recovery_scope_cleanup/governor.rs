@@ -137,10 +137,7 @@ pub(in super::super) async fn reconcile(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let outcome = observe(
-        conn, intent, source, caller, governor, &group, &native, &key,
-    )
-    .await;
+    let outcome = observe(conn, intent, source, caller, governor, &group, &native).await;
     let (state, response) = match outcome {
         Ok(Some(result)) => (
             if matches!(result, Response::Pending(_)) {
@@ -200,11 +197,11 @@ async fn observe(
     governor: &Governor<'_>,
     group: &MlsGroupCurrentRecord,
     native: &history::History,
-    key: &str,
 ) -> PersistenceResult<Option<Response>> {
     let auth = &source.attestation;
     let entry = &auth.inventory_entry;
     let scope = &entry.effective_scope;
+    let key = &crate::mls_group_current_states::scope_key(scope)?;
     let actor = &auth.replacement.actor_id;
     let record = sql_query(
         "SELECT jsonb_build_object('proof',retirement_proof,'excluded',excluded_endpoints,

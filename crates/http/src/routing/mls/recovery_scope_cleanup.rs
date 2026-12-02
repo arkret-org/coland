@@ -48,8 +48,8 @@ fn service_error(error: coland_services::ServiceError) -> AppError {
 }
 
 enum Bound {
-    Human(coland_storage::HumanPcrHistoryReader),
-    Agent(coland_storage::AccountContentDeliveryInput),
+    Human(Box<coland_storage::HumanPcrHistoryReader>),
+    Agent(Box<coland_storage::AccountContentDeliveryInput>),
 }
 impl Bound {
     fn reader(&self) -> Reader<'_> {
@@ -260,21 +260,19 @@ pub(super) async fn reconcile(
         crate::app_error!(SchemaViolation, "invalid recovery scope cleanup request")
     })?;
     let mut bound = if session.agent_session().is_some() {
-        Bound::Agent(
-            crate::routing::events::own_agent_operation(
-                state,
-                &session,
-                ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
-            )
-            .await
-            .map_err(|_| missing())?,
+        let input = crate::routing::events::own_agent_operation(
+            state,
+            &session,
+            ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
         )
+        .await
+        .map_err(|_| missing())?;
+        Bound::Agent(Box::new(input))
     } else {
-        Bound::Human(
-            pcr_history::standard_reader(state, &session)
-                .await
-                .map_err(|_| missing())?,
-        )
+        let reader = pcr_history::standard_reader(state, &session)
+            .await
+            .map_err(|_| missing())?;
+        Bound::Human(Box::new(reader))
     };
     let reserved = bound.native(state, &session, &request, None, None).await?;
     let located = locate(state, &request.effective_scope).await?;
@@ -375,7 +373,7 @@ pub(super) async fn reconcile(
         .await?
     {
         Admission::Accepted(value) => guarded_json_ok(
-            value,
+            *value,
             Some(bound.delivery_guard(state, &session, &request).await?),
         ),
         Admission::FailedPrecondition => Err(failed()),

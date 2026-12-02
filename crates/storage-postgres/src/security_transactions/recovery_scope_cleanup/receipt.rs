@@ -116,7 +116,7 @@ pub(super) async fn accept(
         super::super::recovery_cleanup::publish(conn, inventory).await?;
     }
     Ok(result
-        .map(Admission::Accepted)
+        .map(|response| Admission::Accepted(Box::new(response)))
         .unwrap_or(Admission::FailedPrecondition))
 }
 

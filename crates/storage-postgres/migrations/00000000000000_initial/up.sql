@@ -3424,6 +3424,7 @@ CREATE TABLE content_recovery_cleanup_receipts (
     self_request JSONB NOT NULL,
     peer_response BYTEA,
     authority_bundle JSONB NOT NULL,
+    authority_methods JSONB NOT NULL CHECK(jsonb_typeof(authority_methods)='array'),
     original_resolution JSONB,
     delivery_resolution JSONB,
     PRIMARY KEY(intent_id,challenge),

@@ -1142,6 +1142,14 @@ pub trait SecurityTransactionPort: Send + Sync {
         .into())
     }
 
+    async fn agent_cleanup_handoff(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    >;
+
     async fn agent_content_recovery_preparation(
         &self,
         _input: &coland_storage::AccountContentDeliveryInput,
@@ -1304,6 +1312,18 @@ impl SecurityTransactionService {
     ) -> crate::ServiceResult<coland_storage::HumanPcrHistoryRead<Vec<u8>>> {
         self.transactions
             .read_content_inventory(reader, authorization, reference)
+            .await
+    }
+
+    pub async fn agent_cleanup_handoff(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    > {
+        self.transactions
+            .agent_cleanup_handoff(input, authorization)
             .await
     }
 

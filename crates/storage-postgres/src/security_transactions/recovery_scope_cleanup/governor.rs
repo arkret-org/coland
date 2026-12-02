@@ -397,3 +397,51 @@ async fn verify_predecessors(
     }
     Ok(())
 }
+
+/// The group send gate uses local RFC isolation and admission facts immediately.
+/// It does not wait for a former participant or the owning Station to poll.
+pub(in super::super) async fn require_sendable(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    key: &str,
+) -> PersistenceResult<()> {
+    #[derive(diesel::QueryableByName)]
+    struct Obligation {
+        #[diesel(sql_type=Binary)]
+        source_bytes: Vec<u8>,
+        #[diesel(sql_type=Nullable<Jsonb>)]
+        proof: Option<serde_json::Value>,
+    }
+    let rows=sql_query("SELECT c.source_bytes,o.retirement_proof AS proof FROM content_recovery_scope_obligations o
+        JOIN content_recovery_cleanup_challenges c ON c.intent_id=o.intent_id AND c.challenge_base64url=o.first_challenge
+        WHERE o.scope_key=$1 ORDER BY o.intent_id FOR SHARE OF o,c")
+        .bind::<Text,_>(key).get_results::<Obligation>(&mut *conn).await.map_err(PersistenceError::database)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let denied = || coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict();
+    let group = crate::mls_group_current_states::locked_group(conn, key)
+        .await?
+        .ok_or_else(|| unavailable("missing governed group"))?;
+    for row in rows {
+        if row
+            .proof
+            .as_ref()
+            .is_some_and(|p| p["state"] == "terminated")
+        {
+            return Err(denied());
+        }
+        let source: Source = serde_json::from_slice(&row.source_bytes).map_err(unavailable)?;
+        if source.attestation.inventory_entry.effective_scope != *scope {
+            return Err(unavailable("scope obligation conflicts with group"));
+        }
+        let native = history::read(conn, &source.attestation, &group).await?;
+        if native.old_leaf_present
+            || !admissions_closed(conn, &source, key).await?
+            || !removals(conn, &native, key).await?
+        {
+            return Err(denied());
+        }
+    }
+    Ok(())
+}

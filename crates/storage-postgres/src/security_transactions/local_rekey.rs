@@ -254,6 +254,13 @@ pub(crate) async fn accept(
         super::federated_rekey::governor_entry(conn, event, &recovery).await?
     };
     let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
+    let retired = sql_query("SELECT retirement_proof AS payload FROM content_recovery_scope_obligations
+        WHERE scope_key=$1 AND authorization_event_ref=$2 AND genesis_event_ref=$3 AND retirement_proof IS NOT NULL FOR SHARE")
+        .bind::<Text,_>(&key).bind::<Text,_>(auth.as_str()).bind::<Text,_>(entry.genesis_event_ref.as_str())
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if retired.is_some() {
+        return Err(invalid("scope already has an immutable retirement"));
+    }
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?
         .ok_or_else(|| invalid("missing accepted group"))?;
@@ -417,6 +424,7 @@ pub(crate) async fn require_sendable(
     scope: &ScopeRef,
 ) -> PersistenceResult<()> {
     let key = crate::mls_group_current_states::scope_key(scope)?;
+    super::recovery_scope_cleanup::require_sendable(conn, scope, &key).await?;
     let unresolved = sql_query(
         "WITH obligations AS (
              SELECT x.authorization_event_ref
@@ -425,6 +433,8 @@ pub(crate) async fn require_sendable(
              SELECT e.authorization_event_ref
              FROM content_recovery_episodes e JOIN content_recovery_census_sources s USING(authorization_event_ref)
              WHERE s.effective_scope=$2 AND e.security_completed_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM content_recovery_scope_obligations g WHERE g.scope_key=$1
+                   AND g.authorization_event_ref=e.authorization_event_ref)
          )
          SELECT to_jsonb(o.authorization_event_ref) AS payload FROM obligations o
          WHERE NOT EXISTS (

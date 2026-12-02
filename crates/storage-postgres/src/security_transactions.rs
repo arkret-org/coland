@@ -677,6 +677,22 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         recovery_inventory::read(&self.pool, reader, authorization, reference).await
     }
 
+    async fn agent_cleanup_handoff(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+    ) -> PersistenceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    > {
+        agent_recovery_episode::preparation_for_operation(
+            &self.pool,
+            input,
+            authorization,
+            arkret_wire::ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
+        )
+        .await
+    }
+
     async fn agent_content_recovery_preparation(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,

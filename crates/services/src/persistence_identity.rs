@@ -1483,6 +1483,20 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .await?)
     }
 
+    async fn agent_cleanup_handoff(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+    ) -> crate::ServiceResult<
+        coland_storage::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    > {
+        Ok(self
+            .0
+            .security_transactions()
+            .agent_cleanup_handoff(input, authorization)
+            .await?)
+    }
+
     async fn agent_content_recovery_preparation(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,

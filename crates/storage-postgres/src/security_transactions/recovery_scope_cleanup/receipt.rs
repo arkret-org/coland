@@ -86,12 +86,12 @@ pub(super) async fn accept(
         .await
         .map_err(super::governor::conflict)?;
     sql_query("INSERT INTO content_recovery_cleanup_receipts(intent_id,challenge,accepted_at,self_request,peer_response,
-        authority_bundle,original_resolution,delivery_resolution) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+        authority_bundle,original_resolution,delivery_resolution,authority_methods) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
         ON CONFLICT(intent_id,challenge) DO NOTHING")
         .bind::<BigInt,_>(intent).bind::<Text,_>(&request.delivery_challenge_base64url).bind::<Timestamptz,_>(at)
         .bind::<Jsonb,_>(json!(request)).bind::<Nullable<Binary>,_>(delivery.response.map(arkret_canonical::canonical_json_bytes).transpose().map_err(unavailable)?)
         .bind::<Jsonb,_>(json!(route)).bind::<Nullable<Jsonb>,_>(delivery.original_resolution.map(|r|json!(r)))
-        .bind::<Nullable<Jsonb>,_>(delivery.delivery_resolution.map(|r|json!(r))).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Nullable<Jsonb>,_>(delivery.delivery_resolution.map(|r|json!(r))).bind::<Jsonb,_>(json!(route_methods(route,delivery.keys)?)).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if let Some(Response::Retired(retired)) = delivery.response {
         let cleanup = json!(retired.cleanup);
         let key = crate::mls_group_current_states::scope_key(&request.effective_scope)?;
@@ -118,4 +118,147 @@ pub(super) async fn accept(
     Ok(result
         .map(Admission::Accepted)
         .unwrap_or(Admission::FailedPrecondition))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HistoricalMethod {
+    method: arkret_wire::DidUrl,
+    at: chrono::DateTime<chrono::Utc>,
+    key: arkret_signatures::PublicKeyMaterial,
+}
+
+fn route_methods(
+    bundle: &arkret_wire::RealmAuthorityBundle,
+    keys: &arkret_identity::RealmAuthorityKeyMap,
+) -> PersistenceResult<Vec<HistoricalMethod>> {
+    use arkret_identity::realm_authority_chain::RealmAuthorityKeyDirectory as _;
+    let mut signatures = vec![&bundle.genesis_commit.signature];
+    for transition in &bundle.authority_transitions {
+        signatures.extend([
+            &transition.change_commit.signature,
+            &transition.handoff.old_authority_signature,
+            &transition.handoff.new_authority_acceptance_signature,
+        ]);
+    }
+    signatures
+        .into_iter()
+        .map(|s| {
+            Ok(HistoricalMethod {
+                method: s.verification_method.clone(),
+                at: s.created_at,
+                key: keys
+                    .public_key_at(&s.verification_method, s.created_at)
+                    .ok_or_else(|| unavailable("native historical route signer missing"))?,
+            })
+        })
+        .collect()
+}
+
+/// Replay the Station's first qualified delivery at its accepted cut. A later
+/// expiry or Station key rotation does not invalidate an accepted result.
+pub(in super::super) async fn verify_retained(
+    conn: &mut AsyncPgConnection,
+    inventory: &ContentRecoveryInventory,
+    item: &arkret_models_crypto::ContentScopeCleanup,
+) -> PersistenceResult<()> {
+    use arkret_models_crypto::ContentScopeCleanup;
+    let (scope, genesis) = match item {
+        ContentScopeCleanup::Removed {
+            effective_scope,
+            genesis_event_ref,
+            ..
+        }
+        | ContentScopeCleanup::Terminated {
+            effective_scope,
+            genesis_event_ref,
+            ..
+        } => (effective_scope, genesis_event_ref),
+        ContentScopeCleanup::Rekeyed { .. } => return Ok(()),
+    };
+    #[derive(diesel::QueryableByName)]
+    struct Receipt {
+        #[diesel(sql_type=Timestamptz)]
+        accepted_at: chrono::DateTime<chrono::Utc>,
+        #[diesel(sql_type=Jsonb)]
+        self_request: serde_json::Value,
+        #[diesel(sql_type=Binary)]
+        source_bytes: Vec<u8>,
+        #[diesel(sql_type=Binary)]
+        peer_response: Vec<u8>,
+        #[diesel(sql_type=Binary)]
+        response_bytes: Vec<u8>,
+        #[diesel(sql_type=Jsonb)]
+        authority_bundle: serde_json::Value,
+        #[diesel(sql_type=Jsonb)]
+        authority_methods: serde_json::Value,
+        #[diesel(sql_type=Jsonb)]
+        original_resolution: serde_json::Value,
+        #[diesel(sql_type=Jsonb)]
+        delivery_resolution: serde_json::Value,
+    }
+    let r=sql_query("SELECT r.accepted_at,r.self_request,c.source_bytes,r.peer_response,c.response_bytes,
+        r.authority_bundle,r.authority_methods,r.original_resolution,r.delivery_resolution FROM content_recovery_cleanup_intents i
+        JOIN content_recovery_cleanup_challenges c ON c.intent_id=i.id
+        JOIN content_recovery_cleanup_receipts r ON r.intent_id=c.intent_id AND r.challenge=c.challenge_base64url
+        WHERE i.custodian='origin' AND i.replacement=$1 AND i.effective_scope=$2 AND i.genesis_event_ref=$3
+        AND c.observed_state='retired' ORDER BY r.accepted_at,r.challenge LIMIT 1 FOR SHARE OF i,c,r")
+        .bind::<Jsonb,_>(json!(inventory.replacement)).bind::<Jsonb,_>(json!(scope)).bind::<Text,_>(genesis.as_str())
+        .get_result::<Receipt>(&mut *conn).await.map_err(unavailable)?;
+    let request: Request = serde_json::from_value(r.self_request).map_err(unavailable)?;
+    let source: Source = serde_json::from_slice(&r.source_bytes).map_err(unavailable)?;
+    let response: Response = serde_json::from_slice(&r.peer_response).map_err(unavailable)?;
+    let Response::Retired(retired) = &response else {
+        return Err(unavailable("unexpected retained pending observation"));
+    };
+    let digest = arkret_crypto::content_history::recovery_inventory_digest(inventory)
+        .map_err(unavailable)?;
+    if source.attestation.replacement != inventory.replacement
+        || source.attestation.inventory_digest != digest
+        || !inventory
+            .entries
+            .contains(&source.attestation.inventory_entry)
+        || request.authorization_event_ref != inventory.authorization_event_ref
+        || source.attestation.inventory_entry.effective_scope != *scope
+        || source.attestation.inventory_entry.genesis_event_ref != *genesis
+        || json!(retired.cleanup) != json!(item)
+    {
+        return Err(unavailable(
+            "retained proof differs from its native inventory",
+        ));
+    }
+    let methods: Vec<HistoricalMethod> =
+        serde_json::from_value(r.authority_methods).map_err(unavailable)?;
+    let mut keys = arkret_identity::RealmAuthorityKeyMap::new();
+    for m in methods {
+        keys.insert_at(&m.method, m.at, m.key);
+    }
+    let bundle: arkret_wire::RealmAuthorityBundle =
+        serde_json::from_value(r.authority_bundle).map_err(unavailable)?;
+    let freshness = arkret_identity::RealmAuthorityFreshness::new(
+        r.accepted_at,
+        bundle.current_assertion.nonce.clone(),
+    );
+    let authority = arkret_identity::verify_realm_authority_bundle(&bundle, &freshness, &keys)
+        .map_err(unavailable)?;
+    let original = serde_json::from_value(r.original_resolution).map_err(unavailable)?;
+    let delivery = serde_json::from_value(r.delivery_resolution).map_err(unavailable)?;
+    let projected = arkret_identity::content_scope_cleanup::verify_content_scope_cleanup_delivery(
+        &response,
+        &source,
+        Some(&original),
+        Some(&delivery),
+        &authority,
+        r.accepted_at,
+    )
+    .map_err(unavailable)?;
+    projected
+        .validate_for_request(&request)
+        .map_err(unavailable)?;
+    if arkret_canonical::canonical_json_bytes(&projected).map_err(unavailable)? != r.response_bytes
+    {
+        return Err(unavailable(
+            "retained qualified projection differs from original",
+        ));
+    }
+    Ok(())
 }

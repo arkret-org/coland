@@ -35,6 +35,7 @@ async fn results(
         let Some(result) = scope_results.remove(&key) else {
             return Ok(None);
         };
+        super::recovery_scope_cleanup::verify_retained(conn, inv, &result).await?;
         ordered.push(result);
     }
     if !scope_results.is_empty() {

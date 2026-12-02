@@ -579,6 +579,7 @@ pub struct RecoveryScopeCleanupDelivery<'a> {
     pub response: Option<&'a arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>,
     pub authority: &'a arkret_identity::VerifiedRealmAuthority,
     pub bundle: &'a arkret_wire::RealmAuthorityBundle,
+    pub keys: &'a arkret_identity::RealmAuthorityKeyMap,
     pub original_resolution: Option<&'a arkret_models_identity::AuthenticatedServiceResolution>,
     pub delivery_resolution: Option<&'a arkret_models_identity::AuthenticatedServiceResolution>,
 }
@@ -638,6 +639,14 @@ pub trait SecurityTransactionStore: Send + Sync {
 
     /// Observe an existing, current-holder-bound native episode. This read
     /// never creates an episode or accepts caller-provided inventory material.
+    async fn agent_cleanup_handoff(
+        &self,
+        input: &crate::AccountContentDeliveryInput,
+        authorization: &arkret_wire::EventId,
+    ) -> PersistenceResult<
+        crate::HumanPcrHistoryRead<arkret_models_crypto::ContentRecoveryPreparation>,
+    >;
+
     async fn agent_content_recovery_preparation(
         &self,
         _input: &crate::AccountContentDeliveryInput,

@@ -14,7 +14,9 @@ use coland_storage::{
 };
 use diesel::sql_query;
 use diesel::sql_types::{Array, BigInt, Binary, Jsonb, Text};
+pub(super) use governor::require_sendable;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
+pub(super) use receipt::verify_retained;
 use serde_json::json;
 
 use super::{agent_recovery_episode, content_recovery_preparation as episodes, recovery_inventory};

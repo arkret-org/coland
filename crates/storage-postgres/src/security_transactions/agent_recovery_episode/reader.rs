@@ -306,14 +306,22 @@ pub(in super::super) async fn preparation(
     input: &AccountContentDeliveryInput,
     authorization: &EventId,
 ) -> PersistenceResult<HumanPcrHistoryRead<ContentRecoveryPreparation>> {
-    let Some((read, scope)) = qualify(
+    preparation_for_operation(
         pool,
         input,
         authorization,
         ServiceOperationId::SELF_MLS_CONTENT_RECOVERY_RESOURCE_GET_V1,
     )
-    .await?
-    else {
+    .await
+}
+
+pub(in super::super) async fn preparation_for_operation(
+    pool: &crate::PgPool,
+    input: &AccountContentDeliveryInput,
+    authorization: &EventId,
+    operation: &'static str,
+) -> PersistenceResult<HumanPcrHistoryRead<ContentRecoveryPreparation>> {
+    let Some((read, scope)) = qualify(pool, input, authorization, operation).await? else {
         return Ok(HumanPcrHistoryRead::NotApplicable);
     };
     Ok(scope.guard(episodes::preparation_result(read)))

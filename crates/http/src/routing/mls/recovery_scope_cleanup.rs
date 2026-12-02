@@ -58,6 +58,49 @@ impl Bound {
             Self::Agent(i) => Reader::Agent(i),
         }
     }
+    async fn delivery_guard(
+        &mut self,
+        state: &AppState,
+        session: &SessionRecord,
+        request: &RequestBody,
+    ) -> Result<Box<dyn coland_storage::AccountContentDeliveryGuard>, AppError> {
+        use coland_storage::HumanPcrHistoryRead;
+        let authorization = &request.authorization_event_ref;
+        for attempt in 0..2 {
+            let read = match self {
+                Self::Agent(input) => {
+                    state
+                        .security_transactions()
+                        .agent_cleanup_handoff(input, authorization)
+                        .await
+                }
+                Self::Human(reader) => {
+                    state
+                        .security_transactions()
+                        .human_content_recovery_preparation(reader, authorization)
+                        .await
+                }
+            }
+            .map_err(service_error)?;
+            match read {
+                HumanPcrHistoryRead::Ready { guard, .. } => return Ok(guard),
+                HumanPcrHistoryRead::CurrentStatusRequired => {
+                    let Self::Human(reader) = self else {
+                        return Err(missing());
+                    };
+                    if attempt == 1 {
+                        return Err(unavailable());
+                    }
+                    pcr_history::resolve_current_status(state, session, reader)
+                        .await
+                        .map_err(|_| unavailable())?;
+                }
+                HumanPcrHistoryRead::NotApplicable => return Err(missing()),
+            }
+        }
+        Err(unavailable())
+    }
+
     async fn native(
         &mut self,
         state: &AppState,
@@ -204,7 +247,7 @@ pub(super) async fn reconcile(
     aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<SelfResponse> {
+) -> GuardedJsonResult<SelfResponse> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa
         .authenticated_session(state, req)
@@ -323,6 +366,7 @@ pub(super) async fn reconcile(
         response: response.as_ref(),
         authority: &current.authority,
         bundle: &current.bundle,
+        keys: &current.keys,
         original_resolution: original_history.as_ref(),
         delivery_resolution: delivery_history.as_ref(),
     };
@@ -330,7 +374,10 @@ pub(super) async fn reconcile(
         .native(state, &session, &request, None, Some(&delivery))
         .await?
     {
-        Admission::Accepted(value) => json_ok(value),
+        Admission::Accepted(value) => guarded_json_ok(
+            value,
+            Some(bound.delivery_guard(state, &session, &request).await?),
+        ),
         Admission::FailedPrecondition => Err(failed()),
         _ => Err(unavailable()),
     }

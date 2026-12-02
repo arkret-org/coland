@@ -5713,6 +5713,45 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
             .await
             .unwrap();
     }
+    // Reopen and anchor the new join before replaying both deliveries from the old one.
+    let rejoin = membership_request(&leave.authority_commit, bob.clone(), &bob, "join");
+    assert_ne!(
+        join.authority_commit.commit.commit_id,
+        rejoin.authority_commit.commit.commit_id
+    );
+    assert_eq!(
+        store
+            .install_committed_replica(&member_replica(&rejoin, true))
+            .await
+            .unwrap(),
+        CommittedReplicaOutcome::Stored
+    );
+    anchor_at_join(&store, &unit, &rejoin, vec![joined_row(&rejoin, &bob)]).await;
+    for original in [&first, &late] {
+        store
+            .queue_replicated_welcomes(
+                &commit.authority_commit.event,
+                &commit.authority_commit.commit,
+                Some(&genesis_ref),
+                std::slice::from_ref(original),
+                commit.authority_commit.commit.committed_at,
+            )
+            .await
+            .unwrap();
+    }
+    use coland_storage::DeviceMessageStore as _;
+    let endpoint = coland_storage::RecipientQueueSelector::HumanDevice {
+        recipient: device.principal_id.to_string(),
+        device_id: device.device_id.clone(),
+    };
+    let queue = coland_storage_postgres::PgDeviceMessageStore { pool: pool.clone() };
+    assert!(
+        queue
+            .list_recipient_deliveries(&endpoint, 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(recipient_winner_count(&pool).await, 2);
     #[derive(diesel::QueryableByName)]
     struct Original {
@@ -5722,15 +5761,17 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         state: String,
     }
     let mut conn = pool.get().await.unwrap();
-    let original = diesel::sql_query(
-        "SELECT delivery_json,state FROM mls_welcome_deliveries WHERE keypackage_claim_ref=$1",
-    )
-    .bind::<Text, _>(&late_id)
-    .get_result::<Original>(&mut *conn)
-    .await
-    .unwrap();
-    assert_eq!(original.delivery_json, serde_json::json!(late.delivery));
-    assert_eq!(original.state, "invalidated");
+    for original in [&first, &late] {
+        let row = diesel::sql_query(
+            "SELECT delivery_json,state FROM mls_welcome_deliveries WHERE keypackage_claim_ref=$1",
+        )
+        .bind::<Text, _>(original.delivery.keypackage_claim_ref.as_str())
+        .get_result::<Original>(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(row.delivery_json, serde_json::json!(original.delivery));
+        assert_eq!(row.state, "invalidated");
+    }
     drop(conn);
     let binding = coland_storage_postgres::PgMlsKeyPackageStore { pool: pool.clone() }
         .get_claim_welcome_binding(&late_id)

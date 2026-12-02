@@ -13,6 +13,8 @@ use diesel::sql_types::{Array, BigInt, Binary, Jsonb, Nullable, Text};
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 use serde_json::json;
 
+mod predecessors;
+
 use super::super::content_recovery_source::original_in_scope;
 use super::{history, proof, unavailable};
 use crate::{AsyncPgConnection, JsonPayloadRow};
@@ -193,7 +195,7 @@ async fn observe(
     let actor = &auth.replacement.actor_id;
     let record = sql_query(
         "SELECT jsonb_build_object('proof',retirement_proof,'excluded',excluded_endpoints,
-        'native',retirement_evidence,'resolution',retirement_resolution) AS payload
+        'native',retirement_evidence,'resolution',retirement_resolution,'satisfied',satisfaction) AS payload
         FROM content_recovery_scope_obligations WHERE intent_id=$1 FOR UPDATE",
     )
     .bind::<BigInt, _>(intent)
@@ -205,7 +207,11 @@ async fn observe(
         WHERE scope_key=$1 AND authorization_event_ref=$2 AND step='external' AND isolation_commit_id IS NOT NULL")
         .bind::<Text,_>(key).bind::<Text,_>(auth.replacement.authorization_event_ref.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if rekeyed.is_some() {
+    if rekeyed.is_some()
+        || record
+            .as_ref()
+            .is_some_and(|r| !r.payload["satisfied"].is_null())
+    {
         return Ok(None);
     }
     if let Some(result) = record
@@ -221,7 +227,7 @@ async fn observe(
         if retained["native"].is_null() || retained["resolution"].is_null() {
             return Err(unavailable("incomplete original retirement"));
         }
-        verify_predecessors(conn, source).await?;
+        predecessors::settle(conn, source, &cleanup, &retained["native"], false).await?;
         return Ok(Some(proof::deliver(auth, caller, cleanup, governor)?));
     }
     let terminal = terminal(conn, scope).await?;
@@ -251,7 +257,6 @@ async fn observe(
     if !admissions_closed(conn, source, key).await? {
         return Ok(pending());
     }
-    verify_predecessors(conn, source).await?;
     if terminal.is_none() && !removals(conn, native, key).await? {
         return Ok(pending());
     }
@@ -272,8 +277,9 @@ async fn observe(
         retirement_resolution=$4,retirement_evidence=$5 WHERE intent_id=$1 AND retirement_proof IS NULL")
         .bind::<BigInt,_>(intent).bind::<Jsonb,_>(json!(cleanup))
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(source).map_err(unavailable)?)
-        .bind::<Jsonb,_>(json!(governor.resolution)).bind::<Jsonb,_>(evidence)
+        .bind::<Jsonb,_>(json!(governor.resolution)).bind::<Jsonb,_>(&evidence)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    predecessors::settle(conn, source, &cleanup, &evidence, true).await?;
     Ok(Some(proof::deliver(auth, caller, cleanup, governor)?))
 }
 
@@ -368,35 +374,6 @@ async fn removals(
         }
     }
     Ok(true)
-}
-
-async fn verify_predecessors(
-    conn: &mut AsyncPgConnection,
-    source: &Source,
-) -> PersistenceResult<()> {
-    let auth = &source.attestation;
-    let refs: Vec<_> = auth
-        .predecessor_authorization_event_refs
-        .iter()
-        .map(|r| r.as_str())
-        .collect();
-    let rows=sql_query("SELECT jsonb_build_array(i.authorization_event_ref,o.retirement_proof,
-        o.excluded_endpoints,o.retirement_evidence) AS payload FROM content_recovery_cleanup_intents i
-        LEFT JOIN content_recovery_scope_obligations o ON o.intent_id=i.id WHERE i.custodian='governor' AND i.actor_id=$1
-        AND i.effective_scope=$2 AND i.genesis_event_ref=$3 AND i.authorization_event_ref=ANY($4) FOR SHARE OF i")
-        .bind::<Jsonb,_>(json!(auth.replacement.actor_id)).bind::<Jsonb,_>(json!(auth.inventory_entry.effective_scope))
-        .bind::<Text,_>(auth.inventory_entry.genesis_event_ref.as_str()).bind::<Array<Text>,_>(&refs)
-        .get_results::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
-    if rows.len() != refs.len()
-        || rows
-            .iter()
-            .any(|r| r.payload[1].is_null() || r.payload[2].is_null() || r.payload[3].is_null())
-    {
-        return Err(unavailable(
-            "linked predecessor needs original security coverage",
-        ));
-    }
-    Ok(())
 }
 
 /// The group send gate uses local RFC isolation and admission facts immediately.

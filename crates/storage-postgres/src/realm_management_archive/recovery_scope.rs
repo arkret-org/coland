@@ -37,6 +37,7 @@ struct Obligation {
     retirement_source: Option<Source>,
     retirement_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
     retirement_evidence: Option<Value>,
+    satisfaction: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,7 +67,7 @@ pub(super) async fn export(
         'obligation',(SELECT jsonb_build_object('first_challenge',o.first_challenge,'excluded_endpoints',o.excluded_endpoints,
             'first_native_evidence',o.first_native_evidence,'retirement_proof',o.retirement_proof,
             'retirement_source',convert_from(o.retirement_source,'UTF8')::jsonb,'retirement_resolution',o.retirement_resolution,
-            'retirement_evidence',o.retirement_evidence) FROM content_recovery_scope_obligations o WHERE o.intent_id=i.id))
+            'retirement_evidence',o.retirement_evidence,'satisfaction',o.satisfaction) FROM content_recovery_scope_obligations o WHERE o.intent_id=i.id))
         AS payload FROM content_recovery_cleanup_intents i WHERE i.custodian='governor' AND i.effective_scope=$1")
         .bind::<Jsonb,_>(json!(ScopeRef::realm(realm.clone()))).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut list = Vec::new();
@@ -290,14 +291,14 @@ pub(super) async fn import(
             let key =
                 crate::mls_group_current_states::scope_key(&i.inventory_entry.effective_scope)?;
             sql_query("INSERT INTO content_recovery_scope_obligations(intent_id,authorization_event_ref,scope_key,genesis_event_ref,
-                first_challenge,excluded_endpoints,first_native_evidence,retirement_proof,retirement_source,retirement_resolution,retirement_evidence)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING")
+                first_challenge,excluded_endpoints,first_native_evidence,retirement_proof,retirement_source,retirement_resolution,retirement_evidence,satisfaction)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING")
                 .bind::<BigInt,_>(id).bind::<Text,_>(i.replacement.authorization_event_ref.as_str()).bind::<Text,_>(key)
                 .bind::<Text,_>(i.inventory_entry.genesis_event_ref.as_str()).bind::<Text,_>(o.first_challenge)
                 .bind::<Jsonb,_>(json!(o.excluded_endpoints)).bind::<Jsonb,_>(o.first_native_evidence)
                 .bind::<Nullable<Jsonb>,_>(o.retirement_proof.map(|p|json!(p)))
                 .bind::<Nullable<Binary>,_>(o.retirement_source.as_ref().map(arkret_canonical::canonical_json_bytes).transpose().map_err(invalid)?)
-                .bind::<Nullable<Jsonb>,_>(o.retirement_resolution.map(|r|json!(r))).bind::<Nullable<Jsonb>,_>(o.retirement_evidence)
+                .bind::<Nullable<Jsonb>,_>(o.retirement_resolution.map(|r|json!(r))).bind::<Nullable<Jsonb>,_>(o.retirement_evidence).bind::<Nullable<Jsonb>,_>(o.satisfaction)
                 .execute(&mut *conn).await.map_err(invalid)?;
         }
     }

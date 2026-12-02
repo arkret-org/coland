@@ -3407,6 +3407,8 @@ CREATE TABLE content_recovery_scope_obligations (
     retirement_source BYTEA,
     retirement_resolution JSONB,
     retirement_evidence JSONB,
+    satisfaction JSONB CHECK(satisfaction IS NULL OR jsonb_typeof(satisfaction)='object'),
+    CHECK(retirement_proof IS NULL OR satisfaction IS NULL),
     UNIQUE(authorization_event_ref,scope_key,genesis_event_ref),
     FOREIGN KEY(intent_id,first_challenge) REFERENCES content_recovery_cleanup_challenges(intent_id,challenge_base64url),
     CHECK((retirement_proof IS NULL)=(retirement_source IS NULL)

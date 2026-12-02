@@ -170,7 +170,9 @@ struct RemoteEvidence {
     >,
 }
 
-fn publication_refs(event: &arkret_wire::Event) -> PersistenceResult<(BlobRef, BlobRef)> {
+pub(super) fn publication_refs(
+    event: &arkret_wire::Event,
+) -> PersistenceResult<(BlobRef, BlobRef)> {
     use arkret_event_draft::EventPayloadExt as _;
     match event.kind {
         EventKind::MlsGenesis => {
@@ -297,7 +299,7 @@ async fn confirm_governors(
     Ok(remote)
 }
 
-async fn public_material(
+pub(super) async fn public_material(
     conn: &mut AsyncPgConnection,
     store: &dyn coland_storage::RecoveryInventoryPublicMaterial,
     realm: &arkret_wire::RealmId,

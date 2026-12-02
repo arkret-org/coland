@@ -567,6 +567,7 @@ pub type RecoveryScopeCleanupIssuer<'a> = dyn Fn(&RecoveryScopeCleanupReservatio
 
 /// Current governor signing material stays inside the receiving Station.
 pub struct RecoveryScopeCleanupGovernor<'a> {
+    pub material: Option<&'a dyn RecoveryInventoryPublicMaterial>,
     pub service: &'a arkret_wire::DidCoreId,
     pub generation: u64,
     pub method: &'a arkret_wire::DidUrl,

@@ -421,6 +421,7 @@ pub(super) async fn reconcile_peer(
     let key = state.notary_signing_key();
     let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
     let governor = Governor {
+        material: Some(state),
         service: &local,
         generation: located.authority.current_generation(),
         method: &method,

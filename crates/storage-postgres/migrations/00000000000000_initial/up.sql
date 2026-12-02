@@ -3368,6 +3368,8 @@ CREATE INDEX content_recovery_group_exclusions_by_scope
 CREATE TABLE content_recovery_cleanup_intents (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     custodian TEXT NOT NULL CHECK(custodian IN ('origin','governor')),
+    -- Verified public RFC inventory basis, still available after key rotation or handoff.
+    basis_public_state BYTEA CHECK(basis_public_state IS NULL OR (custodian='governor' AND octet_length(basis_public_state)>0)),
     replacement JSONB NOT NULL,
     actor_id JSONB GENERATED ALWAYS AS (replacement->'actor_id') STORED NOT NULL,
     authorization_event_ref TEXT GENERATED ALWAYS AS (replacement->>'authorization_event_ref') STORED NOT NULL,

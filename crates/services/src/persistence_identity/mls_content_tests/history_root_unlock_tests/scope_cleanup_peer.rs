@@ -173,6 +173,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
     let governor = RecoveryScopeCleanupGovernor {
+        material: None,
         service: &home,
         generation: persistence
             .authority_commits()

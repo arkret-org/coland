@@ -13,6 +13,7 @@ use diesel::sql_types::{Array, BigInt, Binary, Jsonb, Nullable, Text};
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 use serde_json::json;
 
+mod basis;
 mod predecessors;
 
 use super::super::content_recovery_source::original_in_scope;
@@ -82,6 +83,7 @@ pub(in super::super) async fn reconcile(
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?
         .ok_or_else(|| unavailable("governor lacks accepted target group"))?;
+    let basis = basis::verify(conn, auth, &group, governor.material).await?;
     let native = history::read(conn, auth, &group).await?;
     check(source, caller, governor)?;
     let refs = auth
@@ -98,6 +100,8 @@ pub(in super::super) async fn reconcile(
         .payload
         .as_i64()
         .ok_or_else(|| unavailable("invalid stable intent"))?;
+    sql_query("UPDATE content_recovery_cleanup_intents SET basis_public_state=$2 WHERE id=$1 AND basis_public_state IS NULL")
+        .bind::<BigInt,_>(intent).bind::<Binary,_>(basis).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     let hash = arkret_canonical::canonical_sha256(auth).map_err(unavailable)?;
     let bytes = arkret_canonical::canonical_json_bytes(source).map_err(unavailable)?;
     let observed=sql_query("SELECT observed_state,response_bytes FROM bind_content_recovery_cleanup_challenge($1,$2,$3,$4)")

@@ -48,6 +48,7 @@ struct ArchivedIntent {
     inventory_entry: ContentRecoveryInventoryEntry,
     nonce_base64url: String,
     request_digest: Hash,
+    basis_public_state: String,
     predecessors: Vec<EventId>,
     challenges: Vec<Challenge>,
     obligation: Option<Obligation>,
@@ -58,7 +59,7 @@ pub(super) async fn export(
     realm: &RealmId,
 ) -> PersistenceResult<Vec<Value>> {
     let rows=sql_query("SELECT jsonb_build_object('replacement',i.replacement,'inventory_digest',i.inventory_digest,
-        'inventory_entry',i.inventory_entry,'nonce_base64url',i.nonce_base64url,'request_digest',i.request_digest,
+        'inventory_entry',i.inventory_entry,'basis_public_state',encode(i.basis_public_state,'hex'),'nonce_base64url',i.nonce_base64url,'request_digest',i.request_digest,
         'predecessors',i.predecessor_authorization_event_refs,'challenges',
         (SELECT jsonb_agg(jsonb_build_object('challenge_base64url',c.challenge_base64url,
             'authorization_digest',c.authorization_digest,'source',convert_from(c.source_bytes,'UTF8')::jsonb,
@@ -259,6 +260,8 @@ pub(super) async fn import(
             .payload
             .as_i64()
             .ok_or_else(|| invalid("cleanup intent id missing"))?;
+        sql_query("UPDATE content_recovery_cleanup_intents SET basis_public_state=decode($2,'hex') WHERE id=$1 AND basis_public_state IS NULL")
+            .bind::<BigInt,_>(id).bind::<Text,_>(&i.basis_public_state).execute(&mut *conn).await.map_err(invalid)?;
         for c in &i.challenges {
             let bytes = arkret_canonical::canonical_json_bytes(&c.source).map_err(invalid)?;
             sql_query("SELECT bind_content_recovery_cleanup_challenge($1,$2,$3,$4)")

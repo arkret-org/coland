@@ -557,9 +557,13 @@ async fn prepare_self_event_unit(
             })
             .await?;
         }
-        if let Some(reason) = state
-            .projections()
-            .preflight_projected_batch_rejection(std::iter::once(&operation))
+        // Owner transfer checks the signed root digest against the locked authority
+        // root together with both native Device sources. A cached projection can
+        // otherwise refuse a valid CAS or turn the writer's refusal into a generic conflict.
+        if event.kind != arkret_wire::EventKind::RealmOwnerTransfer
+            && let Some(reason) = state
+                .projections()
+                .preflight_projected_batch_rejection(std::iter::once(&operation))
         {
             return Err(ServiceError::Conflict(reason));
         }

@@ -1,12 +1,12 @@
 //! Evidence for accepted human account identity and current account status.
-use arkret_wire::{CommitStreamHead, CommitStreamRef, CommittedEventFullView};
-use arkret_wire::{DidCoreId, RealmId};
+use std::collections::BTreeMap;
+
+use arkret_wire::{CommitStreamHead, CommitStreamRef, CommittedEventFullView, DidCoreId, RealmId};
 use coland_storage::{CommitStreamProjection, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Bool, Jsonb, Nullable, Text};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
-use std::collections::BTreeMap;
 
 fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("revision_unavailable: account identity: {detail}"))

@@ -958,7 +958,8 @@ pub async fn hydrate_projections_from_persistence(
     projection_adapter: &dyn HydrationProjectionAdapter,
 ) -> coland_storage::PersistenceResult<()> {
     use coland_domain::reducer::{
-        ObjectLifecycleState, SpaceContainerLifecycleState, SpaceContainerProjection, StrandProjection,
+        ObjectLifecycleState, SpaceContainerLifecycleState, SpaceContainerProjection,
+        StrandProjection,
     };
 
     let hydration_hlc = coland_domain::hlc::ServerHlc::new("coland:projection-hydration");

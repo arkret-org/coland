@@ -539,8 +539,48 @@ pub trait RecoveryInventoryPublicMaterial: Send + Sync {
     async fn publication(&self, blob: &crate::BlobRecord) -> PersistenceResult<Option<Vec<u8>>>;
 }
 
+/// The credential and native evidence already bound by the HTTP session.
+pub enum RecoveryScopeCleanupReader<'a> {
+    Human(&'a crate::HumanPcrHistoryReader),
+    Agent(&'a crate::AccountContentDeliveryInput),
+}
+
+/// Private origin-side state. These fields may be used to construct the
+/// one-entry Station attestation only after the intent transaction commits.
+#[derive(Debug)]
+pub struct RecoveryScopeCleanupReservation {
+    pub replacement: arkret_models_crypto::ContentEndpoint,
+    pub inventory_entry: arkret_models_crypto::ContentRecoveryInventoryEntry,
+    pub predecessor_authorization_event_refs: Vec<arkret_wire::EventId>,
+    pub request_digest: arkret_wire::Hash,
+}
+
+pub type RecoveryScopeCleanupSource =
+    arkret_models_collaboration::content_history::ContentRecoveryScopeCleanupSource;
+
+/// Called under the origin intent lock only when no source was issued for
+/// this challenge. All key history and routing inputs must already be local.
+pub type RecoveryScopeCleanupIssuer<'a> = dyn Fn(&RecoveryScopeCleanupReservation) -> PersistenceResult<RecoveryScopeCleanupSource>
+    + Send
+    + Sync
+    + 'a;
+
+pub enum RecoveryScopeCleanupAdmission {
+    NotFound,
+    CurrentStatusRequired,
+    Reserved(RecoveryScopeCleanupReservation),
+    Issued(RecoveryScopeCleanupSource),
+}
+
 #[async_trait]
 pub trait SecurityTransactionStore: Send + Sync {
+    async fn reserve_recovery_scope_cleanup(
+        &self,
+        reader: RecoveryScopeCleanupReader<'_>,
+        request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
+        issuer: Option<&crate::RecoveryScopeCleanupIssuer<'_>>,
+    ) -> PersistenceResult<RecoveryScopeCleanupAdmission>;
+
     async fn prepare_content_recoveries(
         &self,
         _service: &arkret_wire::DidCoreId,

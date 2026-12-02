@@ -13,14 +13,14 @@ use super::super::{content_recovery_preparation as episodes, recovery_inventory}
 use super::{endpoint, receipt, unavailable};
 use crate::account_content_delivery::DeliveryGuard;
 
-struct Scope {
+pub(in super::super) struct Scope {
     actor: ActorId,
     target: WireResourceSelector,
     operation: &'static str,
     constraints: Vec<GrantConstraint>,
 }
 impl Scope {
-    fn permits(&self, now: DateTime<Utc>) -> bool {
+    pub(in super::super) fn permits(&self, now: DateTime<Utc>) -> bool {
         let facts = coland_storage::OperationFacts::default();
         let operation = coland_storage::AuthorizationOperation {
             actor: &self.actor,
@@ -226,7 +226,7 @@ async fn qualify_runtime(
     }))
 }
 
-async fn qualify(
+pub(in super::super) async fn qualify(
     pool: &crate::PgPool,
     input: &AccountContentDeliveryInput,
     authorization: &EventId,

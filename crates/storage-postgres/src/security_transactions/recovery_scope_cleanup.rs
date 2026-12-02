@@ -1,0 +1,198 @@
+//! Reserve the stable origin intent before routing or signing an outer source.
+use arkret_models_crypto::{
+    ContentRecoveryScopeCleanupAuthorization, ContentRecoveryScopeCleanupRequestBody,
+};
+use arkret_wire::ServiceOperationId;
+use coland_storage::{
+    AccountContentDeliveryGuard as _, PersistenceError, PersistenceResult,
+    RecoveryScopeCleanupAdmission as Admission, RecoveryScopeCleanupReader as Reader,
+    RecoveryScopeCleanupReservation,
+};
+use diesel::sql_query;
+use diesel::sql_types::{Array, BigInt, Binary, Jsonb, Text};
+use horme::{OptionalExtension as _, RunQueryDsl as _};
+use serde_json::json;
+
+use super::{agent_recovery_episode, content_recovery_preparation as episodes, recovery_inventory};
+
+fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
+    PersistenceError::Conflict(format!("revision_unavailable: recovery cleanup {detail}"))
+}
+
+pub(super) async fn reserve(
+    pool: &crate::PgPool,
+    reader: Reader<'_>,
+    request: &ContentRecoveryScopeCleanupRequestBody,
+    issuer: Option<&coland_storage::RecoveryScopeCleanupIssuer<'_>>,
+) -> PersistenceResult<Admission> {
+    request
+        .validate()
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    let authorization = &request.authorization_event_ref;
+    let (read, scope) = match reader {
+        Reader::Human(reader) => (episodes::qualify(pool, reader, authorization).await?, None),
+        Reader::Agent(input) => {
+            let Some((episode, scope)) = agent_recovery_episode::qualify(
+                pool,
+                input,
+                authorization,
+                ServiceOperationId::SELF_MLS_COMMAND_RECONCILE_RECOVERY_SCOPE_V1,
+            )
+            .await?
+            else {
+                return Ok(Admission::NotFound);
+            };
+            (episode, Some(scope))
+        }
+    };
+    let mut episode = match read {
+        episodes::EpisodeRead::NotApplicable => return Ok(Admission::NotFound),
+        episodes::EpisodeRead::CurrentStatusRequired => {
+            return Ok(Admission::CurrentStatusRequired);
+        }
+        episodes::EpisodeRead::Qualified(episode) => episode,
+    };
+    let value = &episode.value;
+    let Some(reference) = &value.inventory_blob_ref else {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: recovery inventory not prepared".into(),
+        ));
+    };
+    let conn = episode.held.connection();
+    let (inventory, _) = recovery_inventory::prepared_document(conn, value, reference)
+        .await?
+        .ok_or_else(|| unavailable("prepared inventory original is unavailable"))?;
+    let digest = arkret_crypto::content_history::recovery_inventory_digest(&inventory)
+        .map_err(unavailable)?;
+    let entry = inventory.entries.into_iter().find(|entry| {
+        entry.effective_scope == request.effective_scope
+            && entry.genesis_event_ref == request.genesis_event_ref
+    });
+    let Some(entry) = entry.filter(|_| digest == request.inventory_digest) else {
+        episode.held.finish().await?;
+        return Ok(Admission::NotFound);
+    };
+    let replacement = &value.replacement;
+    let intent_digest = ContentRecoveryScopeCleanupAuthorization::intent_digest_for(
+        replacement,
+        &digest,
+        &entry,
+        &request.nonce_base64url,
+    )
+    .map_err(unavailable)?;
+    let retained = sql_query(
+        "SELECT to_jsonb(predecessor_authorization_event_refs) AS payload
+        FROM content_recovery_cleanup_intents WHERE custodian='origin' AND actor_id=$1
+        AND authorization_event_ref=$2 AND nonce_base64url=$3 FOR UPDATE",
+    )
+    .bind::<Jsonb, _>(json!(replacement.actor_id))
+    .bind::<Text, _>(authorization.as_str())
+    .bind::<Text, _>(&request.nonce_base64url)
+    .get_result::<crate::JsonPayloadRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    let was_reserved = retained.is_some();
+    let predecessors = if let Some(row) = retained {
+        serde_json::from_value(row.payload).map_err(unavailable)?
+    } else {
+        recovery_inventory::predecessors(conn, value, &entry).await?
+    };
+    let refs = predecessors
+        .iter()
+        .map(|id| id.as_str())
+        .collect::<Vec<_>>();
+    let intent = sql_query("SELECT to_jsonb(reserve_content_recovery_cleanup_intent('origin',$1,$2,$3,$4,$5,$6)) AS payload")
+        .bind::<Jsonb, _>(json!(replacement))
+        .bind::<Text, _>(digest.as_str())
+        .bind::<Jsonb, _>(json!(entry))
+        .bind::<Text, _>(&request.nonce_base64url)
+        .bind::<Text, _>(intent_digest.as_str())
+        .bind::<Array<Text>, _>(refs)
+        .get_result::<crate::JsonPayloadRow>(&mut *conn)
+        .await
+        .map_err(|err| match &err {
+            diesel::result::Error::DatabaseError(_, info)
+                if info.message().starts_with("duplicate_conflict:") =>
+            {
+                PersistenceError::Conflict(info.message().to_owned())
+            }
+            _ => PersistenceError::database(err),
+        })?;
+    let intent_id = intent
+        .payload
+        .as_i64()
+        .ok_or_else(|| unavailable("invalid intent id"))?;
+    let reservation = RecoveryScopeCleanupReservation {
+        replacement: replacement.clone(),
+        inventory_entry: entry,
+        predecessor_authorization_event_refs: predecessors,
+        request_digest: intent_digest,
+    };
+    let existing = sql_query(
+        "SELECT source_bytes FROM content_recovery_cleanup_challenges
+        WHERE intent_id=$1 AND challenge_base64url=$2 FOR UPDATE",
+    )
+    .bind::<BigInt, _>(intent_id)
+    .bind::<Text, _>(&request.delivery_challenge_base64url)
+    .get_result::<SourceBytes>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    let result = if let Some(original) = existing {
+        Admission::Issued(serde_json::from_slice(&original.source_bytes).map_err(unavailable)?)
+    } else if let Some(issue) = issuer.filter(|_| was_reserved) {
+        let source = issue(&reservation)?;
+        let attestation = &source.attestation;
+        let station = reservation
+            .replacement
+            .actor_id
+            .as_account_id()
+            .ok_or_else(|| unavailable("missing Station"))?;
+        arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
+            &source,
+            &station.station_id,
+            &attestation.destination_service_id,
+            chrono::Utc::now(),
+        )
+        .map_err(unavailable)?;
+        if attestation.replacement != reservation.replacement
+            || attestation.inventory_digest != digest
+            || attestation.inventory_entry != reservation.inventory_entry
+            || attestation.predecessor_authorization_event_refs
+                != reservation.predecessor_authorization_event_refs
+            || attestation.nonce_base64url != request.nonce_base64url
+            || attestation.delivery_challenge_base64url != request.delivery_challenge_base64url
+        {
+            return Err(unavailable(
+                "source differs from reserved intent or observation",
+            ));
+        }
+        let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(unavailable)?;
+        let hash = arkret_canonical::canonical_sha256(attestation).map_err(unavailable)?;
+        sql_query("SELECT bind_content_recovery_cleanup_challenge($1,$2,$3,$4)")
+            .bind::<BigInt, _>(intent_id)
+            .bind::<Text, _>(&request.delivery_challenge_base64url)
+            .bind::<Text, _>(hash)
+            .bind::<Binary, _>(bytes)
+            .execute(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        Admission::Issued(source)
+    } else {
+        Admission::Reserved(reservation)
+    };
+    let now = chrono::Utc::now();
+    if episode.expires_at <= now || scope.is_some_and(|s| !s.permits(now)) {
+        episode.held.finish().await?;
+        return Ok(Admission::NotFound);
+    }
+    episode.held.commit().await?;
+    Ok(result)
+}
+
+#[derive(diesel::QueryableByName)]
+struct SourceBytes {
+    #[diesel(sql_type=Binary)]
+    source_bytes: Vec<u8>,
+}

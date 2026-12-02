@@ -27,6 +27,8 @@ mod recovery_census_cut;
 pub(crate) mod recovery_checkpoint;
 mod recovery_cleanup;
 mod recovery_inventory;
+mod recovery_predecessor;
+mod recovery_scope_cleanup;
 mod recovery_unit;
 pub(crate) mod rekey_exclusions;
 mod replacement_freshness;
@@ -631,6 +633,15 @@ async fn insert_step_attempt(
 
 #[async_trait]
 impl SecurityTransactionStore for PgSecurityTransactionStore {
+    async fn reserve_recovery_scope_cleanup(
+        &self,
+        reader: coland_storage::RecoveryScopeCleanupReader<'_>,
+        request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
+        issuer: Option<&coland_storage::RecoveryScopeCleanupIssuer<'_>>,
+    ) -> PersistenceResult<coland_storage::RecoveryScopeCleanupAdmission> {
+        recovery_scope_cleanup::reserve(&self.pool, reader, request, issuer).await
+    }
+
     async fn prepare_content_recoveries(
         &self,
         service: &arkret_wire::DidCoreId,

@@ -21,6 +21,7 @@ mod recovery_source;
 mod history_material;
 
 mod claim_fence;
+mod scope_cleanup;
 
 fn random() -> arkret_wire::Base64UrlString {
     arkret_wire::Base64UrlString::new(
@@ -450,6 +451,7 @@ pub(super) async fn exercise(
         );
         assert_eq!(inventory.pcr_cut, preparation.pcr_cut);
         assert_eq!(inventory.entries.len(), 1);
+        scope_cleanup::exercise(episodes, &replacement_reader, &reader, &inventory).await;
         let entry = &inventory.entries[0];
         assert_eq!(entry.effective_scope, original.event.scope_ref);
         assert_eq!(entry.genesis_event_ref, genesis.event.event_id);

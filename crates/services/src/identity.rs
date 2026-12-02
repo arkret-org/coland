@@ -1098,6 +1098,13 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait SecurityTransactionPort: Send + Sync {
+    async fn reserve_recovery_scope_cleanup(
+        &self,
+        reader: coland_storage::RecoveryScopeCleanupReader<'_>,
+        request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
+        issuer: Option<&coland_storage::RecoveryScopeCleanupIssuer<'_>>,
+    ) -> crate::ServiceResult<coland_storage::RecoveryScopeCleanupAdmission>;
+
     async fn prepare_content_recoveries(
         &self,
         _service: &arkret_wire::DidCoreId,
@@ -1232,6 +1239,17 @@ pub struct SecurityTransactionService {
 }
 
 impl SecurityTransactionService {
+    pub async fn reserve_recovery_scope_cleanup(
+        &self,
+        reader: coland_storage::RecoveryScopeCleanupReader<'_>,
+        request: &arkret_models_crypto::ContentRecoveryScopeCleanupRequestBody,
+        issuer: Option<&coland_storage::RecoveryScopeCleanupIssuer<'_>>,
+    ) -> crate::ServiceResult<coland_storage::RecoveryScopeCleanupAdmission> {
+        self.transactions
+            .reserve_recovery_scope_cleanup(reader, request, issuer)
+            .await
+    }
+
     pub async fn prepare_content_recoveries(
         &self,
         service: &arkret_wire::DidCoreId,

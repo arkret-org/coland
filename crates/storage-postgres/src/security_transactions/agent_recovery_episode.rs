@@ -16,7 +16,7 @@ fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("revision_unavailable: Agent recovery {detail}"))
 }
 
-fn endpoint(event: &Event) -> PersistenceResult<(ContentEndpoint, String)> {
+pub(super) fn endpoint(event: &Event) -> PersistenceResult<(ContentEndpoint, String)> {
     let payload = event.as_agent_key_authorize().map_err(unavailable)?;
     let account = event
         .actor_id
@@ -53,7 +53,10 @@ fn endpoint(event: &Event) -> PersistenceResult<(ContentEndpoint, String)> {
     Ok((replacement, key.public_key_digest.to_string()))
 }
 
-async fn receipt(conn: &mut AsyncPgConnection, event: &Event) -> PersistenceResult<Option<String>> {
+pub(super) async fn receipt(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+) -> PersistenceResult<Option<String>> {
     let (_, digest) = endpoint(event)?;
     let payload = event.as_agent_key_authorize().map_err(unavailable)?;
     let row = sql_query("SELECT to_jsonb(r.activation_state) AS payload FROM agent_pairing_receipts r JOIN agent_principals a ON a.id=r.agent_id WHERE r.authorize_event_ref=$1 AND r.agent_id=$2 AND r.controller_principal_id=$3 AND r.raw_key_digest=$4 AND a.principal_control_realm_id=$5 FOR SHARE OF r")
@@ -174,4 +177,4 @@ mod custody;
 mod reader;
 pub(super) use custody::custodian;
 pub(crate) use reader::runtime_backup_catalog;
-pub(super) use reader::{inventory, preparation};
+pub(super) use reader::{inventory, preparation, qualify};

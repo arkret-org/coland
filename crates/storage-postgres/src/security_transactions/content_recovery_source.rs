@@ -146,6 +146,25 @@ pub(super) async fn native_completion(
         .authority
         .authorization
         .ok_or_else(|| unavailable("replacement authorization is absent"))?;
+    let (_, completion) =
+        archived_completion(conn, account, device, &realm, &authorization).await?;
+    if cut.authority.current_generation != Some(completion.new_model_generation_ref) {
+        return Err(unavailable(
+            "current generation differs from completed recovery",
+        ));
+    }
+    Ok(completion)
+}
+
+/// Verify the accepted unit at its historical cut. The current reader gate
+/// remains with the caller when disclosing any result.
+pub(super) async fn archived_completion(
+    conn: &mut AsyncPgConnection,
+    account: &arkret_wire::AccountId,
+    device: &arkret_wire::DeviceId,
+    realm: &RealmId,
+    authorization: &crate::pcr_device_revocation_proposals::DeviceAuthorizationAtCut,
+) -> PersistenceResult<(u64, RecoveryCompletionAttestation)> {
     if authorization.payload.authorization_binding_kind
         != DeviceAuthorizationBindingKind::PcrRecovery
     {
@@ -185,10 +204,9 @@ pub(super) async fn native_completion(
         || receipt.new_device_id != *device
         || receipt.recovery_unit.events[1].event.event_id != authorization.event_id
         || authorization.payload.recovery_session_id.as_ref() != Some(&receipt.recovery_session_id)
-        || cut.authority.current_generation != Some(receipt.new_model_generation_ref)
         || authorization.payload.authorized_generation_ref != receipt.new_model_generation_ref
         || authorization.source_commit_id != completion.device_authorization_event_ref.commit_id
-        || receipt.recovery_unit.events[0].event.realm_id != realm
+        || &receipt.recovery_unit.events[0].event.realm_id != realm
     {
         return Err(unavailable(
             "replacement, generation or original authorization differs",
@@ -211,18 +229,8 @@ pub(super) async fn native_completion(
     completed
         .validate_for_request(&request)
         .map_err(unavailable)?;
-    let reanchor = original(
-        conn,
-        &receipt.recovery_unit.events[0].event.event_id,
-        &realm,
-    )
-    .await?;
-    let authorize = original(
-        conn,
-        &receipt.recovery_unit.events[1].event.event_id,
-        &realm,
-    )
-    .await?;
+    let reanchor = original(conn, &receipt.recovery_unit.events[0].event.event_id, realm).await?;
+    let authorize = original(conn, &receipt.recovery_unit.events[1].event.event_id, realm).await?;
     let committed_ref = |item: &(Event, RealmCommit)| CommittedEventRef {
         event_id: item.0.event_id.clone(),
         commit_id: item.1.commit_id.clone(),
@@ -299,5 +307,5 @@ pub(super) async fn native_completion(
             "independent accepted predecessor does not precede the native pair",
         ));
     }
-    Ok(completion)
+    Ok((receipt.previous_model_generation_ref, completion))
 }

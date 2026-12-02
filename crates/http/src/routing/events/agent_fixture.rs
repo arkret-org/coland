@@ -3,13 +3,7 @@ use coland_storage::{AuthorityCommitStore as _, EventCommitUnitOfWork as _};
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};
 use coland_test_support::agent_origin::OriginFixture;
 
-#[path = "../../../../storage-postgres/tests/support/ordinary_realm.rs"]
-#[allow(
-    dead_code,
-    reason = "Only the signed bootstrap and membership helpers are used here."
-)]
-mod ordinary_realm;
-
+use crate::historical_human::ordinary_realm;
 use crate::state::AppState;
 
 pub(super) async fn admitted_agent() -> (OriginFixture, AppState) {

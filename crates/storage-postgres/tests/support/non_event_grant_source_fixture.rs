@@ -124,6 +124,40 @@ async fn non_event_grant_source_id(fixture: &Fixture, event: &Event) -> Option<S
         .get_result::<Row>(&mut conn).await.unwrap().install_id
 }
 
+async fn non_event_grant_admitted(
+    fixture: &Fixture,
+    event: &Event,
+    key: &str,
+    install_id: &str,
+) -> arkret_wire::RealmCommit {
+    let (status, value) = boxed_step(|| non_event_grant_send(fixture, event, key)).await;
+    assert_eq!(status, StatusCode::OK, "{key}: {value}");
+    assert_eq!(
+        boxed_step(|| non_event_grant_source_id(fixture, event))
+            .await
+            .as_deref(),
+        Some(install_id),
+    );
+    let commit = non_event_grant_accepted_response(
+        event,
+        value,
+        arkret_wire::AuthorityCommitStatus::Committed,
+    );
+    assert_eq!(
+        fixture
+            .state
+            .test_persistence()
+            .authority_commits()
+            .committed_event(&event.event_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .commit,
+        commit,
+    );
+    commit
+}
+
 async fn non_event_grant_refused(fixture: &Fixture, event: &Event, label: &str) {
     let before = boxed_step(|| non_event_grant_source_footprint(fixture)).await;
     let (status, problem) = boxed_step(|| non_event_grant_send(fixture, event, label)).await;
@@ -270,34 +304,10 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
             vec![non_event_exact_resource(&first_scope)],
         );
         let key = format!("exact-live-source-{action}");
-        let (status, value) = boxed_step(|| non_event_grant_send(fixture, &event, &key)).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "exact active installation source: {value}"
-        );
-        assert_eq!(
-            boxed_step(|| non_event_grant_source_id(fixture, &event))
-                .await
-                .as_deref(),
-            Some(first_outcome.install_id.as_str())
-        );
-        assert_eq!(
-            fixture
-                .state
-                .test_persistence()
-                .authority_commits()
-                .committed_event(&event.event_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .commit,
-            non_event_grant_accepted_response(
-                &event,
-                value,
-                arkret_wire::AuthorityCommitStatus::Committed
-            )
-        );
+        boxed_step(|| {
+            non_event_grant_admitted(fixture, &event, &key, first_outcome.install_id.as_str())
+        })
+        .await;
         for (label, resources) in [
             (
                 "missing-exact-installation",
@@ -365,14 +375,22 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
     );
     let mut retained = Vec::new();
     for action in actions {
-        let old_epoch = non_event_grant_original(
+        let first_realm_grant = non_event_grant_original(
             fixture,
             &first,
             action,
             vec![non_event_exact_resource(&first_scope)],
         );
-        let key = format!("old-registration-epoch-{action}");
-        boxed_step(|| non_event_grant_refused(fixture, &old_epoch, &key)).await;
+        let key = format!("independent-first-realm-{action}");
+        boxed_step(|| {
+            non_event_grant_admitted(
+                fixture,
+                &first_realm_grant,
+                &key,
+                first_outcome.install_id.as_str(),
+            )
+        })
+        .await;
         let old_installation = non_event_grant_original(
             fixture,
             &second,
@@ -388,36 +406,49 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
             vec![non_event_exact_resource(&second.effective_scope)],
         );
         let key = format!("new-active-source-{action}");
-        let (status, value) = boxed_step(|| non_event_grant_send(fixture, &event, &key)).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "new exact installation source: {value}"
-        );
-        assert_eq!(
-            boxed_step(|| non_event_grant_source_id(fixture, &event))
-                .await
-                .as_deref(),
-            Some(second_outcome.install_id.as_str())
-        );
-        let commit = non_event_grant_accepted_response(
-            &event,
-            value,
-            arkret_wire::AuthorityCommitStatus::Committed,
-        );
-        assert_eq!(
-            fixture
-                .state
-                .test_persistence()
-                .authority_commits()
-                .committed_event(&event.event_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .commit,
-            commit
-        );
+        let commit = boxed_step(|| {
+            non_event_grant_admitted(fixture, &event, &key, second_outcome.install_id.as_str())
+        })
+        .await;
         retained.push((event, key, commit));
+    }
+    // Replace the first Realm's own installation before testing its former epoch.
+    boxed_step(|| non_event_grant_revoke_installation(fixture, &first)).await;
+    let replacement = boxed_step(|| async {
+        Box::new(
+            factory
+                .prepare_install(&applet, "non-event-first:scope-right")
+                .await,
+        )
+    })
+    .await;
+    assert_eq!(replacement.effective_scope, first_scope);
+    let replaced = boxed_step(|| commit_install_http(fixture, &replacement)).await;
+    assert_ne!(replaced.install_id, first_outcome.install_id);
+    assert_ne!(
+        replaced.registration_epoch,
+        first_outcome.registration_epoch
+    );
+    for action in actions {
+        let current = non_event_grant_original(
+            fixture,
+            &replacement,
+            action,
+            vec![non_event_exact_resource(&first_scope)],
+        );
+        let key = format!("reinstalled-current-epoch-{action}");
+        boxed_step(|| {
+            non_event_grant_admitted(fixture, &current, &key, replaced.install_id.as_str())
+        })
+        .await;
+        let previous = non_event_grant_original(
+            fixture,
+            &first,
+            action,
+            vec![non_event_exact_resource(&first_scope)],
+        );
+        let key = format!("reinstalled-old-epoch-{action}");
+        boxed_step(|| non_event_grant_refused(fixture, &previous, &key)).await;
     }
     boxed_step(|| non_event_grant_revoke_installation(fixture, &second)).await;
     for (accepted, key, original_commit) in retained {

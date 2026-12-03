@@ -97,37 +97,105 @@ impl PrivateHistoryReader {
         selection: &RealmSelection,
         minimum: &[arkret_wire::CommitStreamHead],
         window_cursor: Option<&str>,
-    ) -> coland_services::ServiceResult<Vec<arkret_wire::CommitStreamHead>> {
+    ) -> coland_services::ServiceResult<coland_storage::AgentSidecarHeads> {
         let commits = state.authority_commits();
         let issuer = state.service_core_id();
         match self {
-            Self::Owner(reader) => {
-                commits
-                    .owner_sidecar_visible_heads(reader, realm, &issuer, minimum)
-                    .await
-            }
+            Self::Owner(reader) => commits
+                .owner_sidecar_visible_heads(reader, realm, &issuer, minimum)
+                .await
+                .map(coland_storage::AgentSidecarHeads::Visible),
             Self::Agent(reader) => {
                 let mut heads = Vec::new();
                 if let RealmSelection::Explicit(targets) = selection {
                     for stream in targets {
                         let previous = minimum.iter().find(|head| &head.stream_ref == stream);
-                        heads.extend(
-                            commits
-                                .agent_sidecar_visible_heads(
-                                    reader,
-                                    stream,
-                                    &issuer,
-                                    previous.map_or(&[], std::slice::from_ref),
-                                    previous.and(window_cursor),
-                                )
-                                .await?,
-                        );
+                        match commits
+                            .agent_sidecar_visible_heads(
+                                reader,
+                                stream,
+                                &issuer,
+                                previous.map_or(&[], std::slice::from_ref),
+                                previous.and(window_cursor),
+                            )
+                            .await?
+                        {
+                            coland_storage::AgentSidecarHeads::Visible(current) => {
+                                heads.extend(current)
+                            }
+                            coland_storage::AgentSidecarHeads::EnrollmentEnded => {
+                                return Ok(coland_storage::AgentSidecarHeads::EnrollmentEnded);
+                            }
+                        }
                     }
                 }
-                Ok(heads)
+                Ok(coland_storage::AgentSidecarHeads::Visible(heads))
             }
         }
     }
+}
+
+fn agent_continuation_result(
+    outcome: coland_services::ServiceResult<coland_storage::AgentSidecarHeads>,
+) -> Result<(), arkret_wire::ErrorCode> {
+    match outcome {
+        Ok(coland_storage::AgentSidecarHeads::Visible(_)) => Ok(()),
+        Ok(coland_storage::AgentSidecarHeads::EnrollmentEnded) => {
+            Err(arkret_wire::ErrorCode::CursorRevoked)
+        }
+        Err(_) => Err(arkret_wire::ErrorCode::TemporarilyUnavailable),
+    }
+}
+
+fn agent_reader_code(error: super::AgentReaderError) -> arkret_wire::ErrorCode {
+    match error {
+        super::AgentReaderError::EndpointChanged => arkret_wire::ErrorCode::CapabilityDenied,
+        super::AgentReaderError::Lookup(error)
+            if error.code == arkret_wire::ErrorCode::Unauthenticated =>
+        {
+            arkret_wire::ErrorCode::Unauthenticated
+        }
+        super::AgentReaderError::Lookup(_) => arkret_wire::ErrorCode::TemporarilyUnavailable,
+    }
+}
+
+pub(super) async fn agent_continuation(
+    state: &AppState,
+    session: &SessionIdentityState,
+    account: &arkret_wire::AccountId,
+    body: &AccountSubscribeParameters,
+    after: &SyncCursor,
+) -> Result<(), arkret_wire::ErrorCode> {
+    let Some(filter) = body.filter.as_ref() else {
+        return Ok(());
+    };
+    for realm in filter.realm_ids.iter().flatten() {
+        let Some(progress) = after.detail_positions.get(realm.as_str()) else {
+            continue;
+        };
+        let selection = agent_selection(filter, realm);
+        let (minimum, _) = selected_visible_heads(&progress.stream_heads, realm, &selection);
+        if minimum.is_empty() {
+            continue;
+        }
+        let owed = RealmSelection::Explicit(minimum.iter().map(|h| h.stream_ref.clone()).collect());
+        let reader = crate::routing::events::pcr_history::checked_agent_sidecar_reader(
+            state, session, account,
+        )
+        .await
+        .map_err(agent_reader_code)?;
+        let result = PrivateHistoryReader::Agent(Box::new(reader))
+            .visible_heads(
+                state,
+                realm,
+                &owed,
+                &minimum,
+                Some(progress.window_cursor.as_str()),
+            )
+            .await;
+        agent_continuation_result(result)?;
+    }
+    Ok(())
 }
 
 /// Only bindings still selected by this request owe minimum-head coverage.
@@ -148,30 +216,6 @@ pub(super) async fn continuation_heads_covered(
         let selection = realm_selection(filter, realm);
         let (heads, _) = selected_visible_heads(&progress.stream_heads, realm, &selection);
         if heads.is_empty() {
-            continue;
-        }
-        if let Some(session) = session.filter(|session| session.agent_session().is_some()) {
-            let selected = agent_selection(filter, realm);
-            if selected == RealmSelection::NotSelected {
-                continue;
-            }
-            let reader =
-                crate::routing::events::pcr_history::agent_sidecar_reader(state, session, account)
-                    .await
-                    .map_err(|_| {
-                        coland_services::ServiceError::SchemaViolation(
-                            "private history reader is unavailable".into(),
-                        )
-                    })?;
-            PrivateHistoryReader::Agent(Box::new(reader))
-                .visible_heads(
-                    state,
-                    realm,
-                    &selected,
-                    &heads,
-                    Some(progress.window_cursor.as_str()),
-                )
-                .await?;
             continue;
         }
         if heads
@@ -649,6 +693,14 @@ pub(super) async fn frame(
         if selection == RealmSelection::NotSelected {
             continue;
         }
+        // Once an Account cursor owes an exact private head, a failed recheck
+        // must stop this round before it can replace or drop that position.
+        let owes_private_head = agent
+            && positions.get(realm.as_str()).is_some_and(|progress| {
+                !selected_visible_heads(&progress.stream_heads, &realm, &selection)
+                    .0
+                    .is_empty()
+            });
         let joined = match account.as_ref() {
             Some(account) if !agent && !is_realm_deleted(state, realm.as_str()).await => {
                 match crate::routing::realm_state_snapshot::account_is_joined_member(
@@ -677,11 +729,16 @@ pub(super) async fn frame(
         let private = match (&account, joined) {
             (Some(account), false) if !is_realm_deleted(state, realm.as_str()).await => {
                 if agent {
-                    let reader = crate::routing::events::pcr_history::agent_sidecar_reader(
+                    let reader = crate::routing::events::pcr_history::checked_agent_sidecar_reader(
                         state, session, account,
                     )
                     .await
-                    .map_err(|_| Box::new(continuation_unavailable()))?;
+                    .map_err(|error| {
+                        Box::new(arkret_wire::Problem::from_code(
+                            agent_reader_code(error).as_str(),
+                            "private history reader is unavailable",
+                        ))
+                    })?;
                     Some(PrivateHistoryReader::Agent(Box::new(reader)))
                 } else {
                     crate::routing::events::pcr_history::owner_reader(
@@ -694,6 +751,9 @@ pub(super) async fn frame(
             }
             _ => None,
         };
+        if owes_private_head && private.is_none() {
+            return Err(Box::new(continuation_unavailable()));
+        }
         let code = match (selection, account.as_ref()) {
             (RealmSelection::NotSelected, _) => continue,
             (RealmSelection::Default | RealmSelection::Explicit(_), None) => {
@@ -712,7 +772,7 @@ pub(super) async fn frame(
                 let heads = match &private {
                     Some(reader) => {
                         let previous = positions.get(realm.as_str()).filter(|_| agent);
-                        reader
+                        let result = reader
                             .visible_heads(
                                 state,
                                 &realm,
@@ -720,8 +780,19 @@ pub(super) async fn frame(
                                 previous.map_or(&[][..], |p| p.stream_heads.as_slice()),
                                 previous.map(|p| p.window_cursor.as_str()),
                             )
-                            .await
-                            .map(|heads| (!heads.is_empty()).then_some((0, heads)))
+                            .await;
+                        match result {
+                            Ok(coland_storage::AgentSidecarHeads::Visible(heads)) => {
+                                Ok((!heads.is_empty()).then_some((0, heads)))
+                            }
+                            Ok(coland_storage::AgentSidecarHeads::EnrollmentEnded) => {
+                                return Err(Box::new(arkret_wire::Problem::from_code(
+                                    arkret_wire::ErrorCode::CursorRevoked.as_str(),
+                                    "private enrollment has ended",
+                                )));
+                            }
+                            Err(error) => Err(error),
+                        }
                     }
                     None => state
                         .authority_commits()
@@ -731,6 +802,9 @@ pub(super) async fn frame(
                 };
                 let (generation, visible_heads) = match heads {
                     Ok(Some(cut)) => cut,
+                    Ok(None) | Err(_) if owes_private_head => {
+                        return Err(Box::new(continuation_unavailable()));
+                    }
                     Ok(None) => {
                         positions.remove(realm.as_str());
                         if report_unavailable {
@@ -821,6 +895,15 @@ pub(super) async fn frame(
                         // inside the frame budget it was frozen against.
                         break;
                     }
+                    Ok(Freeze::Unavailable(
+                        RealmDetailErrorCode::NotFound
+                        | RealmDetailErrorCode::TemporarilyUnavailable,
+                    ))
+                    | Err(_)
+                        if owes_private_head =>
+                    {
+                        return Err(Box::new(continuation_unavailable()));
+                    }
                     Ok(Freeze::Unavailable(code)) => Some(code),
                     Err(error) => {
                         tracing::warn!(%error, realm_id = %realm, "Account window freeze failed");
@@ -908,6 +991,46 @@ fn continuation_unavailable() -> arkret_wire::Problem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_continuation_classifies_only_confirmed_authority_changes() {
+        use arkret_wire::ErrorCode;
+        use coland_services::ServiceError;
+        use coland_storage::AgentSidecarHeads;
+        assert_eq!(
+            agent_continuation_result(Ok(AgentSidecarHeads::Visible(Vec::new()))),
+            Ok(())
+        );
+        assert_eq!(
+            agent_continuation_result(Ok(AgentSidecarHeads::EnrollmentEnded)),
+            Err(ErrorCode::CursorRevoked)
+        );
+        for error in [
+            ServiceError::Database("lookup".into()),
+            ServiceError::Internal("source".into()),
+            ServiceError::Conflict("revision_unavailable".into()),
+            ServiceError::SchemaViolation("incomplete evidence".into()),
+        ] {
+            assert_eq!(
+                agent_continuation_result(Err(error)),
+                Err(ErrorCode::TemporarilyUnavailable)
+            );
+        }
+        assert_eq!(
+            agent_reader_code(super::super::AgentReaderError::EndpointChanged),
+            ErrorCode::CapabilityDenied
+        );
+        assert_eq!(
+            agent_reader_code(crate::error::AppError::unauthenticated("expired").into()),
+            ErrorCode::Unauthenticated
+        );
+        assert_eq!(
+            agent_reader_code(
+                crate::error::AppError::capability_denied("unconfirmed source").into()
+            ),
+            ErrorCode::TemporarilyUnavailable
+        );
+    }
 
     fn realm(seed: u8) -> RealmId {
         RealmId::from_event_id(&arkret_wire::EventId::from_digest(

@@ -114,6 +114,28 @@ pub(crate) fn content_delivery_guard<'a>(
     Box::pin(content_delivery_guard_inner(state, session, input))
 }
 
+pub(crate) enum AgentReaderError {
+    EndpointChanged,
+    Lookup(crate::error::AppError),
+}
+
+impl From<crate::error::AppError> for AgentReaderError {
+    fn from(error: crate::error::AppError) -> Self {
+        Self::Lookup(error)
+    }
+}
+
+impl From<AgentReaderError> for crate::error::AppError {
+    fn from(error: AgentReaderError) -> Self {
+        match error {
+            AgentReaderError::EndpointChanged => {
+                Self::capability_denied("Agent delivery authorization changed")
+            }
+            AgentReaderError::Lookup(error) => error,
+        }
+    }
+}
+
 pub(crate) async fn bind_agent_delivery_endpoint(
     state: &AppState,
     session: &SessionIdentityState,
@@ -121,6 +143,18 @@ pub(crate) async fn bind_agent_delivery_endpoint(
     account: &arkret_wire::AccountId,
     input: &mut coland_storage::AccountContentDeliveryInput,
 ) -> Result<(), crate::error::AppError> {
+    checked_agent_delivery_endpoint(state, session, actor, account, input)
+        .await
+        .map_err(Into::into)
+}
+
+pub(crate) async fn checked_agent_delivery_endpoint(
+    state: &AppState,
+    session: &SessionIdentityState,
+    actor: &arkret_wire::ActorId,
+    account: &arkret_wire::AccountId,
+    input: &mut coland_storage::AccountContentDeliveryInput,
+) -> Result<(), AgentReaderError> {
     if let Some(agent_session) = session.agent_session() {
         let grant = session.session_grant.as_ref().ok_or_else(|| {
             crate::error::AppError::capability_denied("Agent delivery credential is unavailable")
@@ -144,12 +178,14 @@ pub(crate) async fn bind_agent_delivery_endpoint(
         else {
             return Err(crate::error::AppError::capability_denied(
                 "Agent delivery credential differs",
-            ));
+            )
+            .into());
         };
         if &account.principal_id != agent_id {
             return Err(crate::error::AppError::capability_denied(
                 "Agent delivery recipient differs",
-            ));
+            )
+            .into());
         }
         let (_, current) =
             crate::routing::identity::current_signer_evidence::current_agent_endpoint_key(
@@ -164,9 +200,7 @@ pub(crate) async fn bind_agent_delivery_endpoint(
                 )
             })?;
         if current.event_id != *agent_key_authorization_ref {
-            return Err(crate::error::AppError::capability_denied(
-                "Agent delivery authorization changed",
-            ));
+            return Err(AgentReaderError::EndpointChanged);
         }
         let guard = coland_storage::AgentEndpointGuard {
             pcr_realm_id: current.stream_ref.realm_id().clone(),

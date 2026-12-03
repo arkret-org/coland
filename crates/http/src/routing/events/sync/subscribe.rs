@@ -216,22 +216,19 @@ pub(super) async fn account_response(
     if body.after.is_some()
         && let Some(agent) = session.agent_session()
         && !after_cursor.detail_positions.is_empty()
-        && !matches!(
-            current_details::continuation_heads_covered(
-                &state,
-                Some(&session),
-                &agent.metadata.account_id,
-                &body,
-                &after_cursor
-            )
-            .await,
-            Ok(true)
+        && let Err(code) = current_details::agent_continuation(
+            &state,
+            &session,
+            &agent.metadata.account_id,
+            &body,
+            &after_cursor,
         )
+        .await
     {
         coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::CursorRevoked,
+            code,
             res,
-            "private history continuation is no longer available",
+            "private history continuation is unavailable",
         );
         return;
     }

@@ -2883,7 +2883,7 @@ impl AuthorityCommitApplication {
         issuer: &arkret_wire::DidCoreId,
         minimum: &[arkret_wire::CommitStreamHead],
         window_cursor: Option<&str>,
-    ) -> ServiceResult<Vec<arkret_wire::CommitStreamHead>> {
+    ) -> ServiceResult<coland_storage::AgentSidecarHeads> {
         Ok(self
             .store()
             .agent_sidecar_visible_heads(reader, stream, issuer, minimum, window_cursor)

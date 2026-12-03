@@ -119,17 +119,27 @@ pub(crate) async fn agent_sidecar_reader(
     session: &SessionIdentityState,
     account: &arkret_wire::AccountId,
 ) -> Result<coland_storage::AgentSidecarHistoryReader, AppError> {
+    checked_agent_sidecar_reader(state, session, account)
+        .await
+        .map_err(Into::into)
+}
+
+pub(crate) async fn checked_agent_sidecar_reader(
+    state: &AppState,
+    session: &SessionIdentityState,
+    account: &arkret_wire::AccountId,
+) -> Result<coland_storage::AgentSidecarHistoryReader, super::sync::AgentReaderError> {
     let agent = session.agent_session().ok_or_else(unavailable)?;
     if &agent.metadata.account_id != account || account.station_id != state.service_core_id() {
-        return Err(unavailable());
+        return Err(unavailable().into());
     }
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, session).await?;
     if actor.as_account_id() != Some(account) {
-        return Err(unavailable());
+        return Err(unavailable().into());
     }
     let mut credentials = coland_storage::AccountContentDeliveryInput::default();
-    super::sync::bind_agent_delivery_endpoint(state, session, &actor, account, &mut credentials)
+    super::sync::checked_agent_delivery_endpoint(state, session, &actor, account, &mut credentials)
         .await?;
     let station_history =
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)

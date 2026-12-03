@@ -85,6 +85,20 @@ async fn qualify(
     stream: &CommitStreamRef,
     issuer: &DidCoreId,
 ) -> PersistenceResult<Qualification> {
+    qualify_window(conn, reader, stream, issuer, None)
+        .await?
+        .ok_or_else(denied)
+}
+
+/// None is reserved for a later owner-signed enrollment, verified against H's
+/// retained publication for this account, stream, endpoint and minimum head.
+async fn qualify_window(
+    conn: &mut AsyncPgConnection,
+    reader: &AgentSidecarHistoryReader,
+    stream: &CommitStreamRef,
+    issuer: &DidCoreId,
+    prior: Option<(&Value, &CommitStreamHead)>,
+) -> PersistenceResult<Option<Qualification>> {
     let CommitStreamRef::Sidecar {
         realm_id,
         sidecar_id,
@@ -97,27 +111,6 @@ async fn qualify(
         crate::sidecar_authority_cut::locked_in_connection(conn, realm_id, sidecar_id, &controller)
             .await?
             .ok_or_else(denied)?;
-    let actor = ActorId::account(reader.account.clone());
-    if !crate::sidecar_access::desired_participant(&cut, &actor)
-        || !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
-            conn,
-            &cut,
-            Some((
-                &endpoint.agent_id,
-                &endpoint.verification_method,
-                Some(&endpoint.authorization_ref.event_id),
-            )),
-        )
-        .await?
-        .contains(&endpoint.agent_id)
-    {
-        return Err(denied());
-    }
-    let floor = crate::sidecar_membership_provenance::agent_floor_in_connection(
-        conn, realm_id, sidecar_id, &actor,
-    )
-    .await?
-    .ok_or_else(denied)?;
     let enrollment =
         crate::sidecar_authority_cut::enrollment(conn, realm_id, sidecar_id, &reader.account)
             .await?
@@ -145,13 +138,91 @@ async fn qualify(
     }
     let create =
         EventId::from_token_bytes(sidecar_id.token_bytes()).map_err(PersistenceError::database)?;
-    let binding = serde_json::json!({"create_event":create,"stream":stream,"controller":controller,"authorization_ref":endpoint.authorization_ref,"verification_method":endpoint.verification_method,"enrollment_event":enrollment.event_id,"enrollment_commit":enrollment.commit_id,"floor_commit":floor.floor_commit_id});
-    Ok(Qualification {
+    if let Some((binding, head)) = prior {
+        let frozen: AcceptedEnrollmentBinding =
+            serde_json::from_value(binding.clone()).map_err(PersistenceError::database)?;
+        if &frozen.stream != stream
+            || frozen.create_event != create
+            || frozen.controller != controller
+            || frozen.authorization_ref != endpoint.authorization_ref
+            || frozen.verification_method != endpoint.verification_method
+        {
+            return Err(denied());
+        }
+        let same_event = frozen.enrollment_event == original.event.event_id;
+        let same_commit = frozen.enrollment_commit == original.commit.commit_id;
+        if same_event != same_commit {
+            return Err(denied());
+        }
+        if !same_event {
+            let choice: arkret_models_collaboration::events_payloads::sidecar::SidecarMemberStatePayload =
+                serde_json::from_value(serde_json::to_value(&original.event.payload).map_err(PersistenceError::database)?)
+                    .map_err(PersistenceError::database)?;
+            if choice.agent_account_id != reader.account
+                || choice.predecessor_event_ref.is_none()
+                || original.commit.stream_position <= head.stream_position
+            {
+                return Err(denied());
+            }
+            // H admits one canonical Commit per stream position. Verify that
+            // both coordinates retained at issuance still belong to that stream.
+            let on_chain = sql_query("SELECT EXISTS(
+                SELECT 1 FROM realm_commits h JOIN realm_commits e ON e.realm_id=h.realm_id AND e.stream_key=h.stream_key
+                  JOIN canonical_events ev ON ev.pk=e.event_pk
+                WHERE h.realm_id=$1 AND h.stream_ref=$2 AND h.stream_position=$3 AND h.commit_id=$4
+                  AND e.stream_position<=h.stream_position AND e.commit_id=$5 AND ev.envelope->>'event_id'=$6
+                  AND ev.kind='ak.sidecar.member.state' AND ev.state='committed'
+                  AND ev.envelope->'payload'->'agent_account_id'=$7 AND ev.envelope->'payload'->>'membership'='join'
+            ) AS present")
+                .bind::<Text,_>(realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(stream))
+                .bind::<crate::BigInt,_>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
+                .bind::<Text,_>(head.commit_id.as_str()).bind::<Text,_>(frozen.enrollment_commit.as_str())
+                .bind::<Text,_>(frozen.enrollment_event.as_str()).bind::<Jsonb,_>(serde_json::json!(reader.account))
+                .get_result::<crate::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
+            if !on_chain.present || !clock.permits_at(chrono::Utc::now()) {
+                return Err(denied());
+            }
+            return Ok(None);
+        }
+    }
+    let actor = ActorId::account(reader.account.clone());
+    if !crate::sidecar_access::desired_participant(&cut, &actor)
+        || !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
+            conn,
+            &cut,
+            Some((
+                &endpoint.agent_id,
+                &endpoint.verification_method,
+                Some(&endpoint.authorization_ref.event_id),
+            )),
+        )
+        .await?
+        .contains(&endpoint.agent_id)
+    {
+        return Err(denied());
+    }
+    let floor = crate::sidecar_membership_provenance::agent_floor_in_connection(
+        conn, realm_id, sidecar_id, &actor,
+    )
+    .await?
+    .ok_or_else(denied)?;
+    let binding = serde_json::to_value(AcceptedEnrollmentBinding {
+        create_event: create,
+        stream: stream.clone(),
         controller: controller.clone(),
+        authorization_ref: endpoint.authorization_ref.clone(),
+        verification_method: endpoint.verification_method.clone(),
+        enrollment_event: original.event.event_id.clone(),
+        enrollment_commit: original.commit.commit_id.clone(),
+        floor_commit: floor.floor_commit_id.clone(),
+    })
+    .map_err(PersistenceError::database)?;
+    Ok(Some(Qualification {
+        controller,
         floor,
         binding,
         clock,
-    })
+    }))
 }
 
 pub(super) fn verify_home_commit(
@@ -247,38 +318,53 @@ async fn historical_owner_key(
     Ok(found)
 }
 
-async fn verify_prior_window(
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptedEnrollmentBinding {
+    create_event: EventId,
+    stream: CommitStreamRef,
+    controller: AccountId,
+    authorization_ref: arkret_wire::CommittedEventRef,
+    verification_method: arkret_wire::DidUrl,
+    enrollment_event: EventId,
+    enrollment_commit: arkret_wire::RealmCommitId,
+    floor_commit: arkret_wire::RealmCommitId,
+}
+
+async fn prior_window_binding(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
     stream: &CommitStreamRef,
-    binding: &Value,
     minimum: &[CommitStreamHead],
     window_cursor: Option<&str>,
-) -> PersistenceResult<()> {
-    if !minimum.is_empty() {
-        let row = read_publication(conn, account, window_cursor.ok_or_else(denied)?).await?;
-        let publication: OwnerSidecarWindowPublication =
-            serde_json::from_value(row.publication).map_err(PersistenceError::database)?;
-        let frozen: Vec<FrozenStream> =
-            serde_json::from_value(row.bindings).map_err(PersistenceError::database)?;
-        if &publication.realm != stream.realm_id()
-            || &publication.account != account
-            || !frozen
-                .iter()
-                .any(|f| &f.stream == stream && &f.binding == binding)
-            || minimum.iter().any(|h| {
-                !publication.streams.iter().any(|(w, _)| {
-                    &w.stream_ref == stream
-                        && h.stream_ref == w.stream_ref
-                        && w.next_position.checked_sub(1) == Some(h.stream_position)
-                        && w.head_commit_ref == h.commit_id
-                })
-            })
-        {
-            return Err(denied());
-        }
+) -> PersistenceResult<Option<Value>> {
+    if minimum.is_empty() {
+        return Ok(None);
     }
-    Ok(())
+    let row = read_publication(conn, account, window_cursor.ok_or_else(denied)?).await?;
+    let publication: OwnerSidecarWindowPublication =
+        serde_json::from_value(row.publication).map_err(PersistenceError::database)?;
+    let frozen: Vec<FrozenStream> =
+        serde_json::from_value(row.bindings).map_err(PersistenceError::database)?;
+    if &publication.realm != stream.realm_id()
+        || &publication.account != account
+        || minimum.iter().any(|h| {
+            !publication.streams.iter().any(|(w, _)| {
+                &w.stream_ref == stream
+                    && h.stream_ref == w.stream_ref
+                    && w.next_position.checked_sub(1) == Some(h.stream_position)
+                    && w.head_commit_ref == h.commit_id
+            })
+        })
+    {
+        return Err(denied());
+    }
+    let mut selected = frozen.into_iter().filter(|f| &f.stream == stream);
+    let binding = selected.next().ok_or_else(denied)?.binding;
+    if selected.next().is_some() {
+        return Err(denied());
+    }
+    Ok(Some(binding))
 }
 
 pub(crate) async fn heads(
@@ -288,18 +374,26 @@ pub(crate) async fn heads(
     issuer: &DidCoreId,
     minimum: &[CommitStreamHead],
     window_cursor: Option<&str>,
-) -> PersistenceResult<Vec<CommitStreamHead>> {
+) -> PersistenceResult<coland_storage::AgentSidecarHeads> {
     let mut held = DeliveryGuard::begin(pool).await?;
-    let q = qualify(held.connection(), reader, stream, issuer).await?;
-    verify_prior_window(
+    let frozen = prior_window_binding(
         held.connection(),
         &reader.account,
         stream,
-        &q.binding,
         minimum,
         window_cursor,
     )
     .await?;
+    let prior = frozen
+        .as_ref()
+        .zip(minimum.iter().max_by_key(|h| h.stream_position));
+    let Some(q) = qualify_window(held.connection(), reader, stream, issuer, prior).await? else {
+        held.finish().await?;
+        return Ok(coland_storage::AgentSidecarHeads::EnrollmentEnded);
+    };
+    if frozen.as_ref().is_some_and(|binding| binding != &q.binding) {
+        return Err(denied());
+    }
     let (cut, _) = crate::snapshot_disclosure_gate::agent_sidecar_material(
         held.connection(),
         &reader.account,
@@ -324,7 +418,9 @@ pub(crate) async fn heads(
         return Err(denied());
     }
     held.finish().await?;
-    Ok(cut.visible_stream_heads)
+    Ok(coland_storage::AgentSidecarHeads::Visible(
+        cut.visible_stream_heads,
+    ))
 }
 
 pub(crate) async fn window(
@@ -376,15 +472,12 @@ pub(super) async fn window_material(
             .filter(|h| h.stream_ref == stream)
             .cloned()
             .collect();
-        verify_prior_window(
-            conn,
-            &reader.account,
-            &stream,
-            &q.binding,
-            &prior,
-            prior_window_cursor,
-        )
-        .await?;
+        if prior_window_binding(conn, &reader.account, &stream, &prior, prior_window_cursor)
+            .await?
+            .is_some_and(|binding| binding != q.binding)
+        {
+            return Err(denied());
+        }
         let (cut, _) = crate::snapshot_disclosure_gate::agent_sidecar_material(
             conn,
             &reader.account,

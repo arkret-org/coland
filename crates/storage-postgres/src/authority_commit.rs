@@ -6562,7 +6562,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         issuer: &arkret_wire::DidCoreId,
         minimum: &[arkret_wire::CommitStreamHead],
         window_cursor: Option<&str>,
-    ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>> {
+    ) -> PersistenceResult<coland_storage::AgentSidecarHeads> {
         crate::issued_realm_snapshots::agent::heads(
             &self.pool,
             reader,

@@ -1638,6 +1638,14 @@ pub struct AgentSidecarHistoryReader {
     pub station_history: arkret_models_identity::AuthenticatedServiceResolution,
 }
 
+/// Internal proof outcome from H. Only an original window and a later
+/// authenticated enrollment on its exact stream can establish an ended generation.
+#[derive(Debug)]
+pub enum AgentSidecarHeads {
+    Visible(Vec<arkret_wire::CommitStreamHead>),
+    EnrollmentEnded,
+}
+
 pub type GuardedSidecarHistory<T> = Option<(T, Box<dyn AccountContentDeliveryGuard>)>;
 
 /// A missing issuance can be reported only after native owner and device qualification.
@@ -3473,7 +3481,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _issuer: &arkret_wire::DidCoreId,
         _minimum: &[arkret_wire::CommitStreamHead],
         _window_cursor: Option<&str>,
-    ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>> {
+    ) -> PersistenceResult<AgentSidecarHeads> {
         Err(crate::PersistenceError::Internal(
             "personal Sidecar history is unavailable".into(),
         ))

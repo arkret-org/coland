@@ -3753,12 +3753,24 @@ async fn assert_direct_governance_fixed(
         let mut tables = serde_json::Map::new();
         for table in [
             "canonical_events",
+            "idempotency_keys",
             "realm_commits",
+            "content_originals",
+            "content_original_roots",
+            "content_original_blobs",
+            "content_key_domains",
             "agent_producer_signer_keys",
             "realm_account_device_evidence",
             "forwarded_producer_device_evidence",
             "applet_managed_creation_service_sources",
             "realm_actor_creations",
+            "realm_actor_backup_namespaces",
+            "key_backup_identities",
+            "key_backups",
+            "realm_actor_backup_admissions",
+            "realm_actor_backup_series",
+            "realm_actor_backup_recipients",
+            "realm_actor_backup_unlocks",
             "applet_configurations",
             "realm_actor_current_states",
             "realm_actor_private_signer_facts",
@@ -3792,9 +3804,21 @@ async fn assert_direct_governance_fixed(
             "keypackage_claim_attempts",
             "peer_keypackage_claims",
             "keypackage_claim_welcome_bindings",
-            "realm_claim_issuer_histories",
-            "mls_roster_add_claims",
             "mls_recipient_claim_winners",
+            "mls_claim_entry_finalities",
+            "realm_claim_issuer_histories",
+            "mls_approval_shortfalls",
+            "mls_admission_clocks",
+            "mls_consumed_proposal_provenance",
+            "mls_roster_add_claims",
+            "mls_welcome_provenance",
+            "mls_removed_leaf_origins",
+            "mls_leaf_replacements",
+            "mls_membership_departures",
+            "mls_endpoint_current_bindings",
+            "mls_join_winning_receipts",
+            "mls_join_activations",
+            "membership_compensation_evidence",
             "mls_welcome_deliveries",
             "sync_cursor_handles",
             "device_message_ack_tokens",
@@ -3804,7 +3828,7 @@ async fn assert_direct_governance_fixed(
         // A closed, canonical candidate inventory, never represented as an
         // accepted or exported Direct migration. The immutable gate runs first.
         let bytes = arkret_canonical::canonical_json_bytes(&serde_json::json!({
-            "format":"realm-management-postgres-v1","realm_id":realm,"tables":tables}))
+            "format":"realm-management-postgres-v1","realm_id":realm,"tables":tables,"owner_transfer_acceptances":[]}))
         .unwrap();
         let heads = material.visible_stream_heads.clone();
         let manifest = ManagementPrivateHandoffManifest {

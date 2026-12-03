@@ -3227,7 +3227,7 @@ async fn sourced_cited_at(
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
         arkret_wire::DetachedSignatureContext::RealmCommit,
-        commit.signature.verification_method.clone(),
+        DidUrl::new(format!("{}#authority", pair.station_did)).unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
     )

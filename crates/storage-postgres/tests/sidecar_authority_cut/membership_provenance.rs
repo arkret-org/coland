@@ -330,12 +330,23 @@ async fn controller_rejoin_case() {
         history.committed_events[0].commit(),
         &fixture.sidecar_head.commit
     );
+    let controller_head = PgAuthorityCommitStore { pool: pool.clone() }
+        .held_stream_head_commit(&fixture.create.commit.stream_ref)
+        .await
+        .unwrap()
+        .expect("controller PCR must retain its current device revision");
+    let rejoin_at = leave
+        .authority_commit
+        .commit
+        .committed_at
+        .max(controller_head.committed_at)
+        + chrono::TimeDelta::milliseconds(1);
     let rejoin = ordinary_realm::next_request_for_actor(
         &leave.authority_commit,
         EventKind::MemberState,
         ActorId::account(controller.clone()),
         json!({"member_id":ActorId::account(controller.clone()),"membership":"join"}),
-        at + chrono::TimeDelta::milliseconds(1),
+        rejoin_at,
     );
     let rejoin = ordinary_realm::source_request(pool, rejoin).await;
     fixture_commit_step(pool, rejoin.clone()).await.unwrap();

@@ -443,7 +443,7 @@ async fn freeze(
     account: &arkret_wire::AccountId,
     realm: &RealmId,
     max_window_event_count: u32,
-    delivered_heads: Vec<arkret_wire::CommitStreamHead>,
+    delivered: Option<&AccountDetailProgress>,
     selected_stream_refs: Option<Vec<arkret_wire::CommitStreamRef>>,
 ) -> Result<Freeze, String> {
     // Reserve the Account-summary cut first (0441): the reservation keeps
@@ -467,7 +467,7 @@ async fn freeze(
         expires_at_ms,
         now_ms,
         byte_budget: ACCOUNT_SYNC_MAX_FRAME_BYTES - DETAIL_ENVELOPE_RESERVATION,
-        delivered_heads,
+        delivered_heads: delivered.map_or_else(Vec::new, |p| p.stream_heads.clone()),
         selected_stream_refs,
     };
     let baseline_revision = if request.delivered_heads.is_empty() {
@@ -490,6 +490,7 @@ async fn freeze(
                         &verification_method,
                         signing_key.as_ref(),
                         crate::wire::now(),
+                        delivered.map(|p| p.window_cursor.as_str()),
                     )
                     .await
             }
@@ -781,8 +782,6 @@ pub(super) async fn frame(
                 ) {
                     continue;
                 }
-                let delivered_heads =
-                    delivered.map_or_else(Vec::new, |progress| progress.stream_heads.clone());
                 let selected_stream_refs = match selection {
                     RealmSelection::Explicit(refs) => Some(refs),
                     _ if private.is_some() => Some(
@@ -799,7 +798,7 @@ pub(super) async fn frame(
                     account,
                     &realm,
                     max_window_event_count,
-                    delivered_heads,
+                    delivered,
                     selected_stream_refs,
                 )
                 .await

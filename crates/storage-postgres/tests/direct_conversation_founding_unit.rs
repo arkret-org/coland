@@ -182,62 +182,108 @@ fn agent_provision_event(
     device_authorization_history::sign_event(event, method.clone(), seed)
 }
 
-fn fixture_signature(
-    issuer: &str,
+fn contact_source_signature(
+    source: &device_authorization_history::DeviceHistoryFixture,
     at: chrono::DateTime<chrono::Utc>,
-) -> arkret_wire::ProtocolSignature {
-    arkret_wire::ProtocolSignature {
-        verification_method: DidUrl::new(format!("{issuer}#service-key")).unwrap(),
+    bytes: &[u8],
+) -> arkret_wire::Result<arkret_wire::ProtocolSignature> {
+    let key = ed25519_dalek::SigningKey::from_bytes(
+        &device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    Ok(arkret_wire::ProtocolSignature {
+        verification_method: source.authority_method(),
         created_at: at,
-        jws: format!(
-            "{}..{}",
-            arkret_canonical::base64url_encode(br#"{"alg":"EdDSA"}"#),
-            arkret_canonical::base64url_encode([1_u8; 64])
-        ),
-    }
+        jws: arkret_signatures::jws::sign_jws_ed25519(bytes, &key).unwrap(),
+    })
 }
 
-fn producer_signer(account: &AccountId) -> ContactProducerSigner {
-    let did = account
-        .principal_id
-        .as_str()
-        .replace("ak:did_core:", "did:");
+fn contact_producer(
+    source: &device_authorization_history::DeviceHistoryFixture,
+) -> ContactProducerSigner {
+    let key = ed25519_dalek::SigningKey::from_bytes(&source.founding_device_signing_seed);
     ContactProducerSigner::direct(
-        DidUrl::new(format!("{did}#device")).unwrap(),
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7_u8; 32])).unwrap(),
-    )
-    .unwrap()
+        source.device_verification_method.clone(),
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(key.verifying_key().to_bytes())).unwrap(),
+    ).unwrap()
 }
 
-/// A normal-branch Contact round: `requester` asked, `responder` accepted.
+/// Each Human signs its Contact original on its own PCR. Each home Station signs
+/// the receipt and current proof with the full verification method it issued.
 fn normal_round(
-    requester: &AccountId,
-    responder: &AccountId,
-    request_event_ref: &arkret_wire::EventId,
-    response_event_ref: &arkret_wire::EventId,
+    requester: &device_authorization_history::DeviceHistoryFixture,
+    responder: &device_authorization_history::DeviceHistoryFixture,
     at: chrono::DateTime<chrono::Utc>,
 ) -> ContactRoundEvidenceBundle {
     use arkret_models_collaboration::contact_operations::*;
     let domain = arkret_wire::TrustDomainId::new(TRUST_DOMAIN).unwrap();
     let requester_peer = ContactPeer::Human {
-        account_id: requester.clone(),
+        account_id: requester.account.clone(),
     };
     let responder_peer = ContactPeer::Human {
-        account_id: responder.clone(),
+        account_id: responder.account.clone(),
     };
-    let source_signature = |account: &AccountId| {
-        fixture_signature(
-            &account.station_id.as_str().replace("ak:did_core:", "did:"),
+    let original = |source: &device_authorization_history::DeviceHistoryFixture,
+                    peer: &ContactPeer,
+                    kind: EventKind,
+                    mut payload: serde_json::Value| {
+        payload["trust_domain_id"] = serde_json::json!(domain);
+        payload["peer"] = serde_json::json!(peer);
+        payload["version"] = serde_json::json!(1);
+        payload["granted_to_peer_scopes"] = serde_json::json!(["direct_message"]);
+        let event = arkret_wire::test_support::raw_event_for_actor_at(
+            kind.as_str(),
+            source.events[1].scope_ref.clone(),
+            ActorId::account(source.account.clone()),
+            payload,
             at,
         )
+        .unwrap();
+        device_authorization_history::sign_event(
+            event,
+            source.device_verification_method.clone(),
+            source.founding_device_signing_seed,
+        )
     };
-    let request_receipt=RequestAcceptanceReceipt::sign_with(RequestAcceptanceReceiptCore {
-        trust_domain_id:domain.clone(),holder:requester_peer.clone(),peer:responder_peer.clone(),version:1,predecessor_event_ref:None,initial_contact_round_id:None,request_event_ref:request_event_ref.clone(),producer_signer:producer_signer(requester),
-        source_checkpoint:Hash::new(arkret_canonical::domain_prefixed_canonical_sha256(arkret_wire::DomainSeparationId::CONTACT_REQUEST_SOURCE_CHECKPOINT_V1,&serde_json::json!({"event_ref":request_event_ref,"event_digest":request_event_ref.event_digest()})).unwrap()).unwrap(),accepted_at:at,issuer_id:requester.station_id.clone(),
-    },|_|Ok(source_signature(requester))).unwrap();
+    let request = original(
+        requester,
+        &responder_peer,
+        EventKind::ContactRequested,
+        serde_json::json!({"introduction_evidence_digest":fixture_hash('1')}),
+    );
+    let request_event_ref = &request.event_id;
+    let checkpoint = arkret_canonical::domain_prefixed_canonical_sha256(
+        arkret_wire::DomainSeparationId::CONTACT_REQUEST_SOURCE_CHECKPOINT_V1,
+        &serde_json::json!({"event_ref": request_event_ref, "event_digest": request_event_ref.event_digest()}),
+    ).unwrap();
+    let request_receipt = RequestAcceptanceReceipt::sign_with(
+        RequestAcceptanceReceiptCore {
+            trust_domain_id: domain.clone(),
+            holder: requester_peer.clone(),
+            peer: responder_peer.clone(),
+            version: 1,
+            predecessor_event_ref: None,
+            initial_contact_round_id: None,
+            request_event_ref: request_event_ref.clone(),
+            producer_signer: contact_producer(requester),
+            source_checkpoint: Hash::new(checkpoint).unwrap(),
+            accepted_at: at,
+            issuer_id: requester.account.station_id.clone(),
+        },
+        |bytes| contact_source_signature(requester, at, bytes),
+    )
+    .unwrap();
+    arkret_signatures::contact_receipt::verify_contact_request_acceptance_receipt(
+        &request_receipt,
+        request_event_ref,
+        &ed25519_dalek::SigningKey::from_bytes(
+            &device_authorization_history::STATION_AUTHORITY_SEED,
+        )
+        .verifying_key(),
+    )
+    .unwrap();
     let mut pair = [
-        ActorId::account(requester.clone()),
-        ActorId::account(responder.clone()),
+        ActorId::account(requester.account.clone()),
+        ActorId::account(responder.account.clone()),
     ];
     pair.sort_by_key(|actor| arkret_canonical::canonical_json_bytes(actor).unwrap());
     let contact_round = ContactRound::Normal {
@@ -246,68 +292,28 @@ fn normal_round(
         request_acceptance_receipt_digest: request_receipt.computed_receipt_digest().unwrap(),
     };
     let contact_round_id = contact_round.compute_id().unwrap();
-    let original = |account: &AccountId,
-                    peer: &ContactPeer,
-                    kind: EventKind,
-                    id: &arkret_wire::EventId,
-                    mut payload: serde_json::Value| {
-        payload["trust_domain_id"] = serde_json::json!(domain);
-        payload["peer"] = serde_json::json!(peer);
-        payload["version"] = serde_json::json!(1);
-        payload["granted_to_peer_scopes"] = serde_json::json!(["direct_message"]);
-        let mut event = arkret_wire::test_support::raw_event_for_actor_at(
-            kind.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: RealmId::from_event_id(id),
-            },
-            ActorId::account(account.clone()),
-            payload,
-            at,
-        )
-        .unwrap();
-        event.event_id = id.clone();
-        event.producer_proof = Some(arkret_wire::ProducerEventProof {
-            kind: arkret_wire::proof_kind::DETACHED_JWS.into(),
-            verification_method: producer_signer(account).verification_method().clone(),
-            event_digest: id.event_digest(),
-            created_at: at,
-            domain: None,
-            audience: None,
-            proof_purpose: None,
-            jws: arkret_wire::test_support::structural_only_detached_jws(&id.event_digest()),
-        });
-        event
-    };
-    // These storage admission fixtures are structurally bound originals. Live
-    // source/holder cryptography is independently covered by SDK and cotest.
-    let request = original(
-        requester,
-        &responder_peer,
-        EventKind::ContactRequested,
-        request_event_ref,
-        serde_json::json!({"introduction_evidence_digest":fixture_hash('1')}),
-    );
     let response = original(
         responder,
         &requester_peer,
         EventKind::ContactAccepted,
-        response_event_ref,
         serde_json::json!({"contact_round_id":contact_round_id,"request_event_ref":request_event_ref,"request_acceptance_receipt_digest":request_receipt.computed_receipt_digest().unwrap()}),
     );
-    let normal = NormalResponseAcceptanceReceipt {
-        trust_domain_id: domain.clone(),
-        initial_contact_round_id: None,
-        version: 1,
-        predecessor_event_ref: None,
-        contact_round_id: contact_round_id.clone(),
-        request_receipt: request_receipt.clone(),
-        response_event_ref: response_event_ref.clone(),
-        producer_signer: producer_signer(responder),
-        outgoing_slot_absence_digest: fixture_hash('5'),
-        accepted_at: at,
-        issuer_id: responder.station_id.clone(),
-        signature: source_signature(responder),
-    };
+    let response_event_ref = &response.event_id;
+    let normal = NormalResponseAcceptanceReceipt::sign_with(
+        domain.clone(),
+        None,
+        1,
+        None,
+        contact_round_id.clone(),
+        request_receipt.clone(),
+        response_event_ref.clone(),
+        contact_producer(responder),
+        fixture_hash('5'),
+        at,
+        responder.account.station_id.clone(),
+        |bytes| contact_source_signature(responder, at, bytes),
+    )
+    .unwrap();
     let operations = [
         ContactOperationEvidence::Request {
             signed_event: request.clone(),
@@ -325,27 +331,31 @@ fn normal_round(
         normal_response_receipt: Some(normal.clone()),
         glare_concurrency_attestations: None,
     };
-    let proof =
-        |account: &AccountId, peer: ContactPeer, head: &arkret_wire::EventId| ContactCurrentProof {
-            trust_domain_id: domain.clone(),
-            holder: ContactPeer::Human {
-                account_id: account.clone(),
+    let proof = |source: &device_authorization_history::DeviceHistoryFixture,
+                 peer: ContactPeer,
+                 head: &arkret_wire::EventId| {
+        ContactCurrentProof::sign_with(
+            domain.clone(),
+            ContactPeer::Human {
+                account_id: source.account.clone(),
             },
             peer,
-            initial_contact_round_id: Some(contact_round_id.clone()),
-            contact_round_id: Some(contact_round_id.clone()),
-            issuer_id: account.station_id.clone(),
-            head_event_ref: head.clone(),
-            version: 1,
-            scope_instances: vec![ContactScopeInstance {
+            Some(contact_round_id.clone()),
+            Some(contact_round_id.clone()),
+            source.account.station_id.clone(),
+            head.clone(),
+            1,
+            vec![ContactScopeInstance {
                 contact_scope: ContactScope::DirectMessage,
                 grant_event_ref: head.clone(),
             }],
-            closed_round: None,
-            issued_at: at,
-            cache_expires_at: at + chrono::Duration::hours(1),
-            signature: source_signature(account),
-        };
+            None,
+            at,
+            at + chrono::Duration::hours(1),
+            |bytes| contact_source_signature(source, at, bytes),
+        )
+        .unwrap()
+    };
     let evidence = ContactRoundEvidenceBundle {
         contact_round_id: contact_round_id.clone(),
         contact_round,
@@ -372,21 +382,19 @@ fn normal_round(
 /// Record the pair's accepted Contact the way Contact admission leaves it.
 async fn accept_contact(
     pool: &PgPool,
-    requester: &AccountId,
-    responder: &AccountId,
+    requester: &device_authorization_history::DeviceHistoryFixture,
+    responder: &device_authorization_history::DeviceHistoryFixture,
     status: &str,
 ) -> Hash {
-    let at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
-    let request_event_ref = unique_event_id("contact-request");
-    let response_event_ref = unique_event_id("contact-response");
-    let evidence = normal_round(
-        requester,
-        responder,
-        &request_event_ref,
-        &response_event_ref,
-        at,
-    );
+    let at = now();
+    let evidence = normal_round(requester, responder, at);
+    let request_event_ref = evidence.request_receipts[0].core.request_event_ref.clone();
+    let response_event_ref = evidence
+        .normal_response_receipt
+        .as_ref()
+        .unwrap()
+        .response_event_ref
+        .clone();
     let contact_round_id = evidence.contact_round_id.clone();
     let mut current =
         arkret_models_collaboration::contact_operations::ContactPrivateState::default();
@@ -405,8 +413,8 @@ async fn accept_contact(
     }
     PgContactStore { pool: pool.clone() }
         .put(&coland_storage::ContactRecord {
-            requester_id: ActorId::account(requester.clone()),
-            target_id: ActorId::account(responder.clone()),
+            requester_id: ActorId::account(requester.account.clone()),
+            target_id: ActorId::account(responder.account.clone()),
             contact_round_id: Some(contact_round_id.clone()),
             granted_to_target_scopes: vec!["direct_message".to_owned()],
             granted_to_requester_scopes: vec!["direct_message".to_owned()],
@@ -456,6 +464,17 @@ async fn pair_and_principals(
     pcr_genesis::PcrGenesisFixture,
     pcr_genesis::PcrGenesisFixture,
 ) {
+    pair_at_stations(pool, None).await
+}
+
+async fn pair_at_stations(
+    pool: &PgPool,
+    peer_home: Option<&historical_control_source::HistoricalControlStation>,
+) -> (
+    Pair,
+    pcr_genesis::PcrGenesisFixture,
+    pcr_genesis::PcrGenesisFixture,
+) {
     let authority = historical_control_source::HistoricalControlStation::new(
         "direct-conversation-contract",
         [83; 32],
@@ -478,8 +497,27 @@ async fn pair_and_principals(
         pcr.history.device_verification_method.clone(),
         pcr.history.founding_device_signing_seed,
     );
+    let peer_database = if peer_home.is_some() {
+        Some(TestDatabase::lease().await)
+    } else {
+        None
+    };
+    let peer_pool = peer_database
+        .as_ref()
+        .map(TestDatabase::pool)
+        .unwrap_or_else(|| pool.clone());
+    if let Some(home) = peer_home {
+        let mut conn = peer_pool.get().await.unwrap();
+        diesel::sql_query(
+            "INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)",
+        )
+        .bind::<Text, _>(home.core.as_str())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
     let peer_pcr = pcr_genesis::PcrGenesisFixture::new_with(
-        authority.did.clone(),
+        peer_home.unwrap_or(&authority).did.clone(),
         device_authorization_history::DeviceHistoryFixtureOptions {
             local_id: format!("dc-peer-{}", uuid::Uuid::now_v7().simple()),
             founding_device_id: arkret_wire::DeviceId::new(
@@ -491,7 +529,7 @@ async fn pair_and_principals(
         },
     );
     let peer_selector =
-        Box::pin(peer_pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
+        Box::pin(peer_pcr.admit_founding_device(&PgPersistenceStore::new(peer_pool)))
             .await
             .expect("accepted independent peer PCR genesis");
     let peer = peer_pcr.history.account.clone();
@@ -500,7 +538,7 @@ async fn pair_and_principals(
         peer_pcr.history.device_verification_method.clone(),
         peer_pcr.history.founding_device_signing_seed,
     );
-    let contact_round_id = accept_contact(pool, &peer, &founder, "accepted").await;
+    let contact_round_id = accept_contact(pool, &peer_pcr.history, &pcr.history, "accepted").await;
     let pair = Pair {
         pool: pool.clone(),
         station_did: authority.did,
@@ -1384,14 +1422,12 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
 #[tokio::test]
 async fn cross_station_founding_commits_one_exact_peer_delivery_atomically() {
     let (_database, pool) = contract_pool().await;
-    let mut pair = pair(&pool).await;
-    let remote_station = DidCoreId::new(format!(
-        "ak:did_core:web:dc-remote-{}.example",
-        uuid::Uuid::now_v7().simple()
-    ))
-    .unwrap();
-    pair.peer = AccountId::new(pair.peer.principal_id.clone(), remote_station.clone());
-    pair.contact_round_id = accept_contact(&pool, &pair.peer, &pair.founder, "accepted").await;
+    let peer_home = historical_control_source::HistoricalControlStation::new(
+        "direct-contact-remote",
+        device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    let remote_station = peer_home.core.clone();
+    let (pair, ..) = Box::pin(pair_at_stations(&pool, Some(&peer_home))).await;
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     let commits = match pair
@@ -1440,15 +1476,12 @@ async fn cross_station_founding_commits_one_exact_peer_delivery_atomically() {
 #[tokio::test]
 async fn peer_founding_missing_contact_dependency_writes_nothing() {
     let (_source_database, source_pool) = contract_pool().await;
-    let mut pair = pair(&source_pool).await;
-    let peer_station = DidCoreId::new(format!(
-        "ak:did_core:web:dc-missing-peer-{}.example",
-        uuid::Uuid::now_v7().simple()
-    ))
-    .unwrap();
-    pair.peer = AccountId::new(pair.peer.principal_id.clone(), peer_station.clone());
-    pair.contact_round_id =
-        accept_contact(&source_pool, &pair.peer, &pair.founder, "accepted").await;
+    let peer_home = historical_control_source::HistoricalControlStation::new(
+        "direct-contact-missing",
+        device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    let peer_station = peer_home.core.clone();
+    let (pair, ..) = Box::pin(pair_at_stations(&source_pool, Some(&peer_home))).await;
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     pair.store()
@@ -1951,7 +1984,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
 #[tokio::test]
 async fn founding_refusals_decide_authority_at_the_slot_cut_with_zero_writes() {
     let (_database, pool) = contract_pool().await;
-    let pair = pair(&pool).await;
+    let (pair, founder_pcr, _) = pair_and_principals(&pool).await;
     let store = pair.store();
     let at = now();
     let refuse = async |shape: UnitShape| {
@@ -2017,15 +2050,21 @@ async fn founding_refusals_decide_authority_at_the_slot_cut_with_zero_writes() {
         ConflictCode::DirectConversationFoundingUnitInvalid
     );
     // A pair whose Contact is not accepted has no founding authority.
-    let stranger = AccountId::new(
-        DidCoreId::new(format!(
-            "ak:did_core:web:dc-pending-{}.example",
-            uuid::Uuid::now_v7().simple()
-        ))
-        .unwrap(),
-        pair.station.clone(),
+    let stranger_pcr = pcr_genesis::PcrGenesisFixture::new_for_label(
+        pair.station_did.clone(),
+        "direct-pending-contact",
     );
-    let pending_round = accept_contact(&pool, &stranger, &pair.founder, "pending").await;
+    Box::pin(stranger_pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
+        .await
+        .unwrap();
+    let pending_round = accept_contact(
+        &pool,
+        &stranger_pcr.history,
+        &founder_pcr.history,
+        "pending",
+    )
+    .await;
+    let stranger = stranger_pcr.history.account;
     assert_eq!(
         refuse(UnitShape {
             other: ActorId::account(stranger),
@@ -2462,33 +2501,26 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let founder = pair.founder_actor();
     let facts = unit.facts().unwrap();
     let create_ref = unit.transactions[0].event.event_id.clone();
-    let genesis = with_group(
-        cited(
-            &unit.transactions[3],
-            EventKind::MlsGenesis,
-            founder.clone(),
-            mls_genesis_payload(&pair, &realm_id, unit_at),
-            Cites::Nothing,
-        ),
-        None,
-        0,
-        &[&founder],
-    );
+    let (mls, genesis) = boxed_source(|| direct_mls::genesis(&pair, &unit.transactions[3])).await;
     PgEventCommitUnitOfWork::new(pool.clone())
         .commit_event(genesis.clone())
         .await
         .unwrap();
-    let message = cited(
-        &genesis.authority_commit,
-        EventKind::MessageCreate,
-        founder.clone(),
-        ciphertext(
+    let genesis_ref = &genesis.authority_commit.event.event_id;
+    let group = mls.accepted_private_group(genesis_ref).await;
+    let mut sender =
+        boxed_source(|| DirectMessageSender::new(&pair, &controller_fixture, group, genesis_ref))
+            .await;
+    let message = boxed_source(|| {
+        sender.message(
+            &pair,
+            &genesis.authority_commit,
             &facts.main_strand_id,
-            0,
-            &genesis.authority_commit.event.event_id,
-        ),
-        Cites::Bootstrap(&create_ref),
-    );
+            Cites::Bootstrap(&create_ref),
+            "Message before the owned Agent joins",
+        )
+    })
+    .await;
     let add = cited(
         &genesis.authority_commit,
         EventKind::MlsCommit,

@@ -861,19 +861,25 @@ async fn case_private_agent_enrollment_survives_project_member_generation_change
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
     let delegation = format!("{agent_did}#managed-controller");
+    let key_at = create
+        .authority_commit
+        .commit
+        .committed_at
+        .max(genesis.commit.committed_at);
     let key_event = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
         &genesis.event.realm_id,
         &delegation,
-        sidecar_agent::agent_key_authorization(
-            &agent_did,
-            &controller.principal_id,
-            genesis.commit.committed_at,
-        ),
-        genesis.commit.committed_at,
+        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, key_at),
+        key_at,
     );
-    let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, station_did, 1);
+    let key_commit = sidecar_agent::station_successor(
+        &genesis.commit,
+        &key_event,
+        station_did,
+        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+    );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
         &profiles,
@@ -2862,7 +2868,9 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
     let snapshot = store
-        .issue_stream_history_snapshot_for_account(&realm, controller, &station, &stream, None, &sign)
+        .issue_stream_history_snapshot_for_account(
+            &realm, controller, &station, &stream, None, &sign,
+        )
         .await
         .expect("H must issue the owner's exact private stream history")
         .expect("the accepted Sidecar stream has a readable prefix");

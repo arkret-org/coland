@@ -4250,8 +4250,8 @@ fn boxed_source<F: std::future::Future>(source: impl FnOnce() -> F) -> std::pin:
     Box::pin(source())
 }
 
-fn boxed_participant_authority_scenario()
--> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+fn boxed_participant_authority_scenario() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
+{
     Box::pin(participant_authority_scenario())
 }
 

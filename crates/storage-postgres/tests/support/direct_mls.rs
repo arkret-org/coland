@@ -1,4 +1,5 @@
 //! RFC group material and the original Station claim for Direct Conversation tests.
+use arkret_event_draft::EventPayloadExt as _;
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner};
 use arkret_models_collaboration::authority_commit::MlsAddClaimSource;
 use arkret_models_crypto::{KeyPackagesClaimResponseBody, MlsGovernanceBindingPayload};

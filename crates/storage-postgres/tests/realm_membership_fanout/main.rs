@@ -149,6 +149,35 @@ fn remote_member(label: &str) -> arkret_wire::ActorId {
     ))
 }
 
+async fn hosted_account(
+    pool: &PgPool,
+    station: arkret_wire::DidCoreId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> arkret_wire::ActorId {
+    use coland_storage::{AccountPk, AccountRecord, AccountStore};
+
+    let actor = accepted_pcr_account::accepted_pcr_account(
+        pool,
+        ordinary_realm::human_profile::station_did(&station),
+    )
+    .await;
+    let account = actor.as_account_id().unwrap();
+    coland_storage_postgres::PgAccountStore { pool: pool.clone() }
+        .put(&AccountRecord {
+            pk: AccountPk(0),
+            principal_id: account.principal_id.clone(),
+            station_id: account.station_id.clone(),
+            localpart: String::new(),
+            display_name: None,
+            biography: None,
+            avatar_blob_ref: None,
+            created_at: at,
+        })
+        .await
+        .unwrap();
+    actor
+}
+
 fn founder_actor() -> arkret_wire::ActorId {
     arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         founder(),
@@ -178,14 +207,17 @@ fn membership(
     member: &arkret_wire::ActorId,
     state: &str,
 ) -> serde_json::Value {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    serde_json::json!({
+    let mut payload = serde_json::json!({
         "realm_id": realm_id,
         "member_id": member,
         "membership": state,
-        "reason": format!("fixture transition {sequence}"),
-    })
+    });
+    if state != "knock" {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        payload["reason"] = format!("fixture transition {sequence}").into();
+    }
+    payload
 }
 
 /// The request as the guarded unit sends it: carrying its exact source
@@ -961,7 +993,14 @@ async fn invite_accept_joins_member_atomically_and_second_accept_is_rejected_cas
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let unit = heap_future(|| admit(&pool, "accept-invite", "invite")).await;
     let realm_id = unit.transactions[0].event.realm_id.clone();
-    let bob = remote_member("accept-bob");
+    let bob = heap_future(|| {
+        hosted_account(
+            &pool,
+            ordinary_realm::station(),
+            unit.transactions[0].commit.committed_at,
+        )
+    })
+    .await;
     let bob_account = bob.as_account_id().unwrap().clone();
     let carol = remote_member("accept-carol");
     let carol_account = carol.as_account_id().unwrap().clone();
@@ -1657,9 +1696,9 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
 }
 
 /// A hosted invitee's `ak.invite.accept` is its join: the replica opens the
-/// held Realm stream, derives the invitee's joined membership and publishes
-/// its Account summary in the same transaction; a later replicated leave
-/// withdraws that summary.
+/// held Realm stream and derives the invitee's joined membership. The verified
+/// anchor publishes the private Account summary; a later replicated leave
+/// withdraws it.
 #[tokio::test]
 async fn committed_replication_opens_the_stream_with_a_hosted_invite_accept() {
     let database = TestDatabase::lease().await;
@@ -1670,13 +1709,9 @@ async fn committed_replication_opens_the_stream_with_a_hosted_invite_accept() {
     let unit = heap_future(|| admit(&genesis_pool, "replica-invite", "invite")).await;
     let realm_id = unit.transactions[0].event.realm_id.clone();
     let last = unit.transactions.last().unwrap();
-    let bob = remote_member("replica-bob");
-    let arkret_wire::ActorId::Account {
-        account_id: bob_account,
-    } = &bob
-    else {
-        unreachable!("remote_member is an Account");
-    };
+    let bob =
+        heap_future(|| hosted_account(&pool, member_station(), last.commit.committed_at)).await;
+    let bob_account = bob.as_account_id().unwrap();
     let create = invite_create_request(last, bob_account);
     let accept = accept_request(
         &create.authority_commit,
@@ -1706,12 +1741,14 @@ async fn committed_replication_opens_the_stream_with_a_hosted_invite_accept() {
         member_state(&pool, &realm_id, &bob).await.as_deref(),
         Some("join")
     );
+    assert_eq!(account_summary(&pool, &realm_id, &bob).await, None);
+
+    anchor_at_join(&store, &unit, &accept, vec![joined_row(&accept, &bob)]).await;
     assert_eq!(
         account_summary(&pool, &realm_id, &bob).await,
         Some((Some("join".to_owned()), true))
     );
 
-    anchor_at_join(&store, &unit, &accept, vec![joined_row(&accept, &bob)]).await;
     let leave = membership_request(&accept.authority_commit, bob.clone(), &bob, "leave");
     assert_eq!(
         store
@@ -4422,7 +4459,7 @@ async fn member_station_anchors_on_the_bootstrap_snapshot_and_keeps_chain_nodes(
 
 async fn member_station_anchor_case() {
     use arkret_wire::StreamScanDirection::After;
-    use coland_storage::{AccountPk, AccountRecord, AccountStore, AccountStreamScan};
+    use coland_storage::AccountStreamScan;
 
     let governance_database = TestDatabase::lease().await;
     let member_database = TestDatabase::lease().await;
@@ -4452,31 +4489,9 @@ async fn member_station_anchor_case() {
     let realm_id = unit.transactions[0].event.realm_id.clone();
     let last = unit.transactions.last().unwrap();
     let at = last.commit.committed_at;
-    let alice = heap_future(|| {
-        accepted_pcr_account::accepted_pcr_account(
-            &member_pool,
-            ordinary_realm::human_profile::station_did(&member_station()),
-        )
-    })
-    .await;
+    let alice = heap_future(|| hosted_account(&member_pool, member_station(), at)).await;
     let bob = remote_member("member-anchor-bob");
     let alice_account = alice.as_account_id().unwrap().clone();
-    // Only a hosted active account receives private account summary rows.
-    coland_storage_postgres::PgAccountStore {
-        pool: member_pool.clone(),
-    }
-    .put(&AccountRecord {
-        pk: AccountPk(0),
-        principal_id: alice_account.principal_id.clone(),
-        station_id: alice_account.station_id.clone(),
-        localpart: String::new(),
-        display_name: None,
-        biography: None,
-        avatar_blob_ref: None,
-        created_at: at,
-    })
-    .await
-    .unwrap();
 
     // Reversible lifecycle state precedes the reader's history floor. A member
     // must consume its verified current snapshot without the old Event bytes.

@@ -1410,6 +1410,8 @@ CREATE INDEX realm_state_snapshots_latest_idx
 CREATE TABLE public.realm_state_snapshot_issuances (
     snapshot_id text NOT NULL REFERENCES public.realm_state_snapshots(snapshot_id) ON DELETE CASCADE,
     account_id text NOT NULL,
+    -- H's private qualification at issuance. It is never part of the self wire.
+    agent_sidecar_binding jsonb,
     issued_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (snapshot_id, account_id)
 );
@@ -1420,6 +1422,21 @@ CREATE INDEX realm_state_snapshot_issuances_age_idx
 -- issuances newest first without scanning every other Account's.
 CREATE INDEX realm_state_snapshot_issuances_account_idx
     ON public.realm_state_snapshot_issuances (account_id, issued_at DESC);
+
+CREATE INDEX realm_state_snapshot_agent_create_idx
+    ON public.realm_state_snapshot_issuances (account_id, (agent_sidecar_binding->>'create_event'), issued_at DESC)
+    WHERE agent_sidecar_binding IS NOT NULL;
+
+-- The outer WebSocket handoff re-opens only the exact native frozen window.
+CREATE TABLE public.personal_sidecar_window_publications (
+    window_cursor text NOT NULL,
+    account_id text NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    publication jsonb NOT NULL,
+    bindings jsonb NOT NULL,
+    PRIMARY KEY (window_cursor,account_id)
+);
+CREATE INDEX personal_sidecar_window_publications_expiry_idx ON public.personal_sidecar_window_publications (expires_at_ms);
 
 -- A non-preview Account window names one exact issued snapshot as a
 -- stream's window_start_basis. Until the frozen window's consumable deadline

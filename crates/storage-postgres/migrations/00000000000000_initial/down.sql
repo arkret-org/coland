@@ -88,6 +88,7 @@ DROP TABLE IF EXISTS realm_organization_current_states;
 DROP TABLE IF EXISTS mls_welcome_deliveries CASCADE;
 DROP TABLE IF EXISTS realm_state_snapshot_window_reservations;
 DROP TABLE IF EXISTS realm_commit_event_kinds;
+DROP TABLE IF EXISTS personal_sidecar_window_publications;
 DROP TABLE IF EXISTS realm_state_snapshot_issuances;
 DROP TABLE IF EXISTS forwarded_producer_device_evidence;
 DROP TABLE IF EXISTS applet_managed_creation_service_sources;

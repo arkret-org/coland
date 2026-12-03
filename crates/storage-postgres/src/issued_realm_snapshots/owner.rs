@@ -13,8 +13,19 @@ pub(super) fn verify_signed(
     reader: &OwnerSidecarHistoryReader,
     snapshot: &RealmStateSnapshot,
 ) -> PersistenceResult<()> {
+    verify_home_signature(
+        &reader.station_history,
+        &reader.device.account_id.station_id,
+        snapshot,
+    )
+}
+
+pub(super) fn verify_home_signature(
+    history: &arkret_models_identity::AuthenticatedServiceResolution,
+    station: &DidCoreId,
+    snapshot: &RealmStateSnapshot,
+) -> PersistenceResult<()> {
     let sig = &snapshot.signature;
-    let station = &reader.device.account_id.station_id;
     if snapshot.governance_generation != 0
         || derived_snapshot_id(snapshot)? != snapshot.snapshot_id
         || sig.created_at != snapshot.created_at
@@ -25,12 +36,8 @@ pub(super) fn verify_signed(
             "invalid home Station history signature context",
         ));
     }
-    let doc = arkret_identity::authenticated_service_document_at(
-        &reader.station_history,
-        station,
-        sig.created_at,
-    )
-    .map_err(PersistenceError::database)?;
+    let doc = arkret_identity::authenticated_service_document_at(history, station, sig.created_at)
+        .map_err(PersistenceError::database)?;
     arkret_identity::validate_verification_method_relationship(
         &doc,
         &sig.verification_method,
@@ -299,6 +306,26 @@ pub(super) async fn candidate(
     }
     retained(conn, reader, snapshot, issuer).await?;
     Ok(Some(snapshot.clone()))
+}
+
+pub(crate) async fn guard_retained_frame(
+    pool: &PgPool,
+    reader: &OwnerSidecarHistoryReader,
+    realm: &RealmId,
+    issuer: &DidCoreId,
+    detail: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
+) -> PersistenceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
+    let cursor = detail
+        .window_snapshot_cursor
+        .as_ref()
+        .ok_or_else(|| undisclosable("owner window cursor absent"))?;
+    let mut conn = pg_conn(pool).await?;
+    let row=sql_query("SELECT publication AS payload FROM personal_sidecar_window_publications WHERE window_cursor=$1 AND account_id=$2 AND expires_at_ms>$3 AND bindings='[]'::jsonb")
+        .bind::<Text,_>(cursor).bind::<Text,_>(account_key(&reader.device.account_id)?).bind::<crate::BigInt,_>(chrono::Utc::now().timestamp_millis())
+        .get_result::<crate::JsonPayloadRow>(&mut conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||undisclosable("owner frozen window is unavailable"))?;
+    let publication = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+    drop(conn);
+    guard_frame(pool, &publication, reader, realm, issuer, detail).await
 }
 
 pub(crate) async fn guard_frame(

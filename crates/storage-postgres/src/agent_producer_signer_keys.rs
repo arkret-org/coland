@@ -1319,6 +1319,18 @@ pub(crate) async fn read_self_pcr(
     selector: &SignerKeyQuerySelector,
     recipient: &arkret_wire::AccountId,
 ) -> PersistenceResult<Option<SignerKeyResolution>> {
+    let mut conn = pg_conn(pool).await.inspect_err(|_| {
+        historical_fact_diagnostic("historical_read", "database_connection_failed");
+    })?;
+    self_pcr_key_in_connection(&mut conn, realm_id, selector, recipient).await
+}
+
+pub(crate) async fn self_pcr_key_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+    selector: &SignerKeyQuerySelector,
+    recipient: &arkret_wire::AccountId,
+) -> PersistenceResult<Option<SignerKeyResolution>> {
     let SignerKeyQuerySelector::HistoricalEvent {
         sender: HistoricalSignerKeyQuerySender::AccountDevice { actor, .. },
     } = selector
@@ -1334,9 +1346,6 @@ pub(crate) async fn read_self_pcr(
         historical_fact_diagnostic("restricted_self_pcr_read", "target_missing");
         return Ok(None);
     };
-    let mut conn = pg_conn(pool).await.inspect_err(|_| {
-        historical_fact_diagnostic("historical_read", "database_connection_failed");
-    })?;
     #[derive(QueryableByName)]
     struct SelfRow {
         #[diesel(sql_type = Jsonb)]
@@ -1366,7 +1375,7 @@ pub(crate) async fn read_self_pcr(
             historical_fact_diagnostic("restricted_self_pcr_read", "fact_or_selector_decode_failed");
             PersistenceError::database(error)
         })?)
-        .get_result::<SelfRow>(&mut conn).await.optional().map_err(|error| {
+        .get_result::<SelfRow>(&mut *conn).await.optional().map_err(|error| {
             historical_fact_diagnostic("restricted_self_pcr_read", "database_lookup_failed");
             PersistenceError::database(error)
         })?;
@@ -1512,7 +1521,7 @@ pub(crate) async fn read_self_pcr(
             return Ok(None);
         }
         let provision = sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
-            .bind::<Text,_>(provision_ref.commit_id.as_str()).bind::<Text,_>(pcr.as_str()).get_result::<SourceRow>(&mut conn).await.optional().map_err(|error| {
+            .bind::<Text,_>(provision_ref.commit_id.as_str()).bind::<Text,_>(pcr.as_str()).get_result::<SourceRow>(&mut *conn).await.optional().map_err(|error| {
             historical_fact_diagnostic("restricted_self_pcr_read", "database_lookup_failed");
             PersistenceError::database(error)
         })?;

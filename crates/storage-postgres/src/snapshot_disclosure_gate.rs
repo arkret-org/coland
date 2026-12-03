@@ -1467,6 +1467,98 @@ async fn call_creation_fact(
     })
 }
 
+/// Resolve only the controller's accepted create at the definition's four coordinates.
+pub(crate) async fn accepted_sidecar_create(
+    conn: &mut AsyncPgConnection,
+    realm_id: &RealmId,
+    sidecar_id: &arkret_wire::SidecarId,
+    controller: &AccountId,
+    entries: &[CurrentState],
+) -> PersistenceResult<(
+    arkret_wire::CommittedEventRef,
+    arkret_wire::CommittedEventFullView,
+)> {
+    use arkret_event_draft::EventPayloadExt as _;
+    let parent = CommitStreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    let definition = CurrentSelector::Sidecar {
+        sidecar_id: sidecar_id.clone(),
+    };
+    let creation = entries
+        .iter()
+        .find_map(|row| {
+            let CurrentState::Value {
+                selector,
+                revision,
+                source_stream_ref,
+                value,
+                ..
+            } = row;
+            (selector == &definition && source_stream_ref == &parent)
+                .then_some((revision.clone(), value))
+        })
+        .ok_or_else(|| rejected("the owner's accepted Sidecar definition is unavailable"))?;
+    let defined: arkret_models_collaboration::agent_sidecar::AgentSidecar =
+        serde_json::from_value(creation.1.clone()).map_err(PersistenceError::database)?;
+    defined
+        .validate_shape()
+        .map_err(PersistenceError::database)?;
+    if defined.controller_account_id != *controller
+        || &defined.realm_id != realm_id
+        || &defined.id != sidecar_id
+    {
+        return Err(rejected("Sidecar definition differs from the native owner"));
+    }
+    let source = crate::authority_commit::stream_page_in_connection(
+        conn,
+        &arkret_wire::StreamScanRequestBody {
+            realm_id: realm_id.clone(),
+            stream_ref: parent.clone(),
+            direction: arkret_wire::StreamScanDirection::After(
+                creation.0.stream_position.checked_sub(1),
+            ),
+            limit: 1,
+        },
+    )
+    .await?;
+    let [arkret_wire::CommittedEventView::Full(create)] = source.committed_events.as_slice() else {
+        return Err(rejected("Sidecar definition original is unavailable"));
+    };
+    if create.event.kind != arkret_wire::EventKind::SidecarCreate
+        || create.event.actor_id.as_account_id() != Some(controller)
+        || create.event.executed_by.is_some()
+        || create.event.applet_id.is_some()
+        || create
+            .event
+            .as_sidecar_create()
+            .map_err(PersistenceError::database)?
+            .source_realm_id
+            != defined.source_realm_id
+        || defined.source_realm_id == *realm_id
+        || defined.created_at != create.event.created_at
+        || defined.state != arkret_models_collaboration::agent_sidecar::AgentSidecarState::Active
+        || &create.event.realm_id != realm_id
+        || create.commit.stream_ref != parent
+        || create.event.scope_ref != parent.scope_ref()
+        || arkret_wire::SidecarId::from_event_id(&create.event.event_id) != *sidecar_id
+        || create.commit.event_ref != create.event.event_id
+        || create.commit.commit_id != creation.0.commit_id
+        || create.commit.stream_position != creation.0.stream_position
+    {
+        return Err(rejected(
+            "Sidecar definition does not match the accepted create",
+        ));
+    }
+    let dependency = arkret_wire::CommittedEventRef {
+        stream_ref: parent.clone(),
+        stream_position: create.commit.stream_position,
+        event_id: create.event.event_id.clone(),
+        commit_id: create.commit.commit_id.clone(),
+    };
+    Ok((dependency, create.clone()))
+}
+
 /// Project one established personal stream and its creation dependency. The
 /// reader, scope and the real PCR floor are checked again on every call.
 pub(crate) async fn owner_history_material(
@@ -1570,76 +1662,14 @@ pub(crate) async fn owner_history_material(
         } = row;
         (source_stream_ref == &parent && selector == &definition) || source_stream_ref == stream
     });
-    let creation = material
-        .current_state_entries
-        .iter()
-        .find_map(|row| {
-            let CurrentState::Value {
-                selector,
-                revision,
-                value,
-                ..
-            } = row;
-            (selector == &definition).then_some((revision.clone(), value))
-        })
-        .ok_or_else(|| rejected("the owner's accepted Sidecar definition is unavailable"))?;
-    let defined: arkret_models_collaboration::agent_sidecar::AgentSidecar =
-        serde_json::from_value(creation.1.clone()).map_err(PersistenceError::database)?;
-    defined
-        .validate_shape()
-        .map_err(PersistenceError::database)?;
-    if defined.controller_account_id != reader.account_id
-        || &defined.realm_id != realm_id
-        || &defined.id != sidecar_id
-    {
-        return Err(rejected("Sidecar definition differs from the native owner"));
-    }
-    let source = crate::authority_commit::stream_page_in_connection(
+    let (dependency, create) = accepted_sidecar_create(
         conn,
-        &arkret_wire::StreamScanRequestBody {
-            realm_id: realm_id.clone(),
-            stream_ref: parent.clone(),
-            direction: arkret_wire::StreamScanDirection::After(
-                creation.0.stream_position.checked_sub(1),
-            ),
-            limit: 1,
-        },
+        realm_id,
+        sidecar_id,
+        &reader.account_id,
+        &material.current_state_entries,
     )
     .await?;
-    let [arkret_wire::CommittedEventView::Full(create)] = source.committed_events.as_slice() else {
-        return Err(rejected("Sidecar definition original is unavailable"));
-    };
-    if create.event.kind != arkret_wire::EventKind::SidecarCreate
-        || create.event.actor_id != owner
-        || create.event.executed_by.is_some()
-        || create.event.applet_id.is_some()
-        || create
-            .event
-            .as_sidecar_create()
-            .map_err(PersistenceError::database)?
-            .source_realm_id
-            != defined.source_realm_id
-        || defined.source_realm_id == *realm_id
-        || defined.created_at != create.event.created_at
-        || defined.state != arkret_models_collaboration::agent_sidecar::AgentSidecarState::Active
-        || &create.event.realm_id != realm_id
-        || create.commit.stream_ref != parent
-        || create.event.scope_ref != parent.scope_ref()
-        || arkret_wire::SidecarId::from_event_id(&create.event.event_id) != *sidecar_id
-        || create.commit.event_ref != create.event.event_id
-        || create.commit.commit_id != creation.0.commit_id
-        || create.commit.stream_position != creation.0.stream_position
-    {
-        return Err(rejected(
-            "Sidecar definition does not match the accepted create",
-        ));
-    }
-    let dependency = arkret_wire::CommittedEventRef {
-        stream_ref: parent.clone(),
-        stream_position: create.commit.stream_position,
-        event_id: create.event.event_id.clone(),
-        commit_id: create.commit.commit_id.clone(),
-    };
     let mut candidate = material.clone();
     let mut anchor = candidate
         .visible_stream_heads
@@ -1650,6 +1680,10 @@ pub(crate) async fn owner_history_material(
     if let Some(signed) = original {
         signed
             .validate_purpose()
+            .map_err(PersistenceError::database)?;
+        use arkret_models_collaboration::agent_sidecar::SidecarHistorySnapshotExt as _;
+        signed
+            .validate_sidecar_history_create(&create)
             .map_err(PersistenceError::database)?;
         let basis = signed
             .history_basis
@@ -1717,8 +1751,13 @@ pub(crate) async fn owner_history_material(
         current_facts.sidecar_floors = facts.sidecar_floors.clone();
         current_facts.sidecar_public_floors.clear();
         current_facts.owned_sidecars = facts.owned_sidecars.clone();
-        let current =
-            disclose_proved_rows(material, &owner, &current_facts, &pcr_floor, Some(access))?;
+        let current = disclose_proved_rows(
+            material,
+            &owner,
+            &current_facts,
+            Some(&pcr_floor),
+            Some(access),
+        )?;
         for historical in &candidate.current_state_entries {
             let CurrentState::Value {
                 selector,
@@ -1730,7 +1769,8 @@ pub(crate) async fn owner_history_material(
             }
         }
     }
-    let mut narrow = disclose_proved_rows(candidate, &owner, &facts, &pcr_floor, Some(access))?;
+    let mut narrow =
+        disclose_proved_rows(candidate, &owner, &facts, Some(&pcr_floor), Some(access))?;
     narrow.purpose = arkret_wire::RealmSnapshotPurpose::StreamHistory;
     narrow.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
         account_id: reader.account_id.clone(),
@@ -1740,6 +1780,170 @@ pub(crate) async fn owner_history_material(
         accepted_dependency_refs: vec![dependency],
     });
     Ok(narrow)
+}
+
+/// Materialize only target-sourced rows. The one foreign definition is validated
+/// independently against its accepted create and never gives this reader a PCR interval.
+pub(crate) async fn agent_sidecar_material(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    controller: &AccountId,
+    stream: &CommitStreamRef,
+    floor: &ReadableFloor,
+    original: Option<&arkret_wire::RealmStateSnapshot>,
+) -> PersistenceResult<(
+    coland_storage::RealmStateSnapshotMaterial,
+    arkret_wire::CommittedEventFullView,
+)> {
+    use arkret_models_collaboration::agent_sidecar::SidecarHistorySnapshotExt as _;
+    let CommitStreamRef::Sidecar {
+        realm_id,
+        sidecar_id,
+    } = stream
+    else {
+        return Err(rejected("expected the exact personal Sidecar"));
+    };
+    require_audited_families_in_connection(conn).await?;
+    let mut material =
+        crate::authority_commit::realm_state_snapshot_material_in_connection(conn, realm_id)
+            .await?
+            .ok_or_else(|| rejected("personal history is unavailable"))?;
+    let access = if material.current_state_entries.iter().any(|r| {
+        matches!(
+            r,
+            CurrentState::Value {
+                selector: CurrentSelector::RealmHistoryAccess,
+                ..
+            }
+        )
+    }) {
+        material.retention_and_history_floor.history_access
+    } else {
+        use arkret_event_draft::EventPayloadExt as _;
+        let genesis = crate::committed_disclosure::accepted_full_event_in_connection(
+            conn,
+            &realm_id.event_id(),
+        )
+        .await?
+        .ok_or_else(|| rejected("the accepted home PCR inception is unavailable"))?;
+        if genesis.event.realm_id != *realm_id
+            || genesis.commit.stream_position != 0
+            || genesis.event.actor_id.as_account_id() != Some(controller)
+        {
+            return Err(rejected(
+                "home PCR inception differs from the accepted owner",
+            ));
+        }
+        genesis
+            .event
+            .as_realm_create()
+            .map_err(PersistenceError::database)?
+            .object
+            .initial_history_access
+    };
+    let definition_selector = CurrentSelector::Sidecar {
+        sidecar_id: sidecar_id.clone(),
+    };
+    let (dependency, create) = accepted_sidecar_create(
+        conn,
+        realm_id,
+        sidecar_id,
+        controller,
+        &material.current_state_entries,
+    )
+    .await?;
+    let definition=material.current_state_entries.iter().find(|row|matches!(row,CurrentState::Value{selector,source_stream_ref,..} if selector==&definition_selector && source_stream_ref==&dependency.stream_ref)).cloned().ok_or_else(||rejected("missing Sidecar definition"))?;
+    material
+        .visible_stream_heads
+        .retain(|h| &h.stream_ref == stream);
+    material.current_state_entries.retain(
+        |r| matches!(r,CurrentState::Value{source_stream_ref,..} if source_stream_ref==stream),
+    );
+    let [head] = material.visible_stream_heads.as_slice() else {
+        return Err(rejected("missing native Sidecar head"));
+    };
+    if material.governance_generation != 0 || head.stream_position < floor.oldest_position {
+        return Err(rejected("invalid private history interval"));
+    }
+    let mut candidate = material.clone();
+    if let Some(signed) = original {
+        signed
+            .validate_sidecar_history_create(&create)
+            .map_err(PersistenceError::database)?;
+        if !signed
+            .history_basis
+            .as_ref()
+            .is_some_and(|b| b.account_id == *account && &b.stream_ref == stream)
+            || !signed.current_state_entries.contains(&definition)
+            || signed.retention_and_history_floor.stream_floors.as_slice()
+                != [StreamHistoryFloor {
+                    stream_ref: stream.clone(),
+                    oldest_position: floor.oldest_position,
+                }]
+        {
+            return Err(rejected("the issued private history interval changed"));
+        }
+        // Continuation verification checks the physically retained head and floor.
+        let mut present = material.clone();
+        present.retention_and_history_floor.stream_floors = vec![StreamHistoryFloor {
+            stream_ref: stream.clone(),
+            oldest_position: floor.oldest_position,
+        }];
+        if !continuation_heads_covered_in_material(
+            conn,
+            realm_id,
+            &present,
+            &signed.visible_stream_heads,
+        )
+        .await?
+        {
+            return Err(rejected("private history head is no longer covered"));
+        }
+        candidate.visible_stream_heads = signed.visible_stream_heads.clone();
+        candidate.current_state_entries=signed.current_state_entries.iter().filter(|row|matches!(row,CurrentState::Value{source_stream_ref,..} if source_stream_ref==stream)).cloned().collect();
+    }
+    let actor = ActorId::account(account.clone());
+    let mut facts =
+        disclosure_facts_in_connection(conn, realm_id, &actor, &material, &candidate).await?;
+    if facts.undisclosed_kind.is_some() {
+        return Err(rejected("unclassified private history"));
+    }
+    facts.sidecar_floors = std::collections::BTreeMap::from([(sidecar_id.clone(), floor.clone())]);
+    facts.sidecar_public_floors.clear();
+    facts.owned_sidecars.clear();
+    crate::call_state_current_states::validate_capture_current_pairs(
+        &candidate.current_state_entries,
+    )?;
+    if original.is_some() {
+        let mut now =
+            disclosure_facts_in_connection(conn, realm_id, &actor, &material, &material).await?;
+        now.sidecar_floors = facts.sidecar_floors.clone();
+        now.sidecar_public_floors.clear();
+        now.owned_sidecars.clear();
+        let live = disclose_proved_rows(material, &actor, &now, None, Some(access))?;
+        for row in &candidate.current_state_entries {
+            let CurrentState::Value {
+                selector,
+                source_stream_ref,
+                ..
+            } = row;
+            if !live.current_state_entries.iter().any(|current|matches!(current,CurrentState::Value{selector:s,source_stream_ref:scope,..} if s==selector && scope==source_stream_ref)) {return Err(rejected("historical private subject is no longer visible"));}
+        }
+    }
+    let mut cut = disclose_proved_rows(candidate, &actor, &facts, None, Some(access))?;
+    cut.current_state_entries.push(definition);
+    let [anchor] = cut.visible_stream_heads.as_slice() else {
+        return Err(rejected("target history head is missing"));
+    };
+    cut.purpose = arkret_wire::RealmSnapshotPurpose::StreamHistory;
+    cut.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
+        account_id: account.clone(),
+        stream_ref: stream.clone(),
+        anchor_position: anchor.stream_position,
+        anchor_commit_ref: anchor.commit_id.clone(),
+        accepted_dependency_refs: vec![dependency],
+    });
+    Ok((cut, create))
 }
 
 /// Decide the Account's complete disclosure of one candidate cut, or refuse
@@ -1776,7 +1980,7 @@ pub(crate) fn disclose_to_actor(
             "the Account is not a joined member with a provable readable floor",
         ));
     };
-    disclose_proved_rows(material, actor, facts, floor, None)
+    disclose_proved_rows(material, actor, facts, Some(floor), None)
 }
 
 // Caller-specific admission has completed before this shared row/floor check.
@@ -1785,7 +1989,7 @@ fn disclose_proved_rows(
     mut material: coland_storage::RealmStateSnapshotMaterial,
     actor: &ActorId,
     facts: &DisclosureFacts,
-    floor: &ReadableFloor,
+    realm_floor: Option<&ReadableFloor>,
     owner_history_access: Option<arkret_wire::HistoryAccess>,
 ) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
     let caller = actor.clone();
@@ -1795,7 +1999,9 @@ fn disclose_proved_rows(
     material
         .visible_stream_heads
         .retain(|head| match &head.stream_ref {
-            CommitStreamRef::Realm { realm_id } => realm_id == &material.realm_id,
+            CommitStreamRef::Realm { realm_id } => {
+                realm_floor.is_some() && realm_id == &material.realm_id
+            }
             CommitStreamRef::Sidecar {
                 realm_id,
                 sidecar_id,
@@ -1806,10 +2012,11 @@ fn disclose_proved_rows(
             }
             _ => false,
         });
-    if !material
-        .visible_stream_heads
-        .iter()
-        .any(|head| head.stream_ref == realm_stream)
+    if realm_floor.is_some()
+        && !material
+            .visible_stream_heads
+            .iter()
+            .any(|head| head.stream_ref == realm_stream)
     {
         return Err(rejected("the disclosed cut has no Realm stream head"));
     }
@@ -2006,7 +2213,9 @@ fn disclose_proved_rows(
             ..
         } => {
             let visible_stream = match source_stream_ref {
-                CommitStreamRef::Realm { realm_id } => realm_id == &material.realm_id,
+                CommitStreamRef::Realm { realm_id } => {
+                    realm_floor.is_some() && realm_id == &material.realm_id
+                }
                 CommitStreamRef::Sidecar {
                     realm_id,
                     sidecar_id,
@@ -2410,7 +2619,9 @@ fn disclose_proved_rows(
             }
             CurrentSelector::MessageRevision { message_id } => {
                 let source_floor = match source_stream_ref {
-                    CommitStreamRef::Realm { .. } => floor,
+                    CommitStreamRef::Realm { .. } => {
+                        realm_floor.ok_or_else(|| rejected("no Realm history interval"))?
+                    }
                     CommitStreamRef::Sidecar { sidecar_id, .. } => facts
                         .sidecar_floors
                         .get(sidecar_id)
@@ -2632,10 +2843,13 @@ fn disclose_proved_rows(
             } if !visible_messages.contains(&(target_ref.clone(), source_stream_ref.clone()))
         )
     });
-    let mut stream_floors = vec![StreamHistoryFloor {
-        stream_ref: realm_stream,
-        oldest_position: floor.oldest_position,
-    }];
+    let mut stream_floors: Vec<_> = realm_floor
+        .map(|floor| StreamHistoryFloor {
+            stream_ref: realm_stream,
+            oldest_position: floor.oldest_position,
+        })
+        .into_iter()
+        .collect();
     stream_floors.extend(
         facts
             .sidecar_floors

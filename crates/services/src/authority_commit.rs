@@ -2876,6 +2876,94 @@ impl AuthorityCommitApplication {
             .freeze_account_realm_window(request, &sign)
             .await?)
     }
+    pub async fn agent_sidecar_visible_heads(
+        &self,
+        reader: &coland_storage::AgentSidecarHistoryReader,
+        stream: &arkret_wire::CommitStreamRef,
+        issuer: &arkret_wire::DidCoreId,
+        minimum: &[arkret_wire::CommitStreamHead],
+        window_cursor: Option<&str>,
+    ) -> ServiceResult<Vec<arkret_wire::CommitStreamHead>> {
+        Ok(self
+            .store()
+            .agent_sidecar_visible_heads(reader, stream, issuer, minimum, window_cursor)
+            .await?)
+    }
+    pub async fn guard_agent_sidecar_frame(
+        &self,
+        publication: Option<&coland_storage::OwnerSidecarWindowPublication>,
+        reader: &coland_storage::AgentSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        issuer: &arkret_wire::DidCoreId,
+        entry: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
+    ) -> ServiceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
+        Ok(self
+            .store()
+            .guard_agent_sidecar_frame(publication, reader, realm, issuer, entry)
+            .await?)
+    }
+    pub async fn agent_sidecar_history_by_ref(
+        &self,
+        reader: &coland_storage::AgentSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        id: &arkret_wire::RealmSnapshotId,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
+        Ok(self
+            .store()
+            .agent_sidecar_history_by_ref(reader, realm, id, issuer)
+            .await?)
+    }
+    pub async fn agent_sidecar_history_create(
+        &self,
+        reader: &coland_storage::AgentSidecarHistoryReader,
+        event_id: &arkret_wire::EventId,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<coland_storage::GuardedSidecarHistory<arkret_wire::CommittedEventFullView>>
+    {
+        Ok(self
+            .store()
+            .agent_sidecar_history_create(reader, event_id, issuer)
+            .await?)
+    }
+    pub async fn agent_sidecar_history_signers(
+        &self,
+        reader: &coland_storage::AgentSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        selectors: &[arkret_models_identity::SignerKeyQuerySelector],
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<
+        coland_storage::GuardedSidecarHistory<Vec<arkret_models_identity::SignerKeyResolution>>,
+    > {
+        Ok(self
+            .store()
+            .agent_sidecar_history_signers(reader, realm, selectors, issuer)
+            .await?)
+    }
+    pub async fn freeze_agent_sidecar_window(
+        &self,
+        reader: &coland_storage::AgentSidecarHistoryReader,
+        request: &coland_storage::AccountRealmWindowRequest,
+        verification_method: &DidUrl,
+        signing_key: &SigningKey,
+        created_at: DateTime<Utc>,
+        prior_window_cursor: Option<&str>,
+    ) -> ServiceResult<Option<coland_storage::AccountRealmWindow>> {
+        let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
+            build_signed_realm_state_snapshot(
+                material,
+                verification_method.clone(),
+                signing_key,
+                created_at,
+            )
+            .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
+        };
+        Ok(self
+            .store()
+            .freeze_agent_sidecar_window(reader, request, &sign, prior_window_cursor)
+            .await?)
+    }
+
     pub async fn freeze_owner_sidecar_window(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,
@@ -2899,6 +2987,18 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn guard_retained_owner_sidecar_frame(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        issuer: &arkret_wire::DidCoreId,
+        entry: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
+    ) -> ServiceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
+        Ok(self
+            .store()
+            .guard_retained_owner_sidecar_frame(reader, realm, issuer, entry)
+            .await?)
+    }
     pub async fn guard_owner_sidecar_frame(
         &self,
         publication: &coland_storage::OwnerSidecarWindowPublication,

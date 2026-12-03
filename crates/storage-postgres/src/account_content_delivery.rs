@@ -413,7 +413,7 @@ pub(crate) struct DeliveryGuard {
     clock: Option<DeliveryClockProof>,
 }
 
-struct DeliveryClockProof {
+pub(crate) struct DeliveryClockProof {
     checked_at: chrono::DateTime<chrono::Utc>,
     key_expiry: Option<chrono::DateTime<chrono::Utc>>,
     credential_expiry: Option<chrono::DateTime<chrono::Utc>>,
@@ -537,7 +537,7 @@ struct NativeReplyContext<'a> {
 }
 
 impl DeliveryClockProof {
-    fn permits_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+    pub(crate) fn permits_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
         if self
             .native_reply
             .as_ref()
@@ -1378,6 +1378,91 @@ async fn acquire_realm_actor_material(
 
 #[allow(
     clippy::too_many_arguments,
+    reason = "All native Agent clock inputs are bound to the same operation and transaction."
+)]
+pub(crate) async fn private_agent_clock(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    station: &DidCoreId,
+    input: &coland_storage::AccountContentDeliveryInput,
+    endpoint: &coland_storage::AgentEndpointGuard,
+    target: arkret_wire::WireResourceSelector,
+    facts: coland_storage::OperationFacts,
+    action: CapabilityActionId,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<DeliveryClockProof> {
+    if endpoint.agent_id != account.principal_id || input.watch_delivery_device.is_some() {
+        return Err(unavailable(
+            "remote Watch endpoint differs from its Agent credential",
+        ));
+    }
+    let evidence = input
+        .qualified_agent_scope_evidence
+        .as_ref()
+        .ok_or_else(|| unavailable("remote Watch lacks qualified Agent scope"))?;
+    let (_, details) = input
+        .agent_session_scope
+        .as_ref()
+        .ok_or_else(|| unavailable("remote Watch lacks the Agent session content ceiling"))?;
+    if details.controller_principal_id
+        != evidence.accepted_binding().controller_account.principal_id
+        || details.agent_key_authorization_ref != endpoint.authorization_ref.event_id
+    {
+        return Err(unavailable(
+            "remote Watch session controller or key differs",
+        ));
+    }
+    Box::pin(crate::agent_current_states::lock_agent_producer_current(
+        conn,
+        &endpoint.pcr_realm_id,
+        &endpoint.agent_id,
+    ))
+    .await?;
+    let at = chrono::Utc::now();
+    Box::pin(
+        crate::authority_commit::check_agent_endpoint_current_in_connection(
+            conn,
+            &endpoint.pcr_realm_id,
+            &endpoint.agent_id,
+            &endpoint.authorization_ref,
+            &endpoint.verification_method,
+            at,
+        ),
+    )
+    .await?;
+    let source = crate::committed_disclosure::accepted_full_event_in_connection(
+        conn,
+        &endpoint.authorization_ref.event_id,
+    )
+    .await?
+    .ok_or_else(|| unavailable("remote Watch Agent key original is unavailable"))?;
+    let key: arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload =
+        serde_json::from_value(
+            serde_json::to_value(&source.event.payload).map_err(PersistenceError::database)?,
+        )
+        .map_err(PersistenceError::database)?;
+    let provision_scope = Box::pin(provision_scope_in_connection(
+        conn, endpoint, evidence, station,
+    ))
+    .await?;
+    Ok(DeliveryClockProof {
+        checked_at: at,
+        key_expiry: key.expires_at,
+        credential_expiry: Some(expires_at),
+        key_scope: key.agent_key_scope,
+        provision_scope,
+        session_scope: input.agent_session_scope.clone(),
+        scope_operations: vec![(ActorId::account(account.clone()), target, facts, action)],
+        accountability: Vec::new(),
+        policies: Vec::new(),
+        positive_actions: Vec::new(),
+        native_reply: None,
+        reads: Vec::new(),
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
     reason = "Private delivery credentials bind the original target, operation and expiration."
 )]
 async fn validate_private_delivery_credentials(
@@ -1392,77 +1477,20 @@ async fn validate_private_delivery_credentials(
 ) -> PersistenceResult<()> {
     use diesel::sql_types::BigInt;
     if let Some(endpoint) = &input.agent_endpoint {
-        if endpoint.agent_id != account.principal_id || input.watch_delivery_device.is_some() {
-            return Err(unavailable(
-                "remote Watch endpoint differs from its Agent credential",
-            ));
-        }
-        let evidence = input
-            .qualified_agent_scope_evidence
-            .as_ref()
-            .ok_or_else(|| unavailable("remote Watch lacks qualified Agent scope"))?;
-        let (_, details) = input
-            .agent_session_scope
-            .as_ref()
-            .ok_or_else(|| unavailable("remote Watch lacks the Agent session content ceiling"))?;
-        if details.controller_principal_id
-            != evidence.accepted_binding().controller_account.principal_id
-            || details.agent_key_authorization_ref != endpoint.authorization_ref.event_id
-        {
-            return Err(unavailable(
-                "remote Watch session controller or key differs",
-            ));
-        }
-        Box::pin(crate::agent_current_states::lock_agent_producer_current(
-            held.connection(),
-            &endpoint.pcr_realm_id,
-            &endpoint.agent_id,
-        ))
-        .await?;
-        let at = chrono::Utc::now();
-        Box::pin(
-            crate::authority_commit::check_agent_endpoint_current_in_connection(
+        held.clock = Some(
+            private_agent_clock(
                 held.connection(),
-                &endpoint.pcr_realm_id,
-                &endpoint.agent_id,
-                &endpoint.authorization_ref,
-                &endpoint.verification_method,
-                at,
-            ),
-        )
-        .await?;
-        let source = crate::committed_disclosure::accepted_full_event_in_connection(
-            held.connection(),
-            &endpoint.authorization_ref.event_id,
-        )
-        .await?
-        .ok_or_else(|| unavailable("remote Watch Agent key original is unavailable"))?;
-        let key: arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload =
-            serde_json::from_value(
-                serde_json::to_value(&source.event.payload).map_err(PersistenceError::database)?,
+                account,
+                station,
+                input,
+                endpoint,
+                target,
+                facts,
+                action,
+                expires_at,
             )
-            .map_err(PersistenceError::database)?;
-        let provision_scope = Box::pin(provision_scope_in_connection(
-            held.connection(),
-            endpoint,
-            evidence,
-            station,
-        ))
-        .await?;
-        held.clock = Some(DeliveryClockProof {
-            checked_at: at,
-            key_expiry: key.expires_at,
-            credential_expiry: Some(expires_at),
-            key_scope: key.agent_key_scope,
-            provision_scope,
-            session_scope: input.agent_session_scope.clone(),
-            scope_operations: vec![(ActorId::account(account.clone()), target, facts, action)],
-            accountability: Vec::new(),
-            policies: Vec::new(),
-            positive_actions: Vec::new(),
-            native_reply: None,
-            reads: Vec::new(),
-        });
+            .await?,
+        );
     } else {
         if input.agent_session_scope.is_some() || input.qualified_agent_scope_evidence.is_some() {
             return Err(unavailable(

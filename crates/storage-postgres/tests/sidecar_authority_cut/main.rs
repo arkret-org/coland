@@ -3107,6 +3107,10 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
             ..Default::default()
         };
         let detail=frame_for(&frozen,&bounded.window_cursor);
+        let mut socket_guard=store.guard_retained_owner_sidecar_frame(&reader,&realm,&station,&detail).await.unwrap();
+        assert!(socket_guard.prepare_handoff().await);
+        socket_guard.finish().await.unwrap();
+
         let publication=frozen.owner_publication.as_ref().unwrap();
         assert_eq!(publication.streams.as_slice(),&[(frozen.window.clone(),1)]);
         let mut lease=store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.unwrap();
@@ -3171,6 +3175,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
             &historical_station, controller, &realm, reader.device.account_status_observation.as_ref().map(|o|o.record()),
             arkret_models_collaboration::objects::account_status::AccountStatus::Deactivated);
         management_append_status(&PgPersistenceStore::new(pool.clone()),&historical_station,&next_status).await;
+        assert!(store.guard_retained_owner_sidecar_frame(&reader,&realm,&station,&detail).await.is_err());
         assert!(store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.is_err());
         assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&basis.snapshot_ref,&station).await.is_err(),
             "the same issued original becomes unavailable when the owner's active Account status ends");
@@ -8878,6 +8883,30 @@ async fn owned_consumer_fixture_with_prepared_scope(
         )>,
     >,
 ) {
+    Box::pin(owned_consumer_fixture_with_history_scope(
+        count,
+        receipt_probe,
+        prepare_only,
+        false,
+    ))
+    .await
+}
+
+async fn owned_consumer_fixture_with_history_scope(
+    count: usize,
+    receipt_probe: bool,
+    prepare_only: bool,
+    personal_history: bool,
+) -> (
+    OwnedConsumerFixture,
+    Option<
+        Box<(
+            DeliveryScopeVault,
+            coland_storage::AgentPairingCommitIntent,
+            coland_storage::AgentRuntimeActivation,
+        )>,
+    >,
+) {
     use coland_storage::{AgentControlAdmissionWrite, AgentParticipationStore};
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -8942,6 +8971,14 @@ async fn owned_consumer_fixture_with_prepared_scope(
                 {"kind":"realm","realm_id":realm}]
         }))
         .unwrap();
+    if personal_history {
+        scope.resources.push(
+            serde_json::from_value(serde_json::json!({
+                "kind":"realm","realm_id":controller.unit.transactions[0].event.realm_id,
+            }))
+            .unwrap(),
+        );
+    }
     scope.actions =
         arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(&scope.actions).unwrap();
     let device_guard =
@@ -14263,4 +14300,180 @@ async fn owned_agent_signed_current_source_journey() {
             .status,
         CapabilityGrantCurrentStatus::Revoked
     );
+}
+
+#[tokio::test]
+async fn personal_sidecar_history_needs_effective_enrollment_before_any_issuance() {
+    fixture_step(fixture_future(|| async {
+        use arkret_models_collaboration::events_payloads::sidecar::SidecarMembership;
+        let (fixture, _) = Box::pin(owned_consumer_fixture_with_history_scope(
+            1, false, false, true,
+        ))
+        .await;
+        let agent = &fixture.agents[0];
+        let controller = &fixture.controller.history.account;
+        let mut create = Box::pin(ordinary_realm::sourced_private_create(
+            &fixture.pool,
+            &fixture.head,
+            controller,
+        ))
+        .await;
+        let guard = fixture
+            .controller
+            .admit_founding_device(&PgPersistenceStore::new(fixture.pool.clone()))
+            .await
+            .unwrap();
+        create.self_producer_guard =
+            Some(coland_storage::SelfProducerCommitGuard::HumanDevice(guard));
+        fixture_commit_step(&fixture.pool, create.clone())
+            .await
+            .unwrap();
+        let home = &create.authority_commit.event.realm_id;
+        let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
+        let stream = arkret_wire::CommitStreamRef::Sidecar {
+            realm_id: home.clone(),
+            sidecar_id: sidecar.clone(),
+        };
+        let session = Box::pin(owned_consumer_http_for_endpoint(
+            &fixture.pool,
+            &fixture.station,
+            controller,
+            home,
+            &agent.account,
+            &agent.endpoint,
+            &agent._vault,
+        ))
+        .await;
+        let evidence = Box::pin(
+            session
+                .state
+                .qualified_agent_scope_evidence(&agent.endpoint),
+        )
+        .await
+        .unwrap();
+        let reader = coland_storage::AgentSidecarHistoryReader {
+            account: agent.account.clone(),
+            station_history: fixture.station.history.clone(),
+            credentials: coland_storage::AccountContentDeliveryInput {
+                credential_expires_at: Some(session.grant_expires_at),
+                agent_endpoint: Some(agent.endpoint.clone()),
+                qualified_agent_scope_evidence: Some(evidence),
+                agent_session_scope: Some(session.delivery_session_scope.clone()),
+                ..Default::default()
+            },
+        };
+        let store = PgAuthorityCommitStore {
+            pool: fixture.pool.clone(),
+        };
+        let issuer = &controller.station_id;
+        let original = &create.authority_commit;
+        let producer = original.event.account_device_producer().unwrap().unwrap();
+        let selector = arkret_models_identity::SignerKeyQuerySelector::HistoricalEvent {
+            sender: arkret_models_identity::HistoricalSignerKeyQuerySender::AccountDevice {
+                actor: original.event.actor_id.clone(),
+                device_id: producer.device_id,
+                verification_method: original
+                    .event
+                    .producer_proof
+                    .as_ref()
+                    .unwrap()
+                    .verification_method
+                    .clone(),
+                committed_event_ref: arkret_wire::CommittedEventRef {
+                    event_id: original.event.event_id.clone(),
+                    commit_id: original.commit.commit_id.clone(),
+                    stream_ref: original.commit.stream_ref.clone(),
+                    stream_position: original.commit.stream_position,
+                },
+            },
+        };
+        let owner_key = store
+            .historical_self_pcr_producer_signer_key(home, &selector, controller)
+            .await
+            .unwrap()
+            .expect("the native owner admission retained its exact creation signer material");
+        assert_eq!(owner_key.selector(), &selector);
+        let no_history = async || {
+            assert!(
+                store
+                    .agent_sidecar_visible_heads(&reader, &stream, issuer, &[], None)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                store
+                    .agent_sidecar_history_create(
+                        &reader,
+                        &create.authority_commit.event.event_id,
+                        issuer
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                store
+                    .agent_sidecar_history_signers(
+                        &reader,
+                        home,
+                        std::slice::from_ref(&selector),
+                        issuer
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        };
+        no_history().await;
+        let join = Box::pin(private_agent_enrollment(
+            &fixture.pool,
+            &create,
+            &sidecar,
+            &agent.account,
+            SidecarMembership::Join,
+            None,
+        ))
+        .await;
+        no_history().await;
+        let access = coland_storage_postgres::sidecar_authority_cut::read_access(
+            &fixture.pool,
+            home,
+            &sidecar,
+            controller,
+            &fixture.controller.history.founding_device_id,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            access.0.desired_agent_ids,
+            vec![agent.account.principal_id.clone()]
+        );
+        assert!(access.1.is_empty());
+        let leave = Box::pin(private_agent_enrollment(
+            &fixture.pool,
+            &join,
+            &sidecar,
+            &agent.account,
+            SidecarMembership::Leave,
+            Some(join.authority_commit.event.event_id.clone()),
+        ))
+        .await;
+        no_history().await;
+        let rejoin = Box::pin(private_agent_enrollment(
+            &fixture.pool,
+            &leave,
+            &sidecar,
+            &agent.account,
+            SidecarMembership::Join,
+            Some(leave.authority_commit.event.event_id.clone()),
+        ))
+        .await;
+        assert_ne!(
+            join.authority_commit.event.event_id,
+            rejoin.authority_commit.event.event_id
+        );
+        no_history().await;
+    }))
+    .await;
 }

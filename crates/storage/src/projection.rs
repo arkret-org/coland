@@ -176,6 +176,7 @@ pub struct GrantAuthorityCut {
         arkret_models_collaboration::governance::grant_constraint::CapabilityGrant,
     >,
     revisions: BTreeMap<arkret_wire::GrantId, arkret_wire::CurrentRevision>,
+    accepted_at: std::sync::Arc<BTreeMap<arkret_wire::GrantId, chrono::DateTime<chrono::Utc>>>,
 }
 
 impl GrantAuthorityCut {
@@ -205,7 +206,16 @@ impl GrantAuthorityCut {
             root,
             grants,
             revisions,
+            accepted_at: Default::default(),
         })
+    }
+
+    pub fn with_grant_acceptance_times(
+        mut self,
+        times: std::sync::Arc<BTreeMap<arkret_wire::GrantId, chrono::DateTime<chrono::Utc>>>,
+    ) -> Self {
+        self.accepted_at = times;
+        self
     }
 
     fn root_current(
@@ -622,6 +632,17 @@ impl ActorRealmAuthorization {
         approvals: &[crate::VerifiedGrantApproval],
         layer: AuthorizationLayer,
     ) -> PersistenceResult<crate::GrantEvaluation<'a>> {
+        let anchored;
+        let facts = if self.source_cut.accepted_at.is_empty() && facts.grant_accepted_at.is_empty()
+        {
+            facts
+        } else {
+            anchored = crate::OperationFacts {
+                grant_accepted_at: self.source_cut.accepted_at.clone(),
+                ..facts.clone()
+            };
+            &anchored
+        };
         let mut results = Vec::new();
         // Preserve the SDK's applicability gate before splitting alternatives.
         // A non-applicable `.own` alternative is not a global deny when a

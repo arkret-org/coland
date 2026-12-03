@@ -906,3 +906,61 @@ async fn strand_patch_exact_resource_and_field_grant_are_decided_at_the_pg_cut()
         );
     }
 }
+
+#[tokio::test]
+async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_deadline() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let actor = local(&pool, "budget-holder").await;
+    let discussion = discussion(&pool, "budget-realm", &actor).await;
+    let grant = grant(&pool, &discussion, &discussion.head.authority_commit, &actor, &["ak.message.create"],
+        serde_json::json!([{"constraint_kind":"temporal","effect":"allow","evaluation_class":"realm_state","max_duration":"PT1H"}])).await;
+    // Accept the signed grant half an hour after its authored timestamp.
+    let grant = ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::request_for_event(
+            &discussion.head.authority_commit,
+            grant.authority_commit.event,
+            discussion.head.authority_commit.commit.committed_at + chrono::TimeDelta::minutes(30),
+        ),
+    )
+    .await;
+    uow.commit_event(grant.clone()).await.unwrap();
+    let start = grant.authority_commit.commit.committed_at;
+    let first = ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::next_request_for_actor(
+            &grant.authority_commit,
+            arkret_wire::EventKind::MessageCreate,
+            actor.clone(),
+            message_payload(&discussion.strand_id, "budgeted"),
+            start + chrono::TimeDelta::minutes(45),
+        ),
+    )
+    .await;
+    uow.commit_event(first.clone()).await.unwrap();
+    let reopened = coland_storage_postgres::Db::connect(Some(database.url()), Default::default())
+        .await
+        .unwrap()
+        .pool
+        .unwrap();
+    let later = ordinary_realm::source_request(
+        &reopened,
+        ordinary_realm::next_request_for_actor(
+            &first.authority_commit,
+            arkret_wire::EventKind::MessageCreate,
+            actor,
+            message_payload(&discussion.strand_id, "expired"),
+            start + chrono::TimeDelta::hours(1),
+        ),
+    )
+    .await;
+    assert_refused(
+        &reopened,
+        &PgEventCommitUnitOfWork::new(reopened.clone()),
+        later,
+        ConflictCode::CapabilityDenied,
+    )
+    .await;
+}

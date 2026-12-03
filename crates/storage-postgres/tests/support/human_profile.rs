@@ -158,7 +158,9 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
     .await
     .unwrap();
     drop(conn);
-    Box::pin(fixture.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
+    let persistence = PgPersistenceStore::new(pool.clone());
+    fixture.register_private_owner(&persistence).await.unwrap();
+    Box::pin(fixture.admit_founding_device(&persistence))
         .await
         .unwrap();
     retain_signing_material(&fixture);

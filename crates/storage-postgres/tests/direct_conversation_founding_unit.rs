@@ -16,11 +16,8 @@ use terminal_rows::terminal_persistent_rows;
 #[path = "support/sidecar_agent.rs"]
 #[allow(dead_code)]
 mod sidecar_agent;
+use coland_test_support::device_authorization_history;
 use sidecar_agent::{agent_key_authorization, station_genesis_commit, station_successor};
-
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
 #[path = "support/historical_control_source.rs"]
 #[expect(
     dead_code,
@@ -30,10 +27,6 @@ mod historical_control_source;
 #[path = "support/ordinary_realm.rs"]
 #[allow(dead_code)]
 mod ordinary_realm;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
-
 use arkret_models_collaboration::authority_commit::{
     DirectConversationFoundingUnitKind, DirectConversationFoundingUnitSubmission,
 };
@@ -52,6 +45,7 @@ use coland_storage_postgres::{
     FoundingProfileAdmissionSpy, PgAuthorityCommitStore, PgContactStore, PgEventCommitUnitOfWork,
     PgEventStore, PgPersistenceStore, PgPool,
 };
+use coland_test_support::pcr_genesis;
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
 
@@ -449,6 +443,16 @@ async fn accept_contact(
 }
 
 async fn pair(pool: &PgPool) -> Pair {
+    pair_and_principals(pool).await.0
+}
+
+async fn pair_and_principals(
+    pool: &PgPool,
+) -> (
+    Pair,
+    pcr_genesis::PcrGenesisFixture,
+    pcr_genesis::PcrGenesisFixture,
+) {
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO device_inventory_station(singleton,station_id) \
@@ -500,7 +504,7 @@ async fn pair(pool: &PgPool) -> Pair {
         peer_pcr.history.founding_device_signing_seed,
     );
     let contact_round_id = accept_contact(pool, &peer, &founder, "accepted").await;
-    Pair {
+    let pair = Pair {
         pool: pool.clone(),
         station_did: pcr.history.station_did.clone(),
         station,
@@ -514,7 +518,8 @@ async fn pair(pool: &PgPool) -> Pair {
         peer_signing_seed: peer_pcr.history.founding_device_signing_seed,
         peer_guard: Some(peer_selector),
         contact_round_id,
-    }
+    };
+    (pair, pcr, peer_pcr)
 }
 
 async fn contract_pool() -> (TestDatabase, PgPool) {
@@ -3027,6 +3032,7 @@ const BOOTSTRAP_SOURCE: &str = "ak.authority.direct_conversation_bootstrap_parti
 const REPAIR_SOURCE: &str = "ak.authority.direct_conversation_repair.v1";
 
 /// The authority source and critical ref one Direct Conversation Event cites.
+#[derive(Clone, Copy)]
 enum Cites<'a> {
     Nothing,
     Root(&'a arkret_wire::EventId),
@@ -3301,6 +3307,145 @@ fn mls_commit_payload(
         .unwrap(),
     )
     .unwrap()
+}
+
+/// Publish this device's root for the accepted Direct epoch through the native backup store.
+async fn publish_direct_root(
+    pair: &Pair,
+    principal: &pcr_genesis::PcrGenesisFixture,
+    group: &arkret_mls::ArkretMlsGroup,
+    reference: &arkret_wire::EventId,
+) -> arkret_models_crypto::KeyBackup {
+    use arkret_models_crypto::{ContentRootBackupEntry, ContentRootContext, ContentRootItemKind};
+    use coland_storage::MlsGroupCurrentStore as _;
+    let current = coland_storage_postgres::PgMlsGroupCurrentStore {
+        pool: pair.pool.clone(),
+    }
+    .current(group.scope())
+    .await
+    .unwrap()
+    .unwrap()
+    .value;
+    assert_eq!(current.epoch, group.epoch());
+    assert_eq!(&current.current_mls_commit_event_ref, reference);
+    let context = ContentRootContext {
+        effective_scope: group.scope().clone(),
+        genesis_event_ref: current.genesis_event_ref,
+        epoch: group.epoch(),
+        group_state_ref: reference.clone(),
+        cipher_suite: group.group_ciphersuite_canonical_id().unwrap().into(),
+        encryption_backup_strategy: arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
+        backup_strategy_ref: group.scope().realm_id().event_id(),
+    };
+    let root = group.export_content_root(&context).unwrap();
+    let entry = ContentRootBackupEntry {
+        item_kind: ContentRootItemKind::ContentEpochRoot,
+        secret_id: format!("epoch_root_{}", group.epoch()),
+        root_ref: arkret_crypto::content_history::content_root_ref(&root, &context).unwrap(),
+        root_context: context,
+        root_base64url: root,
+    };
+    let key = ed25519_dalek::SigningKey::from_bytes(
+        &device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    let (head, custody) = coland_test_support::agent_origin::admit_controller_history_custody(
+        &pair.pool,
+        principal,
+        &principal.history.authority_method(),
+        &key,
+    )
+    .await;
+    coland_test_support::human_content_backup::publish(
+        &pair.pool,
+        principal,
+        head,
+        custody,
+        vec![entry],
+    )
+    .await
+}
+
+struct DirectMessageSender {
+    group: arkret_mls::ArkretMlsGroup,
+    backup: arkret_models_crypto::KeyBackup,
+    reference: arkret_wire::EventId,
+}
+
+impl DirectMessageSender {
+    async fn new(
+        pair: &Pair,
+        principal: &pcr_genesis::PcrGenesisFixture,
+        group: arkret_mls::ArkretMlsGroup,
+        reference: &arkret_wire::EventId,
+    ) -> Self {
+        let backup = publish_direct_root(pair, principal, &group, reference).await;
+        Self {
+            group,
+            backup,
+            reference: reference.clone(),
+        }
+    }
+
+    async fn message(
+        &mut self,
+        pair: &Pair,
+        previous: &AuthorityCommitTransaction,
+        strand: &arkret_wire::StrandId,
+        cites: Cites<'_>,
+        body: &str,
+    ) -> coland_storage::EventCommitRequest {
+        let content = arkret::ContentBlock::text(body);
+        let actor = self.group.local_actor_id().clone();
+        let original = cited(
+            previous,
+            EventKind::MessageCreate,
+            actor.clone(),
+            serde_json::json!({"strand_id":strand,"track_name":"discussion","content":content}),
+            cites,
+        )
+        .authority_commit
+        .event;
+        let material = coland_test_support::mls_content::retained_material(
+            &self.group,
+            &original,
+            &self.reference,
+            std::slice::from_ref(&self.backup),
+        )
+        .unwrap();
+        let outer = material.outer_event.clone();
+        let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
+            "1.0",
+            "application/vnd.arkret.message+json",
+            arkret::EncryptedPayloadScheme::EpochContentAead,
+            self.group.scope().clone(),
+            EventKind::MessageCreate.as_str(),
+            self.group.epoch(),
+            self.reference.clone(),
+            self.group.local_content_sender_domain().unwrap(),
+            arkret_models_crypto::EventContentRoutingContext::None,
+            material,
+        )
+        .unwrap();
+        let envelope = self
+            .group
+            .encrypt_payload(
+                header,
+                &arkret_canonical::canonical_json_bytes(&content).unwrap(),
+            )
+            .unwrap()
+            .to_envelope()
+            .unwrap();
+        let request=sourced_cited_at(pair,previous,EventKind::MessageCreate,actor,
+            serde_json::json!({"strand_id":strand,"track_name":"discussion","encrypted_content":envelope}),cites,original.created_at).await;
+        assert_eq!(
+            arkret_models_crypto::EventContentMaterial::outer_event_for(
+                &request.authority_commit.event
+            )
+            .unwrap(),
+            outer
+        );
+        request
+    }
 }
 
 /// One MLS ciphertext Message body frozen at `epoch` over `group_state_ref`.
@@ -4101,7 +4246,13 @@ fn boxed_participant_authority_scenario()
 
 async fn participant_authority_scenario() {
     let (_database, pool) = contract_pool().await;
-    let pair = pair(&pool).await;
+    let (pair, founder_pcr, peer_pcr) = pair_and_principals(&pool).await;
+    let persistence = PgPersistenceStore::new(pool.clone());
+    founder_pcr
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
+    peer_pcr.register_private_owner(&persistence).await.unwrap();
     let store = pair.store();
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
@@ -4127,7 +4278,7 @@ async fn participant_authority_scenario() {
     })
     .await;
 
-    let (genesis_ref, add, add_ref, mut encryption_group, scope) = boxed_source(|| async {
+    let (genesis_ref, add, add_ref, mut founder_sender, mut peer_sender) = boxed_source(|| async {
         // realm-and-space.md §2.5 row 5: the founding create fixed history.
         assert_eq!(
             count(
@@ -4181,7 +4332,7 @@ async fn participant_authority_scenario() {
             )
             .unwrap()
         };
-        let mut encryption_group = identity
+        let encryption_group = identity
             .create_group_with_governance_binding(&scope, &binding(None, 0, 0))
             .unwrap();
         let (group_info, ratchet_tree) = encryption_group.public_group_state_bytes().unwrap();
@@ -4245,17 +4396,18 @@ async fn participant_authority_scenario() {
         assert_eq!(group_state(&pool, &realm_id).await, (false, None));
 
         // Provisional: the founder alone sends under the bootstrap source.
-        let provisional = boxed_source(|| {
-            sourced_cited(
+        let mut sender =
+            DirectMessageSender::new(&pair, &founder_pcr, encryption_group, &genesis_ref).await;
+        let provisional = sender
+            .message(
                 &pair,
                 &genesis.authority_commit,
-                EventKind::MessageCreate,
-                founder.clone(),
-                ciphertext(&facts.main_strand_id, 0, &genesis_ref),
+                &facts.main_strand_id,
                 Cites::Bootstrap(&create_ref),
+                "founder provisional message",
             )
-        })
-        .await;
+            .await;
+        let mut encryption_group = sender.group;
         uow.commit_event(provisional.clone()).await.unwrap();
         let head = provisional.authority_commit.clone();
         for denied in [
@@ -4385,7 +4537,13 @@ async fn participant_authority_scenario() {
             (true, Some(add_ref.to_string()))
         );
 
-        (genesis_ref, add, add_ref, encryption_group, scope)
+        let peer_group =
+            direct_mls::accepted_peer_group(&pair, peer_identity, &add, &group_info, &ratchet_tree)
+                .await;
+        let founder_sender =
+            DirectMessageSender::new(&pair, &founder_pcr, encryption_group, &add_ref).await;
+        let peer_sender = DirectMessageSender::new(&pair, &peer_pcr, peer_group, &add_ref).await;
+        (genesis_ref, add, add_ref, founder_sender, peer_sender)
     })
     .await;
     let basis = boxed_source(|| async {
@@ -4445,35 +4603,28 @@ async fn participant_authority_scenario() {
         );
         // Distinct real RFC 9420 messages use the actual accepted pair Add above,
         // rather than merging a staged transition or manufacturing a receipt.
-        let mut encrypted_request = async |body:&str| {
-            use coland_storage::KeyBackupStore as _;
-            let content = arkret::ContentBlock::text(body);
-            let plaintext_payload = serde_json::json!({"strand_id":facts.main_strand_id,
-                "track_name":"discussion","content":content});
-            let original = cited(&add.authority_commit,EventKind::MessageCreate,founder.clone(),
-                plaintext_payload,Cites::Bootstrap(&create_ref)).authority_commit.event;
-            let backups = coland_storage_postgres::PgKeyBackupStore {pool:pool.clone()}.snapshot_all().await.unwrap()
-                .into_iter().filter_map(|wire|serde_json::from_value(wire).ok()).collect::<Vec<_>>();
-            let material = coland_test_support::mls_content::retained_material(
-                &encryption_group,&original,&add_ref,&backups).expect("Direct content requires its native root publication");
-            let outer = material.outer_event.clone();
-            let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
-                "1.0","application/vnd.arkret.message+json",arkret::EncryptedPayloadScheme::EpochContentAead,
-                scope.clone(),EventKind::MessageCreate.as_str(),encryption_group.epoch(),add_ref.clone(),
-                encryption_group.local_content_sender_domain().unwrap(),
-                arkret_models_crypto::EventContentRoutingContext::None,material,
-            ).unwrap();
-            let envelope = encryption_group.encrypt_payload(header,&arkret_canonical::canonical_json_bytes(&content).unwrap())
-                .unwrap().to_envelope().unwrap();
-            let request = sourced_cited_at(&pair,&add.authority_commit,EventKind::MessageCreate,founder.clone(),
-                serde_json::json!({"strand_id":facts.main_strand_id,"track_name":"discussion","encrypted_content":envelope}),
-                Cites::Bootstrap(&create_ref),original.created_at).await;
-            assert_eq!(arkret_models_crypto::EventContentMaterial::outer_event_for(&request.authority_commit.event).unwrap(),outer);
-            request
-        };
-        let stale_provisional = encrypted_request("older provisional").await;
-        let later_provisional = encrypted_request("later provisional").await;
-        assert_ne!(stale_provisional.authority_commit.event.event_id,later_provisional.authority_commit.event.event_id);
+        let stale_provisional = founder_sender
+            .message(
+                &pair,
+                &add.authority_commit,
+                &facts.main_strand_id,
+                Cites::Bootstrap(&create_ref),
+                "older provisional",
+            )
+            .await;
+        let later_provisional = founder_sender
+            .message(
+                &pair,
+                &add.authority_commit,
+                &facts.main_strand_id,
+                Cites::Bootstrap(&create_ref),
+                "later provisional",
+            )
+            .await;
+        assert_ne!(
+            stale_provisional.authority_commit.event.event_id,
+            later_provisional.authority_commit.event.event_id
+        );
         uow.commit_event(later_provisional.clone()).await.unwrap();
 
         (stale_provisional, later_provisional)
@@ -4883,25 +5034,9 @@ async fn participant_authority_scenario() {
     }
 
     // Both participants cite the original immutable confirmation.
-    let peer_message = boxed_source(|| sourced_cited(
-        &pair,
-        &head,
-        EventKind::MessageCreate,
-        peer.clone(),
-        ciphertext(&facts.main_strand_id, 1, &add_ref),
-        Cites::Participant(&binding_ref),
-    ))
-    .await;
+    let peer_message=peer_sender.message(&pair,&head,&facts.main_strand_id,Cites::Participant(&binding_ref),"peer after binding").await;
     uow.commit_event(peer_message.clone()).await.unwrap();
-    let founder_message = boxed_source(|| sourced_cited(
-        &pair,
-        &peer_message.authority_commit,
-        EventKind::MessageCreate,
-        founder.clone(),
-        ciphertext(&facts.main_strand_id, 1, &add_ref),
-        Cites::Participant(&binding_ref),
-    ))
-    .await;
+    let founder_message=founder_sender.message(&pair,&peer_message.authority_commit,&facts.main_strand_id,Cites::Participant(&binding_ref),"founder after binding").await;
     uow.commit_event(founder_message.clone()).await.unwrap();
 
     founder_message.authority_commit.clone()

@@ -33,15 +33,13 @@ pub(super) fn push_target_salt_epoch_id_at(now: chrono::DateTime<chrono::Utc>) -
 
 const PUSH_TARGET_ID_PREFIX: &str = "ak:pseudonym:push:";
 
-/// The keyed pairwise tag both the push target pseudonym and the gateway-local
-/// registration handle are spelled from.
-fn derive_push_target_tag(
+pub(super) fn derive_push_target_id(
     root_key: &[u8; 32],
     account_id: &arkret_wire::AccountId,
     device_id: &str,
     push_route_id: &str,
     salt_epoch_id: &str,
-) -> Result<String, AppError> {
+) -> Result<arkret_identifiers::PushTargetId, AppError> {
     let input = json!({
         "account_id": account_id,
         "device_id": device_id,
@@ -52,27 +50,7 @@ fn derive_push_target_tag(
         .map_err(|error| AppError::internal(format!("push target canonicalize: {error}")))?;
     let epoch_key = hmac_sha256(root_key, salt_epoch_id.as_bytes());
     let tag = hmac_sha256(&epoch_key, &canonical);
-    Ok(URL_SAFE_NO_PAD.encode(tag))
-}
-
-/// The registration path composes this inline because it also needs the bare
-/// tag for `push_registration_id`. Only the derivation tests want the wire
-/// spelling on its own, so this carries their gate rather than an allow.
-#[cfg(test)]
-fn derive_push_target_id(
-    root_key: &[u8; 32],
-    account_id: &arkret_wire::AccountId,
-    device_id: &str,
-    push_route_id: &str,
-    salt_epoch_id: &str,
-) -> Result<arkret_identifiers::PushTargetId, AppError> {
-    let tag = derive_push_target_tag(
-        root_key,
-        account_id,
-        device_id,
-        push_route_id,
-        salt_epoch_id,
-    )?;
+    let tag = URL_SAFE_NO_PAD.encode(tag);
     arkret_identifiers::PushTargetId::new(format!("{PUSH_TARGET_ID_PREFIX}{tag}"))
         .map_err(|error| AppError::internal(format!("derived push target is invalid: {error}")))
 }
@@ -118,21 +96,7 @@ pub(super) async fn push_register(
         )
         .await
         .map_err(|error| AppError::capability_denied(error.to_string()))?;
-    let push_route_id = push_route_id_for_registration(&body);
     let prepared_at = now();
-    let salt_epoch_id = push_target_salt_epoch_id_at(prepared_at);
-    let push_target_tag = derive_push_target_tag(
-        state.deliveries().push_target_hmac_key(),
-        &account_id,
-        &device_id,
-        &push_route_id,
-        &salt_epoch_id,
-    )?;
-    let push_target_id =
-        arkret_identifiers::PushTargetId::new(format!("{PUSH_TARGET_ID_PREFIX}{push_target_tag}"))
-            .map_err(|error| {
-                AppError::internal(format!("derived push target is invalid: {error}"))
-            })?;
     let session_revocation_ref = match session.session_grant.as_ref() {
         Some(grant)
             if grant.credential_class
@@ -162,8 +126,6 @@ pub(super) async fn push_register(
             account_id,
             authorization: &authorization,
             body,
-            push_route_id,
-            push_target_id,
             prepared_at,
             session_revocation_ref,
         },
@@ -172,24 +134,21 @@ pub(super) async fn push_register(
     json_ok(outcome)
 }
 
-fn push_route_id_for_registration(body: &PushRegisterDeviceRequestBody) -> String {
-    body.app_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            body.platform
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| format!("platform:{value}"))
-        })
-        .unwrap_or_else(|| {
-            let route_digest =
-                sha256_hex(format!("{}|{}", body.push_gateway_url, body.push_key).as_bytes());
-            format!("gateway:{route_digest}")
-        })
+pub(super) fn push_route_id_for_registration(
+    gateway_id: &arkret_wire::DidCoreId,
+    body: &PushRegisterDeviceRequestBody,
+) -> Result<String, AppError> {
+    // Bind the onboarded Gateway identity and the exact provider channel.
+    // A token or opt-in update replaces the installation on this same route;
+    // neither changes its target context. URL spelling is only a locator.
+    let channel = json!({
+        "destination_gateway_id": gateway_id,
+        "platform": body.platform,
+        "app_id": body.app_id,
+    });
+    let canonical = arkret_canonical::canonical_json_bytes(&channel)
+        .map_err(|error| AppError::internal(format!("push route canonicalize: {error}")))?;
+    Ok(format!("gateway:{}", sha256_hex(&canonical)))
 }
 
 #[salvo::oapi::endpoint(
@@ -262,59 +221,141 @@ pub(super) async fn push_unregister(
 mod tests {
     use super::*;
 
-    #[test]
-    fn push_target_derivation_is_pairwise_and_stable() {
-        let root_key = [7u8; 32];
-        let epoch = "ak.push.salt_epoch.42";
-        let first = derive_push_target_id(
-            &root_key,
-            &arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:coland.example").unwrap(),
-            ),
-            "ak:device:01904100-0000-7000-8000-000000000001",
-            "inkson.web",
-            epoch,
-        )
-        .unwrap();
-        let again = derive_push_target_id(
-            &root_key,
-            &arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:coland.example").unwrap(),
-            ),
-            "ak:device:01904100-0000-7000-8000-000000000001",
-            "inkson.web",
-            epoch,
-        )
-        .unwrap();
-        let other_route = derive_push_target_id(
-            &root_key,
-            &arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:coland.example").unwrap(),
-            ),
-            "ak:device:01904100-0000-7000-8000-000000000001",
-            "inkson.voip",
-            epoch,
-        )
-        .unwrap();
-        let other_service = derive_push_target_id(
-            &root_key,
-            &arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:org.example").unwrap(),
-            ),
-            "ak:device:01904100-0000-7000-8000-000000000001",
-            "inkson.web",
-            epoch,
-        )
-        .unwrap();
+    fn registration() -> PushRegisterDeviceRequestBody {
+        serde_json::from_value(json!({
+            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
+            "push_gateway_url": "https://push.example/",
+            "push_key": "provider-token",
+            "platform": "ios",
+            "app_id": "inkson"
+        }))
+        .unwrap()
+    }
 
-        assert_eq!(first, again);
-        assert_ne!(first, other_route);
-        assert_ne!(first, other_service);
-        assert!(!first.as_str().contains("alice"));
-        assert!(!first.as_str().contains("device"));
+    #[test]
+    fn registration_target_binds_gateway_channel_account_device_epoch_and_secret() {
+        let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example").unwrap();
+        let other_gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push-2.example").unwrap();
+        let account = arkret_wire::AccountId::new(
+            arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+            arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+        );
+        let body = registration();
+        let route = push_route_id_for_registration(&gateway, &body).unwrap();
+        let derive = |key, account: &arkret_wire::AccountId, device: &str, route: &str, epoch| {
+            derive_push_target_id(key, account, device, route, epoch).unwrap()
+        };
+        let epoch = "ak.push.salt_epoch.42";
+        let target = derive(&[7; 32], &account, body.device_id.as_str(), &route, epoch);
+        assert_eq!(
+            target,
+            derive(&[7; 32], &account, body.device_id.as_str(), &route, epoch)
+        );
+        for changed_route in [
+            push_route_id_for_registration(&other_gateway, &body).unwrap(),
+            {
+                let mut changed = body.clone();
+                changed.platform = Some("android".to_owned());
+                push_route_id_for_registration(&gateway, &changed).unwrap()
+            },
+            {
+                let mut changed = body.clone();
+                changed.app_id = Some("inkson.voip".to_owned());
+                push_route_id_for_registration(&gateway, &changed).unwrap()
+            },
+        ] {
+            assert_ne!(
+                target,
+                derive(
+                    &[7; 32],
+                    &account,
+                    body.device_id.as_str(),
+                    &changed_route,
+                    epoch
+                )
+            );
+        }
+        for changed_account in [
+            arkret_wire::AccountId::new(
+                arkret_wire::DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
+                account.station_id.clone(),
+            ),
+            arkret_wire::AccountId::new(
+                account.principal_id.clone(),
+                arkret_wire::DidCoreId::new("ak:did_core:web:other-station.example").unwrap(),
+            ),
+        ] {
+            assert_ne!(
+                target,
+                derive(
+                    &[7; 32],
+                    &changed_account,
+                    body.device_id.as_str(),
+                    &route,
+                    epoch
+                )
+            );
+        }
+        assert_ne!(
+            target,
+            derive(
+                &[7; 32],
+                &account,
+                "ak:device:01904100-0000-7000-8000-000000000002",
+                &route,
+                epoch
+            )
+        );
+        assert_ne!(
+            target,
+            derive(
+                &[7; 32],
+                &account,
+                body.device_id.as_str(),
+                &route,
+                "ak.push.salt_epoch.43"
+            )
+        );
+        assert_ne!(
+            target,
+            derive(&[8; 32], &account, body.device_id.as_str(), &route, epoch)
+        );
+        assert_eq!(
+            URL_SAFE_NO_PAD
+                .decode(target.as_str().strip_prefix(PUSH_TARGET_ID_PREFIX).unwrap())
+                .unwrap()
+                .len(),
+            32
+        );
+    }
+
+    #[test]
+    fn route_survives_token_replacement_and_url_spelling_without_merging_channels() {
+        let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example").unwrap();
+        let body = registration();
+        let route = push_route_id_for_registration(&gateway, &body).unwrap();
+        let mut changed = body.clone();
+        changed.push_key = arkret_models_integration::PushKey::new("rotated-token").unwrap();
+        changed.visible_notification_opt_in = true;
+        changed.push_gateway_url = "https://PUSH.example:443/_arkret/edge/push/notify".to_owned();
+        assert_eq!(
+            route,
+            push_route_id_for_registration(&gateway, &changed).unwrap()
+        );
+        // Exact provider strings and absent fields must not collapse together.
+        for (platform, app) in [
+            (None, None),
+            (Some("ios"), None),
+            (None, Some("inkson")),
+            (Some("ios"), Some(" inkson ")),
+            (Some("ios|inkson"), Some("")),
+        ] {
+            changed.platform = platform.map(str::to_owned);
+            changed.app_id = app.map(str::to_owned);
+            assert_ne!(
+                route,
+                push_route_id_for_registration(&gateway, &changed).unwrap()
+            );
+        }
     }
 }

@@ -513,6 +513,15 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> PersistenceResult<Vec<PushRegistrationHandoffIntentRecord>>;
 
+    /// Retire one exact installation before changing its target context.
+    /// Remove its delivery route and retain a durable terminal intent in one
+    /// transaction. A retry returns the same pending or verified tombstone.
+    async fn retire_public_push_registration(
+        &self,
+        snapshot: &PushRegistrationHandoffIntentRecord,
+        now: DateTime<Utc>,
+    ) -> PersistenceResult<PushRegistrationHandoffIntentRecord>;
+
     /// Reconcile every active public route and pending active handoff for an
     /// account whose durable lifecycle is terminal. Each device transition
     /// uses the same exact tombstone UOW as client unregistration. A retry

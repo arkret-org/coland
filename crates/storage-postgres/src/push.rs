@@ -262,7 +262,7 @@ impl PushDeviceStore for PgPushDeviceStore {
                 .await
                 .optional()?
                 {
-                    let registration: arkret_models_integration::PushRegistrationRecord =
+                    let mut registration: arkret_models_integration::PushRegistrationRecord =
                         serde_json::from_value(row.payload.clone())
                             .map_err(PersistenceError::database)?;
                     if source.public_handoff {
@@ -287,7 +287,26 @@ impl PushDeviceStore for PgPushDeviceStore {
                     if registration.expires_at.is_some_and(|expiry| expiry <= now) {
                         continue;
                     }
-                    visible.push(row.payload);
+                    let previous_alias_count = registration.retained_push_targets.len();
+                    registration
+                        .retained_push_targets
+                        .retain(|entry| now < entry.retained_until);
+                    let payload = if registration.retained_push_targets.len() != previous_alias_count {
+                        let payload = serde_json::to_value(&registration)
+                            .map_err(PersistenceError::database)?;
+                        // Prune only expired historical aliases. Active provider
+                        // routing and the handoff receipt/high-water remain intact.
+                        sql_query("UPDATE push_devices SET payload=$1 WHERE id=$2 AND device_authorization=$3")
+                            .bind::<Jsonb, _>(&payload)
+                            .bind::<Text, _>(id)
+                            .bind::<Jsonb, _>(&source.device_authorization)
+                            .execute(&mut *conn)
+                            .await?;
+                        payload
+                    } else {
+                        row.payload
+                    };
+                    visible.push(payload);
                 }
             }
             Ok(visible)
@@ -313,6 +332,12 @@ mod tests {
         let source = PcrGenesisFixture::new(did_web_station(&station_id));
         {
             let mut conn = store.pool.get().await.unwrap();
+            sql_query("INSERT INTO accounts (principal_id,station_id) VALUES ($1,$2)")
+                .bind::<Text, _>(source.history.account.principal_id.as_str())
+                .bind::<Text, _>(source.history.account.station_id.as_str())
+                .execute(&mut *conn)
+                .await
+                .unwrap();
             sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)")
                 .bind::<Text, _>(station_id.as_str())
                 .execute(&mut *conn)
@@ -360,6 +385,48 @@ mod tests {
             &first_target,
             chrono::Utc::now() + chrono::Duration::hours(25)
         ));
+        let mut expired_alias = rotated.clone();
+        expired_alias.retained_push_targets[0].retained_until =
+            chrono::Utc::now() - chrono::Duration::seconds(1);
+        let live_alias = arkret_models_integration::RetainedPushTarget {
+            push_target_id: "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                .parse()
+                .unwrap(),
+            retained_until: chrono::Utc::now() + chrono::Duration::hours(1),
+        };
+        expired_alias.retained_push_targets.push(live_alias.clone());
+        {
+            let mut conn = store.pool.get().await.unwrap();
+            sql_query("UPDATE push_devices SET payload=$1 WHERE id=$2")
+                .bind::<Jsonb, _>(serde_json::to_value(&expired_alias).unwrap())
+                .bind::<Text, _>(record.registration_id.as_str())
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        let visible = store.snapshot_all().await.unwrap();
+        let cleaned: arkret_models_integration::PushRegistrationRecord =
+            serde_json::from_value(visible[0].clone()).unwrap();
+        assert_eq!(cleaned.retained_push_targets.len(), 1);
+        assert_eq!(
+            cleaned.retained_push_targets[0].push_target_id,
+            live_alias.push_target_id
+        );
+        assert!(cleaned.retained_push_targets[0].retained_until > chrono::Utc::now());
+        assert_eq!(cleaned.push_key, rotated.push_key);
+        assert_eq!(cleaned.push_target_id, rotated.push_target_id);
+        {
+            let mut conn = store.pool.get().await.unwrap();
+            let durable = sql_query("SELECT payload FROM push_devices WHERE id=$1")
+                .bind::<Text, _>(record.registration_id.as_str())
+                .get_result::<JsonPayloadRow>(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(
+                durable.payload, visible[0],
+                "expired aliases are removed durably"
+            );
+        }
         record.push_key = arkret_models_integration::PushKey::new("new-token").unwrap();
         record.visible_notification_opt_in = false;
         store

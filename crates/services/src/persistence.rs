@@ -1516,6 +1516,18 @@ impl PersistenceHandle {
             .await?)
     }
 
+    pub async fn retire_public_push_registration(
+        &self,
+        snapshot: &coland_storage::PushRegistrationHandoffIntentRecord,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::ServiceResult<coland_storage::PushRegistrationHandoffIntentRecord> {
+        Ok(self
+            .persistence
+            .push_registration_handoffs()
+            .retire_public_push_registration(snapshot, now)
+            .await?)
+    }
+
     pub async fn begin_public_push_account_deactivation(
         &self,
         account_id: &arkret_wire::AccountId,

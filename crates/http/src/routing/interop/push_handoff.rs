@@ -36,8 +36,6 @@ pub(super) struct PublicPushRegistration<'a> {
     pub account_id: AccountId,
     pub authorization: &'a DeviceRevocationGateSelector,
     pub body: PushRegisterDeviceRequestBody,
-    pub push_route_id: String,
-    pub push_target_id: arkret_identifiers::PushTargetId,
     pub prepared_at: DateTime<Utc>,
     pub session_revocation_ref: Option<&'a str>,
 }
@@ -48,17 +46,26 @@ pub(super) async fn register(
 ) -> Result<PushRegisterDeviceResponseBody, AppError> {
     let origin = canonical_gateway_origin(&input.body.push_gateway_url)?;
     let gateway = trusted_gateway_for_origin(state, &origin)?;
+    let push_route_id =
+        super::push::push_route_id_for_registration(gateway.service_id(), &input.body)?;
+    let push_target_id = super::push::derive_push_target_id(
+        state.deliveries().push_target_hmac_key(),
+        &input.account_id,
+        input.body.device_id.as_str(),
+        &push_route_id,
+        &super::push::push_target_salt_epoch_id_at(input.prepared_at),
+    )?;
     let source_station_id = state.service_core_id();
     let local_route = PushRegistrationHandoffRouteLocator {
         account_id: input.account_id.clone(),
         device_id: input.body.device_id.clone(),
-        push_route_id: input.push_route_id.clone(),
+        push_route_id: push_route_id.clone(),
         destination_gateway_id: gateway.service_id().clone(),
     };
     let client_input_digest = active_push_registration_client_input_digest(
         &input.account_id,
         &input.body,
-        &input.push_route_id,
+        &push_route_id,
         &origin,
         gateway.service_id(),
     )
@@ -69,26 +76,36 @@ pub(super) async fn register(
         .await
         .map_err(service_storage_error)?;
 
-    let plan =
-        match plan_active_push_registration(existing, &client_input_digest, &input.push_target_id)
-            .map_err(service_storage_error)?
-        {
-            ActivePushRegistrationPlan::ReturnVerified(record) => {
-                return replay_verified_registration(
-                    state,
-                    &source_station_id,
-                    &local_route,
-                    input.authorization,
-                    &input.account_id,
-                    &input.push_route_id,
-                    &origin,
-                    input.session_revocation_ref,
-                    record,
-                )
-                .await;
+    let plan = match plan_active_push_registration(existing, &client_input_digest, &push_target_id)
+        .map_err(service_storage_error)?
+    {
+        ActivePushRegistrationPlan::RetireBeforeCreate(record) => {
+            let retired = state
+                .persistence()
+                .retire_public_push_registration(&record, input.prepared_at)
+                .await
+                .map_err(service_storage_error)?;
+            if retired.status == PushRegistrationHandoffIntentStatus::AwaitingReceipt {
+                confirm_revoked_intent(state, &source_station_id, retired).await?;
             }
-            other => other,
-        };
+            ActivePushRegistrationPlan::Create { predecessor: None }
+        }
+        ActivePushRegistrationPlan::ReturnVerified(record) => {
+            return replay_verified_registration(
+                state,
+                &source_station_id,
+                &local_route,
+                input.authorization,
+                &input.account_id,
+                &push_route_id,
+                &origin,
+                input.session_revocation_ref,
+                record,
+            )
+            .await;
+        }
+        other => other,
+    };
     // Only pending or new work needs live ServiceDescribe route verification.
     // A durable verified replay is a local CAS operation and remains available
     // while discovery is temporarily unavailable.
@@ -97,7 +114,7 @@ pub(super) async fn register(
         ActivePushRegistrationPlan::Create { predecessor } => {
             let request = PushRegistrationHandoffRequestBody::Active {
                 registration_id: random_registration_id()?,
-                push_target_id: input.push_target_id,
+                push_target_id,
                 device_id: input.body.device_id.clone(),
                 push_key: input.body.push_key.clone(),
                 platform: input.body.platform.clone(),
@@ -130,6 +147,7 @@ pub(super) async fn register(
             }
         }
         ActivePushRegistrationPlan::ReturnVerified(_) => unreachable!("returned above"),
+        ActivePushRegistrationPlan::RetireBeforeCreate(_) => unreachable!("retired above"),
     };
 
     if intent.status == PushRegistrationHandoffIntentStatus::ReceiptVerified {
@@ -144,7 +162,7 @@ pub(super) async fn register(
         &intent,
         &request,
         &input.account_id,
-        &input.push_route_id,
+        &push_route_id,
         &origin,
     )?;
     let committed = state
@@ -1163,7 +1181,7 @@ mod tests {
         let verified = record(PushRegistrationHandoffIntentStatus::ReceiptVerified);
         assert!(matches!(
             plan_active_push_registration(Some(verified), &digest, &next_epoch_target).unwrap(),
-            ActivePushRegistrationPlan::Create { .. }
+            ActivePushRegistrationPlan::RetireBeforeCreate(_)
         ));
     }
 

@@ -109,6 +109,7 @@ pub fn active_push_registration_client_input_digest(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActivePushRegistrationPlan {
+    RetireBeforeCreate(PushRegistrationHandoffIntentRecord),
     ReturnVerified(PushRegistrationHandoffIntentRecord),
     ReplayPending(PushRegistrationHandoffIntentRecord),
     Create {
@@ -127,13 +128,11 @@ pub fn plan_active_push_registration(
     let request = existing.request()?;
     if request.state() == arkret::PushRegistrationHandoffState::Revoked {
         return match existing.status {
-            PushRegistrationHandoffIntentStatus::AwaitingReceipt => Err(ServiceError::Conflict(
-                "cas_conflict: public Push Gateway revocation is awaiting a receipt".to_owned(),
-            )),
+            PushRegistrationHandoffIntentStatus::AwaitingReceipt => {
+                Ok(ActivePushRegistrationPlan::RetireBeforeCreate(existing))
+            }
             PushRegistrationHandoffIntentStatus::ReceiptVerified => {
-                Ok(ActivePushRegistrationPlan::Create {
-                    predecessor: Some(existing.registration_id),
-                })
+                Ok(ActivePushRegistrationPlan::Create { predecessor: None })
             }
         };
     }
@@ -148,9 +147,9 @@ pub fn plan_active_push_registration(
             Ok(ActivePushRegistrationPlan::ReplayPending(existing))
         }
         PushRegistrationHandoffIntentStatus::ReceiptVerified => {
-            if &existing.client_input_digest == client_input_digest
-                && request.push_target_id() == current_push_target_id
-            {
+            if request.push_target_id() != current_push_target_id {
+                Ok(ActivePushRegistrationPlan::RetireBeforeCreate(existing))
+            } else if &existing.client_input_digest == client_input_digest {
                 Ok(ActivePushRegistrationPlan::ReturnVerified(existing))
             } else {
                 Ok(ActivePushRegistrationPlan::Create {
@@ -268,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_cross_epoch_replays_stored_body_but_verified_cross_epoch_supersedes() {
+    fn pending_cross_epoch_replays_stored_body_but_verified_cross_epoch_retires() {
         let next_epoch_target =
             PushTargetId::new("ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
                 .unwrap();
@@ -283,12 +282,10 @@ mod tests {
         }
 
         let verified = record(PushRegistrationHandoffIntentStatus::ReceiptVerified);
-        let predecessor = verified.registration_id.clone();
         assert_eq!(
-            plan_active_push_registration(Some(verified), &digest, &next_epoch_target).unwrap(),
-            ActivePushRegistrationPlan::Create {
-                predecessor: Some(predecessor)
-            }
+            plan_active_push_registration(Some(verified.clone()), &digest, &next_epoch_target)
+                .unwrap(),
+            ActivePushRegistrationPlan::RetireBeforeCreate(verified)
         );
     }
 
@@ -325,19 +322,19 @@ mod tests {
     }
 
     #[test]
-    fn revoked_pending_waits_but_verified_revoke_creates_successor() {
+    fn revoked_pending_resumes_but_verified_revoke_creates_without_predecessor() {
         let pending = revoked_record(PushRegistrationHandoffIntentStatus::AwaitingReceipt);
         let digest = pending.client_input_digest.clone();
         let target = pending.request().unwrap().push_target_id().clone();
-        assert!(plan_active_push_registration(Some(pending), &digest, &target).is_err());
+        assert_eq!(
+            plan_active_push_registration(Some(pending.clone()), &digest, &target).unwrap(),
+            ActivePushRegistrationPlan::RetireBeforeCreate(pending)
+        );
 
         let verified = revoked_record(PushRegistrationHandoffIntentStatus::ReceiptVerified);
-        let predecessor = verified.registration_id.clone();
         assert_eq!(
             plan_active_push_registration(Some(verified), &digest, &target).unwrap(),
-            ActivePushRegistrationPlan::Create {
-                predecessor: Some(predecessor)
-            }
+            ActivePushRegistrationPlan::Create { predecessor: None }
         );
     }
 

@@ -494,11 +494,12 @@ fn expiry_input_digest(
         .map_err(|error| PersistenceError::Internal(error.to_string()))
 }
 
-async fn expire_public_push_registration(
+async fn terminalize_public_push_registration(
     pool: &PgPool,
     source_station_id: &DidCoreId,
     snapshot: &PushRegistrationHandoffIntentRecord,
     now: chrono::DateTime<chrono::Utc>,
+    require_expired: bool,
 ) -> PersistenceResult<Option<PushRegistrationHandoffIntentRecord>> {
     let source_station_id = source_station_id.clone();
     let snapshot = snapshot.clone();
@@ -530,12 +531,7 @@ async fn expire_public_push_registration(
                     "cas_conflict: expiring public push handoff disappeared".to_owned(),
                 )
             })?;
-        if stored.desired_state == arkret_models_integration::PushRegistrationHandoffState::Revoked
-        {
-            return Ok(None);
-        }
-        if stored.request_digest != snapshot.request_digest
-            || stored.device_authorization != snapshot.device_authorization
+        if stored.device_authorization != snapshot.device_authorization
             || stored.local_route != snapshot.local_route
         {
             return Err(PersistenceError::Conflict(
@@ -543,23 +539,47 @@ async fn expire_public_push_registration(
             )
             .into());
         }
-        let request = stored.request()?;
-        let PushRegistrationHandoffRequestBody::Active {
-            expires_at: Some(expires_at),
-            ..
-        } = request
-        else {
+        if stored.desired_state == arkret_models_integration::PushRegistrationHandoffState::Revoked
+        {
+            return Ok(if require_expired { None } else { Some(stored) });
+        }
+        if stored.request_digest != snapshot.request_digest {
             return Err(PersistenceError::Conflict(
-                "cas_conflict: selected public push handoff has no expiry".to_owned(),
-            )
-            .into());
-        };
-        if expires_at > now {
-            return Err(PersistenceError::Conflict(
-                "cas_conflict: public push handoff is not expired".to_owned(),
+                "cas_conflict: public push installation changed before retirement".to_owned(),
             )
             .into());
         }
+        let request = stored.request()?;
+        let digest = if require_expired {
+            let PushRegistrationHandoffRequestBody::Active {
+                expires_at: Some(expires_at),
+                ..
+            } = request
+            else {
+                return Err(PersistenceError::Conflict(
+                    "cas_conflict: selected public push handoff has no expiry".to_owned(),
+                )
+                .into());
+            };
+            if expires_at > now {
+                return Err(PersistenceError::Conflict(
+                    "cas_conflict: public push handoff is not expired".to_owned(),
+                )
+                .into());
+            }
+            expiry_input_digest(&stored, expires_at)?
+        } else {
+            let input = serde_json::json!({
+                "operation": "push_target_rotation",
+                "local_route": stored.local_route,
+                "registration_id": stored.registration_id,
+                "request_digest": stored.request_digest,
+            });
+            Hash::new(
+                arkret_canonical::canonical_sha256(&input).map_err(PersistenceError::database)?,
+            )
+            .map_err(|error| PersistenceError::Internal(error.to_string()))?
+        };
 
         let route = sql_query(
             "SELECT payload,device_authorization,public_handoff FROM push_devices \
@@ -614,7 +634,6 @@ async fn expire_public_push_registration(
                 .into());
             }
         }
-        let digest = expiry_input_digest(&stored, expires_at)?;
         Ok(Some(
             advance_active_intent_to_revoked(conn, &stored, &digest, now).await?,
         ))
@@ -1448,6 +1467,24 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
+    async fn retire_public_push_registration(
+        &self,
+        snapshot: &PushRegistrationHandoffIntentRecord,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<PushRegistrationHandoffIntentRecord> {
+        terminalize_public_push_registration(
+            &self.pool,
+            &snapshot.source_station_id,
+            snapshot,
+            now,
+            false,
+        )
+        .await?
+        .ok_or_else(|| {
+            PersistenceError::Internal("push retirement lost its terminal intent".to_owned())
+        })
+    }
+
     async fn begin_public_push_account_deactivation(
         &self,
         account_id: &AccountId,
@@ -1601,8 +1638,14 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             if expires_at > now {
                 continue;
             }
-            match expire_public_push_registration(&self.pool, source_station_id, &snapshot, now)
-                .await
+            match terminalize_public_push_registration(
+                &self.pool,
+                source_station_id,
+                &snapshot,
+                now,
+                true,
+            )
+            .await
             {
                 Ok(Some(expired)) => page.expired.push(expired),
                 Ok(None) => {}
@@ -2071,6 +2114,171 @@ mod tests {
         };
         receipt.proof.payload_digest = receipt.expected_payload_digest().unwrap();
         receipt
+    }
+
+    #[tokio::test]
+    async fn target_rotation_retires_only_exact_route_and_recovers_terminal_receipt() {
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
+        let station = DidCoreId::new("ak:did_core:web:station.example").unwrap();
+        let fixture = PcrGenesisFixture::new(did_web_station(&station));
+        let source = &fixture.history;
+        seed_account(&pool, &source.account).await;
+        {
+            let mut conn = pool.get().await.unwrap();
+            sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)")
+                .bind::<Text, _>(station.as_str())
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        let authorization = fixture
+            .admit_founding_device(&PgPersistenceStore::new(pool.clone()))
+            .await
+            .unwrap();
+        let gateway = DidCoreId::new("ak:did_core:web:gateway.example").unwrap();
+        let mut route = local_route_for_account(
+            source.account.clone(),
+            source.founding_device_id.clone(),
+            &gateway,
+        );
+        route.push_route_id = "gateway:channel-one".to_owned();
+        let mut other_route = route.clone();
+        other_route.destination_gateway_id =
+            DidCoreId::new("ak:did_core:web:gateway-two.example").unwrap();
+        other_route.push_route_id = "gateway:channel-two".to_owned();
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-03T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
+        let request = active_request_for_device(
+            "registration_1111111111111111",
+            &route.device_id,
+            "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
+            "active-provider-token",
+        );
+        let other = active_request_for_device(
+            "registration_2222222222222222",
+            &route.device_id,
+            "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "other-provider-token",
+        );
+        install_public_route(
+            &store,
+            &station,
+            &route,
+            &authorization,
+            &request,
+            &client_input_digest('a'),
+            at,
+        )
+        .await;
+        install_public_route(
+            &store,
+            &station,
+            &other_route,
+            &authorization,
+            &other,
+            &client_input_digest('b'),
+            at,
+        )
+        .await;
+        let snapshot = store
+            .get_intent(&station, request.registration_id())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut wrong = snapshot.clone();
+        wrong.local_route = other_route.clone();
+        assert!(
+            store
+                .retire_public_push_registration(&wrong, at)
+                .await
+                .is_err()
+        );
+        assert!(stored_push_route(&pool, &route).await.is_some());
+        let retired = store
+            .retire_public_push_registration(&snapshot, at)
+            .await
+            .unwrap();
+        assert!(stored_push_route(&pool, &route).await.is_none());
+        assert!(stored_push_route(&pool, &other_route).await.is_some());
+        assert_eq!(
+            retired.desired_state,
+            arkret_models_integration::PushRegistrationHandoffState::Revoked
+        );
+        assert!(
+            !String::from_utf8(retired.canonical_request.clone())
+                .unwrap()
+                .contains("active-provider-token")
+        );
+        drop(store);
+        let cold = PgPushRegistrationHandoffStore { pool: pool.clone() };
+        assert_eq!(
+            cold.retire_public_push_registration(&snapshot, at + chrono::Duration::seconds(1))
+                .await
+                .unwrap(),
+            retired
+        );
+        let revoke = retired.request().unwrap();
+        let receipt = receipt_for(&revoke, &station, &gateway, at);
+        cold.commit_verified_receipt(
+            &station,
+            &retired.registration_id,
+            &retired.request_digest,
+            &receipt,
+            at,
+        )
+        .await
+        .unwrap();
+        let verified = cold
+            .retire_public_push_registration(&snapshot, at + chrono::Duration::seconds(2))
+            .await
+            .unwrap();
+        assert_eq!(verified.receipt, Some(receipt));
+        assert_eq!(verified.canonical_request, retired.canonical_request);
+        assert!(
+            cold.ensure_desired_intent(
+                &station,
+                &route,
+                &authorization,
+                &client_input_digest('a'),
+                &request,
+                None,
+                at
+            )
+            .await
+            .is_err(),
+            "late active replay cannot revive the retired installation"
+        );
+        let next = active_request_for_device(
+            "registration_3333333333333333",
+            &route.device_id,
+            "ak:pseudonym:push:lg8aqJ2eJjms1GQpkzloxGn8F802f8RfmfmfsC85eRo",
+            "active-provider-token",
+        );
+        install_public_route(
+            &cold,
+            &station,
+            &route,
+            &authorization,
+            &next,
+            &client_input_digest('c'),
+            at + chrono::Duration::seconds(3),
+        )
+        .await;
+        let delivery = PgPushDeviceStore { pool }.snapshot_all().await.unwrap();
+        assert_eq!(delivery.len(), 2);
+        assert!(
+            delivery
+                .iter()
+                .any(|row| row["push_target_id"] == next.push_target_id().as_str())
+        );
+        assert!(
+            delivery
+                .iter()
+                .any(|row| row["push_target_id"] == other.push_target_id().as_str())
+        );
     }
 
     #[tokio::test]

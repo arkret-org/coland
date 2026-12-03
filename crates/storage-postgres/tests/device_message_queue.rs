@@ -1775,13 +1775,13 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             CapabilitySubject, IssuerAuthorityRef,
         };
         let message_create = arkret_wire::CapabilityActionId::MESSAGE_CREATE;
-        let grant_body = |actor| CapabilityGrantPayload {
+        let grant_body = |actor, action: &str| CapabilityGrantPayload {
             grant: CapabilityGrantCreateBody {
                 schema: "ak.schema.capability.v1".to_owned(),
                 realm_id: Some(realm_id.clone()),
                 issuer_id: controller_actor.clone(),
                 subject: CapabilitySubject::Actor(actor),
-                actions: vec![message_create.to_string()],
+                actions: vec![action.to_owned()],
                 resources: vec![arkret_wire::WireResourceSelector::realm(realm_id.clone())],
                 constraints: Vec::new(),
                 issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
@@ -1796,7 +1796,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             &genesis.authority_commit,
             arkret_wire::EventKind::CapabilityGrant,
             controller_actor.clone(),
-            serde_json::to_value(grant_body(controller_actor.clone())).unwrap(),
+            serde_json::to_value(grant_body(controller_actor.clone(), message_create)).unwrap(),
             at,
         );
         let controller_grant =
@@ -1805,15 +1805,53 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             .await
             .unwrap();
 
-        let candidate = ordinary_realm::next_human_request_for_actor(
+        // A durable Realm grant narrows the provision commitment. The service
+        // selector does not impose a content-resource ceiling (capabilities §9.1).
+        let subject = arkret_wire::ActorId::account(agent.agent_account.clone());
+        let content_grant = grant_body(subject.clone(), message_create);
+        let outside_grant =
+            grant_body(subject, arkret_wire::CapabilityActionId::MESSAGE_REVISE_OWN);
+        for (body, within_provision) in
+            [(&content_grant.grant, true), (&outside_grant.grant, false)]
+        {
+            assert_eq!(
+                arkret_models_collaboration::agent_scope::agent_grant_scope_within_provision(
+                    &agent.requested_scope,
+                    &body.actions,
+                    &body.resources,
+                    &body.constraints,
+                )
+                .unwrap(),
+                within_provision,
+            );
+        }
+        let grant = ordinary_realm::next_human_request_for_actor(
             &controller_grant.authority_commit,
             arkret_wire::EventKind::CapabilityGrant,
             controller_actor.clone(),
-            serde_json::to_value(grant_body(arkret_wire::ActorId::account(
-                agent.agent_account.clone(),
-            )))
-            .unwrap(),
+            serde_json::to_value(content_grant).unwrap(),
             at + chrono::TimeDelta::milliseconds(1),
+        );
+        let mut grant = scenario_future(|| ordinary_realm::source_request(&pool, grant)).await;
+        grant.agent_grant_scope_evidence = Some(scope_evidence.clone());
+        scenario_future(|| uow.commit_event(grant.clone()))
+            .await
+            .unwrap();
+        let accepted = agent
+            .store
+            .committed_event(&grant.authority_commit.event.event_id)
+            .await
+            .unwrap()
+            .expect("controller's grant is in the Realm history");
+        assert_eq!(accepted.event, grant.authority_commit.event);
+        assert_eq!(accepted.commit, grant.authority_commit.commit);
+
+        let candidate = ordinary_realm::next_human_request_for_actor(
+            &grant.authority_commit,
+            arkret_wire::EventKind::CapabilityGrant,
+            controller_actor.clone(),
+            serde_json::to_value(outside_grant).unwrap(),
+            at + chrono::TimeDelta::milliseconds(2),
         );
         let mut candidate =
             scenario_future(|| ordinary_realm::source_request(&pool, candidate)).await;
@@ -1839,50 +1877,54 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
 
         // Resolve the actual session authority against both accepted ceilings.
         // Neither a content action nor the package operation can be issued.
-        let session_request = coland_storage::AgentSessionAuthorityRequest {
-            approval_evidence_refs: Vec::new(),
-            agent_account_id: agent.agent_account.clone(),
-            controller_account_id: agent.controller.account.clone(),
-            agent_key_authorization_ref: agent.authorization_ref.event_id.clone(),
-            verification_method: agent.verification_method.clone(),
-            intent_digest: arkret_wire::Hash::new(
-                arkret_canonical::canonical_sha256(&serde_json::json!([
-                    "agent group message authority",
-                    realm_id,
-                    agent.authorization_ref.event_id,
-                ]))
-                .unwrap(),
-            )
-            .unwrap(),
-            requested_scope: vec![
-                message_create.to_string(),
-                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1.to_owned(),
-            ],
-            resource_scope: serde_json::from_value(serde_json::json!({
-                "realm_ids":[realm_id], "strand_ids":[], "track_names":[]
-            }))
-            .unwrap(),
-        };
         use coland_storage::CapabilityGrantCurrentStateStore as _;
-        let view =
-            coland_storage_postgres::PgCapabilityGrantCurrentStateStore { pool: pool.clone() }
+        let authority =
+            coland_storage_postgres::PgCapabilityGrantCurrentStateStore { pool: pool.clone() };
+        for action in [
+            message_create,
+            arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+        ] {
+            let session_request = coland_storage::AgentSessionAuthorityRequest {
+                approval_evidence_refs: Vec::new(),
+                agent_account_id: agent.agent_account.clone(),
+                controller_account_id: agent.controller.account.clone(),
+                agent_key_authorization_ref: agent.authorization_ref.event_id.clone(),
+                verification_method: agent.verification_method.clone(),
+                intent_digest: arkret_wire::Hash::new(
+                    arkret_canonical::canonical_sha256(&serde_json::json!([
+                        "agent group message authority",
+                        realm_id,
+                        agent.authorization_ref.event_id,
+                        action,
+                    ]))
+                    .unwrap(),
+                )
+                .unwrap(),
+                requested_scope: vec![action.to_owned()],
+                resource_scope: serde_json::from_value(serde_json::json!({
+                    "realm_ids":[realm_id], "strand_ids":[], "track_names":[]
+                }))
+                .unwrap(),
+            };
+            let view = authority
                 .agent_session_authority(&session_request, Utc::now())
                 .await
                 .unwrap();
-        assert!(view.matches_request(&session_request));
-        assert!(view.granted_scope.is_empty());
-        assert!(view.capability_grant_refs.is_empty());
-        assert!(!view.approval_required);
+            assert!(view.matches_request(&session_request));
+            assert!(view.granted_scope.is_empty());
+            assert!(view.capability_grant_refs.is_empty());
+            assert!(!view.approval_required);
+        }
         assert_eq!(group_authority_footprint(&pool).await, before);
         assert_eq!(groups.current(&scope).await.unwrap(), Some(current));
         assert_eq!(
             agent
                 .store
-                .held_stream_head_commit(&controller_grant.authority_commit.commit.stream_ref)
+                .held_stream_head_commit(&grant.authority_commit.commit.stream_ref)
                 .await
                 .unwrap()
                 .as_ref(),
-            Some(&controller_grant.authority_commit.commit),
+            Some(&grant.authority_commit.commit),
         );
     })
 }

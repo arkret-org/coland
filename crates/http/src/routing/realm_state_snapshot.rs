@@ -4,6 +4,37 @@ fn snapshot_unavailable(message: &'static str) -> coland_http::error::AppError {
     crate::app_error!(RealmStateSnapshotUnavailable, message,)
 }
 
+pub(crate) fn owner_by_ref_error(
+    error: coland_services::ServiceError,
+) -> coland_http::error::AppError {
+    use coland_http::error::{AppError, ErrorCode};
+    use coland_storage::ConflictCode;
+    if let Some(code) = error.conflict_code() {
+        return match code {
+            ConflictCode::RevisionUnavailable
+            | ConflictCode::CapabilityDenied
+            | ConflictCode::DeviceUnauthorized
+            | ConflictCode::DeviceRevoked
+            | ConflictCode::DeviceGenerationFenced
+            | ConflictCode::DeviceRevocationPending
+            | ConflictCode::AccountDeactivated
+            | ConflictCode::AccountErased => {
+                AppError::capability_denied("the Realm snapshot is not readable by this caller")
+            }
+            other => ErrorCode::from_wire(other.as_str()).map_or_else(
+                || AppError::internal(error.to_string()),
+                |code| AppError::new(code, "the snapshot archive request could not be completed"),
+            ),
+        };
+    }
+    match error {
+        coland_services::ServiceError::SchemaViolation(_) => {
+            snapshot_unavailable("the signed original is no longer disclosable")
+        }
+        other => AppError::internal(other.to_string()),
+    }
+}
+
 fn map_issue_error(
     realm_id: &arkret_wire::RealmId,
     error: coland_services::ServiceError,
@@ -239,6 +270,36 @@ mod issue_error_tests {
             arkret_canonical::DigestSuite::Sha256,
             [0x5a; 32],
         ))
+    }
+
+    #[test]
+    fn owner_original_keeps_native_authorization_and_storage_errors_distinct() {
+        use coland_services::ServiceError;
+        assert_eq!(
+            owner_by_ref_error(ServiceError::Conflict(
+                "revision_unavailable: current owner device is not active".into()
+            ))
+            .wire_code(),
+            "capability_denied"
+        );
+        assert_eq!(
+            owner_by_ref_error(ServiceError::SchemaViolation(
+                "archived row is no longer visible".into()
+            ))
+            .wire_code(),
+            "realm_state_snapshot_unavailable"
+        );
+        assert_eq!(
+            owner_by_ref_error(ServiceError::Conflict(
+                "temporarily_unavailable: transaction".into()
+            ))
+            .wire_code(),
+            "temporarily_unavailable"
+        );
+        assert_eq!(
+            owner_by_ref_error(ServiceError::Database("read failed".into())).wire_code(),
+            "internal_error"
+        );
     }
 
     #[test]

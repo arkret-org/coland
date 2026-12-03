@@ -712,6 +712,7 @@ async fn foreign_station_stage_request(
         previous.event.actor_id.signing_principal_id()
     );
     assert_ne!(account.station_id, ordinary_realm::station());
+    coland_storage_postgres::test_database::register_account(&origin_pool, &account).await;
     let request = ordinary_realm::next_human_request_for_actor(
         previous,
         EventKind::StrandStageSet,

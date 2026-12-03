@@ -23,6 +23,11 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let origin = Box::new(Box::pin(origin_fixture::OriginFixture::new()).await);
+        origin
+            .controller
+            .register_private_owner(&crate::PgPersistenceStore::new(origin.pool.clone()))
+            .await
+            .unwrap();
         origin.stage(&origin.provision).await;
         origin.admit_provision().await;
         origin.stage(&origin.genesis).await;

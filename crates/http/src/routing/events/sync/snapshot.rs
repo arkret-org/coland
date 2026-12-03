@@ -6,11 +6,25 @@ fn session_actor(state: &AppState, session: &SessionIdentityState) -> Option<ark
 
 /// Build one snapshot of the account-aggregate sync response for the next
 /// `ak.self.account.stream.subscribe.v1` delta frame.
+#[cfg(test)]
 pub(crate) async fn build_sync_snapshot(
     state: &AppState,
     session: Option<&SessionIdentityState>,
     body: &AccountSubscribeParameters,
     after_cursor: &SyncCursor,
+) -> Result<
+    arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
+    Box<arkret_wire::Problem>,
+> {
+    build_publishable_sync_snapshot(state, session, body, after_cursor, &mut None).await
+}
+
+pub(crate) async fn build_publishable_sync_snapshot(
+    state: &AppState,
+    session: Option<&SessionIdentityState>,
+    body: &AccountSubscribeParameters,
+    after_cursor: &SyncCursor,
+    owner_publication: &mut Option<coland_storage::OwnerSidecarWindowPublication>,
 ) -> Result<
     arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
     Box<arkret_wire::Problem>,
@@ -63,7 +77,9 @@ pub(crate) async fn build_sync_snapshot(
         frame.realm_list_changes = delta.changes;
         return Ok(frame);
     }
-    if let Some(frame) = current_details::frame(state, session, body, after_cursor).await? {
+    if let Some(frame) =
+        current_details::frame(state, session, body, after_cursor, owner_publication).await?
+    {
         return Ok(frame);
     }
     build_global_sync_snapshot(state, session, body, after_cursor).await

@@ -296,6 +296,15 @@ fn pending_row(intent: &ContactCompletionIntent) -> coland_storage::ContactRecor
 }
 
 async fn stage(pool: &PgPool, fixture: &Fixture) {
+    let holder = fixture
+        .ready
+        .intent
+        .plan
+        .response_binding
+        .authenticated_actor
+        .as_account_id()
+        .unwrap();
+    crate::test_database::register_account(pool, holder).await;
     let mut conn = pg_conn(pool).await.unwrap();
     crate::unit_of_work::commit_contact_projection(
         &mut conn,

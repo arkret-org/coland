@@ -64,6 +64,29 @@ use horme::RunQueryDsl;
 
 use crate::db::{Db, PgPool};
 
+/// Register a local Account before exercising its private storage or projections.
+pub async fn register_account(
+    pool: &PgPool,
+    account: &arkret_wire::AccountId,
+) -> coland_storage::AccountPk {
+    use coland_storage::IdentityStoreRegistry;
+
+    crate::PgPersistenceStore::new(pool.clone())
+        .accounts()
+        .put(&coland_storage::AccountRecord {
+            pk: coland_storage::AccountPk(0),
+            principal_id: account.principal_id.clone(),
+            station_id: account.station_id.clone(),
+            localpart: format!("fixture-{}", uuid::Uuid::now_v7().simple()),
+            display_name: None,
+            biography: None,
+            avatar_blob_ref: None,
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .expect("register the exact private Account fixture")
+}
+
 /// Highest slot index the lease pool will hand out.
 ///
 /// Slots are created on demand, so a run only pays for as many databases as it

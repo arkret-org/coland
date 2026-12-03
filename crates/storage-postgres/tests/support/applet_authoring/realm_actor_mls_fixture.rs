@@ -2780,7 +2780,7 @@ pub(super) async fn run_admission(
     package: &AppletPackage,
     candidate: &RealmActorCreatePayload,
     device: &DeviceId,
-    manager_archive: &super::realm_native_fixture::FixtureManagerArchive,
+    manager_archive: Option<&super::realm_native_fixture::FixtureManagerArchive>,
 ) {
     let authority = fixture
         .state
@@ -2791,7 +2791,9 @@ pub(super) async fn run_admission(
         .unwrap()
         .unwrap();
     let child = boxed_step(|| business_grant(fixture, package, &candidate.actor_id)).await;
-    boxed_step(|| keypackage_before_genesis(fixture, &authority)).await;
+    if manager_archive.is_some() {
+        boxed_step(|| keypackage_before_genesis(fixture, &authority)).await;
+    }
     let mut group =
         boxed_step(|| genesis(fixture, package, candidate, device, &authority, &child)).await;
     boxed_step(|| {

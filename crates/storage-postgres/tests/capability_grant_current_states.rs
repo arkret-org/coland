@@ -682,13 +682,18 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     // storage/admission behavior, not a second cryptographic verification gate.
     let parent_at = now + chrono::TimeDelta::seconds(20);
     let parent_expiry = now + chrono::TimeDelta::seconds(120);
+    let broadcast_quota = serde_json::json!({
+        "constraint_kind":"quota", "constraint_subkind":"rate", "effect":"allow",
+        "max_operation_count":100, "period":"PT1H", "constraint_scope":"per_actor"
+    });
     let mut parent_body = grant_body(
         serde_json::to_value(&actor).unwrap(),
         "ak.message.mention.broadcast",
     );
     parent_body["constraints"] = serde_json::json!([
         {"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":true,"max_authority_depth":3},
-        {"constraint_kind":"temporal","effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(parent_expiry)}
+        {"constraint_kind":"temporal","effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(parent_expiry)},
+        broadcast_quota
     ]);
     let parent = producer_event(
         arkret_wire::EventKind::CapabilityGrant,
@@ -721,7 +726,8 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     child_body["issuer_authority_refs"] = serde_json::json!([{"kind":"grant","grant_id":arkret_wire::GrantId::from_event_id(&parent.event_id)}]);
     child_body["constraints"] = serde_json::json!([
         {"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":true,"max_authority_depth":2},
-        {"constraint_kind":"temporal","effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(parent_expiry)}
+        {"constraint_kind":"temporal","effect":"allow","expires_at":arkret_canonical::format_timestamp_canonical(parent_expiry)},
+        broadcast_quota
     ]);
     let child = producer_event(
         arkret_wire::EventKind::CapabilityGrant,
@@ -774,7 +780,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
         "ak.message.mention.broadcast",
     );
     too_long["constraints"] = serde_json::json!([{"constraint_kind":"temporal","effect":"allow",
-        "expires_at":arkret_canonical::format_timestamp_canonical(root_at + chrono::TimeDelta::milliseconds(10001))}]);
+        "expires_at":arkret_canonical::format_timestamp_canonical(root_at + chrono::TimeDelta::milliseconds(10001))}, broadcast_quota]);
     let refused = producer_event(
         arkret_wire::EventKind::CapabilityGrant,
         &realm_id,

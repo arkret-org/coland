@@ -126,7 +126,14 @@ async fn owned_agent_classification_survives_missing_projections_and_binds_exact
             "controller_authorization_ref":"did:web:agent.example#managed-controller",
             "agent_slug":"classification-agent", "accountability_scope":"agent_operator",
             "requested_scope_digest":format!("sha256:{}","b".repeat(64)),
-            "selector_visibility":"private", "created_at":"2026-10-05T12:00:01.000Z"
+            "selector_visibility":"private", "created_at":"2026-10-05T12:00:01.000Z",
+            "history_custody":{
+                "custodian_actor_id":{"kind":"account","account_id":{
+                    "principal_id":"ak:did_core:web:controller.example","station_id":agent.station_id
+                }},
+                "recovery_policy_ref":{"policy_id":"ak:policy:019a0000-0000-7000-8000-000000000001","policy_version":1},
+                "recipient_key_ref":"did:web:controller.example#backup-hpke"
+            }
         }),
         1,
     );
@@ -1356,7 +1363,7 @@ async fn management_authorize_uses_the_exact_strand_selector_and_fails_closed_on
     let mut payload = json!(policy(None, true));
     payload["value"]["default_effect"] = json!("deny");
     payload["value"]["rules"] = json!([
-      {"rule_id":"narrow_deny","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"actions":["ak.message.create"],"priority":1,"effect":"deny","resources":[{"kind":"strand","realm_id":realm(),"resource_ref":strand}]},
+      {"rule_id":"narrow_deny","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"actions":["ak.message.create"],"priority":3,"effect":"deny","resources":[{"kind":"strand","realm_id":realm(),"resource_ref":strand}]},
       {"rule_id":"whole_allow","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"priority":2,"effect":"allow"}]);
     let accepted = event(EventKind::PolicySet, payload, 2);
     let basis = commit(&accepted, 1);
@@ -1367,7 +1374,11 @@ async fn management_authorize_uses_the_exact_strand_selector_and_fails_closed_on
     commit_in_connection(&mut conn, &accepted, &basis)
         .await
         .unwrap();
-    let resources = [WireResourceSelector::realm(realm())];
+    let allowed_strand = arkret_wire::StrandId::from_event_id(&arkret_wire::EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [79; 32],
+    ));
+    let resources = [WireResourceSelector::strand(realm(), allowed_strand)];
     crate::agent_management_admission::require_authorization_in_connection(
         &mut conn,
         &realm(),

@@ -203,8 +203,12 @@ fn contact_producer(
     let key = ed25519_dalek::SigningKey::from_bytes(&source.founding_device_signing_seed);
     ContactProducerSigner::direct(
         source.device_verification_method.clone(),
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(key.verifying_key().to_bytes())).unwrap(),
-    ).unwrap()
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            key.verifying_key().to_bytes(),
+        ))
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 /// Each Human signs its Contact original on its own PCR. Each home Station signs

@@ -2,11 +2,6 @@
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner};
 use arkret_models_collaboration::authority_commit::MlsAddClaimSource;
 use arkret_models_crypto::{KeyPackagesClaimResponseBody, MlsGovernanceBindingPayload};
-use arkret_models_identity::{
-    AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-    ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
-    normalized_did_document_digest,
-};
 use arkret_wire::{
     Base64UrlString, CommittedEventFullView, DetachedSignatureContext, DeviceId, EventKind,
     MlsWelcomeDelivery, MlsWelcomeDeliveryId,
@@ -22,44 +17,6 @@ use mls_public_fixture::MlsFixture;
 use super::{
     Cites, Pair, boxed_source, claim_human_peer_package, mls_public_fixture, now, sourced_cited_at,
 };
-
-fn station_resolution(pair: &Pair) -> AuthenticatedServiceResolution {
-    let did = &pair.station_did;
-    let method = format!("{did}#authority");
-    let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]).verifying_key();
-    let host = did.as_str().strip_prefix("did:web:").unwrap();
-    let document = serde_json::from_value(serde_json::json!({
-        "id":did,
-        "verificationMethod":[{"id":method,"type":"Multikey","controller":did,
-          "publicKeyMultibase":arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.as_bytes())}],
-        "assertionMethod":[method],
-        "service":[{"id":format!("{did}#service"),"type":"ArkretService","service_kind":"station","serviceEndpoint":format!("https://{host}/")}]
-    })).unwrap();
-    let digest = normalized_did_document_digest(&document).unwrap();
-    let version = format!(
-        "synthetic-jcs-sha256:{}",
-        digest.as_str().trim_start_matches("sha256:")
-    );
-    AuthenticatedServiceResolution {
-        service_id: pair.station.clone(),
-        service_kind: "station".into(),
-        normalized_did_document: document,
-        method_history_evidence: ResolutionMethodHistoryEvidence::DidWebDocument {
-            boundary: ResolutionMethodEvidenceBoundary {
-                from_method_history_head: digest.to_string(),
-                to_method_history_head: digest.to_string(),
-                from_version_id: version.clone(),
-                to_version_id: version,
-            },
-            evidence: DidBindingEvidenceReceipt {
-                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                method: "web".into(),
-                document_digest: digest,
-                method_proofs: vec![],
-            },
-        },
-    }
-}
 
 pub async fn genesis(
     pair: &Pair,
@@ -147,8 +104,8 @@ pub async fn add_from_group(
     .unwrap();
     let outcome: KeyPackagesClaimResponseBody =
         serde_json::from_value(record.outcome.unwrap()).unwrap();
-    let history = station_resolution(pair);
-    arkret::verify_keypackage_claim_outcome(&outcome, &history).unwrap();
+    let history = &pair.station_history;
+    arkret::verify_keypackage_claim_outcome(&outcome, history).unwrap();
     let claim = outcome.claims[0].claim_attestation.clone();
     let base_id = &base.authority_commit.event.event_id;
     let epoch = base.authority_commit.mls_state.as_ref().unwrap().epoch;
@@ -221,7 +178,7 @@ pub async fn add_from_group(
         applet_device_scope_guard: None,
         claim_source: Some(MlsAddClaimSource {
             claim_attestation: claim,
-            claim_issuer_resolution: history,
+            claim_issuer_resolution: history.clone(),
             leaf_allocation: None,
         }),
     }];
@@ -399,7 +356,7 @@ pub async fn accepted_peer_group(
         &request,
         &pair.station,
         &head,
-        &station_resolution(pair),
+        &pair.station_history,
         &material,
     )
     .unwrap();

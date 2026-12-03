@@ -56,7 +56,15 @@ pub fn sign_fixture_event(event: arkret_wire::Event) -> Option<arkret_wire::Even
     ))
 }
 pub async fn admit_without_profile(pool: &PgPool, station: &DidCoreId, label: &str) -> AccountId {
-    let fixture = fixture(station, label);
+    admit_without_profile_for_did(pool, station_did(station), label).await
+}
+
+pub async fn admit_without_profile_for_did(
+    pool: &PgPool,
+    station_did: arkret_wire::Did,
+    label: &str,
+) -> AccountId {
+    let fixture = fixture_for_did(station_did, label);
     Box::pin(fixture.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
         .await
         .unwrap();

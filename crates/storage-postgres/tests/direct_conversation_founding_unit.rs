@@ -58,12 +58,6 @@ use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
 
 #[derive(diesel::QueryableByName)]
-struct StationRow {
-    #[diesel(sql_type = Text)]
-    station_id: String,
-}
-
-#[derive(diesel::QueryableByName)]
 struct CountRow {
     #[diesel(sql_type = BigInt)]
     count: i64,
@@ -107,6 +101,7 @@ struct Pair {
     pool: PgPool,
     station: DidCoreId,
     station_did: arkret_wire::Did,
+    station_history: arkret_models_identity::AuthenticatedServiceResolution,
     founder: AccountId,
     founder_method: DidUrl,
     founder_signing_seed: [u8; 32],
@@ -461,25 +456,19 @@ async fn pair_and_principals(
     pcr_genesis::PcrGenesisFixture,
     pcr_genesis::PcrGenesisFixture,
 ) {
+    let authority = historical_control_source::HistoricalControlStation::new(
+        "direct-conversation-contract",
+        [83; 32],
+    );
+    let station = authority.core.clone();
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "INSERT INTO device_inventory_station(singleton,station_id) \
-         VALUES(TRUE,'ak:did_core:web:direct-conversation-contract.example') \
-         ON CONFLICT(singleton) DO NOTHING",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    let station =
-        diesel::sql_query("SELECT station_id FROM device_inventory_station WHERE singleton")
-            .get_result::<StationRow>(&mut *conn)
-            .await
-            .unwrap();
+    diesel::sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)")
+        .bind::<Text, _>(station.as_str())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     drop(conn);
-    let station = DidCoreId::new(station.station_id).unwrap();
-    let pcr = pcr_genesis::PcrGenesisFixture::new(device_authorization_history::did_web_station(
-        &station,
-    ));
+    let pcr = pcr_genesis::PcrGenesisFixture::new(authority.did.clone());
     let selector = Box::pin(pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
         .await
         .expect("accepted founder PCR genesis");
@@ -490,7 +479,7 @@ async fn pair_and_principals(
         pcr.history.founding_device_signing_seed,
     );
     let peer_pcr = pcr_genesis::PcrGenesisFixture::new_with(
-        device_authorization_history::did_web_station(&station),
+        authority.did.clone(),
         device_authorization_history::DeviceHistoryFixtureOptions {
             local_id: format!("dc-peer-{}", uuid::Uuid::now_v7().simple()),
             founding_device_id: arkret_wire::DeviceId::new(
@@ -514,7 +503,8 @@ async fn pair_and_principals(
     let contact_round_id = accept_contact(pool, &peer, &founder, "accepted").await;
     let pair = Pair {
         pool: pool.clone(),
-        station_did: pcr.history.station_did.clone(),
+        station_did: authority.did,
+        station_history: authority.history,
         station,
         founder,
         founder_method: pcr.history.device_verification_method.clone(),
@@ -1254,7 +1244,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
     let mut retry = unit.clone();
     for transaction in &mut retry.transactions {
         transaction.commit.committed_at = later;
-        transaction.commit.signature = ordinary_realm::signature(&pair.station, later);
+        transaction.commit.signature = ordinary_realm::signature_for_did(&pair.station_did, later);
     }
     assert_eq!(retry.facts().unwrap(), facts);
     let DirectConversationFoundingCommitOutcome::Duplicate(replayed) = store
@@ -2273,6 +2263,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         pool: pool.clone(),
         station: station.clone(),
         station_did: station_did.clone(),
+        station_history: historical_station.history.clone(),
         founder: controller.clone(),
         founder_method: controller_method.clone(),
         founder_signing_seed: controller_seed,
@@ -2783,11 +2774,13 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     // An unrelated, genuinely accepted Human device reaches the profile
     // admission gate; it has no membership in the founding pair.
-    let third = Box::pin(ordinary_realm::human_profile::admit_without_profile(
-        &pool,
-        &pair.station,
-        &format!("dc-third-{}", uuid::Uuid::now_v7().simple()),
-    ))
+    let third = Box::pin(
+        ordinary_realm::human_profile::admit_without_profile_for_did(
+            &pool,
+            pair.station_did.clone(),
+            &format!("dc-third-{}", uuid::Uuid::now_v7().simple()),
+        ),
+    )
     .await;
     let invite = |invitee: &AccountId| {
         serde_json::json!({

@@ -26,15 +26,18 @@ async fn controller_group() -> Box<ControllerGroup> {
     let at = arkret_canonical::normalize_timestamp_canonical(
         chrono::Utc::now().max(owner.head.commit.committed_at + chrono::TimeDelta::milliseconds(1)),
     );
+    // The founder publishes the source Strand. Its reader remains an ordinary
+    // joined account and independently controls the private Sidecar.
+    let founder = ActorId::account(owner.founder.clone());
     let strand = ordinary_realm::next_request_for_actor(
         &owner.head,
         EventKind::StrandCreate,
-        ActorId::account(controller.clone()),
+        founder.clone(),
         json!({"object":{
             "schema":"ak.schema.strand.v1","realm_id":owner.head.event.realm_id,
             "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
             "metadata":{"title":"Controller membership source"},"state":"active",
-            "created_by":ActorId::account(controller.clone()),
+            "created_by":founder,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
         at,
     );

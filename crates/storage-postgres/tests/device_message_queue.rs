@@ -5,15 +5,11 @@
 //! Requires `COLAND_TEST_DATABASE_URL` or `DATABASE_URL`; the lease gives each
 //! case an isolated, freshly migrated database.
 
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
+use coland_test_support::device_authorization_history;
 #[path = "support/ordinary_realm.rs"]
 #[allow(dead_code)]
 mod ordinary_realm;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
+use coland_test_support::pcr_genesis;
 
 #[path = "support/agent_scope_custody.rs"]
 #[allow(dead_code)]
@@ -55,7 +51,7 @@ async fn two_device_authorities(
 /// The accepted history behind [`two_device_authorities`], with its founding
 /// device key still available to author further Events.
 struct TwoDeviceHistory {
-    history: device_authorization_history::DeviceHistoryFixture,
+    principal: pcr_genesis::PcrGenesisFixture,
     founding: DeviceRevocationGateSelector,
     second: DeviceRevocationGateSelector,
 }
@@ -74,6 +70,7 @@ async fn two_device_history_for_station(
     drop(conn);
     let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
     let mut fixture = pcr_genesis::PcrGenesisFixture::new(station_did);
+    fixture.register_private_owner(&persistence).await.unwrap();
     let founding = fixture
         .admit_founding_device(&persistence)
         .await
@@ -84,7 +81,7 @@ async fn two_device_history_for_station(
         .expect("accepted second device")
         .authorization;
     TwoDeviceHistory {
-        history: fixture.history,
+        principal: fixture,
         founding,
         second,
     }
@@ -273,10 +270,10 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
     let mut fixture = pcr_genesis::PcrGenesisFixture::new(
         device_authorization_history::did_web_station(&STATION.parse().unwrap()),
     );
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    fixture.register_private_owner(&persistence).await.unwrap();
     let founding = fixture
-        .admit_founding_device(&coland_storage_postgres::PgPersistenceStore::new(
-            pool.clone(),
-        ))
+        .admit_founding_device(&persistence)
         .await
         .expect("accepted PCR genesis");
 
@@ -628,10 +625,18 @@ impl CommittedAgent {
             STATION_AUTHORITY_SEED,
         );
         let TwoDeviceHistory {
-            history: controller,
+            principal,
             second: recipient,
             ..
         } = two_device_history_for_station(pool, historical_station.did.clone()).await;
+        let (_, history_custody) = coland_test_support::agent_origin::admit_controller_history_custody(
+            pool,
+            &principal,
+            &station_method(&historical_station.core),
+            &ed25519_dalek::SigningKey::from_bytes(&STATION_AUTHORITY_SEED),
+        )
+        .await;
+        let controller = principal.history;
         historical_control_source::register_device(
             &controller.account,
             &controller.founding_device_id,
@@ -734,6 +739,7 @@ impl CommittedAgent {
                     "accountability_scope": "agent_operator",
                     "requested_scope_digest": requested_scope_digest,
                     "selector_visibility": "private",
+                    "history_custody": history_custody,
                     "created_at": arkret_canonical::format_timestamp_canonical(at)
                 }),
                 at,

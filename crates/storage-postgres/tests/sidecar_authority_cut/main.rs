@@ -807,36 +807,23 @@ async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_
 }
 
 #[tokio::test]
-async fn desired_agents_require_owned_active_key_and_exact_realm_membership() {
+async fn private_agent_enrollment_survives_project_member_generation_changes() {
     fixture_step(fixture_future(
-        case_desired_agents_require_owned_active_key_and_exact_realm_membership,
+        case_private_agent_enrollment_survives_project_member_generation_changes,
     ))
     .await
 }
 
-async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership() {
+async fn case_private_agent_enrollment_survives_project_member_generation_changes() {
     use coland_storage::AgentControlAdmissionWrite;
-    let database = TestDatabase::lease().await;
-    let pool = database.pool();
-    let historical_station = historical_control_source::HistoricalControlStation::new(
-        "sidecar-native-control",
-        [83; 32],
-    );
-    let station_did = historical_station.did.clone();
-    let principal = accepted_controller(&pool, station_did.clone()).await;
+    let fixture = fixture_step(boxed_owned_consumer_fixture(0)).await;
+    let pool = fixture.pool.clone();
+    let station_did = &fixture.station.did;
+    let principal = &fixture.controller;
     let controller = &principal.history.account;
-    let realm = ordinary_realm::bootstrap_unit_for_account(
-        "sidecar-agent-matrix",
-        controller,
-        &station_did,
-    );
-    let realm = ordinary_realm::source_bootstrap(&pool, realm).await;
-    let store = PgAuthorityCommitStore { pool: pool.clone() };
-    store
-        .admit_ordinary_realm_bootstrap_unit(&realm, realm.transactions[0].commit.committed_at)
-        .await
-        .unwrap();
-    let parent = realm.transactions.last().unwrap();
+    let parent = &fixture.controller_join;
+    let project = &parent.event.realm_id;
+    let (agent, genesis, provision_ref) = Box::pin(provision_owned_agent(&pool, principal)).await;
     let create = Box::pin(ordinary_realm::sourced_private_create(
         &pool, parent, controller,
     ))
@@ -845,7 +832,7 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     uow.commit_event(create.clone()).await.unwrap();
     let realm_id = &create.authority_commit.event.realm_id;
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
-    let (agent, genesis, provision_ref) = provision_owned_agent(&pool, &principal).await;
+    assert_ne!(realm_id, project);
     let no_key = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -874,7 +861,7 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         ),
         genesis.commit.committed_at,
     );
-    let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, 1);
+    let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, station_did, 1);
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
         &profiles,
@@ -905,16 +892,35 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         no_key.participant_authority_digest
     );
     let join = ordinary_realm::next_request(
-        &create.authority_commit,
+        parent,
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
             "agent_controller_binding": {"controller_account_id":controller,
                 "controller_membership_generation_ref":parent.event.event_id}}),
-        key_commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        key_commit.committed_at.max(parent.commit.committed_at)
+            + chrono::TimeDelta::milliseconds(1),
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     uow.commit_event(join.clone()).await.unwrap();
+    let project_only = read(&pool, realm_id, &sidecar, controller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(project_only.desired_agent_ids.is_empty());
+    assert_eq!(
+        project_only.participant_authority_digest,
+        not_joined.participant_authority_digest
+    );
+    let private_join = Box::pin(private_agent_enrollment(
+        &pool,
+        &create,
+        &sidecar,
+        &agent,
+        arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join,
+        None,
+    ))
+    .await;
     let joined = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -929,7 +935,7 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
             &[
                 arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityAgent {
                     agent_id: agent.principal_id.clone(),
-                    join_event_ref: join.authority_commit.event.event_id.clone(),
+                    join_event_ref: private_join.authority_commit.event.event_id.clone(),
                 }
             ],
         )
@@ -944,7 +950,7 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         coland_storage_postgres::PgCapabilityGrantCurrentStateStore { pool: pool.clone() };
     let authorization = coland_storage::CapabilityGrantCurrentStateStore::actor_authorization(
         &grant_reader,
-        realm_id,
+        project,
         &arkret_wire::ActorId::account(agent.clone()),
         chrono::Utc::now(),
     )
@@ -984,31 +990,31 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     assert!(
         coland_storage::CapabilityGrantCurrentStateStore::actor_authorization(
             &grant_reader,
-            realm_id,
+            project,
             &arkret_wire::ActorId::account(agent.clone()),
             chrono::Utc::now(),
         )
         .await
         .is_err()
     );
-    // Snapshot and discovery cannot retain membership-derived access after
+    // Project snapshot and discovery cannot retain membership-derived access after
     // the exact controller incarnation terminates, including after reopening.
     let reopened_reader = PgAuthorityCommitStore { pool: pool.clone() };
     assert!(
         reopened_reader
-            .realm_state_snapshot_material_for_account(realm_id, &agent)
+            .realm_state_snapshot_material_for_account(project, &agent)
             .await
             .is_err()
     );
     assert!(
         reopened_reader
-            .list_realm_streams_for_account(realm_id, &agent, &controller.station_id)
+            .list_realm_streams_for_account(project, &agent, &controller.station_id)
             .await
             .is_err()
     );
     assert!(
         reopened_reader
-            .accepted_realm_reader(realm_id, &arkret_wire::ActorId::account(agent.clone()))
+            .accepted_realm_reader(project, &arkret_wire::ActorId::account(agent.clone()))
             .await
             .is_err()
     );
@@ -1026,11 +1032,14 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
             .contains("controller binding is unavailable"),
         "{read_error}"
     );
-    assert!(
-        read(&pool, realm_id, &sidecar, controller)
-            .await
-            .unwrap()
-            .is_none()
+    let away = read(&pool, realm_id, &sidecar, controller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(away.desired_agent_ids, joined.desired_agent_ids);
+    assert_eq!(
+        away.participant_authority_digest,
+        joined.participant_authority_digest
     );
     let controller_rejoin = ordinary_realm::next_request(
         &controller_leave.authority_commit,
@@ -1044,7 +1053,7 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     assert!(
         coland_storage::CapabilityGrantCurrentStateStore::actor_authorization(
             &grant_reader,
-            realm_id,
+            project,
             &arkret_wire::ActorId::account(agent.clone()),
             chrono::Utc::now(),
         )
@@ -1053,13 +1062,13 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     );
     assert!(
         reopened_reader
-            .realm_state_snapshot_material_for_account(realm_id, &agent)
+            .realm_state_snapshot_material_for_account(project, &agent)
             .await
             .is_err()
     );
     assert!(
         reopened_reader
-            .list_realm_streams_for_account(realm_id, &agent, &controller.station_id)
+            .list_realm_streams_for_account(project, &agent, &controller.station_id)
             .await
             .is_err()
     );
@@ -1077,11 +1086,18 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
             .contains("controller binding is unavailable"),
         "{read_error}"
     );
-    let stale_generation = read(&pool, realm_id, &sidecar, controller)
+    let private_after_rejoin = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
-    assert!(stale_generation.desired_agent_ids.is_empty());
+    assert_eq!(
+        private_after_rejoin.desired_agent_ids,
+        joined.desired_agent_ids
+    );
+    assert_eq!(
+        private_after_rejoin.participant_authority_digest,
+        joined.participant_authority_digest
+    );
     let leave = ordinary_realm::next_request_for_actor(
         &controller_rejoin.authority_commit,
         EventKind::MemberState,
@@ -1097,10 +1113,10 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         .await
         .unwrap()
         .unwrap();
-    assert!(left.desired_agent_ids.is_empty());
+    assert_eq!(left.desired_agent_ids, joined.desired_agent_ids);
     assert_eq!(
         left.participant_authority_digest,
-        stale_generation.participant_authority_digest
+        private_after_rejoin.participant_authority_digest
     );
     let fresh_join = ordinary_realm::next_request(
         &controller_rejoin.authority_commit,
@@ -1115,14 +1131,22 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     // another join without an accepted canonical leave transition.
     let error = uow.commit_event(fresh_join.clone()).await.unwrap_err();
     assert!(error.to_string().contains("invalid_membership_transition"));
+    assert_eq!(
+        member_reader
+            .held_stream_head_commit(&controller_rejoin.authority_commit.commit.stream_ref)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&controller_rejoin.authority_commit.commit),
+    );
     let fresh = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
-    assert!(fresh.desired_agent_ids.is_empty());
+    assert_eq!(fresh.desired_agent_ids, joined.desired_agent_ids);
     assert_eq!(
         fresh.participant_authority_digest,
-        stale_generation.participant_authority_digest
+        private_after_rejoin.participant_authority_digest
     );
 }
 

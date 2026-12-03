@@ -112,6 +112,11 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
             .await
             .unwrap()
             .unwrap();
+    assert_eq!(initial_cut.visible_stream_heads.len(), 1);
+    assert_eq!(
+        initial_cut.visible_stream_heads[0].stream_ref,
+        head.stream_ref
+    );
     let before = counts(&pool).await;
     // These Agents have not joined this Realm. Their ownership declarations
     // are valid native writes, independent of any Sidecar decoder collection.
@@ -175,7 +180,15 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
             cut.participant_authority_digest,
             initial_cut.participant_authority_digest
         );
-        assert_eq!(cut.visible_stream_heads, initial_cut.visible_stream_heads);
+        assert_eq!(
+            cut.visible_stream_heads,
+            vec![arkret_wire::CommitStreamHead {
+                stream_ref: head.stream_ref.clone(),
+                stream_position: head.stream_position,
+                commit_id: head.commit_id.clone(),
+            }],
+            "the private stream advances to the accepted provision without adding a participant",
+        );
     }
     let after = counts(&pool).await;
     assert_eq!(after.events, before.events + 66);

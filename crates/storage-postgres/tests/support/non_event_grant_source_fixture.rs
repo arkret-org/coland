@@ -249,6 +249,7 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
     .await;
     let first_outcome = boxed_step(|| commit_install_http(fixture, &first)).await;
     let first_scope = first.effective_scope.clone();
+    assert_eq!(first_scope, ScopeRef::realm(first_scope.realm_id().clone()));
     let missing_scope = ScopeRef::realm(boxed_step(|| fixture.create_realm()).await);
     assert_ne!(missing_scope, first_scope);
     let first_registration = fixture
@@ -301,12 +302,6 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
             (
                 "missing-exact-installation",
                 vec![non_event_exact_resource(&missing_scope)],
-            ),
-            (
-                "realm-is-not-circle-installation",
-                vec![arkret_wire::WireResourceSelector::realm(
-                    first_scope.realm_id().clone(),
-                )],
             ),
             (
                 "multiple-effective-scopes",

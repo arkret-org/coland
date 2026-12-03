@@ -2075,8 +2075,13 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         .unwrap();
     drop(conn);
     let controller_fixture = pcr_genesis::PcrGenesisFixture::new(station_did.clone());
+    let persistence = PgPersistenceStore::new(pool.clone());
+    controller_fixture
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
     let selector = controller_fixture
-        .admit_founding_device(&PgPersistenceStore::new(pool.clone()))
+        .admit_founding_device(&persistence)
         .await
         .unwrap();
     let controller = controller_fixture.history.account.clone();
@@ -2089,7 +2094,8 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         .commit
         .realm_id
         .clone();
-    let controller_head = controller_fixture.unit.transactions[1].commit.clone();
+    let (controller_head, custody) =
+        sidecar_agent::history_custody(&pool, &controller_fixture).await;
     let controller_authority = controller_fixture.unit.transactions[1]
         .expected_authority
         .clone();
@@ -2150,6 +2156,10 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         &agent_pcr,
         &delegation,
         controller_head.committed_at,
+    );
+    provision.payload.insert(
+        "history_custody".to_owned(),
+        serde_json::to_value(custody).unwrap(),
     );
     let mut content_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
         serde_json::from_value(serde_json::json!({

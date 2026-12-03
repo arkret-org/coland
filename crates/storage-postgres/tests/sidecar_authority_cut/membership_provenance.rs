@@ -14,6 +14,7 @@ use super::*;
 struct ControllerGroup {
     owner: OwnedConsumerFixture,
     sidecar: SidecarId,
+    create_event_id: arkret_wire::EventId,
     genesis: coland_storage::EventCommitRequest,
     strand: arkret_wire::StrandId,
     sidecar_head: coland_storage::AuthorityCommitTransaction,
@@ -44,14 +45,13 @@ async fn controller_group() -> Box<ControllerGroup> {
     let strand = ordinary_realm::source_request(pool, strand).await;
     fixture_commit_step(pool, strand.clone()).await.unwrap();
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
-    let create = ordinary_realm::next_request_for_actor(
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        pool,
         &strand.authority_commit,
-        EventKind::SidecarCreate,
-        ActorId::account(controller.clone()),
-        json!({}),
-        at,
-    );
-    let create = ordinary_realm::source_request(pool, create).await;
+        controller,
+    ))
+    .await;
+    let at = create.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
     fixture_commit_step(pool, create.clone()).await.unwrap();
     let realm = &create.authority_commit.event.realm_id;
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
@@ -161,8 +161,7 @@ async fn controller_group() -> Box<ControllerGroup> {
         consumed_proposals: vec![],
         public_blobs: vec![public_blob(&info), public_blob(&tree)],
     });
-    source_candidate(pool, &mut genesis).await;
-    let genesis = ordinary_realm::source_request(pool, genesis).await;
+    let genesis = ordinary_realm::source_pcr_request(pool, genesis).await;
     assert!(
         fixture_commit_step(pool, genesis.clone())
             .await
@@ -192,12 +191,12 @@ async fn controller_group() -> Box<ControllerGroup> {
         at + chrono::TimeDelta::milliseconds(1),
     );
     context.authority_commit.commit.stream_ref = genesis.authority_commit.commit.stream_ref.clone();
-    source_candidate(pool, &mut context).await;
-    let context = ordinary_realm::source_request(pool, context).await;
+    let context = ordinary_realm::source_pcr_request(pool, context).await;
     fixture_commit_step(pool, context.clone()).await.unwrap();
     Box::new(ControllerGroup {
         owner,
         sidecar,
+        create_event_id: create.authority_commit.event.event_id,
         genesis,
         strand: strand_id,
         sidecar_head: context.authority_commit,
@@ -232,7 +231,7 @@ async fn controller_only_source_case() {
     assert_eq!(
         before["basis"],
         json!({
-        "controller_join_event_ref":fixture.owner.controller_join.event.event_id,
+        "controller_create_event_ref":fixture.create_event_id,
         "agent_join_event_refs":[]})
     );
     let mut conn = fixture.owner.pool.get().await.unwrap();
@@ -274,7 +273,7 @@ async fn controller_rejoin_case() {
     );
     let previous = PgAuthorityCommitStore { pool: pool.clone() }
         .held_stream_head_commit(&CommitStreamRef::Realm {
-            realm_id: realm.clone(),
+            realm_id: fixture.owner.head.event.realm_id.clone(),
         })
         .await
         .unwrap()

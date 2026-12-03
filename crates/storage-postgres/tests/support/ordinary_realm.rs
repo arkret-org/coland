@@ -910,6 +910,16 @@ pub async fn private_create(
     )
 }
 
+/// Sign the project locator through the controller's own accepted PCR history.
+pub async fn sourced_private_create(
+    pool: &PgPool,
+    project: &AuthorityCommitTransaction,
+    owner: &arkret_wire::AccountId,
+) -> EventCommitRequest {
+    let request = Box::pin(private_create(pool, project, owner)).await;
+    Box::pin(source_pcr_request(pool, request)).await
+}
+
 pub fn attach_request(
     prior: &EventCommitRequest,
     sidecar_id: &arkret_wire::SidecarId,

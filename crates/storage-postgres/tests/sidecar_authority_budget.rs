@@ -93,14 +93,11 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         .await
         .unwrap();
     let parent = unit.transactions.last().unwrap();
-    let create = ordinary_realm::next_request(
-        parent,
-        arkret_wire::EventKind::SidecarCreate,
-        &controller.principal_id,
-        serde_json::json!({}),
-        parent.commit.committed_at,
-    );
-    let create = ordinary_realm::source_request(&pool, create).await;
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool, parent, controller,
+    ))
+    .await;
+
     coland_storage_postgres::PgEventCommitUnitOfWork::new(pool.clone())
         .commit_event(create.clone())
         .await

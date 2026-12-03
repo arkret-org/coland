@@ -372,10 +372,7 @@ pub struct AppConfig {
     /// unless `development_mode` is on. See [`crate::failpoints`].
     pub failpoints: crate::failpoints::FailpointRegistry,
     pub session_grant_introspection_url: Option<String>,
-    /// Exact Account Authority process S2S hard-logout endpoint. This is intentionally
-    /// independent from session-grant introspection: the two operations may
-    /// be routed or versioned separately and must never be derived from one
-    /// another by string substitution.
+    /// Fixed logout endpoint on the registered Authority origin.
     pub auth_session_logout_url: Option<String>,
     pub internal_authority_shared_secret: Option<String>,
     /// The registered deployment-internal authenticated channel between this
@@ -1127,12 +1124,6 @@ impl AppConfig {
             })
             .transpose()?
             .unwrap_or_default();
-        let session_grant_introspection_url =
-            env_non_empty(values, "COLAND_SESSION_GRANT_INTROSPECTION_URL");
-        let auth_session_logout_url = env_non_empty(values, "COLAND_AUTH_SESSION_LOGOUT_URL");
-        if let Some(value) = auth_session_logout_url.as_deref() {
-            validate_auth_session_logout_url(value)?;
-        }
         let internal_authority_shared_secret =
             env_non_empty(values, "COLAND_INTERNAL_AUTHORITY_SHARED_SECRET");
         let account_authority_trust_domain =
@@ -1169,22 +1160,6 @@ impl AppConfig {
             account_authority_trust_domain.as_ref(),
         ) {
             (Some(authority_url), Some(credential), Some(account_authority_trust_domain)) => {
-                if let Some(introspection_url) = session_grant_introspection_url.as_deref() {
-                    validate_internal_authority_endpoint_binding(
-                        authority_url,
-                        introspection_url,
-                        "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                        INTERNAL_SESSION_GRANT_INTROSPECTION_PATH,
-                    )?;
-                }
-                if let Some(logout_url) = auth_session_logout_url.as_deref() {
-                    validate_internal_authority_endpoint_binding(
-                        authority_url,
-                        logout_url,
-                        "COLAND_AUTH_SESSION_LOGOUT_URL",
-                        INTERNAL_AUTH_SESSION_LOGOUT_PATH,
-                    )?;
-                }
                 Some(InternalAuthorityChannelConfig {
                     credential: credential.to_owned(),
                     account_authority_trust_domain: account_authority_trust_domain.clone(),
@@ -1196,6 +1171,16 @@ impl AppConfig {
             }
             _ => None,
         };
+        let operation_url = |path| {
+            account_authority_url
+                .as_deref()
+                .filter(|_| internal_authority_channel.is_some())
+                .map(|origin| internal_authority_operation_url(origin, path))
+                .transpose()
+        };
+        let session_grant_introspection_url =
+            operation_url(INTERNAL_SESSION_GRANT_INTROSPECTION_PATH)?;
+        let auth_session_logout_url = operation_url(INTERNAL_AUTH_SESSION_LOGOUT_PATH)?;
         let did_resolver_allow_methods = env_csv(values, "COLAND_DID_RESOLVER_ALLOW_METHODS")
             .unwrap_or_else(default_did_resolver_allow_methods);
         let embedded_webvh_provider_enabled =
@@ -1731,54 +1716,6 @@ const INTERNAL_SESSION_GRANT_INTROSPECTION_PATH: &str =
 const INTERNAL_AUTH_SESSION_LOGOUT_PATH: &str = "/_coauth/internal/auth-sessions/logout";
 const INTERNAL_CONTROLLER_GATE_PATH: &str = "/_coauth/internal/controller-gate-attestations";
 
-fn parse_internal_authority_operation_url(
-    value: &str,
-    env_name: &str,
-    expected_path: &str,
-) -> anyhow::Result<url::Url> {
-    let parsed = url::Url::parse(value)
-        .map_err(|error| anyhow::anyhow!("{env_name} is invalid: {error}"))?;
-    if !matches!(parsed.scheme(), "http" | "https")
-        || parsed.host_str().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || parsed.path() != expected_path
-    {
-        anyhow::bail!(
-            "{env_name} must be an http(s) URL with a host, without credentials, query, or fragment, and with exact path {expected_path}"
-        );
-    }
-    Ok(parsed)
-}
-
-fn validate_auth_session_logout_url(value: &str) -> anyhow::Result<()> {
-    parse_internal_authority_operation_url(
-        value,
-        "COLAND_AUTH_SESSION_LOGOUT_URL",
-        INTERNAL_AUTH_SESSION_LOGOUT_PATH,
-    )
-    .map(|_| ())
-}
-
-fn validate_internal_authority_endpoint_binding(
-    authority_url: &str,
-    operation_url: &str,
-    env_name: &str,
-    expected_path: &str,
-) -> anyhow::Result<()> {
-    let authority = url::Url::parse(authority_url).map_err(|error| {
-        anyhow::anyhow!("canonical COLAND_ACCOUNT_AUTHORITY_URL is invalid: {error}")
-    })?;
-    let operation = parse_internal_authority_operation_url(operation_url, env_name, expected_path)?;
-    anyhow::ensure!(
-        operation.origin() == authority.origin(),
-        "{env_name} must have the same scheme, host, and effective port as COLAND_ACCOUNT_AUTHORITY_URL"
-    );
-    Ok(())
-}
-
 fn internal_authority_operation_url(
     authority_url: &str,
     expected_path: &str,
@@ -1789,11 +1726,6 @@ fn internal_authority_operation_url(
     let target = authority.join(expected_path).map_err(|error| {
         anyhow::anyhow!("Account Authority operation URL cannot be derived: {error}")
     })?;
-    parse_internal_authority_operation_url(
-        target.as_str(),
-        "derived Account Authority operation URL",
-        expected_path,
-    )?;
     Ok(target.to_string())
 }
 
@@ -2417,14 +2349,6 @@ mod tests {
                 "COLAND_INTERNAL_AUTHORITY_SHARED_SECRET".to_owned(),
                 "test-internal-channel-secret".to_owned(),
             ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL".to_owned(),
-                "https://auth.example:443/_coauth/internal/session-grants/introspect".to_owned(),
-            ),
-            (
-                "COLAND_AUTH_SESSION_LOGOUT_URL".to_owned(),
-                "https://auth.example/_coauth/internal/auth-sessions/logout".to_owned(),
-            ),
         ])
     }
 
@@ -2435,6 +2359,14 @@ mod tests {
             StartupOverrides::default(),
         )
         .unwrap();
+        assert_eq!(
+            config.session_grant_introspection_url.as_deref(),
+            Some("https://auth.example/_coauth/internal/session-grants/introspect")
+        );
+        assert_eq!(
+            config.auth_session_logout_url.as_deref(),
+            Some("https://auth.example/_coauth/internal/auth-sessions/logout")
+        );
         assert_eq!(
             config.account_authority_url.as_deref(),
             Some("https://auth.example/")
@@ -2483,11 +2415,11 @@ mod tests {
     fn signed_pairing_transport_does_not_require_the_shared_secret_channel() {
         let mut values = registered_internal_channel_values();
         values.remove("COLAND_INTERNAL_AUTHORITY_SHARED_SECRET");
-        values.remove("COLAND_SESSION_GRANT_INTROSPECTION_URL");
-        values.remove("COLAND_AUTH_SESSION_LOGOUT_URL");
         let config =
             AppConfig::from_values(&values, StartupOverrides::default()).expect("valid config");
         assert!(config.internal_authority_channel.is_none());
+        assert!(config.session_grant_introspection_url.is_none());
+        assert!(config.auth_session_logout_url.is_none());
         assert!(config.internal_authority_shared_secret.is_none());
         assert_eq!(
             config
@@ -2523,58 +2455,18 @@ mod tests {
     }
 
     #[test]
-    fn registered_internal_channel_rejects_cross_origin_or_inexact_bearer_targets() {
-        for (env_name, invalid) in [
-            ("COLAND_ACCOUNT_AUTHORITY_URL", "https://user@auth.example/"),
-            (
-                "COLAND_ACCOUNT_AUTHORITY_URL",
-                "https://auth.example/?routing=unsafe",
-            ),
-            (
-                "COLAND_ACCOUNT_AUTHORITY_URL",
-                "https://auth.example/#routing",
-            ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                "https://other.example/_coauth/internal/session-grants/introspect",
-            ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                "http://auth.example/_coauth/internal/session-grants/introspect",
-            ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                "https://auth.example:444/_coauth/internal/session-grants/introspect",
-            ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                "https://user@auth.example/_coauth/internal/session-grants/introspect",
-            ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                "https://auth.example/_coauth/internal/session-grants/introspect?copy=1",
-            ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                "https://auth.example/_coauth/internal/session-grants/introspect#copy",
-            ),
-            (
-                "COLAND_SESSION_GRANT_INTROSPECTION_URL",
-                "https://auth.example/_coauth/internal/session-grants/introspect/",
-            ),
-            (
-                "COLAND_AUTH_SESSION_LOGOUT_URL",
-                "https://other.example/_coauth/internal/auth-sessions/logout",
-            ),
+    fn registered_internal_channel_rejects_invalid_authority_urls() {
+        let key = "COLAND_ACCOUNT_AUTHORITY_URL";
+        for invalid in [
+            "https://user@auth.example/",
+            "https://auth.example/?routing=unsafe",
+            "https://auth.example/#routing",
         ] {
             let mut values = registered_internal_channel_values();
-            values.insert(env_name.to_owned(), invalid.to_owned());
+            values.insert(key.to_owned(), invalid.to_owned());
             let error = AppConfig::from_values(&values, StartupOverrides::default())
-                .expect_err("a bearer target outside the registered endpoint must fail startup");
-            assert!(
-                error.to_string().contains(env_name),
-                "{env_name}={invalid}: {error}"
-            );
+                .expect_err("invalid Authority URL");
+            assert!(error.to_string().contains(key), "{invalid}: {error}");
         }
     }
 
@@ -2620,25 +2512,6 @@ mod tests {
         validate_persistence_key_store(Some("postgres://example"), &KeyStoreConfig::Platform)
             .unwrap();
         validate_persistence_key_store(None, &KeyStoreConfig::Disabled).unwrap();
-    }
-
-    #[test]
-    fn auth_session_logout_url_is_an_explicit_exact_operation_endpoint() {
-        validate_auth_session_logout_url(
-            "https://auth.example/_coauth/internal/auth-sessions/logout",
-        )
-        .unwrap();
-        for invalid in [
-            "https://auth.example/_coauth/internal/session-grants/introspect",
-            "https://user@auth.example/_coauth/internal/auth-sessions/logout",
-            "https://auth.example/_coauth/internal/auth-sessions/logout?version=1",
-            "ftp://auth.example/_coauth/internal/auth-sessions/logout",
-        ] {
-            assert!(
-                validate_auth_session_logout_url(invalid).is_err(),
-                "{invalid}"
-            );
-        }
     }
 
     #[test]

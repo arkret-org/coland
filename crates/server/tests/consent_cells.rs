@@ -22,12 +22,14 @@ fn fixture_account_actor(
 }
 
 fn test_config() -> AppConfig {
-    AppConfig {
-        development_mode: true,
-        embedded_webvh_registration_bearer: Some(ACCOUNT_REGISTER_BEARER.to_owned()),
-        did_resolver_allow_methods: vec!["web".to_owned(), "key".to_owned(), "peer".to_owned()],
-        ..coland_test_support::app_config()
-    }
+    coland_test_support::with_account_projection_channel(
+        AppConfig {
+            development_mode: true,
+            did_resolver_allow_methods: vec!["web".to_owned(), "key".to_owned(), "peer".to_owned()],
+            ..coland_test_support::app_config()
+        },
+        ACCOUNT_REGISTER_BEARER,
+    )
 }
 
 async fn ensure_account(app: &salvo::Service, actor: &str) {

@@ -71,8 +71,8 @@ use self::social::direct::direct_founder_for_pair;
 use super::auth::{
     purge_device_delivery_state, revoke_devices_for_account, revoke_sessions_for_account,
 };
-use super::did::require_embedded_webvh_registration_bearer;
-use super::{AuthArgs, append_audit_log, bearer_token, now, sha256_hex, validate_did};
+use super::{AuthArgs, append_audit_log, now, validate_did};
+use crate::routing::events::peer::authenticate_account_authority_private_request;
 use crate::routing::validate_device_id;
 use crate::state::AppState;
 use crate::wire::LocalAccountView;
@@ -228,35 +228,6 @@ struct LocalAccountRegisterRequestBody {
     pub display_name: Option<String>,
     #[serde(default)]
     pub device_id: Option<String>,
-}
-
-fn require_account_localparts_bearer(state: &AppState, req: &Request) -> Result<(), AppError> {
-    let Some(expected) = state
-        .config()
-        .embedded_webvh_registration_bearer
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Err(crate::app_error!(
-            TemporarilyUnavailable,
-            "account localparts sync requires COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER",
-        ));
-    };
-    let Some(provided) = bearer_token(req)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Err(AppError::unauthenticated(
-            "account localparts sync requires Authorization: Bearer <token>",
-        ));
-    };
-    if sha256_hex(provided.as_bytes()) != sha256_hex(expected.as_bytes()) {
-        return Err(AppError::unauthenticated(
-            "invalid account localparts sync bearer",
-        ));
-    }
-    Ok(())
 }
 
 fn account_localpart_view(record: AccountLocalpartRecord) -> AccountLocalpartView {
@@ -835,7 +806,7 @@ async fn list_account_localparts(
     req: &mut Request,
 ) -> JsonResult<AccountLocalpartsView> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    require_account_localparts_bearer(state, req)?;
+    super::did::require_embedded_webvh_registration_bearer(state, req)?;
     let account_principal_id = account_core_id_from_path(account_principal_id.into_inner())?;
     let account_pk = local_account_pk(state, &account_principal_id).await?;
     let records = state
@@ -866,7 +837,7 @@ async fn add_account_localpart(
     body: JsonBody<AccountLocalpartAddRequestBody>,
 ) -> JsonResult<AccountLocalpartUpdateResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    require_account_localparts_bearer(state, req)?;
+    authenticate_account_authority_private_request(state, req)?;
     let account_principal_id = account_core_id_from_path(account_principal_id.into_inner())?;
     let account_pk = local_account_pk(state, &account_principal_id).await?;
     let body = body.into_inner();
@@ -981,7 +952,7 @@ async fn project_account(
     body: JsonBody<AccountProjectionRequestBody>,
 ) -> JsonResult<AccountProjectionRegisterOutcome> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    require_embedded_webvh_registration_bearer(state, req)?;
+    authenticate_account_authority_private_request(state, req)?;
     let body = body.into_inner();
     body.validate().map_err(AppError::param_invalid)?;
     let principal_id = body.principal_id.clone();

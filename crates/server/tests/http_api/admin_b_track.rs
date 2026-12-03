@@ -62,7 +62,11 @@ fn admin_account_status_aliases_keep_protocol_state_closed() {
 }
 
 async fn admin_account_status_aliases_keep_protocol_state_closed_body() {
-    let state = coland_test_support::app_state(test_config());
+    let state =
+        coland_test_support::app_state(coland_test_support::with_account_projection_channel(
+            test_config(),
+            ACCOUNT_REGISTER_BEARER,
+        ));
     let admin = dev_token(state.clone()).await;
     let _bob = register_account(
         state.clone(),

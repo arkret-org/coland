@@ -13568,6 +13568,7 @@ fn content_session_request(
 ) -> coland_storage::AgentSessionAuthorityRequest {
     let agent = &fixture.agents[0];
     coland_storage::AgentSessionAuthorityRequest {
+        issuance_budget: None,
         approval_evidence_refs: Vec::new(),
         agent_account_id: agent.account.clone(),
         controller_account_id: fixture.controller.history.account.clone(),

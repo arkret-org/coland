@@ -25,6 +25,10 @@ pub(super) async fn read_agent_session_authority(
         .map_err(|_| AppError::json_invalid("invalid private Agent session binding"))?;
     if request.agent_account_id.station_id != state.service_core_id()
         || request.controller_account_id.station_id != state.service_core_id()
+        || request
+            .issuance_budget
+            .as_ref()
+            .is_some_and(|budget| budget.audience_id != state.service_core_id())
         || request.agent_account_id == request.controller_account_id
     {
         return Err(crate::app_error!(

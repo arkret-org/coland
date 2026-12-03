@@ -646,6 +646,13 @@ checks current grant status and records each Event once per original session.
 Keep both endpoints restricted to the registered channel. A grant with missing
 issuer history cannot establish a positive session budget.
 
+For Agent issuance, Coauth supplies the reserved session ID and time anchors
+on the existing private Agent session authority read. During refresh it uses
+the original session start. A write or a refresh cannot move the hard deadline. Upgrade Coland before
+Coauth when rolling out this optional request field. Older Coauth versions can
+omit it. The Station still needs the issued credential and current authorization
+at Event submission.
+
 ## 10. Hardening checklist
 
 - `COLAND_DEVELOPMENT_MODE` is unset (or explicitly `false`).

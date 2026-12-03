@@ -2407,6 +2407,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let realm_id = realm_of(&unit);
     use coland_storage::CapabilityGrantCurrentStateStore;
     let content_request = coland_storage::AgentSessionAuthorityRequest {
+        issuance_budget: None,
         approval_evidence_refs: Vec::new(),
         agent_account_id: agent.clone(),
         controller_account_id: controller.clone(),

@@ -789,8 +789,17 @@ async fn read_at_cut(
                 && crate::direct_conversation_admission::participant_session_action(action));
         for track in &tracks {
             let facts = coland_storage::OperationFacts {
+                issuance_budget: request
+                    .issuance_budget
+                    .as_ref()
+                    .filter(|b| b.audience_id == request.agent_account_id.station_id)
+                    .map(|b| coland_storage::IssuanceBudgetFacts {
+                        account: request.agent_account_id.clone(),
+                        started_at: b.started_at,
+                        checked_at: b.checked_at,
+                        expires_at: b.expires_at,
+                    }),
                 strand_id: target.resource.strand_id.as_ref().map(ToString::to_string),
-
                 track: track.clone(),
                 object_kind: (action == arkret_wire::CapabilityActionId::MESSAGE_CREATE)
                     .then(|| "message".to_owned()),

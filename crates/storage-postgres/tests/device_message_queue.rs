@@ -349,11 +349,7 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
     );
 
     let store = PgDeviceMessageStore { pool: pool.clone() };
-    for (label, recipient) in [
-        ("unaccepted", &unaccepted),
-        ("superseded", &superseded),
-        ("foreign", &foreign),
-    ] {
+    for (label, recipient) in [("unaccepted", &unaccepted), ("superseded", &superseded)] {
         let envelope = test_device_message_envelope(&founding, recipient, Utc::now());
         let outcome = store
             .commit_batch(batch(label, message(&founding, recipient, envelope)))
@@ -363,6 +359,17 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
             "{label} recipient authorization must not be queued: {outcome:?}"
         );
     }
+    // A non-local recipient has the same undelivered result as an unavailable device.
+    let envelope = test_device_message_envelope(&founding, &foreign, Utc::now());
+    let outcome = store
+        .commit_batch(batch("foreign", message(&founding, &foreign, envelope)))
+        .await
+        .unwrap();
+    let DeviceMessageBatchCommitOutcome::Stored(deliveries) = outcome else {
+        panic!("expected a saved undelivered outcome, got {outcome:?}");
+    };
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries.get("foreign:message"), Some(&false));
     assert_eq!(queue_row_count(&pool).await, 0);
 
     // The accepted selector itself is queued: the refusals above are the

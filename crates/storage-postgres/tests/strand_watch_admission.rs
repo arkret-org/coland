@@ -177,62 +177,65 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
     let pool = database.pool();
     let discussion = ordinary_realm::open_human_discussion(&pool, "watch-with-sidecar").await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let previous = &discussion.head.authority_commit;
-    let create = ordinary_realm::next_request(
-        previous,
-        arkret_wire::EventKind::SidecarCreate,
-        previous.event.actor_id.signing_principal_id(),
-        json!({}),
-        discussion.committed_at(),
+    let project = &discussion.head.authority_commit;
+    let owner = project.event.actor_id.as_account_id().unwrap();
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool, project, owner,
+    ))
+    .await;
+    let create_id = &create.authority_commit.event.event_id;
+    let sidecar = arkret_wire::SidecarId::from_event_id(create_id);
+    let attach = ordinary_realm::attach_request(
+        &create,
+        &sidecar,
+        json!({"kind":"strand","strand_id":discussion.strand_id}),
+        1,
+        None,
+        create_id,
     );
-    let create = Box::pin(ordinary_realm::source_request(&pool, create)).await;
-    uow.commit_event(create.clone()).await.unwrap();
-    let sidecar = arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id);
-    let scope = arkret_wire::ScopeRef::Sidecar {
-        realm_id: discussion.realm_id(),
-        sidecar_id: sidecar.clone(),
-    };
-    let mut event = ordinary_realm::event_for_actor(
-        arkret_wire::EventKind::SidecarContextAttach,
-        scope.clone(),
-        previous.event.actor_id.clone(),
-        json!({"sidecar_id":sidecar,"source_context_ref":{"kind":"strand","strand_id":discussion.strand_id},"version":1}),
-        discussion.committed_at(),
+    let attach = Box::pin(ordinary_realm::source_pcr_request(&pool, attach)).await;
+    let private_head = create.authority_commit.commit.clone();
+    let sidecar_head = attach.authority_commit.commit.clone();
+    assert_ne!(private_head.realm_id, project.event.realm_id);
+    assert_eq!(
+        sidecar_head.stream_ref,
+        arkret_wire::CommitStreamRef::Sidecar {
+            realm_id: private_head.realm_id.clone(),
+            sidecar_id: sidecar,
+        }
     );
-    event.semantic_refs = vec![arkret_wire::SemanticRef::new(
-        create.authority_commit.event.event_id.to_string(),
-        "after",
-    )];
-    ordinary_realm::reseal(&mut event);
-    let mut attach = ordinary_realm::request_for_event(
-        &create.authority_commit,
-        event,
-        discussion.committed_at(),
-    );
-    attach.authority_commit.commit.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-        realm_id: discussion.realm_id(),
-        sidecar_id: sidecar,
-    };
-    attach.authority_commit.commit.stream_position = 0;
-    attach.authority_commit.commit.previous_commit_ref = None;
-    let attach = Box::pin(ordinary_realm::source_request(&pool, attach)).await;
-    uow.commit_event(attach).await.unwrap();
+    uow.commit_event_batch(ordinary_realm::sidecar_batch(create, attach))
+        .await
+        .unwrap();
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    for head in [&private_head, &sidecar_head] {
+        assert_eq!(
+            store
+                .held_stream_head_commit(&head.stream_ref)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(head)
+        );
+    }
+
     assert!(matches!(
         read(&pool, &discussion).await,
-        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::NeverWritten { .. })
+        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::NeverWritten { stream_head, .. })
+            if stream_head.stream_ref == project.commit.stream_ref
+                && stream_head.commit_id == project.commit.commit_id
     ));
-    let watch = ordinary_realm::next_request(
-        &create.authority_commit,
-        arkret_wire::EventKind::StrandWatchSet,
-        previous.event.actor_id.signing_principal_id(),
-        json!({"strand_id":discussion.strand_id,"watcher_actor_id":previous.event.actor_id,"level":"all"}),
-        discussion.committed_at() + chrono::Duration::seconds(30),
-    );
-    let watch = Box::pin(ordinary_realm::source_request(&pool, watch)).await;
+    let watch = write(&pool, &discussion, project, json!("all"), None, None, 30).await;
+    let revision = watch.authority_commit.commit.clone();
     uow.commit_event(watch).await.unwrap();
     assert!(matches!(
         read(&pool, &discussion).await,
-        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current { .. })
+        SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current { stream_head, current_state, .. })
+            if stream_head.stream_ref == project.commit.stream_ref
+                && stream_head.commit_id == revision.commit_id
+                && current_state.source_stream_ref == project.commit.stream_ref
+                && current_state.revision.commit_id == revision.commit_id
+                && current_state.revision.stream_position == revision.stream_position
     ));
 }
 

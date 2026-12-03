@@ -1,19 +1,6 @@
-mod support;
-
 use coland_storage::{AccountDataCasResult, AccountDataRecord, AccountDataStore};
-use coland_storage_postgres::{Db, PgAccountDataStore, PgPool};
-use deadpool::managed::Pool;
-use diesel_async::pooled_connection::AsyncDieselConnectionManager;
-
-async fn test_pool() -> PgPool {
-    let url = support::contract_database_url();
-    support::ensure_contract_database(&url).await;
-    Db::connect(Some(&url), Default::default())
-        .await
-        .expect("connect contract database");
-    let manager = AsyncDieselConnectionManager::new(&url);
-    Pool::builder(manager).build().expect("build postgres pool")
-}
+use coland_storage_postgres::PgAccountDataStore;
+use coland_storage_postgres::test_database::TestDatabase;
 
 fn record(
     actor: &str,
@@ -42,7 +29,8 @@ async fn apply(store: &PgAccountDataStore, row: AccountDataRecord, expected_comm
 
 #[tokio::test]
 async fn station_cas_gc_preserves_current_private_rows_and_marks_old_cursors_unreplayable() {
-    let pool = test_pool().await;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
     let account = arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new(format!(
             "ak:did_core:web:cas-{}.example",

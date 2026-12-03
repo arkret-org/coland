@@ -1107,15 +1107,23 @@ pub async fn assert_mimi_consent_correlation_store_contract(
         Some(first.clone())
     );
 
+    store
+        .put(&first)
+        .await
+        .expect("repeat the accepted MIMI correlation");
     let mut competing = first.clone();
     assert_eq!(holder.principal_id, alternate_holder.principal_id);
     assert_ne!(holder.station_id, alternate_holder.station_id);
     competing.holder_account_id =
         arkret_canonical::canonical_json_string(alternate_holder).unwrap();
-    store
-        .put(&competing)
-        .await
-        .expect("record competing MIMI correlation");
+    assert_eq!(
+        store
+            .put(&competing)
+            .await
+            .expect_err("a consent id must retain its accepted correlation")
+            .conflict_code(),
+        Some(super::ConflictCode::DuplicateConflict)
+    );
     assert_eq!(
         store
             .get(&consent_id)
@@ -3180,7 +3188,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .await
         .expect("consume KeyPackage")
         .expect("claimed KeyPackage must be consumable");
-    store
+    let claimed_late = store
         .try_claim(mls_claim(
             &late,
             MlsKeyPackageClaimTarget::Group(&group_id),
@@ -3189,6 +3197,15 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .await
         .expect("claim KeyPackage for subsecond deadline check")
         .expect("ordinary KeyPackage must be claimable");
+    assert_eq!(
+        claimed_late.claimed_by_mls_group_id.as_deref(),
+        Some(group_id.as_str())
+    );
+    assert_eq!(
+        claimed_late.claim_expires_at_unix_ms,
+        Some(late.created_at * 1000 + 10_500)
+    );
+    assert!(claimed_late.consumed_at.is_none());
     assert!(
         store
             .consume_claim(&late.id, &group_id, late.created_at * 1000 + 10_900, None)
@@ -3197,16 +3214,10 @@ pub async fn assert_mls_keypackage_retirement_contract(
             .is_none(),
         "a consume at 20.900s must not pass a 20.500s deadline"
     );
-    let late = store
-        .get(&late.id)
-        .await
-        .expect("reload late KeyPackage")
-        .expect("late KeyPackage remains as terminal audit state");
     assert_eq!(
-        late.lifecycle()
-            .expect("valid late KeyPackage lifecycle")
-            .claim_state,
-        super::PersistedKeyPackageClaimState::Revoked
+        store.get(&late.id).await.expect("reload late KeyPackage"),
+        Some(claimed_late),
+        "rejecting a late consume must preserve the claim pending a finality decision"
     );
     assert!(
         store
@@ -3250,7 +3261,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
             .iter()
             .map(|row| row.id.as_str())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([claimed.id.as_str(), consumed.id.as_str()])
+        BTreeSet::from([claimed.id.as_str(), consumed.id.as_str(), late.id.as_str()])
     );
     assert!(
         store

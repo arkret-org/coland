@@ -3333,9 +3333,10 @@ impl DirectMessageSender {
         group: arkret_mls::ArkretMlsGroup,
         reference: &arkret_wire::EventId,
     ) -> Self {
-        let backup =
-            coland_test_support::human_content_backup::publish_epoch(&pair.pool, principal, &group, reference)
-                .await;
+        let backup = coland_test_support::human_content_backup::publish_epoch(
+            &pair.pool, principal, &group, reference,
+        )
+        .await;
         Self {
             group,
             backup,
@@ -6091,7 +6092,22 @@ async fn claim_human_peer_package(
     let group = scope.canonical_mls_group_id().unwrap();
     let result = store
         .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
-            admission: None,
+            admission: Some(std::sync::Arc::new(
+                coland_storage::MlsKeyPackageClaimAdmission {
+                    request,
+                    sign_claim: std::sync::Arc::new(|bytes| {
+                        ed25519_dalek::Signer::sign(
+                            &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
+                            bytes,
+                        )
+                        .to_bytes()
+                    }),
+                    claim_issuer_resolution: Some(pair.station_history.clone()),
+                    requester: None,
+                    post_join: None,
+                    mimi_room_uri: None,
+                },
+            )),
             applet_device_scope_guard: None,
             keypackage_id: &package.keypackage_id,
             mls_group_id: group.as_str(),

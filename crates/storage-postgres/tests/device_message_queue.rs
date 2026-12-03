@@ -629,13 +629,14 @@ impl CommittedAgent {
             second: recipient,
             ..
         } = two_device_history_for_station(pool, historical_station.did.clone()).await;
-        let (_, history_custody) = coland_test_support::agent_origin::admit_controller_history_custody(
-            pool,
-            &principal,
-            &station_method(&historical_station.core),
-            &ed25519_dalek::SigningKey::from_bytes(&STATION_AUTHORITY_SEED),
-        )
-        .await;
+        let (_, history_custody) =
+            coland_test_support::agent_origin::admit_controller_history_custody(
+                pool,
+                &principal,
+                &station_method(&historical_station.core),
+                &ed25519_dalek::SigningKey::from_bytes(&STATION_AUTHORITY_SEED),
+            )
+            .await;
         let controller = principal.history;
         historical_control_source::register_device(
             &controller.account,

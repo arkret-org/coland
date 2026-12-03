@@ -1,7 +1,8 @@
 //! Real accepted device and its signing key for private backup list fixtures.
 use arkret_models_crypto::KeyBackup;
 use arkret_wire::{ActorId, Base64UrlString, RealmCommit};
-use coland_storage_postgres::{PgPersistenceStore, test_database::TestDatabase};
+use coland_storage_postgres::PgPersistenceStore;
+use coland_storage_postgres::test_database::TestDatabase;
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
 use diesel::sql_types::Text;
 use diesel_async::RunQueryDsl;

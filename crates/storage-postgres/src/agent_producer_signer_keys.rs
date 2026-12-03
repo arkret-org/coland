@@ -118,7 +118,9 @@ pub(crate) async fn human_author_candidate_realms_in_connection(
     // Mirror prepare_local_account_device_source_inner's native-unit branch.
     // Those units own their PCR locking; this selects locks only and cannot
     // authorize an Event or turn a replaceable role index into authority.
-    if native_control_target_in_connection(conn, &event.realm_id).await? {
+    if message_sidecar(event).is_none()
+        && native_control_target_in_connection(conn, &event.realm_id).await?
+    {
         return Ok(Vec::new());
     }
     Ok(
@@ -375,11 +377,24 @@ async fn confirmed_human_outcome_in_connection(
     human_outcome_in_connection(conn, event, commit, &guard).await
 }
 
+fn message_sidecar(event: &arkret_wire::Event) -> Option<&arkret_wire::SidecarId> {
+    match &event.scope_ref {
+        arkret_wire::ScopeRef::Sidecar {
+            realm_id,
+            sidecar_id,
+        } if realm_id == &event.realm_id && event.kind == arkret_wire::EventKind::MessageCreate => {
+            Some(sidecar_id)
+        }
+        _ => None,
+    }
+}
+
 fn guard_matches_pcr_target(
     event: &arkret_wire::Event,
     guard: &coland_storage::DeviceRevocationGateSelector,
 ) -> bool {
-    &event.realm_id == guard.authorization_ref.stream_ref.realm_id()
+    message_sidecar(event).is_none()
+        && &event.realm_id == guard.authorization_ref.stream_ref.realm_id()
 }
 
 async fn human_outcome_in_connection(
@@ -492,7 +507,32 @@ async fn prepare_local_account_device_source_inner(
     let native_target = native_control_target_in_connection(conn, &event.realm_id).await?;
     let private_recovery = native_target
         && crate::security_transactions::local_rekey::prepared_pcr_signer(conn, event).await?;
-    if native_target && !private_recovery {
+    // Only H's controller Device writes a Human application message to this
+    // stream. The governance realm is the controller's PCR; the target is not
+    // its control log. Private control and recovery units retain their own rules.
+    let own_sidecar_message = if let Some(sidecar) = message_sidecar(event) {
+        if !native_target
+            || event.actor_id.as_account_id() != Some(&producer.account_id)
+            || event.executed_by.is_some()
+            || event.applet_id.is_some()
+            || crate::sidecar_authority_cut::controller_floor_in_connection(
+                conn,
+                &event.realm_id,
+                sidecar,
+                &event.actor_id,
+            )
+            .await?
+            .is_none()
+        {
+            return Err(PersistenceError::Conflict(
+                "personal Sidecar message has no accepted local controller".into(),
+            ));
+        }
+        true
+    } else {
+        false
+    };
+    if native_target && !private_recovery && !own_sidecar_message {
         return Ok(None);
     }
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
@@ -505,7 +545,12 @@ async fn prepare_local_account_device_source_inner(
     .map_err(PgTransactionError::into_persistence)?
     .ok_or_else(|| PersistenceError::Conflict("Human source PCR cut is unavailable".into()))?;
     // Native PCR authoring keeps its separately registered historical contract.
-    if (cut.authority.realm_id == event.realm_id) != private_recovery {
+    if own_sidecar_message && cut.authority.realm_id != event.realm_id {
+        return Err(PersistenceError::Conflict(
+            "Sidecar Device authority differs from its governing PCR".into(),
+        ));
+    }
+    if (cut.authority.realm_id == event.realm_id) != (private_recovery || own_sidecar_message) {
         return Ok(None);
     }
     let accepted =
@@ -1201,6 +1246,115 @@ pub(crate) async fn account_device_source_for_commit_in_connection(
     )
 }
 
+/// Called after the authenticated private scan returns this precise Full row.
+pub(super) async fn private_message_key(
+    conn: &mut AsyncPgConnection,
+    full: &arkret_wire::CommittedEventFullView,
+    selector: &SignerKeyQuerySelector,
+) -> PersistenceResult<Option<SignerKeyResolution>> {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    let event = &full.event;
+    let commit = &full.commit;
+    let suite = event.realm_id.digest_suite_code().digest_suite();
+    let SignerKeyQuerySelector::HistoricalEvent { sender } = selector else {
+        return Ok(None);
+    };
+    let Some(proof) = &event.producer_proof else {
+        return Ok(None);
+    };
+    if message_sidecar(event).is_none()
+        || event.applet_id.is_some()
+        || event.executed_by.is_some()
+        || selector.actor() != &event.actor_id
+        || selector.verification_method() != &proof.verification_method
+    {
+        return Ok(None);
+    }
+    event
+        .verify_event_id_matches_content_with_digest_suite(suite)
+        .map_err(PersistenceError::database)?;
+    let device = event
+        .verify_producer_proof_self_consistency(suite)
+        .map_err(PersistenceError::database)?;
+    #[derive(QueryableByName)]
+    struct Archive {
+        #[diesel(sql_type = Jsonb)]
+        outcome: Value,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        producer_source_fact: Option<Value>,
+    }
+    let Some(row) = sql_query("SELECT outcome,producer_source_fact FROM agent_producer_signer_keys WHERE commit_id=$1 AND self_admission_kind IS NULL")
+        .bind::<Text,_>(commit.commit_id.as_str())
+        .get_result::<Archive>(&mut *conn).await.optional().map_err(PersistenceError::database)? else { return Ok(None) };
+    let outcome: SignerKeyResolution =
+        serde_json::from_value(row.outcome).map_err(PersistenceError::database)?;
+    outcome
+        .validate(&event.realm_id)
+        .map_err(PersistenceError::database)?;
+    let SignerKeyResolution::HistoricalResolved {
+        selector: archived,
+        key,
+        ..
+    } = &outcome
+    else {
+        return Ok(None);
+    };
+    if archived != selector {
+        return Ok(None);
+    }
+    let fact: Option<Fact> = row
+        .producer_source_fact
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(PersistenceError::database)?;
+    match (sender, device, fact) {
+        (
+            HistoricalSignerKeyQuerySender::AccountDevice { device_id, .. },
+            Some(producer),
+            Some(Fact::AccountDevice(fact)),
+        ) if &producer.device_id == device_id
+            && Some(&producer.account_id) == event.actor_id.as_account_id() =>
+        {
+            validate_account_device_fact_binding(event, commit, Some(&fact))?;
+            if human_fact_outcome(&fact, commit) != outcome {
+                return Ok(None);
+            }
+            arkret_identity::account_device_signer_evidence::verify_historical_account_device_event_signature(event,&fact,suite).map_err(PersistenceError::database)?;
+        }
+        (HistoricalSignerKeyQuerySender::Agent { .. }, None, fact) => {
+            match fact {
+                Some(Fact::AgentRuntime(original)) => {
+                    original
+                        .validate_commit_binding(full, suite)
+                        .map_err(PersistenceError::database)?;
+                    if original.authorization_event_ref != key.authorization_ref.event_id
+                        || original.public_key_base64url != key.public_key_base64url.as_str()
+                    {
+                        return Ok(None);
+                    }
+                }
+                None if commit.producer_signer_fact_digest.is_none() => {}
+                _ => return Ok(None),
+            }
+            let bytes = arkret_signatures::EventProofBuilder::new()
+                .envelope_bytes(event)
+                .map_err(PersistenceError::database)?;
+            let raw = arkret_canonical::base64url_decode(key.public_key_base64url.as_str())
+                .map_err(PersistenceError::database)?;
+            arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+                proof,
+                &bytes,
+                &event.actor_id,
+                &arkret_signatures::PublicKeyMaterial::Ed25519Raw { bytes: raw },
+                suite,
+            )
+            .map_err(PersistenceError::database)?;
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(outcome))
+}
+
 pub(crate) async fn read(
     pool: &PgPool,
     realm_id: &arkret_wire::RealmId,
@@ -1254,6 +1408,10 @@ pub(crate) async fn read(
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let commit: arkret_wire::RealmCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
+    if message_sidecar(&event).is_some() {
+        // Only the owning Station's qualified principal endpoint may deliver it.
+        return Ok(None);
+    }
     if (arkret_models_collaboration::authority_commit::uses_compensation_delegation(&event)
         || event.actor_id.as_realm_actor_id().is_some()
         || event

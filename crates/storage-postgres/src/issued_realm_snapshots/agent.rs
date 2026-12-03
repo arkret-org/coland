@@ -127,7 +127,11 @@ async fn qualify(
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &enrollment_id)
             .await?
             .ok_or_else(denied)?;
-    verify_home_commit(reader, &original)?;
+    verify_home_commit(
+        &reader.station_history,
+        &reader.account.station_id,
+        &original,
+    )?;
     if original.event.kind != arkret_wire::EventKind::SidecarMemberState
         || &original.commit.stream_ref != stream
         || original.commit.commit_id.as_str() != enrollment.commit_id
@@ -150,13 +154,13 @@ async fn qualify(
     })
 }
 
-fn verify_home_commit(
-    reader: &AgentSidecarHistoryReader,
+pub(super) fn verify_home_commit(
+    history: &arkret_models_identity::AuthenticatedServiceResolution,
+    station: &DidCoreId,
     original: &CommittedEventFullView,
 ) -> PersistenceResult<()> {
     let commit = &original.commit;
     let sig = &commit.signature;
-    let station = &reader.account.station_id;
     if commit.governance_generation != 0
         || commit.event_ref != original.event.event_id
         || commit.committed_at != sig.created_at
@@ -168,12 +172,8 @@ fn verify_home_commit(
     commit
         .verify_commit_id_matches_content()
         .map_err(PersistenceError::database)?;
-    let doc = arkret_identity::authenticated_service_document_at(
-        &reader.station_history,
-        station,
-        sig.created_at,
-    )
-    .map_err(PersistenceError::database)?;
+    let doc = arkret_identity::authenticated_service_document_at(history, station, sig.created_at)
+        .map_err(PersistenceError::database)?;
     arkret_identity::validate_verification_method_relationship(
         &doc,
         &sig.verification_method,
@@ -448,7 +448,7 @@ async fn retained(
     if !coland_storage::signed_snapshot_matches_material(signed, &cut) {
         return Err(denied());
     }
-    verify_home_commit(reader, &create)?;
+    verify_home_commit(&reader.station_history, &reader.account.station_id, &create)?;
     let key = historical_owner_key(conn, &create, &q.controller)
         .await?
         .ok_or_else(denied)?;
@@ -523,7 +523,7 @@ async fn issue(
     {
         return Err(denied());
     }
-    verify_home_commit(reader, &create)?;
+    verify_home_commit(&reader.station_history, &reader.account.station_id, &create)?;
     let snapshot_id = if historical_owner_key(conn, &create, &q.controller)
         .await?
         .is_some()
@@ -655,14 +655,38 @@ pub(crate) async fn signers(
         let mut item = SignerKeyResolution::Unavailable {
             selector: selector.clone(),
         };
-        if let SignerKeyQuerySelector::HistoricalEvent {
+        if let Some(target) = selector.committed_event_ref()
+            && matches!(&target.stream_ref, CommitStreamRef::Sidecar { realm_id, .. } if realm_id == realm)
+        {
+            let qualified =
+                match qualify(held.connection(), reader, &target.stream_ref, issuer).await {
+                    Ok(cut) => Some(cut),
+                    Err(PersistenceError::Conflict(_)) => None,
+                    Err(error) => return Err(error),
+                };
+            if let Some(q) = qualified
+                && target.stream_position >= q.floor.oldest_position
+                && let Some(key) = super::message_signer::from_scan(
+                    held.connection(),
+                    &reader.account,
+                    issuer,
+                    &reader.station_history,
+                    selector,
+                    target,
+                )
+                .await?
+            {
+                item = key;
+                clocks.push(q.clock);
+            }
+        } else if let SignerKeyQuerySelector::HistoricalEvent {
             sender:
                 HistoricalSignerKeyQuerySender::AccountDevice {
                     committed_event_ref,
                     ..
                 },
         } = selector
-            && committed_event_ref.stream_ref.realm_id() == realm
+            && matches!(&committed_event_ref.stream_ref, CommitStreamRef::Realm { realm_id } if realm_id == realm)
             && let Some((q, _, key)) = dependency(
                 held.connection(),
                 reader,

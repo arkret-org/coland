@@ -6625,6 +6625,18 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     {
         crate::issued_realm_snapshots::agent::create(&self.pool, reader, event_id, issuer).await
     }
+    async fn owner_sidecar_history_signers(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        selectors: &[arkret_models_identity::SignerKeyQuerySelector],
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<
+        coland_storage::GuardedSidecarHistory<Vec<arkret_models_identity::SignerKeyResolution>>,
+    > {
+        crate::issued_realm_snapshots::owner::signers(&self.pool, reader, realm, selectors, issuer)
+            .await
+    }
     async fn agent_sidecar_history_signers(
         &self,
         reader: &coland_storage::AgentSidecarHistoryReader,

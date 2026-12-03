@@ -3522,6 +3522,18 @@ pub trait AuthorityCommitStore: Send + Sync {
             "personal Sidecar history is unavailable".into(),
         ))
     }
+    async fn owner_sidecar_history_signers(
+        &self,
+        _reader: &OwnerSidecarHistoryReader,
+        _realm: &arkret_wire::RealmId,
+        _selectors: &[arkret_models_identity::SignerKeyQuerySelector],
+        _issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<GuardedSidecarHistory<Vec<arkret_models_identity::SignerKeyResolution>>>
+    {
+        Err(crate::PersistenceError::Internal(
+            "personal Sidecar history is unavailable".into(),
+        ))
+    }
     async fn agent_sidecar_history_signers(
         &self,
         _reader: &AgentSidecarHistoryReader,

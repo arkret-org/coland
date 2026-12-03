@@ -5,6 +5,7 @@
 //! The caller must prove same-cut account disclosure before calling `issue`.
 
 pub(crate) mod agent;
+mod message_signer;
 pub(crate) mod owner;
 
 use super::{

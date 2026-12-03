@@ -511,3 +511,67 @@ pub(crate) async fn guard_frame(
     held.probe().await?;
     Ok(crate::pcr_history_read::delivery_guard(held, expiry))
 }
+
+pub(crate) async fn signers(
+    pool: &PgPool,
+    reader: &OwnerSidecarHistoryReader,
+    realm: &RealmId,
+    selectors: &[arkret_models_identity::SignerKeyQuerySelector],
+    issuer: &DidCoreId,
+) -> PersistenceResult<
+    coland_storage::GuardedSidecarHistory<Vec<arkret_models_identity::SignerKeyResolution>>,
+> {
+    use arkret_models_identity::SignerKeyResolution;
+    let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
+    if reader.device.account_status_observation.is_none() {
+        return Ok(None);
+    }
+    let expires =
+        crate::pcr_history_read::qualify(held.connection(), &reader.device, realm, issuer).await?;
+    let account = &reader.device.account_id;
+    let caller = arkret_wire::ActorId::account(account.clone());
+    let mut rows = Vec::with_capacity(selectors.len());
+    let mut found = false;
+    for selector in selectors {
+        let mut row = SignerKeyResolution::Unavailable {
+            selector: selector.clone(),
+        };
+        if let Some(target) = selector.committed_event_ref()
+            && let CommitStreamRef::Sidecar {
+                realm_id,
+                sidecar_id,
+            } = &target.stream_ref
+            && realm_id == realm
+            && let Some(floor) = crate::sidecar_authority_cut::controller_floor_in_connection(
+                held.connection(),
+                realm,
+                sidecar_id,
+                &caller,
+            )
+            .await?
+            && target.stream_position >= floor.oldest_position
+            && let Some(resolved) = super::message_signer::from_scan(
+                held.connection(),
+                account,
+                issuer,
+                &reader.station_history,
+                selector,
+                target,
+            )
+            .await?
+        {
+            row = resolved;
+            found = true;
+        }
+        rows.push(row);
+    }
+    if !found {
+        held.finish().await?;
+        return Ok(None);
+    }
+    held.probe().await?;
+    Ok(Some((
+        rows,
+        crate::pcr_history_read::delivery_guard(held, expires),
+    )))
+}

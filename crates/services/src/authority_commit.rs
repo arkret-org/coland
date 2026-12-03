@@ -2926,6 +2926,20 @@ impl AuthorityCommitApplication {
             .agent_sidecar_history_create(reader, event_id, issuer)
             .await?)
     }
+    pub async fn owner_sidecar_history_signers(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        selectors: &[arkret_models_identity::SignerKeyQuerySelector],
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<
+        coland_storage::GuardedSidecarHistory<Vec<arkret_models_identity::SignerKeyResolution>>,
+    > {
+        Ok(self
+            .store()
+            .owner_sidecar_history_signers(reader, realm, selectors, issuer)
+            .await?)
+    }
     pub async fn agent_sidecar_history_signers(
         &self,
         reader: &coland_storage::AgentSidecarHistoryReader,

@@ -32,7 +32,7 @@ pub struct PgCapabilityGrantCurrentStateStore {
     pub pool: PgPool,
 }
 
-#[derive(QueryableByName)]
+#[derive(QueryableByName, serde::Serialize)]
 pub(crate) struct CapabilityGrantCurrentStateReadRow {
     #[diesel(sql_type = Text)]
     realm_id: String,
@@ -49,7 +49,7 @@ pub(crate) struct CapabilityGrantCurrentStateReadRow {
     #[diesel(sql_type = BigInt)]
     current_stream_position: i64,
     #[diesel(sql_type = Jsonb)]
-    value: serde_json::Value,
+    pub(crate) value: serde_json::Value,
 }
 
 #[derive(QueryableByName)]

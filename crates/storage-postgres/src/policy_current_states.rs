@@ -40,8 +40,8 @@ struct Present {
     present: bool,
 }
 
-#[derive(QueryableByName)]
-struct ManagementPolicyRow {
+#[derive(QueryableByName, serde::Serialize)]
+pub(crate) struct ManagementPolicyRow {
     #[diesel(sql_type=Text)]
     policy_id: String,
     #[diesel(sql_type=Text)]

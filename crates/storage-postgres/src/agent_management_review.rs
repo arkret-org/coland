@@ -15,6 +15,7 @@ use horme::{OptionalExtension, RunQueryDsl};
 use serde_json::{Value, json};
 
 pub(crate) mod applet;
+use crate::management_review_pins as evidence;
 
 fn refused(code: &str, detail: &str) -> PersistenceError {
     PersistenceError::Conflict(format!("{code}: {detail}"))
@@ -382,11 +383,17 @@ async fn pins(
     cut.require_open_lifecycle(event)?;
     cut.require_governed_member(&event.kind)?;
     let producer = producer_pin(conn, event, at).await?;
-    let joined = sql_query("SELECT jsonb_build_object('membership',m.membership,'current_commit_id',m.current_commit_id,'current_stream_position',m.current_stream_position,'event',e.envelope,'commit',c.commit_json) AS value FROM member_state_current_states m JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 FOR SHARE OF m")
+    let joined = sql_query("SELECT jsonb_build_object('membership',m.membership,'current_commit_id',m.current_commit_id,'current_stream_position',m.current_stream_position,'event',e.envelope,'commit',c.commit_json) AS value FROM member_state_current_states m LEFT JOIN realm_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE m.realm_id=$1 AND m.member_id=$2 FOR SHARE OF m")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(ActorId::account(controller.clone()).to_string()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(hidden)?;
     if joined.value["membership"] != "join" {
         return Err(hidden());
     }
+    let generation = joined.value["event"]["event_id"].as_str().ok_or_else(|| {
+        refused(
+            "revision_unavailable",
+            "controller membership has no committed source Event",
+        )
+    })?;
     if request.management_operation == ManagementOperation::Join {
         let payload: arkret_models_collaboration::governance::membership_invite::MembershipPayload =
             serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
@@ -394,7 +401,7 @@ async fn pins(
             .agent_controller_binding
             .as_ref()
             .map(|b| b.controller_membership_generation_ref.as_str())
-            != joined.value["event"]["event_id"].as_str()
+            != Some(generation)
         {
             return Err(refused(
                 "failed_precondition",
@@ -436,22 +443,17 @@ async fn pins(
         request.management_operation,
         at,
     )?;
-    let policy_pins = sql_query("SELECT to_jsonb(p) AS value FROM policy_current_states p WHERE realm_id=$1 AND value->>'policy_kind'='agent' ORDER BY policy_id FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let membership = sql_query("SELECT to_jsonb(m) AS value FROM member_state_current_states m WHERE realm_id=$1 AND member_id=$2 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(ActorId::account(agent.clone()).to_string()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    let mode = sql_query("SELECT to_jsonb(m) AS value FROM agent_interaction_current_states m WHERE realm_id=$1 AND agent_account_id=$2 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(agent)).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let policy_pins = evidence::policy_revisions(conn, &policies).await?;
+    let membership =
+        evidence::membership(conn, &event.realm_id, &ActorId::account(agent.clone())).await?;
+    let mode = sql_query("SELECT realm_id, current_key, agent_account_id, current_commit_id, current_stream_position, value FROM agent_interaction_current_states WHERE realm_id=$1 AND agent_account_id=$2 FOR SHARE")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(agent)).get_result::<evidence::InteractionPin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if request.management_operation == ManagementOperation::Publish {
         let payload: arkret_models_collaboration::agent_interaction::AgentInteractionSetPayload =
             serde_json::from_value(json!(&event.payload)).map_err(invalid)?;
         let revision = mode
             .as_ref()
-            .map(|row| {
-                serde_json::from_value::<arkret_wire::RealmCommitId>(
-                    row.value["current_commit_id"].clone(),
-                )
-            })
+            .map(|row| row.current_commit_id.parse::<arkret_wire::RealmCommitId>())
             .transpose()
             .map_err(invalid)?;
         if revision != payload.expected_commit_id {
@@ -462,7 +464,7 @@ async fn pins(
         }
     }
     Ok((
-        json!({"producer":producer,"controller":controller,"agent":agent,"controller_join":joined.value,"ownership":ownership,"policies":policies,"policy_revisions":policy_pins.into_iter().map(|r|r.value).collect::<Vec<_>>(),"candidate_membership":membership.map(|r|r.value),"interaction":mode.map(|r|r.value)}),
+        json!({"producer":producer,"controller":controller,"agent":agent,"controller_join":joined.value,"ownership":ownership,"policies":policies,"policy_revisions":policy_pins,"candidate_membership":membership,"interaction":mode}),
         required,
     ))
 }
@@ -513,6 +515,12 @@ async fn visible(
 fn stable_qualification(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.remove("evaluated_at");
+        if let Some(root) = object
+            .get_mut("realm_authority_root")
+            .and_then(Value::as_object_mut)
+        {
+            root.remove("updated_at");
+        }
     }
     value
 }
@@ -760,7 +768,9 @@ async fn approvals_still_qualified(
         }
         let qualified =
             current_administrator(conn, &request.effective_scope, &actor, at, current).await?;
-        if qualified.map(stable_qualification).as_ref() != Some(&basis["administrator_current"]) {
+        if qualified.map(stable_qualification)
+            != Some(stable_qualification(basis["administrator_current"].clone()))
+        {
             return Ok(false);
         }
     }
@@ -785,7 +795,8 @@ async fn refresh(
     } else {
         match Box::pin(pins(conn, &request, at, current)).await {
             Ok((current_pins, required))
-                if current_pins == row.immutable_pins && json!(required) == row.requirements =>
+                if evidence::matches_saved(&current_pins, &row.immutable_pins)
+                    && json!(required) == row.requirements =>
             {
                 if approvals_still_qualified(conn, row, at, current).await? {
                     None

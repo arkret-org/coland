@@ -114,6 +114,7 @@ mod governance;
 mod grant_approval_admission;
 mod idempotency;
 mod invite_current_states;
+mod management_review_pins;
 mod policy_action_admission;
 mod policy_current_states;
 mod realm_invite_links;

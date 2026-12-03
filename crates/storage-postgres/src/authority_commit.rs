@@ -6557,13 +6557,21 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
 
     async fn guard_owner_sidecar_frame(
         &self,
+        publication: &coland_storage::OwnerSidecarWindowPublication,
         reader: &coland_storage::OwnerSidecarHistoryReader,
         realm: &arkret_wire::RealmId,
         issuer: &arkret_wire::DidCoreId,
         entry: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
     ) -> PersistenceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
-        crate::issued_realm_snapshots::owner::guard_frame(&self.pool, reader, realm, issuer, entry)
-            .await
+        crate::issued_realm_snapshots::owner::guard_frame(
+            &self.pool,
+            publication,
+            reader,
+            realm,
+            issuer,
+            entry,
+        )
+        .await
     }
     async fn owner_sidecar_visible_heads(
         &self,
@@ -6600,8 +6608,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         realm: &arkret_wire::RealmId,
         id: &arkret_wire::RealmSnapshotId,
         issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::RealmStateSnapshot>>
-    {
+    ) -> PersistenceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
         crate::issued_realm_snapshots::owner::by_ref(&self.pool, reader, realm, id, issuer).await
     }
     async fn freeze_account_realm_window(

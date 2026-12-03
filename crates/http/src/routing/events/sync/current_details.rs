@@ -347,7 +347,11 @@ fn round_robin(mut realms: Vec<RealmId>, last: Option<&str>) -> Vec<RealmId> {
 }
 
 enum Freeze {
-    Window(Box<RealmSyncEntry>, AccountDetailProgress),
+    Window(
+        Box<RealmSyncEntry>,
+        AccountDetailProgress,
+        Option<coland_storage::OwnerSidecarWindowPublication>,
+    ),
     Unavailable(RealmDetailErrorCode),
 }
 
@@ -442,7 +446,8 @@ async fn freeze(
         frozen = freeze_window().await;
     }
     match frozen {
-        Ok(Some(window)) => {
+        Ok(Some(mut window)) => {
+            let publication = window.owner_publication.take();
             let heads = std::iter::once(&window.window)
                 .chain(window.additional_windows.iter())
                 .map(|entry| arkret_wire::CommitStreamHead {
@@ -468,6 +473,7 @@ async fn freeze(
                     owner.is_none(),
                 )),
                 progress,
+                publication,
             ))
         }
         Ok(None) => Ok(Freeze::Unavailable(RealmDetailErrorCode::NotFound)),
@@ -507,6 +513,7 @@ pub(super) async fn frame(
     session: Option<&SessionIdentityState>,
     body: &AccountSubscribeParameters,
     after: &SyncCursor,
+    owner_publication: &mut Option<coland_storage::OwnerSidecarWindowPublication>,
 ) -> Result<Option<AccountSubscribeFrame>, Box<arkret_wire::Problem>> {
     let Some(filter) = body.filter.as_ref() else {
         return Ok(None);
@@ -658,7 +665,8 @@ pub(super) async fn frame(
                 )
                 .await
                 {
-                    Ok(Freeze::Window(mut entry, mut progress)) => {
+                    Ok(Freeze::Window(mut entry, mut progress, publication)) => {
+                        *owner_publication = publication;
                         if owner.is_some() && streams_limited {
                             entry.streams_limited = Some(true);
                             progress.streams_limited = true;

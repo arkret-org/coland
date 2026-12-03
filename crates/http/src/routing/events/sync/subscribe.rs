@@ -392,7 +392,16 @@ pub(super) async fn account_response(
                 return;
             }
         };
-    let response = match build_sync_snapshot(&state, Some(&session), &body, &after_cursor).await {
+    let mut publication = None;
+    let response = match build_publishable_sync_snapshot(
+        &state,
+        Some(&session),
+        &body,
+        &after_cursor,
+        &mut publication,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(problem) => {
             let status = arkret_wire::ErrorCode::from_wire(problem.code())
@@ -420,7 +429,7 @@ pub(super) async fn account_response(
             return;
         }
         if initial_has_delta {
-            let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response)).await {
+            let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response,publication.as_ref())).await {
                 Ok(guard) => guard,
                 Err(_) => {
                     yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
@@ -464,11 +473,13 @@ pub(super) async fn account_response(
                     }
                     // Re-read durable projections at timeout. Broadcast is only
                     // a latency hint, so a lost wake-up must not hide data.
-                    let final_snapshot = match build_sync_snapshot(
+                    let mut publication=None;
+                    let final_snapshot = match build_publishable_sync_snapshot(
                         &state,
                         Some(&session),
                         &body,
                         &current_cursor,
+                        &mut publication,
                     ).await {
                         Ok(frame) => frame,
                         Err(_) => break,
@@ -483,7 +494,7 @@ pub(super) async fn account_response(
                             &account_checkpoint_frame(final_cursor.clone()),
                         ));
                     } else {
-                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &final_snapshot)).await {
+                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &final_snapshot,publication.as_ref())).await {
                             Ok(guard) => guard,
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
@@ -553,11 +564,13 @@ pub(super) async fn account_response(
                             yield Err(std::io::Error::other("account cursor authority changed while waiting"));
                             break;
                         }
-                        let delta = match build_sync_snapshot(
+                        let mut publication=None;
+                        let delta = match build_publishable_sync_snapshot(
                             &state,
                             Some(&session),
                             &body,
                             &current_cursor,
+                            &mut publication,
                         ).await {
                             Ok(frame) => frame,
                             Err(_) => break,
@@ -570,7 +583,7 @@ pub(super) async fn account_response(
                             yield Err(std::io::Error::other("account cursor authority changed before publication"));
                             break;
                         }
-                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &delta)).await {
+                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &delta,publication.as_ref())).await {
                             Ok(guard) => guard,
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));

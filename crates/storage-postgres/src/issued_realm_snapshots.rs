@@ -2073,6 +2073,10 @@ pub(crate) async fn freeze_window(
                 .max_window_event_count
                 .min((100 / selected_heads.len()) as u32)
                 .max(1);
+            let mut owner_publication = owner.map(|_| coland_storage::OwnerSidecarWindowPublication {
+                account:request.account.clone(), realm:request.realm_id.clone(), cursor:request.window_cursor.clone(),
+                expires_at_ms:request.expires_at_ms, streams:Vec::with_capacity(selected_heads.len()),
+            });
             let mut windows = Vec::with_capacity(selected_heads.len());
             let mut committed_events = Vec::new();
             for head in &selected_heads {
@@ -2356,6 +2360,9 @@ pub(crate) async fn freeze_window(
                     e2ee_epoch: None,
                 };
                 window.validate().map_err(PersistenceError::database)?;
+                if let Some(publication)=&mut owner_publication {
+                    publication.streams.push((window.clone(),start));
+                }
                 windows.push(window);
             }
             // Budget the entire atomic detail payload before publishing any
@@ -2413,6 +2420,7 @@ pub(crate) async fn freeze_window(
                 .next()
                 .ok_or_else(|| window_rejected("no selected window"))?;
             Ok(Some(coland_storage::AccountRealmWindow {
+                owner_publication,
                 governance_generation: generation,
                 window,
                 additional_windows: windows.collect(),

@@ -422,6 +422,7 @@ async fn account_frame_delivery_guard(
     state: &AppState,
     session: &SessionIdentityState,
     frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
+    publication: Option<&coland_storage::OwnerSidecarWindowPublication>,
 ) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, crate::error::AppError> {
     let input = account_frame_input(session, frame)?;
     if session.human_device_id().is_some()
@@ -461,9 +462,12 @@ async fn account_frame_delivery_guard(
                     "private window contains other channels",
                 ));
             }
+            let frozen = publication.ok_or_else(|| {
+                crate::error::AppError::capability_denied("private window freeze is unavailable")
+            })?;
             return state
                 .authority_commits()
-                .guard_owner_sidecar_frame(&reader, realm, &state.service_core_id(), detail)
+                .guard_owner_sidecar_frame(frozen, &reader, realm, &state.service_core_id(), detail)
                 .await
                 .map(Some)
                 .map_err(|_| {
@@ -472,6 +476,11 @@ async fn account_frame_delivery_guard(
                     )
                 });
         }
+    }
+    if publication.is_some() {
+        return Err(crate::error::AppError::capability_denied(
+            "private window recipient is no longer active",
+        ));
     }
     content_delivery_guard(state, session, &input).await
 }

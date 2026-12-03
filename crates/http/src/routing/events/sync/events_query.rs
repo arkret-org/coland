@@ -665,7 +665,7 @@ pub(super) async fn realm_state_snapshot_by_ref(
         )
         .await?
         {
-            match state
+            let (value, guard) = state
                 .authority_commits()
                 .owner_sidecar_history_by_ref(
                     &reader,
@@ -674,13 +674,14 @@ pub(super) async fn realm_state_snapshot_by_ref(
                     &state.service_core_id(),
                 )
                 .await
-                .map_err(|_| denied())?
-            {
-                coland_storage::HumanPcrHistoryRead::Ready { value, guard } => {
-                    return coland_http::result::guarded_json_ok(value, Some(guard));
-                }
-                _ => return Err(denied()),
-            }
+                .map_err(crate::routing::realm_state_snapshot::owner_by_ref_error)?
+                .ok_or_else(|| {
+                    crate::app_error!(
+                        RealmStateSnapshotUnavailable,
+                        "the exact snapshot is unavailable to this authorized Account",
+                    )
+                })?;
+            return coland_http::result::guarded_json_ok(value, Some(guard));
         }
         return Err(denied());
     }

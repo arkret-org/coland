@@ -2901,6 +2901,7 @@ impl AuthorityCommitApplication {
 
     pub async fn guard_owner_sidecar_frame(
         &self,
+        publication: &coland_storage::OwnerSidecarWindowPublication,
         reader: &coland_storage::OwnerSidecarHistoryReader,
         realm: &arkret_wire::RealmId,
         issuer: &arkret_wire::DidCoreId,
@@ -2908,7 +2909,7 @@ impl AuthorityCommitApplication {
     ) -> ServiceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
         Ok(self
             .store()
-            .guard_owner_sidecar_frame(reader, realm, issuer, entry)
+            .guard_owner_sidecar_frame(publication, reader, realm, issuer, entry)
             .await?)
     }
     pub async fn owner_sidecar_visible_heads(
@@ -2942,7 +2943,7 @@ impl AuthorityCommitApplication {
         realm: &arkret_wire::RealmId,
         id: &arkret_wire::RealmSnapshotId,
         issuer: &DidCoreId,
-    ) -> ServiceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::RealmStateSnapshot>> {
+    ) -> ServiceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
         Ok(self
             .store()
             .owner_sidecar_history_by_ref(reader, realm, id, issuer)

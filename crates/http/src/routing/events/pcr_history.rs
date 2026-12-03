@@ -95,7 +95,7 @@ pub(crate) async fn owner_reader(
         .persistence()
         .current_principal(account)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|error| AppError::internal(error.to_string()))?;
     if !matches!(bound,coland_storage::CurrentPrincipalRead::Ready{pcr_realm_id,..} if pcr_realm_id.as_str()==realm.as_str())
     {
         return Ok(None);

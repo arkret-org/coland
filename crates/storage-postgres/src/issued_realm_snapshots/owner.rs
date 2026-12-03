@@ -4,8 +4,7 @@ use arkret_wire::{
     RealmStateSnapshot,
 };
 use coland_storage::{
-    AccountContentDeliveryGuard as _, HumanPcrHistoryRead, OwnerSidecarHistoryReader,
-    RealmStateSnapshotMaterial,
+    AccountContentDeliveryGuard as _, OwnerSidecarHistoryReader, RealmStateSnapshotMaterial,
 };
 
 use super::*;
@@ -252,24 +251,33 @@ pub(crate) async fn by_ref(
     realm: &RealmId,
     id: &RealmSnapshotId,
     issuer: &DidCoreId,
-) -> PersistenceResult<HumanPcrHistoryRead<RealmStateSnapshot>> {
+) -> PersistenceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
+    if reader.device.account_status_observation.is_none() {
+        return Err(PersistenceError::Conflict(
+            "capability_denied: current owner status is required".into(),
+        ));
+    }
+    let expiry =
+        crate::pcr_history_read::qualify(held.connection(), &reader.device, realm, issuer).await?;
     let found=sql_query("SELECT s.snapshot_json FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id) WHERE s.realm_id=$1 AND s.snapshot_id=$2 AND i.account_id=$3 AND s.snapshot_json->>'purpose'='stream_history' AND s.snapshot_json#>>'{history_basis,stream_ref,kind}'='sidecar'")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str()).bind::<Text,_>(account_key(&reader.device.account_id)?).get_result::<SnapshotJsonRow>(held.connection()).await.optional().map_err(PersistenceError::database)?;
     let Some(row) = found else {
         held.finish().await?;
-        return Ok(HumanPcrHistoryRead::NotApplicable);
+        return Ok(None);
     };
     let snapshot: RealmStateSnapshot =
         serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
     if &snapshot.snapshot_id != id || &snapshot.realm_id != realm {
         return Err(undisclosable("stored history coordinates differ"));
     }
-    let expiry =
-        crate::pcr_history_read::qualify(held.connection(), &reader.device, realm, issuer).await?;
+
     retained(held.connection(), reader, &snapshot, issuer).await?;
     held.probe().await?;
-    Ok(crate::pcr_history_read::guarded(held, expiry, snapshot))
+    Ok(Some((
+        snapshot,
+        crate::pcr_history_read::delivery_guard(held, expiry),
+    )))
 }
 
 pub(super) async fn candidate(
@@ -295,6 +303,7 @@ pub(super) async fn candidate(
 
 pub(crate) async fn guard_frame(
     pool: &PgPool,
+    publication: &coland_storage::OwnerSidecarWindowPublication,
     reader: &OwnerSidecarHistoryReader,
     realm: &RealmId,
     issuer: &DidCoreId,
@@ -306,7 +315,17 @@ pub(crate) async fn guard_frame(
         crate::pcr_history_read::qualify(held.connection(), &reader.device, realm, issuer).await?;
     let current = detail.current.as_ref().ok_or_else(rejected)?;
     let windows = detail.streams.as_ref().ok_or_else(rejected)?;
-    if &current.realm_id != realm
+    if publication.account != reader.device.account_id
+        || &publication.realm != realm
+        || detail.window_snapshot_cursor.as_ref() != Some(&publication.cursor)
+        || publication.expires_at_ms <= chrono::Utc::now().timestamp_millis()
+        || publication.streams.len() != windows.len()
+        || !publication
+            .streams
+            .iter()
+            .map(|(window, _)| window)
+            .eq(windows.iter())
+        || &current.realm_id != realm
         || current.governance_generation != 0
         || windows.is_empty()
         || windows.len() > 64
@@ -395,9 +414,9 @@ pub(crate) async fn guard_frame(
         }
     }
     if heads.len() != current.stream_heads.len()
-        || current.stream_heads.iter().any(|h| !heads.contains(h))
+        || heads.iter().any(|h| !current.stream_heads.contains(h))
         || entries.len() != current.entries.len()
-        || current.entries.iter().any(|r| !entries.contains(r))
+        || entries.iter().any(|r| !current.entries.contains(r))
     {
         return Err(rejected());
     }
@@ -410,21 +429,28 @@ pub(crate) async fn guard_frame(
             return Err(rejected());
         }
     }
-    for row in detail.committed_events.iter().flatten() {
-        let commit = row.commit();
-        if !windows
-            .iter()
-            .any(|w| w.stream_ref == commit.stream_ref && commit.stream_position < w.next_position)
-        {
+    let delivered = detail.committed_events.as_deref().ok_or_else(rejected)?;
+    let mut remaining = delivered;
+    for (window, start) in &publication.streams {
+        let count = window
+            .next_position
+            .checked_sub(*start)
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or_else(rejected)?;
+        if u32::from(count) > window.max_window_event_count {
             return Err(rejected());
         }
+        if count == 0 {
+            continue;
+        }
+        let (expected, tail) = remaining
+            .split_at_checked(usize::from(count))
+            .ok_or_else(rejected)?;
         let request = arkret_wire::StreamScanRequestBody {
             realm_id: realm.clone(),
-            stream_ref: commit.stream_ref.clone(),
-            direction: arkret_wire::StreamScanDirection::After(
-                commit.stream_position.checked_sub(1),
-            ),
-            limit: 1,
+            stream_ref: window.stream_ref.clone(),
+            direction: arkret_wire::StreamScanDirection::After(start.checked_sub(1)),
+            limit: count,
         };
         let coland_storage::AccountStreamScan::Page(page) =
             crate::account_stream_scan::scan_stream_for_account_in_connection(
@@ -438,10 +464,23 @@ pub(crate) async fn guard_frame(
         else {
             return Err(rejected());
         };
-        if page.committed_events.as_slice() != std::slice::from_ref(row) {
+        if page.committed_events.as_slice() != expected
+            || expected.iter().enumerate().any(|(i, row)| {
+                row.commit().stream_ref != window.stream_ref
+                    || row.commit().stream_position != start + i as u64
+            })
+            || expected.last().map(|row| &row.commit().commit_id) != Some(&window.head_commit_ref)
+        {
             return Err(rejected());
         }
+        remaining = tail;
     }
+    if !remaining.is_empty() {
+        return Err(rejected());
+    }
+    let expiry = expiry.min(
+        chrono::DateTime::from_timestamp_millis(publication.expires_at_ms).ok_or_else(rejected)?,
+    );
     held.probe().await?;
     Ok(crate::pcr_history_read::delivery_guard(held, expiry))
 }

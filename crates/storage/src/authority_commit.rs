@@ -331,6 +331,21 @@ pub struct AccountRealmWindowRequest {
     pub selected_stream_refs: Option<Vec<arkret_wire::CommitStreamRef>>,
 }
 
+/// Process-local publication coordinates recorded by the owner window producer.
+#[derive(Clone, Debug)]
+pub struct OwnerSidecarWindowPublication {
+    pub account: arkret_wire::AccountId,
+    pub realm: arkret_wire::RealmId,
+    pub cursor: String,
+    pub expires_at_ms: i64,
+    /// Canonically ordered native windows and their exact first delivered positions.
+    /// An empty delivered interval begins at its exclusive end.
+    pub streams: Vec<(
+        arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
+        u64,
+    )>,
+}
+
 /// One frozen, fully delivered stream window and its committed rows.
 ///
 /// A non-preview `window_start_basis` names an exact snapshot already
@@ -339,6 +354,7 @@ pub struct AccountRealmWindowRequest {
 /// `preview_only` and carries no basis.
 #[derive(Clone, Debug)]
 pub struct AccountRealmWindow {
+    pub owner_publication: Option<OwnerSidecarWindowPublication>,
     pub governance_generation: u64,
     /// The first selected stream's window. Kept separate from siblings so
     /// existing single-stream consumers can inspect its exact basis.
@@ -1613,6 +1629,10 @@ pub struct OwnerSidecarHistoryReader {
     pub device: HumanPcrHistoryReader,
     pub station_history: arkret_models_identity::AuthenticatedServiceResolution,
 }
+
+/// A missing issuance can be reported only after native owner and device qualification.
+pub type OwnerSidecarSnapshotDelivery =
+    Option<(RealmStateSnapshot, Box<dyn AccountContentDeliveryGuard>)>;
 
 /// A request-local read result, never serialized or used as an authority token.
 pub enum HumanPcrHistoryRead<T> {
@@ -3367,6 +3387,7 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     async fn guard_owner_sidecar_frame(
         &self,
+        _publication: &OwnerSidecarWindowPublication,
         _reader: &OwnerSidecarHistoryReader,
         _realm: &arkret_wire::RealmId,
         _issuer: &arkret_wire::DidCoreId,
@@ -3418,7 +3439,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _realm: &arkret_wire::RealmId,
         _id: &arkret_wire::RealmSnapshotId,
         _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<HumanPcrHistoryRead<RealmStateSnapshot>> {
+    ) -> PersistenceResult<OwnerSidecarSnapshotDelivery> {
         Err(crate::PersistenceError::Internal(
             "owner Sidecar snapshot is unavailable".into(),
         ))

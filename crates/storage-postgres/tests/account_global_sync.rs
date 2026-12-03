@@ -515,13 +515,11 @@ async fn device_interest_requires_exact_actor_current_membership() {
 
     let discussion = Box::pin(open_discussion(&pool, &format!("device-interest-{run}"))).await;
     let creator = &discussion.unit.transactions[0].event.actor_id;
-    for actor in [creator, &peer_actor] {
-        coland_storage_postgres::test_database::register_account(
-            &pool,
-            actor.as_account_id().unwrap(),
-        )
-        .await;
-    }
+    coland_storage_postgres::test_database::register_account(
+        &pool,
+        peer_actor.as_account_id().unwrap(),
+    )
+    .await;
     let recipient = creator.canonical_key().unwrap();
     let founder = creator.signing_principal_id();
     assert!(

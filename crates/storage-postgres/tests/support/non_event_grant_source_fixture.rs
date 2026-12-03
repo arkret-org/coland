@@ -57,7 +57,7 @@ fn non_event_grant_original(
     payload.grant.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     fixture.admin_event(
         EventKind::CapabilityGrant,
-        ScopeRef::realm(fixture.realm.clone()),
+        ScopeRef::realm(original.realm_id.clone()),
         json!(payload),
     )
 }
@@ -119,7 +119,7 @@ async fn non_event_grant_source_id(fixture: &Fixture, event: &Event) -> Option<S
     }
     let mut conn = fixture.pool.get().await.unwrap();
     diesel::sql_query("SELECT install_id FROM applet_grant_registration_sources WHERE realm_id=$1 AND grant_id=$2")
-        .bind::<Text, _>(fixture.realm.as_str())
+        .bind::<Text, _>(event.realm_id.as_str())
         .bind::<Text, _>(arkret_wire::GrantId::from_event_id(&event.event_id).as_str())
         .get_result::<Row>(&mut conn).await.unwrap().install_id
 }
@@ -305,7 +305,7 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
             (
                 "realm-is-not-circle-installation",
                 vec![arkret_wire::WireResourceSelector::realm(
-                    fixture.realm.clone(),
+                    first_scope.realm_id().clone(),
                 )],
             ),
             (

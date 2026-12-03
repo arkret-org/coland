@@ -849,6 +849,7 @@ pub(crate) struct RealmAuthorizationCut {
     root: Option<RealmAuthorityRootCurrent>,
     grants: BTreeMap<GrantId, CapabilityGrant>,
     revisions: BTreeMap<GrantId, CurrentRevision>,
+    grant_accepted_at: std::sync::Arc<BTreeMap<GrantId, chrono::DateTime<chrono::Utc>>>,
     policy_bundle: Option<RealmPolicyBundlePayload>,
     actor_membership: Option<String>,
     lifecycle: RealmLifecycleGates,
@@ -983,6 +984,42 @@ impl RealmAuthorizationCut {
             revisions.insert(record.grant_id.clone(), record.revision);
             grants.insert(record.grant_id, record.value);
         }
+        // Only a current active creation can provide the original budget anchor.
+        // Resolve all budgeted grants in one query at this cut. A missing original
+        // leaves this grant's predicate unknown without closing independent grants.
+        let budget_ids = grants
+            .values()
+            .filter(|grant| grant.constraints.iter().any(|c| c.max_duration.is_some()))
+            .map(|grant| grant.id.to_string())
+            .collect::<Vec<_>>();
+        let mut grant_accepted_at = BTreeMap::new();
+        if !budget_ids.is_empty() {
+            #[derive(QueryableByName)]
+            struct Accepted {
+                #[diesel(sql_type = Text)]
+                grant_id: String,
+                #[diesel(sql_type = Text)]
+                event_id: String,
+                #[diesel(sql_type = diesel::sql_types::Timestamptz)]
+                committed_at: chrono::DateTime<chrono::Utc>,
+            }
+            let originals = sql_query("SELECT g.grant_id, g.current_event_id AS event_id, c.committed_at
+                FROM capability_grant_current_states g JOIN realm_commits c ON c.commit_id=g.current_commit_id
+                AND c.realm_id=g.realm_id AND c.stream_position=g.current_stream_position AND c.stream_ref=g.current_stream_ref
+                JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=g.realm_id
+                AND e.envelope->>'event_id'=g.current_event_id AND c.commit_json->>'event_ref'=g.current_event_id
+                WHERE g.realm_id=$1 AND g.grant_id=ANY($2) AND g.status='active' AND c.stream_ref->>'kind'='realm'
+                AND e.kind='ak.capability.grant' AND e.state='committed'")
+                .bind::<Text, _>(realm_id.as_str()).bind::<diesel::sql_types::Array<Text>, _>(budget_ids)
+                .load::<Accepted>(&mut *conn).await.map_err(PersistenceError::database)?;
+            for row in originals {
+                let event_id = row.event_id.parse().map_err(PersistenceError::database)?;
+                let id = GrantId::from_event_id(&event_id);
+                if id.as_str() == row.grant_id {
+                    grant_accepted_at.insert(id, row.committed_at);
+                }
+            }
+        }
         let policy_bundle =
             sql_query("SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1")
                 .bind::<Text, _>(realm_id.as_str())
@@ -1017,6 +1054,7 @@ impl RealmAuthorizationCut {
             root,
             grants,
             revisions,
+            grant_accepted_at: grant_accepted_at.into(),
             policy_bundle,
             actor_membership,
             lifecycle,
@@ -1180,6 +1218,7 @@ impl RealmAuthorizationCut {
         if self.realm_id != other.realm_id
             || self.root != other.root
             || self.revisions != other.revisions
+            || self.grant_accepted_at != other.grant_accepted_at
             || arkret_canonical::canonical_json_bytes(&self.grants)
                 .map_err(PersistenceError::database)?
                 != arkret_canonical::canonical_json_bytes(&other.grants)
@@ -2381,17 +2420,20 @@ impl RealmAuthorizationCut {
                 "revision_unavailable: current root belongs to another Realm".into(),
             ));
         }
-        Ok(std::sync::Arc::new(GrantAuthorityCut::new(
-            self.realm_id.clone(),
-            arkret_wire::RealmAuthorityRootValue {
-                controller_actor_id: root.controller_actor_id.clone(),
-                controller_epoch: root.controller_epoch,
-                authority_generation: root.authority_generation,
-                authority_event_ref: root.authority_event_ref.clone(),
-            },
-            self.grants.clone(),
-            self.revisions.clone(),
-        )?))
+        Ok(std::sync::Arc::new(
+            GrantAuthorityCut::new(
+                self.realm_id.clone(),
+                arkret_wire::RealmAuthorityRootValue {
+                    controller_actor_id: root.controller_actor_id.clone(),
+                    controller_epoch: root.controller_epoch,
+                    authority_generation: root.authority_generation,
+                    authority_event_ref: root.authority_event_ref.clone(),
+                },
+                self.grants.clone(),
+                self.revisions.clone(),
+            )?
+            .with_grant_acceptance_times(self.grant_accepted_at.clone()),
+        ))
     }
 
     fn actor_authorization_on_source_cut(
@@ -4627,6 +4669,7 @@ mod operation_fact_tests {
                 (child_id.clone(), child.clone()),
             ]),
             revisions: BTreeMap::new(),
+            grant_accepted_at: Default::default(),
             policy_bundle: None,
             actor_membership: Some("join".into()),
             lifecycle: RealmLifecycleGates::default(),
@@ -4863,6 +4906,7 @@ mod operation_fact_tests {
             }),
             grants: BTreeMap::from([(grant_id, grant)]),
             revisions: BTreeMap::new(),
+            grant_accepted_at: Default::default(),
             policy_bundle: None,
             actor_membership: Some("join".to_owned()),
             lifecycle: RealmLifecycleGates::default(),
@@ -4924,6 +4968,7 @@ mod operation_fact_tests {
             root: None,
             grants: BTreeMap::from([(child.clone(), grant)]),
             revisions: BTreeMap::new(),
+            grant_accepted_at: Default::default(),
             policy_bundle: None,
             actor_membership: None,
             lifecycle: RealmLifecycleGates::default(),
@@ -5015,6 +5060,7 @@ mod operation_fact_tests {
             root: None,
             grants: BTreeMap::new(),
             revisions: BTreeMap::new(),
+            grant_accepted_at: Default::default(),
             policy_bundle: None,
             actor_membership: None,
             lifecycle: RealmLifecycleGates::default(),
@@ -5086,6 +5132,7 @@ mod operation_fact_tests {
             root: None,
             grants: BTreeMap::new(),
             revisions: BTreeMap::new(),
+            grant_accepted_at: Default::default(),
             policy_bundle: None,
             actor_membership: None,
             lifecycle: RealmLifecycleGates::default(),

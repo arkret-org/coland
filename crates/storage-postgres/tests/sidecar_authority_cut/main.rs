@@ -10253,10 +10253,7 @@ async fn owned_consumer_policy_event(
     let policy_id = previous
         .map(|row| row.event.payload["policy_id"].as_str().unwrap().to_owned())
         .unwrap_or_else(|| format!("ak:policy:{}", uuid::Uuid::now_v7()));
-    let expected = previous.map(|row| {
-        serde_json::json!({"commit_id":row.commit.commit_id,
-        "stream_position":row.commit.stream_position})
-    });
+    let expected = previous.map(|row| &row.commit.commit_id);
     let request = ordinary_realm::next_request_for_actor(
         head,
         EventKind::PolicySet,
@@ -14049,7 +14046,7 @@ async fn owned_agent_signed_current_source_journey() {
         &leave.authority_commit,
         EventKind::CapabilityRevoke,
         ActorId::account(controller.clone()),
-        serde_json::json!({"grant_id":grant_id,"expected_commit_id":current.revision}),
+        serde_json::json!({"grant_id":grant_id,"expected_commit_id":current.revision.commit_id}),
         at + chrono::TimeDelta::seconds(4),
     );
     let revoke = owned_current_signed_request(&fixture, revoke, &evidence).await;

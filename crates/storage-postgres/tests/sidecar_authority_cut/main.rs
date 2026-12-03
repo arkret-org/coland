@@ -3139,6 +3139,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         assert!(store.guard_owner_sidecar_frame(&reader,&realm,&station,&detail).await.is_err());
         assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&basis.snapshot_ref,&station).await.is_err(),
             "the same issued original becomes unavailable when the owner's active Account status ends");
+        eprintln!("[owner-sidecar-history] window=delivered by_ref=verified continuation=covered deactivated=denied");
 
     }).await;
 }

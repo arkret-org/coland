@@ -456,19 +456,34 @@ async fn agent_detail_delivery_guard(
     let mut live = None;
     for (id, detail) in &realms.entries {
         let realm = RealmId::new(id).map_err(|_| denied())?;
+        let selected: Vec<_> = filter
+            .stream_refs
+            .iter()
+            .flatten()
+            .filter(|stream| stream.realm_id() == &realm)
+            .collect();
         if !filter.realm_ids.iter().flatten().any(|r| r == &realm)
-            || !filter.stream_refs.iter().flatten().any(|stream|
-                matches!(stream, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == &realm)) {
+            || !selected
+                .iter()
+                .any(|stream| matches!(stream, arkret_wire::CommitStreamRef::Sidecar { .. }))
+        {
             return Err(denied());
         }
         if detail.unavailable.is_some() {
             continue;
         }
         let windows = detail.streams.as_deref().ok_or_else(denied)?;
-        if live.is_some() || detail.current.is_some() || detail.baseline.is_some() || windows.is_empty()
-            || windows.iter().any(|window|
-                !matches!(&window.stream_ref, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == &realm)
-                || !filter.stream_refs.iter().flatten().any(|stream| stream == &window.stream_ref)) {
+        if live.is_some()
+            || detail.current.is_some()
+            || detail.baseline.is_some()
+            || windows.len() != selected.len()
+            || windows.iter().any(|window| {
+                !matches!(
+                    &window.stream_ref,
+                    arkret_wire::CommitStreamRef::Sidecar { .. }
+                ) || !selected.contains(&&window.stream_ref)
+            })
+        {
             return Err(denied());
         }
         live = Some((realm, detail));

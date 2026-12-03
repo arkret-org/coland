@@ -68,15 +68,19 @@ fn realm_selection(filter: &AccountFilter, realm: &RealmId) -> RealmSelection {
     }
 }
 
-/// Agent private history is selectable only by explicit Sidecar references in this Realm.
+/// Once a Sidecar is selected, prove the whole explicit group. Dropping
+/// another selected stream could advance a cursor over an incomplete window.
 fn agent_selection(filter: &AccountFilter, realm: &RealmId) -> RealmSelection {
-    let targets: Vec<_> = filter.stream_refs.iter().flatten()
-        .filter(|stream| matches!(stream, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == realm))
-        .cloned().collect();
-    if targets.is_empty() {
-        RealmSelection::NotSelected
-    } else {
-        RealmSelection::Explicit(targets)
+    let selection = realm_selection(filter, realm);
+    match &selection {
+        RealmSelection::Explicit(streams)
+            if streams
+                .iter()
+                .any(|stream| matches!(stream, arkret_wire::CommitStreamRef::Sidecar { .. })) =>
+        {
+            selection
+        }
+        _ => RealmSelection::NotSelected,
     }
 }
 
@@ -955,6 +959,11 @@ mod tests {
                 {"kind": "sidecar", "realm_id": a, "sidecar_id": sidecar},
             ],
         }));
+        assert_eq!(agent_selection(&only_a, &a), RealmSelection::NotSelected);
+        assert_eq!(
+            agent_selection(&with_sidecar, &a),
+            realm_selection(&with_sidecar, &a)
+        );
         assert_eq!(
             realm_selection(&with_sidecar, &a),
             RealmSelection::Explicit(vec![

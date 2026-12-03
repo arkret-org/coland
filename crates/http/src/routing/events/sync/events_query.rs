@@ -651,12 +651,38 @@ pub(super) async fn realm_state_snapshot_by_ref(
         .await?;
         return coland_http::result::guarded_json_ok(snapshot, Some(guard));
     }
-    if is_realm_deleted(state, &realm_id).await
-        || !crate::routing::realm_state_snapshot::account_is_joined_member(
-            state, &realm_id, account,
-        )
+    if is_realm_deleted(state, &realm_id).await {
+        return Err(denied());
+    }
+    if !crate::routing::realm_state_snapshot::account_is_joined_member(state, &realm_id, account)
         .await?
     {
+        if let Some(reader) = crate::routing::events::pcr_history::owner_reader(
+            state,
+            &session,
+            account,
+            &project_realm,
+        )
+        .await?
+        {
+            let (value, guard) = state
+                .authority_commits()
+                .owner_sidecar_history_by_ref(
+                    &reader,
+                    &project_realm,
+                    &snapshot_id,
+                    &state.service_core_id(),
+                )
+                .await
+                .map_err(crate::routing::realm_state_snapshot::owner_by_ref_error)?
+                .ok_or_else(|| {
+                    crate::app_error!(
+                        RealmStateSnapshotUnavailable,
+                        "the exact snapshot is unavailable to this authorized Account",
+                    )
+                })?;
+            return coland_http::result::guarded_json_ok(value, Some(guard));
+        }
         return Err(denied());
     }
     let snapshot = crate::routing::realm_state_snapshot::issued_realm_state_snapshot_for_account(

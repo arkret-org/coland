@@ -1907,55 +1907,44 @@ impl MlsGroupCurrentStore for PgMlsGroupCurrentStore {
 mod tests {
     use super::*;
 
-    fn realm_id() -> arkret_wire::RealmId {
-        arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-            arkret_canonical::DigestSuite::Sha256,
-            [0x61; 32],
-        ))
-    }
-
-    fn at() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()
-    }
-
-    fn event(kind: EventKind) -> arkret_wire::Event {
-        arkret_wire::test_support::raw_event_for_actor_at(
-            kind.as_str(),
-            ScopeRef::Realm {
-                realm_id: realm_id(),
-            },
-            arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                arkret_wire::DidCoreId::new("ak:did_core:web:mls-bump-member.example").unwrap(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:mls-bump-station.example").unwrap(),
-            )),
-            serde_json::json!({}),
-            at(),
-        )
-        .unwrap()
-    }
-
-    fn commit(event: &arkret_wire::Event, position: u64) -> arkret_wire::RealmCommit {
-        arkret_wire::test_support::structural_realm_commit_at(
-            event,
-            realm_id(),
-            position,
-            arkret_wire::DidUrl::new("did:web:mls-bump-station.example#authority").unwrap(),
-            at(),
-        )
-    }
-
     #[tokio::test]
     async fn only_a_departure_with_unproven_absence_advances_key_access() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
         let store = PgMlsGroupCurrentStore { pool: pool.clone() };
+        let discussion = Box::pin(crate::historical_human::ordinary_realm::open_discussion(
+            &pool,
+            "mls-departure-unproven-absence",
+        ))
+        .await;
+        let head = &discussion.head.authority_commit;
         let scope = ScopeRef::Realm {
-            realm_id: realm_id(),
+            realm_id: discussion.realm_id(),
         };
+        let event = |kind: EventKind| {
+            arkret_wire::test_support::raw_event_for_actor_at(
+                kind.as_str(),
+                scope.clone(),
+                head.event.actor_id.clone(),
+                serde_json::json!({}),
+                head.commit.committed_at,
+            )
+            .unwrap()
+        };
+        let commit = |event: &arkret_wire::Event, position| {
+            arkret_wire::test_support::structural_realm_commit_at(
+                event,
+                discussion.realm_id(),
+                position,
+                head.commit.signature.verification_method.clone(),
+                head.commit.committed_at,
+            )
+        };
+        let next = head.commit.stream_position + 1;
         let genesis =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x62; 32]);
         let seeded = MlsGroupCurrentRecord {
-            realm_id: realm_id(),
+            realm_id: discussion.realm_id(),
             value: MlsGroupValue {
                 effective_scope: scope.clone(),
                 genesis_event_ref: genesis.clone(),
@@ -1973,35 +1962,39 @@ mod tests {
                 ))
                 .unwrap(),
             },
-            current_commit_id: arkret_wire::RealmCommitId::from_digest([0x05; 32]),
-            current_stream_position: 5,
+            current_commit_id: head.commit.commit_id.clone(),
+            current_stream_position: head.commit.stream_position,
             public_state: vec![7],
         };
         store.seed_test_current(&seeded).await.unwrap();
         let mut conn = pool.get().await.unwrap();
 
         let message = event(EventKind::MessageCreate);
-        advance_key_access_revision_in_connection(&mut conn, &message, &commit(&message, 6))
+        advance_key_access_revision_in_connection(&mut conn, &message, &commit(&message, next))
             .await
             .unwrap();
         assert_eq!(store.current(&scope).await.unwrap().unwrap(), seeded);
 
         let policy = event(EventKind::ScopeReadReceiptPolicy);
-        advance_key_access_revision_in_connection(&mut conn, &policy, &commit(&policy, 6))
+        advance_key_access_revision_in_connection(&mut conn, &policy, &commit(&policy, next))
             .await
             .unwrap();
         assert_eq!(store.current(&scope).await.unwrap().unwrap(), seeded);
 
         let mut membership = event(EventKind::MemberState);
         membership.payload = serde_json::from_value(serde_json::json!({
-            "realm_id": realm_id(), "member_id": membership.actor_id, "membership": "join"
+            "realm_id": discussion.realm_id(), "member_id": membership.actor_id, "membership": "join"
         }))
         .unwrap();
         for kind in [EventKind::InviteAccept, EventKind::RealmInviteLinkAccept] {
             let accepted = event(kind);
-            advance_key_access_revision_in_connection(&mut conn, &accepted, &commit(&accepted, 6))
-                .await
-                .unwrap();
+            advance_key_access_revision_in_connection(
+                &mut conn,
+                &accepted,
+                &commit(&accepted, next),
+            )
+            .await
+            .unwrap();
         }
         for state in ["join", "knock"] {
             membership
@@ -2010,7 +2003,7 @@ mod tests {
             advance_key_access_revision_in_connection(
                 &mut conn,
                 &membership,
-                &commit(&membership, 6),
+                &commit(&membership, next),
             )
             .await
             .unwrap();
@@ -2019,7 +2012,7 @@ mod tests {
         membership
             .payload
             .insert("membership".into(), serde_json::json!("leave"));
-        let membership_commit = commit(&membership, 7);
+        let membership_commit = commit(&membership, next);
         advance_key_access_revision_in_connection(&mut conn, &membership, &membership_commit)
             .await
             .unwrap();
@@ -2033,7 +2026,7 @@ mod tests {
             seeded.value
         );
         assert_eq!(advanced.current_commit_id, membership_commit.commit_id);
-        assert_eq!(advanced.current_stream_position, 7);
+        assert_eq!(advanced.current_stream_position, next);
         assert_eq!(advanced.public_state, seeded.public_state);
     }
 }

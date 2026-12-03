@@ -47,15 +47,15 @@ struct Waiting {
 #[tokio::test]
 async fn real_erasure_lock_waiter_cannot_recreate_deleted_mimi_decision_or_correlation() {
     let fixture = Box::pin(coland_test_support::agent_origin::OriginFixture::new()).await;
-    let owner = fixture.controller.history.account.clone();
-    let other = foreign(&owner);
-    let mut observer = fixture.pool.get().await.unwrap();
-    sql_query("INSERT INTO accounts(principal_id,station_id,payload) VALUES($1,$2,'{}'::jsonb)")
-        .bind::<Text, _>(other.principal_id.as_str())
-        .bind::<Text, _>(other.station_id.as_str())
-        .execute(&mut *observer)
+    fixture
+        .controller
+        .register_private_owner(&crate::PgPersistenceStore::new(fixture.pool.clone()))
         .await
         .unwrap();
+    let owner = fixture.controller.history.account.clone();
+    let other = foreign(&owner);
+    crate::test_database::register_account(&fixture.pool, &other).await;
+    let mut observer = fixture.pool.get().await.unwrap();
     let store = PgMimiConsentCorrelationStore {
         pool: fixture.pool.clone(),
     };

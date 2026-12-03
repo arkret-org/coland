@@ -1023,7 +1023,7 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
             event_kind: arkret_wire::EventKind::MessageCreate,
         };
         let observation = Some(std::sync::Arc::new(SessionBudgetCheck::Current {
-            operation: operation.clone(),
+            operation: Box::new(operation.clone()),
             started_at: start,
             activity_at: start + chrono::TimeDelta::minutes(20),
             checked_at: request.authority_commit.commit.committed_at,

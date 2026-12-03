@@ -976,27 +976,27 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_discovers_the_closed_local_state_source_families_for_exact_account() {
-        let pool = test_pool().await;
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
         let namespace = unique_namespace();
         let account_id = arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new(format!("ak:did_core:web:{namespace}.example")).unwrap(),
             arkret_wire::DidCoreId::new(format!("ak:did_core:web:origin-{namespace}.example"))
                 .unwrap(),
         );
-        let account_actor = arkret_wire::ActorId::account(account_id.clone()).to_string();
-        let holder =
-            arkret_wire::DidCoreId::new(format!("ak:did_core:web:holder-{namespace}.example"))
-                .unwrap();
+        let holder = account_id.station_id.clone();
+        database.bind_device_inventory_station(holder.as_str());
         let peer = arkret_wire::DidCoreId::new(format!("ak:did_core:web:peer-{namespace}.example"))
             .unwrap();
-        let peer_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        let peer_account = arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new(format!(
                 "ak:did_core:web:peer-principal-{namespace}.example"
             ))
             .unwrap(),
             peer.clone(),
-        ))
-        .to_string();
+        );
+        let device = format!("ak:device:{}", uuid::Uuid::now_v7());
+        let peer_device = format!("ak:device:{}", uuid::Uuid::now_v7());
         let now = chrono::Utc::now();
         let mut conn = pg_conn(&pool).await.expect("contract database connection");
         let account_pk = sql_query(
@@ -1014,27 +1014,19 @@ mod tests {
         )
         .bind::<Text, _>(format!("session-{namespace}"))
         .bind::<BigInt, _>(account_pk)
-        .bind::<Text, _>(&account_actor)
-        .bind::<Text, _>(format!("device-{namespace}"))
+        .bind::<Text, _>(account_id.principal_id.as_str())
+        .bind::<Text, _>(&device)
         .bind::<Text, _>(peer.as_str())
         .bind::<Timestamptz, _>(now + chrono::Duration::hours(1))
         .execute(&mut conn)
         .await
         .expect("insert session source");
         sql_query(
-            "INSERT INTO device_inventory_station (singleton, station_id) VALUES (TRUE, $1) \
-             ON CONFLICT (singleton) DO NOTHING",
-        )
-        .bind::<Text, _>(holder.as_str())
-        .execute(&mut conn)
-        .await
-        .expect("ensure device inventory owner");
-        sql_query(
             "INSERT INTO devices (id, actor_id, device_id, payload) VALUES ($1, $2, $3, '{}'::jsonb)",
         )
         .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::new_v4())
-        .bind::<Text, _>(&account_actor)
-        .bind::<Text, _>(format!("inventory-device-{namespace}"))
+        .bind::<Text, _>(account_id.principal_id.as_str())
+        .bind::<Text, _>(&device)
         .execute(&mut conn)
         .await
         .expect("insert device source");
@@ -1049,8 +1041,8 @@ mod tests {
         .bind::<Text, _>(format!("key-package-ref-{namespace}"))
         .bind::<Text, _>(format!("sha256:{:0<64}", namespace))
         .bind::<BigInt, _>(account_pk)
-        .bind::<Text, _>(&account_actor)
-        .bind::<Text, _>(format!("inventory-device-{namespace}"))
+        .bind::<Text, _>(account_id.principal_id.as_str())
+        .bind::<Text, _>(&device)
         .bind::<diesel::sql_types::Binary, _>(vec![1_u8])
         .bind::<Text, _>(format!("sha256:{:1<64}", namespace))
         .bind::<diesel::sql_types::Binary, _>(vec![0_u8; 33])
@@ -1060,13 +1052,22 @@ mod tests {
         sql_query(
             "INSERT INTO device_messages \
              (id, idempotency_key, sender, recipient, device_id, recipient_device_authorization, position, content) \
-             VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 1, '{}'::jsonb)",
+             VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 1, $6)",
         )
         .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::new_v4())
         .bind::<Text, _>(format!("message-{namespace}"))
-        .bind::<Text, _>(&account_actor)
-        .bind::<Text, _>(&peer_actor)
-        .bind::<Text, _>(format!("peer-device-{namespace}"))
+        .bind::<Text, _>(account_id.principal_id.as_str())
+        .bind::<Text, _>(peer_account.principal_id.as_str())
+        .bind::<Text, _>(&peer_device)
+        .bind::<Jsonb, _>(serde_json::json!({
+            "device_message_id": format!("ak:device_message:{}", uuid::Uuid::now_v7()),
+            "kind": "ak.read_cursor.update",
+            "sender_account_id": account_id, "sender_device_id": device,
+            "recipient_account_id": peer_account, "recipient_device_id": peer_device,
+            "sent_at": arkret_canonical::format_timestamp_canonical(now),
+            "expires_at": arkret_canonical::format_timestamp_canonical(now + chrono::Duration::hours(1)),
+            "content": {}
+        }))
         .execute(&mut conn)
         .await
         .expect("insert to-device source");
@@ -1076,8 +1077,8 @@ mod tests {
              VALUES ($1, $2, $3, '{}'::jsonb, $4, $5, $6)",
         )
         .bind::<Text, _>(format!("push-{namespace}"))
-        .bind::<Text, _>(&account_actor)
-        .bind::<Text, _>(format!("inventory-device-{namespace}"))
+        .bind::<Text, _>(account_id.principal_id.as_str())
+        .bind::<Text, _>(&device)
         .bind::<Text, _>("https://push.invalid/")
         .bind::<Text, _>(format!("push-key-{namespace}"))
         .bind::<Jsonb, _>(serde_json::json!({
@@ -1095,8 +1096,8 @@ mod tests {
         )
         .bind::<Text, _>(format!("locator-{namespace}"))
         .bind::<Text, _>(format!("token-{namespace}"))
-        .bind::<Text, _>(&account_actor)
-        .bind::<Text, _>(&peer_actor)
+        .bind::<Text, _>(account_id.principal_id.as_str())
+        .bind::<Text, _>(account_id.station_id.as_str())
         .bind::<Timestamptz, _>(now)
         .bind::<Timestamptz, _>(now + chrono::Duration::hours(1))
         .execute(&mut conn)
@@ -1123,12 +1124,15 @@ mod tests {
         for source in [
             AccountStatusAffectedServiceSource::Session,
             AccountStatusAffectedServiceSource::ToDevice,
-            AccountStatusAffectedServiceSource::PrincipalLocator,
         ] {
             assert!(observations.iter().any(|observation| {
                 observation.source == source && observation.service_id == peer
             }));
         }
+        assert!(!observations.iter().any(|observation| {
+            observation.source == AccountStatusAffectedServiceSource::PrincipalLocator
+                && observation.service_id == peer
+        }));
     }
 
     #[tokio::test]

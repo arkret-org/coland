@@ -545,7 +545,6 @@ mod tests {
             DidCoreId::new("ak:did_core:web:member.example".to_owned()).unwrap(),
             station.clone(),
         ));
-        let at: DateTime<Utc> = "2026-09-29T00:00:00Z".parse().unwrap();
         let claim_id = arkret_wire::KeypackageClaimId::new(
             "ak:keypackage_claim:01904100-0000-7000-8000-000000000073".to_owned(),
         )
@@ -586,8 +585,8 @@ mod tests {
             ))
             .unwrap(),
             claim_authority_ref: None,
-            claimed_at: at,
-            expires_at: at + chrono::Duration::hours(1),
+            claimed_at: package.created_at,
+            expires_at: package.created_at + chrono::Duration::hours(1),
             leaf_allocation_digest: None,
             signature: KeyOperationSignature {
                 kid: NonEmptyString::new(method.as_str()).unwrap(),

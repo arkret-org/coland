@@ -279,6 +279,7 @@ async fn unprovable_or_foreign_positions_are_refused_with_zero_writes() {
 
     // An Account that is not a joined member owns no cursor here.
     let stranger = arkret_wire::DidCoreId::new("ak:did_core:web:stranger.example").unwrap();
+    coland_storage_postgres::test_database::register_account(&pool, &owner(&stranger)).await;
     let outsider = advance(&discussion, &stranger, DEVICE_A, &second, hlc, 2);
     assert_eq!(
         refused(store.advance(&outsider).await.unwrap()),

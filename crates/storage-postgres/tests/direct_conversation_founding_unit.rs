@@ -16,24 +16,25 @@ use terminal_rows::terminal_persistent_rows;
 #[path = "support/sidecar_agent.rs"]
 #[allow(dead_code)]
 mod sidecar_agent;
+use coland_test_support::device_authorization_history;
 use sidecar_agent::{agent_key_authorization, station_genesis_commit, station_successor};
-
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
+#[path = "support/direct_mls.rs"]
+mod direct_mls;
 #[path = "support/historical_control_source.rs"]
 #[expect(
     dead_code,
     reason = "This integration binary uses only its subset of the shared control source fixture."
 )]
 mod historical_control_source;
+#[path = "support/mls_public_fixture.rs"]
+#[allow(
+    dead_code,
+    reason = "The Direct scenarios use the accepted RFC state and leaf bindings from this shared fixture."
+)]
+mod mls_public_fixture;
 #[path = "support/ordinary_realm.rs"]
 #[allow(dead_code)]
 mod ordinary_realm;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
-
 use arkret_models_collaboration::authority_commit::{
     DirectConversationFoundingUnitKind, DirectConversationFoundingUnitSubmission,
 };
@@ -52,14 +53,9 @@ use coland_storage_postgres::{
     FoundingProfileAdmissionSpy, PgAuthorityCommitStore, PgContactStore, PgEventCommitUnitOfWork,
     PgEventStore, PgPersistenceStore, PgPool,
 };
+use coland_test_support::pcr_genesis;
 use diesel::sql_types::{BigInt, Text};
 use diesel_async::RunQueryDsl;
-
-#[derive(diesel::QueryableByName)]
-struct StationRow {
-    #[diesel(sql_type = Text)]
-    station_id: String,
-}
 
 #[derive(diesel::QueryableByName)]
 struct CountRow {
@@ -105,6 +101,7 @@ struct Pair {
     pool: PgPool,
     station: DidCoreId,
     station_did: arkret_wire::Did,
+    station_history: arkret_models_identity::AuthenticatedServiceResolution,
     founder: AccountId,
     founder_method: DidUrl,
     founder_signing_seed: [u8; 32],
@@ -185,62 +182,112 @@ fn agent_provision_event(
     device_authorization_history::sign_event(event, method.clone(), seed)
 }
 
-fn fixture_signature(
-    issuer: &str,
+fn contact_source_signature(
+    source: &device_authorization_history::DeviceHistoryFixture,
     at: chrono::DateTime<chrono::Utc>,
-) -> arkret_wire::ProtocolSignature {
-    arkret_wire::ProtocolSignature {
-        verification_method: DidUrl::new(format!("{issuer}#service-key")).unwrap(),
+    bytes: &[u8],
+) -> arkret_wire::Result<arkret_wire::ProtocolSignature> {
+    let key = ed25519_dalek::SigningKey::from_bytes(
+        &device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    Ok(arkret_wire::ProtocolSignature {
+        verification_method: source.authority_method(),
         created_at: at,
-        jws: format!(
-            "{}..{}",
-            arkret_canonical::base64url_encode(br#"{"alg":"EdDSA"}"#),
-            arkret_canonical::base64url_encode([1_u8; 64])
-        ),
-    }
+        jws: arkret_signatures::jws::sign_jws_ed25519(bytes, &key).unwrap(),
+    })
 }
 
-fn producer_signer(account: &AccountId) -> ContactProducerSigner {
-    let did = account
-        .principal_id
-        .as_str()
-        .replace("ak:did_core:", "did:");
+fn contact_producer(
+    source: &device_authorization_history::DeviceHistoryFixture,
+) -> ContactProducerSigner {
+    let key = ed25519_dalek::SigningKey::from_bytes(&source.founding_device_signing_seed);
     ContactProducerSigner::direct(
-        DidUrl::new(format!("{did}#device")).unwrap(),
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7_u8; 32])).unwrap(),
+        source.device_verification_method.clone(),
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+            key.verifying_key().to_bytes(),
+        ))
+        .unwrap(),
     )
     .unwrap()
 }
 
-/// A normal-branch Contact round: `requester` asked, `responder` accepted.
+/// Each Human signs its Contact original on its own PCR. Each home Station signs
+/// the receipt and current proof with the full verification method it issued.
 fn normal_round(
-    requester: &AccountId,
-    responder: &AccountId,
-    request_event_ref: &arkret_wire::EventId,
-    response_event_ref: &arkret_wire::EventId,
+    requester: &device_authorization_history::DeviceHistoryFixture,
+    responder: &device_authorization_history::DeviceHistoryFixture,
     at: chrono::DateTime<chrono::Utc>,
 ) -> ContactRoundEvidenceBundle {
     use arkret_models_collaboration::contact_operations::*;
     let domain = arkret_wire::TrustDomainId::new(TRUST_DOMAIN).unwrap();
     let requester_peer = ContactPeer::Human {
-        account_id: requester.clone(),
+        account_id: requester.account.clone(),
     };
     let responder_peer = ContactPeer::Human {
-        account_id: responder.clone(),
+        account_id: responder.account.clone(),
     };
-    let source_signature = |account: &AccountId| {
-        fixture_signature(
-            &account.station_id.as_str().replace("ak:did_core:", "did:"),
+    let original = |source: &device_authorization_history::DeviceHistoryFixture,
+                    peer: &ContactPeer,
+                    kind: EventKind,
+                    mut payload: serde_json::Value| {
+        payload["trust_domain_id"] = serde_json::json!(domain);
+        payload["peer"] = serde_json::json!(peer);
+        payload["version"] = serde_json::json!(1);
+        payload["granted_to_peer_scopes"] = serde_json::json!(["direct_message"]);
+        let event = arkret_wire::test_support::raw_event_for_actor_at(
+            kind.as_str(),
+            source.events[1].scope_ref.clone(),
+            ActorId::account(source.account.clone()),
+            payload,
             at,
         )
+        .unwrap();
+        device_authorization_history::sign_event(
+            event,
+            source.device_verification_method.clone(),
+            source.founding_device_signing_seed,
+        )
     };
-    let request_receipt=RequestAcceptanceReceipt::sign_with(RequestAcceptanceReceiptCore {
-        trust_domain_id:domain.clone(),holder:requester_peer.clone(),peer:responder_peer.clone(),version:1,predecessor_event_ref:None,initial_contact_round_id:None,request_event_ref:request_event_ref.clone(),producer_signer:producer_signer(requester),
-        source_checkpoint:Hash::new(arkret_canonical::domain_prefixed_canonical_sha256(arkret_wire::DomainSeparationId::CONTACT_REQUEST_SOURCE_CHECKPOINT_V1,&serde_json::json!({"event_ref":request_event_ref,"event_digest":request_event_ref.event_digest()})).unwrap()).unwrap(),accepted_at:at,issuer_id:requester.station_id.clone(),
-    },|_|Ok(source_signature(requester))).unwrap();
+    let request = original(
+        requester,
+        &responder_peer,
+        EventKind::ContactRequested,
+        serde_json::json!({"introduction_evidence_digest":fixture_hash('1')}),
+    );
+    let request_event_ref = &request.event_id;
+    let checkpoint = arkret_canonical::domain_prefixed_canonical_sha256(
+        arkret_wire::DomainSeparationId::CONTACT_REQUEST_SOURCE_CHECKPOINT_V1,
+        &serde_json::json!({"event_ref": request_event_ref, "event_digest": request_event_ref.event_digest()}),
+    ).unwrap();
+    let request_receipt = RequestAcceptanceReceipt::sign_with(
+        RequestAcceptanceReceiptCore {
+            trust_domain_id: domain.clone(),
+            holder: requester_peer.clone(),
+            peer: responder_peer.clone(),
+            version: 1,
+            predecessor_event_ref: None,
+            initial_contact_round_id: None,
+            request_event_ref: request_event_ref.clone(),
+            producer_signer: contact_producer(requester),
+            source_checkpoint: Hash::new(checkpoint).unwrap(),
+            accepted_at: at,
+            issuer_id: requester.account.station_id.clone(),
+        },
+        |bytes| contact_source_signature(requester, at, bytes),
+    )
+    .unwrap();
+    arkret_signatures::contact_receipt::verify_contact_request_acceptance_receipt(
+        &request_receipt,
+        request_event_ref,
+        &ed25519_dalek::SigningKey::from_bytes(
+            &device_authorization_history::STATION_AUTHORITY_SEED,
+        )
+        .verifying_key(),
+    )
+    .unwrap();
     let mut pair = [
-        ActorId::account(requester.clone()),
-        ActorId::account(responder.clone()),
+        ActorId::account(requester.account.clone()),
+        ActorId::account(responder.account.clone()),
     ];
     pair.sort_by_key(|actor| arkret_canonical::canonical_json_bytes(actor).unwrap());
     let contact_round = ContactRound::Normal {
@@ -249,68 +296,28 @@ fn normal_round(
         request_acceptance_receipt_digest: request_receipt.computed_receipt_digest().unwrap(),
     };
     let contact_round_id = contact_round.compute_id().unwrap();
-    let original = |account: &AccountId,
-                    peer: &ContactPeer,
-                    kind: EventKind,
-                    id: &arkret_wire::EventId,
-                    mut payload: serde_json::Value| {
-        payload["trust_domain_id"] = serde_json::json!(domain);
-        payload["peer"] = serde_json::json!(peer);
-        payload["version"] = serde_json::json!(1);
-        payload["granted_to_peer_scopes"] = serde_json::json!(["direct_message"]);
-        let mut event = arkret_wire::test_support::raw_event_for_actor_at(
-            kind.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: RealmId::from_event_id(id),
-            },
-            ActorId::account(account.clone()),
-            payload,
-            at,
-        )
-        .unwrap();
-        event.event_id = id.clone();
-        event.producer_proof = Some(arkret_wire::ProducerEventProof {
-            kind: arkret_wire::proof_kind::DETACHED_JWS.into(),
-            verification_method: producer_signer(account).verification_method().clone(),
-            event_digest: id.event_digest(),
-            created_at: at,
-            domain: None,
-            audience: None,
-            proof_purpose: None,
-            jws: arkret_wire::test_support::structural_only_detached_jws(&id.event_digest()),
-        });
-        event
-    };
-    // These storage admission fixtures are structurally bound originals. Live
-    // source/holder cryptography is independently covered by SDK and cotest.
-    let request = original(
-        requester,
-        &responder_peer,
-        EventKind::ContactRequested,
-        request_event_ref,
-        serde_json::json!({"introduction_evidence_digest":fixture_hash('1')}),
-    );
     let response = original(
         responder,
         &requester_peer,
         EventKind::ContactAccepted,
-        response_event_ref,
         serde_json::json!({"contact_round_id":contact_round_id,"request_event_ref":request_event_ref,"request_acceptance_receipt_digest":request_receipt.computed_receipt_digest().unwrap()}),
     );
-    let normal = NormalResponseAcceptanceReceipt {
-        trust_domain_id: domain.clone(),
-        initial_contact_round_id: None,
-        version: 1,
-        predecessor_event_ref: None,
-        contact_round_id: contact_round_id.clone(),
-        request_receipt: request_receipt.clone(),
-        response_event_ref: response_event_ref.clone(),
-        producer_signer: producer_signer(responder),
-        outgoing_slot_absence_digest: fixture_hash('5'),
-        accepted_at: at,
-        issuer_id: responder.station_id.clone(),
-        signature: source_signature(responder),
-    };
+    let response_event_ref = &response.event_id;
+    let normal = NormalResponseAcceptanceReceipt::sign_with(
+        domain.clone(),
+        None,
+        1,
+        None,
+        contact_round_id.clone(),
+        request_receipt.clone(),
+        response_event_ref.clone(),
+        contact_producer(responder),
+        fixture_hash('5'),
+        at,
+        responder.account.station_id.clone(),
+        |bytes| contact_source_signature(responder, at, bytes),
+    )
+    .unwrap();
     let operations = [
         ContactOperationEvidence::Request {
             signed_event: request.clone(),
@@ -328,27 +335,31 @@ fn normal_round(
         normal_response_receipt: Some(normal.clone()),
         glare_concurrency_attestations: None,
     };
-    let proof =
-        |account: &AccountId, peer: ContactPeer, head: &arkret_wire::EventId| ContactCurrentProof {
-            trust_domain_id: domain.clone(),
-            holder: ContactPeer::Human {
-                account_id: account.clone(),
+    let proof = |source: &device_authorization_history::DeviceHistoryFixture,
+                 peer: ContactPeer,
+                 head: &arkret_wire::EventId| {
+        ContactCurrentProof::sign_with(
+            domain.clone(),
+            ContactPeer::Human {
+                account_id: source.account.clone(),
             },
             peer,
-            initial_contact_round_id: Some(contact_round_id.clone()),
-            contact_round_id: Some(contact_round_id.clone()),
-            issuer_id: account.station_id.clone(),
-            head_event_ref: head.clone(),
-            version: 1,
-            scope_instances: vec![ContactScopeInstance {
+            Some(contact_round_id.clone()),
+            Some(contact_round_id.clone()),
+            source.account.station_id.clone(),
+            head.clone(),
+            1,
+            vec![ContactScopeInstance {
                 contact_scope: ContactScope::DirectMessage,
                 grant_event_ref: head.clone(),
             }],
-            closed_round: None,
-            issued_at: at,
-            cache_expires_at: at + chrono::Duration::hours(1),
-            signature: source_signature(account),
-        };
+            None,
+            at,
+            at + chrono::Duration::hours(1),
+            |bytes| contact_source_signature(source, at, bytes),
+        )
+        .unwrap()
+    };
     let evidence = ContactRoundEvidenceBundle {
         contact_round_id: contact_round_id.clone(),
         contact_round,
@@ -375,21 +386,19 @@ fn normal_round(
 /// Record the pair's accepted Contact the way Contact admission leaves it.
 async fn accept_contact(
     pool: &PgPool,
-    requester: &AccountId,
-    responder: &AccountId,
+    requester: &device_authorization_history::DeviceHistoryFixture,
+    responder: &device_authorization_history::DeviceHistoryFixture,
     status: &str,
 ) -> Hash {
-    let at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
-    let request_event_ref = unique_event_id("contact-request");
-    let response_event_ref = unique_event_id("contact-response");
-    let evidence = normal_round(
-        requester,
-        responder,
-        &request_event_ref,
-        &response_event_ref,
-        at,
-    );
+    let at = now();
+    let evidence = normal_round(requester, responder, at);
+    let request_event_ref = evidence.request_receipts[0].core.request_event_ref.clone();
+    let response_event_ref = evidence
+        .normal_response_receipt
+        .as_ref()
+        .unwrap()
+        .response_event_ref
+        .clone();
     let contact_round_id = evidence.contact_round_id.clone();
     let mut current =
         arkret_models_collaboration::contact_operations::ContactPrivateState::default();
@@ -408,8 +417,8 @@ async fn accept_contact(
     }
     PgContactStore { pool: pool.clone() }
         .put(&coland_storage::ContactRecord {
-            requester_id: ActorId::account(requester.clone()),
-            target_id: ActorId::account(responder.clone()),
+            requester_id: ActorId::account(requester.account.clone()),
+            target_id: ActorId::account(responder.account.clone()),
             contact_round_id: Some(contact_round_id.clone()),
             granted_to_target_scopes: vec!["direct_message".to_owned()],
             granted_to_requester_scopes: vec!["direct_message".to_owned()],
@@ -449,25 +458,40 @@ async fn accept_contact(
 }
 
 async fn pair(pool: &PgPool) -> Pair {
+    pair_and_principals(pool).await.0
+}
+
+async fn pair_and_principals(
+    pool: &PgPool,
+) -> (
+    Pair,
+    pcr_genesis::PcrGenesisFixture,
+    pcr_genesis::PcrGenesisFixture,
+) {
+    pair_at_stations(pool, None).await
+}
+
+async fn pair_at_stations(
+    pool: &PgPool,
+    peer_home: Option<&historical_control_source::HistoricalControlStation>,
+) -> (
+    Pair,
+    pcr_genesis::PcrGenesisFixture,
+    pcr_genesis::PcrGenesisFixture,
+) {
+    let authority = historical_control_source::HistoricalControlStation::new(
+        "direct-conversation-contract",
+        [83; 32],
+    );
+    let station = authority.core.clone();
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "INSERT INTO device_inventory_station(singleton,station_id) \
-         VALUES(TRUE,'ak:did_core:web:direct-conversation-contract.example') \
-         ON CONFLICT(singleton) DO NOTHING",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    let station =
-        diesel::sql_query("SELECT station_id FROM device_inventory_station WHERE singleton")
-            .get_result::<StationRow>(&mut *conn)
-            .await
-            .unwrap();
+    diesel::sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)")
+        .bind::<Text, _>(station.as_str())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     drop(conn);
-    let station = DidCoreId::new(station.station_id).unwrap();
-    let pcr = pcr_genesis::PcrGenesisFixture::new(device_authorization_history::did_web_station(
-        &station,
-    ));
+    let pcr = pcr_genesis::PcrGenesisFixture::new(authority.did.clone());
     let selector = Box::pin(pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
         .await
         .expect("accepted founder PCR genesis");
@@ -477,8 +501,27 @@ async fn pair(pool: &PgPool) -> Pair {
         pcr.history.device_verification_method.clone(),
         pcr.history.founding_device_signing_seed,
     );
+    let peer_database = if peer_home.is_some() {
+        Some(TestDatabase::lease().await)
+    } else {
+        None
+    };
+    let peer_pool = peer_database
+        .as_ref()
+        .map(TestDatabase::pool)
+        .unwrap_or_else(|| pool.clone());
+    if let Some(home) = peer_home {
+        let mut conn = peer_pool.get().await.unwrap();
+        diesel::sql_query(
+            "INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)",
+        )
+        .bind::<Text, _>(home.core.as_str())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
     let peer_pcr = pcr_genesis::PcrGenesisFixture::new_with(
-        device_authorization_history::did_web_station(&station),
+        peer_home.unwrap_or(&authority).did.clone(),
         device_authorization_history::DeviceHistoryFixtureOptions {
             local_id: format!("dc-peer-{}", uuid::Uuid::now_v7().simple()),
             founding_device_id: arkret_wire::DeviceId::new(
@@ -490,7 +533,7 @@ async fn pair(pool: &PgPool) -> Pair {
         },
     );
     let peer_selector =
-        Box::pin(peer_pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
+        Box::pin(peer_pcr.admit_founding_device(&PgPersistenceStore::new(peer_pool)))
             .await
             .expect("accepted independent peer PCR genesis");
     let peer = peer_pcr.history.account.clone();
@@ -499,10 +542,11 @@ async fn pair(pool: &PgPool) -> Pair {
         peer_pcr.history.device_verification_method.clone(),
         peer_pcr.history.founding_device_signing_seed,
     );
-    let contact_round_id = accept_contact(pool, &peer, &founder, "accepted").await;
-    Pair {
+    let contact_round_id = accept_contact(pool, &peer_pcr.history, &pcr.history, "accepted").await;
+    let pair = Pair {
         pool: pool.clone(),
-        station_did: pcr.history.station_did.clone(),
+        station_did: authority.did,
+        station_history: authority.history,
         station,
         founder,
         founder_method: pcr.history.device_verification_method.clone(),
@@ -514,7 +558,8 @@ async fn pair(pool: &PgPool) -> Pair {
         peer_signing_seed: peer_pcr.history.founding_device_signing_seed,
         peer_guard: Some(peer_selector),
         contact_round_id,
-    }
+    };
+    (pair, pcr, peer_pcr)
 }
 
 async fn contract_pool() -> (TestDatabase, PgPool) {
@@ -1241,7 +1286,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
     let mut retry = unit.clone();
     for transaction in &mut retry.transactions {
         transaction.commit.committed_at = later;
-        transaction.commit.signature = ordinary_realm::signature(&pair.station, later);
+        transaction.commit.signature = ordinary_realm::signature_for_did(&pair.station_did, later);
     }
     assert_eq!(retry.facts().unwrap(), facts);
     let DirectConversationFoundingCommitOutcome::Duplicate(replayed) = store
@@ -1381,14 +1426,12 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
 #[tokio::test]
 async fn cross_station_founding_commits_one_exact_peer_delivery_atomically() {
     let (_database, pool) = contract_pool().await;
-    let mut pair = pair(&pool).await;
-    let remote_station = DidCoreId::new(format!(
-        "ak:did_core:web:dc-remote-{}.example",
-        uuid::Uuid::now_v7().simple()
-    ))
-    .unwrap();
-    pair.peer = AccountId::new(pair.peer.principal_id.clone(), remote_station.clone());
-    pair.contact_round_id = accept_contact(&pool, &pair.peer, &pair.founder, "accepted").await;
+    let peer_home = historical_control_source::HistoricalControlStation::new(
+        "direct-contact-remote",
+        device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    let remote_station = peer_home.core.clone();
+    let (pair, ..) = Box::pin(pair_at_stations(&pool, Some(&peer_home))).await;
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     let commits = match pair
@@ -1437,15 +1480,12 @@ async fn cross_station_founding_commits_one_exact_peer_delivery_atomically() {
 #[tokio::test]
 async fn peer_founding_missing_contact_dependency_writes_nothing() {
     let (_source_database, source_pool) = contract_pool().await;
-    let mut pair = pair(&source_pool).await;
-    let peer_station = DidCoreId::new(format!(
-        "ak:did_core:web:dc-missing-peer-{}.example",
-        uuid::Uuid::now_v7().simple()
-    ))
-    .unwrap();
-    pair.peer = AccountId::new(pair.peer.principal_id.clone(), peer_station.clone());
-    pair.contact_round_id =
-        accept_contact(&source_pool, &pair.peer, &pair.founder, "accepted").await;
+    let peer_home = historical_control_source::HistoricalControlStation::new(
+        "direct-contact-missing",
+        device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    let peer_station = peer_home.core.clone();
+    let (pair, ..) = Box::pin(pair_at_stations(&source_pool, Some(&peer_home))).await;
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     pair.store()
@@ -1948,7 +1988,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
 #[tokio::test]
 async fn founding_refusals_decide_authority_at_the_slot_cut_with_zero_writes() {
     let (_database, pool) = contract_pool().await;
-    let pair = pair(&pool).await;
+    let (pair, founder_pcr, _) = pair_and_principals(&pool).await;
     let store = pair.store();
     let at = now();
     let refuse = async |shape: UnitShape| {
@@ -2014,15 +2054,21 @@ async fn founding_refusals_decide_authority_at_the_slot_cut_with_zero_writes() {
         ConflictCode::DirectConversationFoundingUnitInvalid
     );
     // A pair whose Contact is not accepted has no founding authority.
-    let stranger = AccountId::new(
-        DidCoreId::new(format!(
-            "ak:did_core:web:dc-pending-{}.example",
-            uuid::Uuid::now_v7().simple()
-        ))
-        .unwrap(),
-        pair.station.clone(),
+    let stranger_pcr = pcr_genesis::PcrGenesisFixture::new_for_label(
+        pair.station_did.clone(),
+        "direct-pending-contact",
     );
-    let pending_round = accept_contact(&pool, &stranger, &pair.founder, "pending").await;
+    Box::pin(stranger_pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
+        .await
+        .unwrap();
+    let pending_round = accept_contact(
+        &pool,
+        &stranger_pcr.history,
+        &founder_pcr.history,
+        "pending",
+    )
+    .await;
+    let stranger = stranger_pcr.history.account;
     assert_eq!(
         refuse(UnitShape {
             other: ActorId::account(stranger),
@@ -2070,8 +2116,13 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         .unwrap();
     drop(conn);
     let controller_fixture = pcr_genesis::PcrGenesisFixture::new(station_did.clone());
+    let persistence = PgPersistenceStore::new(pool.clone());
+    controller_fixture
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
     let selector = controller_fixture
-        .admit_founding_device(&PgPersistenceStore::new(pool.clone()))
+        .admit_founding_device(&persistence)
         .await
         .unwrap();
     let controller = controller_fixture.history.account.clone();
@@ -2084,7 +2135,8 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         .commit
         .realm_id
         .clone();
-    let controller_head = controller_fixture.unit.transactions[1].commit.clone();
+    let (controller_head, custody) =
+        sidecar_agent::history_custody(&pool, &controller_fixture).await;
     let controller_authority = controller_fixture.unit.transactions[1]
         .expected_authority
         .clone();
@@ -2145,6 +2197,10 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         &agent_pcr,
         &delegation,
         controller_head.committed_at,
+    );
+    provision.payload.insert(
+        "history_custody".to_owned(),
+        serde_json::to_value(custody).unwrap(),
     );
     let mut content_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
         serde_json::from_value(serde_json::json!({
@@ -2250,6 +2306,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         pool: pool.clone(),
         station: station.clone(),
         station_did: station_did.clone(),
+        station_history: historical_station.history.clone(),
         founder: controller.clone(),
         founder_method: controller_method.clone(),
         founder_signing_seed: controller_seed,
@@ -2448,33 +2505,26 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let founder = pair.founder_actor();
     let facts = unit.facts().unwrap();
     let create_ref = unit.transactions[0].event.event_id.clone();
-    let genesis = with_group(
-        cited(
-            &unit.transactions[3],
-            EventKind::MlsGenesis,
-            founder.clone(),
-            mls_genesis_payload(&pair, &realm_id, unit_at),
-            Cites::Nothing,
-        ),
-        None,
-        0,
-        &[&founder],
-    );
+    let (mls, genesis) = boxed_source(|| direct_mls::genesis(&pair, &unit.transactions[3])).await;
     PgEventCommitUnitOfWork::new(pool.clone())
         .commit_event(genesis.clone())
         .await
         .unwrap();
-    let message = cited(
-        &genesis.authority_commit,
-        EventKind::MessageCreate,
-        founder.clone(),
-        ciphertext(
+    let genesis_ref = &genesis.authority_commit.event.event_id;
+    let group = mls.accepted_private_group(genesis_ref).await;
+    let mut sender =
+        boxed_source(|| DirectMessageSender::new(&pair, &controller_fixture, group, genesis_ref))
+            .await;
+    let message = boxed_source(|| {
+        sender.message(
+            &pair,
+            &genesis.authority_commit,
             &facts.main_strand_id,
-            0,
-            &genesis.authority_commit.event.event_id,
-        ),
-        Cites::Bootstrap(&create_ref),
-    );
+            Cites::Bootstrap(&create_ref),
+            "Message before the owned Agent joins",
+        )
+    })
+    .await;
     let add = cited(
         &genesis.authority_commit,
         EventKind::MlsCommit,
@@ -2760,11 +2810,13 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     // An unrelated, genuinely accepted Human device reaches the profile
     // admission gate; it has no membership in the founding pair.
-    let third = Box::pin(ordinary_realm::human_profile::admit_without_profile(
-        &pool,
-        &pair.station,
-        &format!("dc-third-{}", uuid::Uuid::now_v7().simple()),
-    ))
+    let third = Box::pin(
+        ordinary_realm::human_profile::admit_without_profile_for_did(
+            &pool,
+            pair.station_did.clone(),
+            &format!("dc-third-{}", uuid::Uuid::now_v7().simple()),
+        ),
+    )
     .await;
     let invite = |invitee: &AccountId| {
         serde_json::json!({
@@ -3027,6 +3079,7 @@ const BOOTSTRAP_SOURCE: &str = "ak.authority.direct_conversation_bootstrap_parti
 const REPAIR_SOURCE: &str = "ak.authority.direct_conversation_repair.v1";
 
 /// The authority source and critical ref one Direct Conversation Event cites.
+#[derive(Clone, Copy)]
 enum Cites<'a> {
     Nothing,
     Root(&'a arkret_wire::EventId),
@@ -3178,7 +3231,7 @@ async fn sourced_cited_at(
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
         arkret_wire::DetachedSignatureContext::RealmCommit,
-        commit.signature.verification_method.clone(),
+        DidUrl::new(format!("{}#authority", pair.station_did)).unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
     )
@@ -3301,6 +3354,92 @@ fn mls_commit_payload(
         .unwrap(),
     )
     .unwrap()
+}
+
+struct DirectMessageSender {
+    group: arkret_mls::ArkretMlsGroup,
+    backup: arkret_models_crypto::KeyBackup,
+    reference: arkret_wire::EventId,
+}
+
+impl DirectMessageSender {
+    async fn new(
+        pair: &Pair,
+        principal: &pcr_genesis::PcrGenesisFixture,
+        group: arkret_mls::ArkretMlsGroup,
+        reference: &arkret_wire::EventId,
+    ) -> Self {
+        let backup = coland_test_support::human_content_backup::publish_epoch(
+            &pair.pool, principal, &group, reference,
+        )
+        .await;
+        Self {
+            group,
+            backup,
+            reference: reference.clone(),
+        }
+    }
+
+    async fn message(
+        &mut self,
+        pair: &Pair,
+        previous: &AuthorityCommitTransaction,
+        strand: &arkret_wire::StrandId,
+        cites: Cites<'_>,
+        body: &str,
+    ) -> coland_storage::EventCommitRequest {
+        let content = arkret::ContentBlock::text(body);
+        let actor = self.group.local_actor_id().clone();
+        let original = cited(
+            previous,
+            EventKind::MessageCreate,
+            actor.clone(),
+            serde_json::json!({"strand_id":strand,"track_name":"discussion","content":content}),
+            cites,
+        )
+        .authority_commit
+        .event;
+        let material = coland_test_support::mls_content::retained_material(
+            &self.group,
+            &original,
+            &self.reference,
+            std::slice::from_ref(&self.backup),
+        )
+        .unwrap();
+        let outer = material.outer_event.clone();
+        let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
+            "1.0",
+            "application/vnd.arkret.message+json",
+            arkret::EncryptedPayloadScheme::EpochContentAead,
+            self.group.scope().clone(),
+            EventKind::MessageCreate.as_str(),
+            self.group.epoch(),
+            self.reference.clone(),
+            self.group.local_content_sender_domain().unwrap(),
+            arkret_models_crypto::EventContentRoutingContext::None,
+            material,
+        )
+        .unwrap();
+        let envelope = self
+            .group
+            .encrypt_payload(
+                header,
+                &arkret_canonical::canonical_json_bytes(&content).unwrap(),
+            )
+            .unwrap()
+            .to_envelope()
+            .unwrap();
+        let request=sourced_cited_at(pair,previous,EventKind::MessageCreate,actor,
+            serde_json::json!({"strand_id":strand,"track_name":"discussion","encrypted_content":envelope}),cites,original.created_at).await;
+        assert_eq!(
+            arkret_models_crypto::EventContentMaterial::outer_event_for(
+                &request.authority_commit.event
+            )
+            .unwrap(),
+            outer
+        );
+        request
+    }
 }
 
 /// One MLS ciphertext Message body frozen at `epoch` over `group_state_ref`.
@@ -3753,12 +3892,24 @@ async fn assert_direct_governance_fixed(
         let mut tables = serde_json::Map::new();
         for table in [
             "canonical_events",
+            "idempotency_keys",
             "realm_commits",
+            "content_originals",
+            "content_original_roots",
+            "content_original_blobs",
+            "content_key_domains",
             "agent_producer_signer_keys",
             "realm_account_device_evidence",
             "forwarded_producer_device_evidence",
             "applet_managed_creation_service_sources",
             "realm_actor_creations",
+            "realm_actor_backup_namespaces",
+            "key_backup_identities",
+            "key_backups",
+            "realm_actor_backup_admissions",
+            "realm_actor_backup_series",
+            "realm_actor_backup_recipients",
+            "realm_actor_backup_unlocks",
             "applet_configurations",
             "realm_actor_current_states",
             "realm_actor_private_signer_facts",
@@ -3792,9 +3943,21 @@ async fn assert_direct_governance_fixed(
             "keypackage_claim_attempts",
             "peer_keypackage_claims",
             "keypackage_claim_welcome_bindings",
-            "realm_claim_issuer_histories",
-            "mls_roster_add_claims",
             "mls_recipient_claim_winners",
+            "mls_claim_entry_finalities",
+            "realm_claim_issuer_histories",
+            "mls_approval_shortfalls",
+            "mls_admission_clocks",
+            "mls_consumed_proposal_provenance",
+            "mls_roster_add_claims",
+            "mls_welcome_provenance",
+            "mls_removed_leaf_origins",
+            "mls_leaf_replacements",
+            "mls_membership_departures",
+            "mls_endpoint_current_bindings",
+            "mls_join_winning_receipts",
+            "mls_join_activations",
+            "membership_compensation_evidence",
             "mls_welcome_deliveries",
             "sync_cursor_handles",
             "device_message_ack_tokens",
@@ -3804,7 +3967,7 @@ async fn assert_direct_governance_fixed(
         // A closed, canonical candidate inventory, never represented as an
         // accepted or exported Direct migration. The immutable gate runs first.
         let bytes = arkret_canonical::canonical_json_bytes(&serde_json::json!({
-            "format":"realm-management-postgres-v1","realm_id":realm,"tables":tables}))
+            "format":"realm-management-postgres-v1","realm_id":realm,"tables":tables,"owner_transfer_acceptances":[]}))
         .unwrap();
         let heads = material.visible_stream_heads.clone();
         let manifest = ManagementPrivateHandoffManifest {
@@ -4070,14 +4233,20 @@ fn boxed_source<F: std::future::Future>(source: impl FnOnce() -> F) -> std::pin:
     Box::pin(source())
 }
 
-fn boxed_participant_authority_scenario()
--> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+fn boxed_participant_authority_scenario() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
+{
     Box::pin(participant_authority_scenario())
 }
 
 async fn participant_authority_scenario() {
     let (_database, pool) = contract_pool().await;
-    let pair = pair(&pool).await;
+    let (pair, founder_pcr, peer_pcr) = pair_and_principals(&pool).await;
+    let persistence = PgPersistenceStore::new(pool.clone());
+    founder_pcr
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
+    peer_pcr.register_private_owner(&persistence).await.unwrap();
     let store = pair.store();
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
@@ -4103,7 +4272,7 @@ async fn participant_authority_scenario() {
     })
     .await;
 
-    let (genesis_ref, add, add_ref, mut encryption_group, scope) = boxed_source(|| async {
+    let (genesis_ref, add, add_ref, mut founder_sender, mut peer_sender) = boxed_source(|| async {
         // realm-and-space.md §2.5 row 5: the founding create fixed history.
         assert_eq!(
             count(
@@ -4133,87 +4302,12 @@ async fn participant_authority_scenario() {
             ConflictCode::DirectConversationParticipantAuthorityDenied
         );
 
-        let SelfProducerCommitGuard::HumanDevice(device) = &pair.founder_guard else {
-            unreachable!()
-        };
-        let scope = arkret_wire::ScopeRef::Realm {
-            realm_id: realm_id.clone(),
-        };
-        let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-            founder.clone(),
-            arkret_wire::DeviceId::new(device.device_id.clone()).unwrap(),
-            arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-                ed25519_dalek::SigningKey::from_bytes(&pair.founder_signing_seed),
-            ),
-        )
-        .unwrap();
-        let binding = |base, previous, next| {
-            arkret_models_crypto::MlsGovernanceBindingPayload::realm(
-                realm_id.clone(),
-                base,
-                previous,
-                next,
-                0,
-            )
-            .unwrap()
-        };
-        let mut encryption_group = identity
-            .create_group_with_governance_binding(&scope, &binding(None, 0, 0))
-            .unwrap();
-        let (group_info, ratchet_tree) = encryption_group.public_group_state_bytes().unwrap();
-        let mut tracker = arkret_mls::MlsPublicGroupTracker::from_external(
-            &group_info,
-            &ratchet_tree,
-            encryption_group.group_id().as_str(),
-            0,
-        )
-        .unwrap();
-        let blob_ref = |bytes: &[u8]| {
-            arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(bytes)
-            ))
-            .unwrap()
-        };
-        let public_blob = |bytes: &[u8]| {
-            let sha256 = arkret_canonical::sha256_digest(bytes)
-                .strip_prefix("sha256:")
-                .unwrap()
-                .to_owned();
-            coland_storage::MlsPublicBlob {
-                blob_ref: blob_ref(bytes),
-                sha256: sha256.clone(),
-                size_bytes: i64::try_from(bytes.len()).unwrap(),
-                storage_backend: "local".to_owned(),
-                storage_key: format!("sha256/{sha256}"),
-            }
-        };
-        let mut genesis_payload = mls_genesis_payload(&pair, &realm_id, at);
-        genesis_payload["group_info_ref"] = serde_json::to_value(blob_ref(&group_info)).unwrap();
-        genesis_payload["ratchet_tree_ref"] =
-            serde_json::to_value(blob_ref(&ratchet_tree)).unwrap();
-        // The root's materialization mask admits the scope's one Genesis.
-        let mut genesis = with_group(
-            boxed_source(|| {
-                sourced_cited(
-                    &pair,
-                    &unit.transactions[3],
-                    EventKind::MlsGenesis,
-                    founder.clone(),
-                    genesis_payload,
-                    Cites::Nothing,
-                )
-            })
-            .await,
-            None,
-            0,
-            &[&founder],
-        );
-        let material = genesis.authority_commit.mls_state.as_mut().unwrap();
-        material.public_state = tracker.export_state().unwrap();
-        material.public_blobs = vec![public_blob(&group_info), public_blob(&ratchet_tree)];
+        let (mls, genesis) =
+            boxed_source(|| direct_mls::genesis(&pair, &unit.transactions[3])).await;
         uow.commit_event(genesis.clone()).await.unwrap();
         let genesis_ref = genesis.authority_commit.event.event_id.clone();
+        let encryption_group = Box::pin(mls.accepted_private_group(&genesis_ref)).await;
+        let (group_info, ratchet_tree) = encryption_group.public_group_state_bytes().unwrap();
         boxed_source(|| {
             assert_direct_governance_fixed(&pair, &genesis.authority_commit, &create_ref, false)
         })
@@ -4221,17 +4315,18 @@ async fn participant_authority_scenario() {
         assert_eq!(group_state(&pool, &realm_id).await, (false, None));
 
         // Provisional: the founder alone sends under the bootstrap source.
-        let provisional = boxed_source(|| {
-            sourced_cited(
+        let mut sender =
+            DirectMessageSender::new(&pair, &founder_pcr, encryption_group, &genesis_ref).await;
+        let provisional = sender
+            .message(
                 &pair,
                 &genesis.authority_commit,
-                EventKind::MessageCreate,
-                founder.clone(),
-                ciphertext(&facts.main_strand_id, 0, &genesis_ref),
+                &facts.main_strand_id,
                 Cites::Bootstrap(&create_ref),
+                "founder provisional message",
             )
-        })
-        .await;
+            .await;
+        let encryption_group = sender.group;
         uow.commit_event(provisional.clone()).await.unwrap();
         let head = provisional.authority_commit.clone();
         for denied in [
@@ -4277,83 +4372,27 @@ async fn participant_authority_scenario() {
 
         // The founder's Add makes the roster exactly the pair: the first such
         // Commit is the binding's initial group state.
-        let peer_device =
-            arkret_wire::DeviceId::new(pair.peer_method.as_str().split_once('#').unwrap().1)
-                .unwrap();
-        let peer_identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-            peer.clone(),
-            peer_device,
-            arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-                ed25519_dalek::SigningKey::from_bytes(&pair.peer_signing_seed),
-            ),
-        )
-        .unwrap();
-        let peer_package = claim_human_peer_package(
-            &pair,
-            &scope,
-            &facts.pair_key,
-            &facts.main_strand_id,
-            peer_identity.key_package_record().unwrap(),
-        )
-        .await;
-        let add_binding = binding(Some(genesis_ref.clone()), 0, 1);
-        let real_add = encryption_group
-            .add_member_with_governance_binding(&peer_package, &add_binding)
-            .unwrap();
-        tracker
-            .process_public_handshake(
-                &arkret_canonical::base64url_decode(&real_add.commit.commit).unwrap(),
+        let peer_identity = direct_mls::peer_identity(&pair);
+        let add = boxed_source(|| {
+            direct_mls::add_from_group(
+                &pair,
+                &mls,
+                &head,
+                &genesis,
+                &facts,
+                Cites::Bootstrap(&create_ref),
+                &peer_identity,
+                encryption_group,
             )
-            .unwrap();
-        let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
-        let accepted_base = coland_storage::MlsGroupCurrentStore::current(&groups, &scope)
-            .await
-            .unwrap()
-            .unwrap()
-            .value;
-        let mut add = with_group(
-            boxed_source(|| {
-                sourced_cited(
-                    &pair,
-                    &head,
-                    EventKind::MlsCommit,
-                    founder.clone(),
-                    serde_json::to_value(
-                        coland_test_support::mls_content::commit_payload(
-                            &encryption_group,
-                            genesis_ref.clone(),
-                            accepted_base.current_key_access_revision,
-                            &real_add.commit,
-                            add_binding,
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap(),
-                    Cites::Bootstrap(&create_ref),
-                )
-            })
-            .await,
-            Some((&genesis_ref, 0)),
-            1,
-            &[&founder, &peer],
-        );
-        let material = add.authority_commit.mls_state.as_mut().unwrap();
-        material.public_state = tracker.export_state().unwrap();
-        material.public_blobs = vec![public_blob(&tracker.ratchet_tree_bytes().unwrap())];
+        })
+        .await;
         uow.commit_event(add.clone()).await.unwrap();
         boxed_source(|| {
             assert_direct_governance_fixed(&pair, &add.authority_commit, &create_ref, false)
         })
         .await;
-        encryption_group
-            .install_accepted_commit(
-                &arkret_wire::CommittedEventFullView {
-                    event: add.authority_commit.event.clone(),
-                    commit: add.authority_commit.commit.clone(),
-                },
-                &accepted_base,
-            )
-            .unwrap();
+        let encryption_group =
+            Box::pin(mls.accepted_private_group(&add.authority_commit.event.event_id)).await;
         assert_eq!(encryption_group.epoch(), 1);
         let add_ref = add.authority_commit.event.event_id.clone();
         assert_eq!(
@@ -4361,7 +4400,13 @@ async fn participant_authority_scenario() {
             (true, Some(add_ref.to_string()))
         );
 
-        (genesis_ref, add, add_ref, encryption_group, scope)
+        let peer_group =
+            direct_mls::accepted_peer_group(&pair, peer_identity, &add, &group_info, &ratchet_tree)
+                .await;
+        let founder_sender =
+            DirectMessageSender::new(&pair, &founder_pcr, encryption_group, &add_ref).await;
+        let peer_sender = DirectMessageSender::new(&pair, &peer_pcr, peer_group, &add_ref).await;
+        (genesis_ref, add, add_ref, founder_sender, peer_sender)
     })
     .await;
     let basis = boxed_source(|| async {
@@ -4421,35 +4466,28 @@ async fn participant_authority_scenario() {
         );
         // Distinct real RFC 9420 messages use the actual accepted pair Add above,
         // rather than merging a staged transition or manufacturing a receipt.
-        let mut encrypted_request = async |body:&str| {
-            use coland_storage::KeyBackupStore as _;
-            let content = arkret::ContentBlock::text(body);
-            let plaintext_payload = serde_json::json!({"strand_id":facts.main_strand_id,
-                "track_name":"discussion","content":content});
-            let original = cited(&add.authority_commit,EventKind::MessageCreate,founder.clone(),
-                plaintext_payload,Cites::Bootstrap(&create_ref)).authority_commit.event;
-            let backups = coland_storage_postgres::PgKeyBackupStore {pool:pool.clone()}.snapshot_all().await.unwrap()
-                .into_iter().filter_map(|wire|serde_json::from_value(wire).ok()).collect::<Vec<_>>();
-            let material = coland_test_support::mls_content::retained_material(
-                &encryption_group,&original,&add_ref,&backups).expect("Direct content requires its native root publication");
-            let outer = material.outer_event.clone();
-            let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
-                "1.0","application/vnd.arkret.message+json",arkret::EncryptedPayloadScheme::EpochContentAead,
-                scope.clone(),EventKind::MessageCreate.as_str(),encryption_group.epoch(),add_ref.clone(),
-                encryption_group.local_content_sender_domain().unwrap(),
-                arkret_models_crypto::EventContentRoutingContext::None,material,
-            ).unwrap();
-            let envelope = encryption_group.encrypt_payload(header,&arkret_canonical::canonical_json_bytes(&content).unwrap())
-                .unwrap().to_envelope().unwrap();
-            let request = sourced_cited_at(&pair,&add.authority_commit,EventKind::MessageCreate,founder.clone(),
-                serde_json::json!({"strand_id":facts.main_strand_id,"track_name":"discussion","encrypted_content":envelope}),
-                Cites::Bootstrap(&create_ref),original.created_at).await;
-            assert_eq!(arkret_models_crypto::EventContentMaterial::outer_event_for(&request.authority_commit.event).unwrap(),outer);
-            request
-        };
-        let stale_provisional = encrypted_request("older provisional").await;
-        let later_provisional = encrypted_request("later provisional").await;
-        assert_ne!(stale_provisional.authority_commit.event.event_id,later_provisional.authority_commit.event.event_id);
+        let stale_provisional = founder_sender
+            .message(
+                &pair,
+                &add.authority_commit,
+                &facts.main_strand_id,
+                Cites::Bootstrap(&create_ref),
+                "older provisional",
+            )
+            .await;
+        let later_provisional = founder_sender
+            .message(
+                &pair,
+                &add.authority_commit,
+                &facts.main_strand_id,
+                Cites::Bootstrap(&create_ref),
+                "later provisional",
+            )
+            .await;
+        assert_ne!(
+            stale_provisional.authority_commit.event.event_id,
+            later_provisional.authority_commit.event.event_id
+        );
         uow.commit_event(later_provisional.clone()).await.unwrap();
 
         (stale_provisional, later_provisional)
@@ -4859,25 +4897,9 @@ async fn participant_authority_scenario() {
     }
 
     // Both participants cite the original immutable confirmation.
-    let peer_message = boxed_source(|| sourced_cited(
-        &pair,
-        &head,
-        EventKind::MessageCreate,
-        peer.clone(),
-        ciphertext(&facts.main_strand_id, 1, &add_ref),
-        Cites::Participant(&binding_ref),
-    ))
-    .await;
+    let peer_message=peer_sender.message(&pair,&head,&facts.main_strand_id,Cites::Participant(&binding_ref),"peer after binding").await;
     uow.commit_event(peer_message.clone()).await.unwrap();
-    let founder_message = boxed_source(|| sourced_cited(
-        &pair,
-        &peer_message.authority_commit,
-        EventKind::MessageCreate,
-        founder.clone(),
-        ciphertext(&facts.main_strand_id, 1, &add_ref),
-        Cites::Participant(&binding_ref),
-    ))
-    .await;
+    let founder_message=founder_sender.message(&pair,&peer_message.authority_commit,&facts.main_strand_id,Cites::Participant(&binding_ref),"founder after binding").await;
     uow.commit_event(founder_message.clone()).await.unwrap();
 
     founder_message.authority_commit.clone()
@@ -5167,42 +5189,47 @@ async fn replicated_peer_welcome_durability_is_independent_of_batch_position() {
         .await
         .unwrap();
     let realm = realm_of(&unit);
-    let founder = pair.founder_actor();
     let peer = pair.peer_actor();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let genesis = with_group(
-        cited(
-            &unit.transactions[3],
-            EventKind::MlsGenesis,
-            founder.clone(),
-            mls_genesis_payload(&pair, &realm, at),
-            Cites::Nothing,
-        ),
-        None,
-        0,
-        &[&founder],
-    );
+    let (mls, genesis) = boxed_source(|| direct_mls::genesis(&pair, &unit.transactions[3])).await;
     uow.commit_event(genesis.clone()).await.unwrap();
-    let genesis_ref = genesis.authority_commit.event.event_id.clone();
-    let added = with_group(
-        cited(
+    let identity = direct_mls::peer_identity(&pair);
+    let facts = unit.facts().unwrap();
+    let added = boxed_source(|| {
+        direct_mls::add(
+            &pair,
+            &mls,
             &genesis.authority_commit,
-            EventKind::MlsCommit,
-            founder.clone(),
-            mls_commit_payload(&realm, &genesis_ref, 0, b"remote-peer-add"),
+            &genesis,
+            &facts,
             Cites::Bootstrap(&unit.transactions[0].event.event_id),
-        ),
-        Some((&genesis_ref, 0)),
-        1,
-        &[&founder, &peer],
-    );
+            &identity,
+        )
+    })
+    .await;
     uow.commit_event(added.clone()).await.unwrap();
-    let (claim, welcome, request) =
-        record_peer_welcome(&pool, &pair.station, &added, &peer, "consumed", 0).await;
+    let delivery = &added.authority_commit.welcomes[0];
+    let claim = delivery.delivery.keypackage_claim_ref.to_string();
+    let welcome = delivery.delivery.welcome_id.to_string();
+    let request = delivery.claim.as_ref().unwrap().claim_request_id.clone();
+    let original_group =
+        Box::pin(mls.accepted_private_group(&genesis.authority_commit.event.event_id)).await;
+    let (group_info, tree) = original_group.public_group_state_bytes().unwrap();
+    let peer_group = boxed_source(|| {
+        direct_mls::accepted_peer_group(&pair, identity, &added, &group_info, &tree)
+    })
+    .await;
+    assert_eq!(
+        peer_group.epoch(),
+        added.authority_commit.mls_state.as_ref().unwrap().epoch
+    );
     let recipient = peer.fixed_route_service_id().unwrap().as_str();
     let event = added.authority_commit.event.event_id.as_str();
     let outbox_id = uuid::Uuid::now_v7().to_string();
     let mut conn = pool.get().await.unwrap();
+    let changed=diesel::sql_query("UPDATE peer_keypackage_claims SET state='consumed' WHERE source_id=$1 AND claim_request_id=$2")
+        .bind::<Text,_>(pair.station.as_str()).bind::<Text,_>(&request).execute(&mut *conn).await.unwrap();
+    assert_eq!(changed, 1);
     diesel::sql_query("DELETE FROM keypackage_claim_welcome_bindings WHERE claim_id=$1")
         .bind::<Text, _>(&claim)
         .execute(&mut *conn)
@@ -5335,34 +5362,29 @@ async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_bind
     let founder = pair.founder_actor();
     let peer = pair.peer_actor();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let genesis = with_group(
-        cited(
-            &unit.transactions[3],
-            EventKind::MlsGenesis,
-            founder.clone(),
-            mls_genesis_payload(&pair, &realm, at),
-            Cites::Nothing,
-        ),
-        None,
-        0,
-        &[&founder],
-    );
+    let (mls, genesis) = boxed_source(|| direct_mls::genesis(&pair, &unit.transactions[3])).await;
     uow.commit_event(genesis.clone()).await.unwrap();
-    let genesis_ref = genesis.authority_commit.event.event_id.clone();
-    let initial = with_group(
-        cited(
+    let identity = direct_mls::peer_identity(&pair);
+    let initial = boxed_source(|| {
+        direct_mls::add(
+            &pair,
+            &mls,
             &genesis.authority_commit,
-            EventKind::MlsCommit,
-            founder.clone(),
-            mls_commit_payload(&realm, &genesis_ref, 0, b"first-add"),
+            &genesis,
+            &facts,
             Cites::Bootstrap(&create_ref),
-        ),
-        Some((&genesis_ref, 0)),
-        1,
-        &[&founder, &peer],
-    );
+            &identity,
+        )
+    })
+    .await;
     uow.commit_event(initial.clone()).await.unwrap();
-    record_peer_welcome(&pool, &pair.station, &initial, &peer, "revoked", 0).await;
+    let original = &initial.authority_commit.welcomes[0];
+    let ledger = original.claim.as_ref().unwrap();
+    let mut conn = pool.get().await.unwrap();
+    let changed=diesel::sql_query("UPDATE peer_keypackage_claims SET state='revoked' WHERE source_id=$1 AND claim_request_id=$2")
+        .bind::<Text,_>(&ledger.source_id).bind::<Text,_>(&ledger.claim_request_id).execute(&mut *conn).await.unwrap();
+    assert_eq!(changed, 1);
+    drop(conn);
     let initial_ref = initial.authority_commit.event.event_id.clone();
     let read = async || {
         PgEventStore { pool: pool.clone() }
@@ -5380,21 +5402,19 @@ async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_bind
         first.initial_exact_pair_group_state_ref,
         Some(initial_ref.clone())
     );
-    let repaired = with_group(
-        cited(
+    let repaired = boxed_source(|| {
+        direct_mls::add(
+            &pair,
+            &mls,
             &initial.authority_commit,
-            EventKind::MlsCommit,
-            founder.clone(),
-            mls_commit_payload(&realm, &initial_ref, 1, b"remove-and-add-peer"),
+            &initial,
+            &facts,
             Cites::Bootstrap(&create_ref),
-        ),
-        Some((&initial_ref, 1)),
-        2,
-        &[&founder, &peer],
-    );
+            &identity,
+        )
+    })
+    .await;
     uow.commit_event(repaired.clone()).await.unwrap();
-    seed_peer_remove(&pool, &repaired, &peer).await;
-    record_peer_welcome(&pool, &pair.station, &repaired, &peer, "claimed", 0).await;
     let repaired_ref = repaired.authority_commit.event.event_id.clone();
     assert_eq!(
         read().await.provisional_peer_mls_admission,
@@ -5480,28 +5500,30 @@ async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_bind
     assert_eq!(dc_footprint(&pool, &realm).await, before);
     // A participant read after binding uses the new winning state. A local
     // ledger for a later Welcome is not a precondition to reading that state.
-    let later = with_group(
-        cited(
+    let later = boxed_source(|| {
+        direct_mls::add(
+            &pair,
+            &mls,
             &bound.authority_commit,
-            EventKind::MlsCommit,
-            founder.clone(),
-            mls_commit_payload(&realm, &repaired_ref, 2, b"second-replacement"),
+            &repaired,
+            &facts,
             Cites::Participant(&binding_ref),
-        ),
-        Some((&repaired_ref, 2)),
-        3,
-        &[&founder, &peer],
-    );
+            &identity,
+        )
+    })
+    .await;
     uow.commit_event(later.clone()).await.unwrap();
-    seed_peer_remove(&pool, &later, &peer).await;
-    let (_, _, request_id) =
-        record_peer_welcome(&pool, &pair.station, &later, &peer, "claimed", 0).await;
+    let request_id = &later.authority_commit.welcomes[0]
+        .claim
+        .as_ref()
+        .unwrap()
+        .claim_request_id;
     let mut conn = pool.get().await.unwrap();
     let removed = diesel::sql_query(
         "DELETE FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_id=$2",
     )
     .bind::<Text, _>(pair.station.as_str())
-    .bind::<Text, _>(&request_id)
+    .bind::<Text, _>(request_id)
     .execute(&mut *conn)
     .await
     .unwrap();
@@ -5530,29 +5552,6 @@ async fn terminal_founding_claim_repairs_the_same_group_and_keeps_the_first_bind
         .unwrap()
         .unwrap();
     assert_eq!(by_pair, after_binding);
-}
-
-async fn seed_peer_remove(
-    pool: &PgPool,
-    commit: &coland_storage::EventCommitRequest,
-    peer: &ActorId,
-) {
-    let event = &commit.authority_commit.event;
-    let scope_key =
-        String::from_utf8(arkret_canonical::canonical_json_bytes(&event.scope_ref).unwrap())
-            .unwrap();
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("INSERT INTO mls_consumed_proposal_provenance \
-        (realm_id,scope_key,commit_event_ref,commit_stream_position,epoch,consumed_proposal_ordinal,proposal_type, \
-         proposal_wire,proposal_ref,sender_actor_id,sender_leaf_index,sender_signature_key, \
-         target_before_actor_id,target_before_leaf_index,target_before_signature_key,created_at) \
-        VALUES ($1,$2,$3,$4,$5,2,3,decode('01','hex'),decode('01','hex'),$6,0,repeat('a',43),$7,1,repeat('b',43),now())")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(event.event_id.as_str())
-        .bind::<BigInt,_>(commit.authority_commit.commit.stream_position as i64)
-        .bind::<BigInt,_>(commit.authority_commit.mls_state.as_ref().unwrap().epoch as i64)
-        .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&event.actor_id).unwrap())
-        .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(peer).unwrap())
-        .execute(&mut *conn).await.unwrap();
 }
 
 // Each request runs as a normal Tokio task, as it does at the HTTP boundary.
@@ -6129,7 +6128,22 @@ async fn claim_human_peer_package(
     let group = scope.canonical_mls_group_id().unwrap();
     let result = store
         .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
-            admission: None,
+            admission: Some(std::sync::Arc::new(
+                coland_storage::MlsKeyPackageClaimAdmission {
+                    request,
+                    sign_claim: std::sync::Arc::new(|bytes| {
+                        ed25519_dalek::Signer::sign(
+                            &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
+                            bytes,
+                        )
+                        .to_bytes()
+                    }),
+                    claim_issuer_resolution: Some(pair.station_history.clone()),
+                    requester: None,
+                    post_join: None,
+                    mimi_room_uri: None,
+                },
+            )),
             applet_device_scope_guard: None,
             keypackage_id: &package.keypackage_id,
             mls_group_id: group.as_str(),

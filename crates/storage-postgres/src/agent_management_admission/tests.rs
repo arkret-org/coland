@@ -841,7 +841,14 @@ fn public_realm_serve_matches_exact_strand_resource_and_requires_signed_scope_fa
             [77; 32],
         )),
     );
-    let event = execution_event(arkret_wire::ScopeRef::realm(realm()));
+    let event = arkret_wire::test_support::raw_event_for_actor_at(
+        arkret_wire::EventKind::MessageCreate.as_str(),
+        arkret_wire::ScopeRef::realm(realm()),
+        ActorId::account(account("agent")),
+        json!({"strand_id": target.strand_id, "track_name":"discussion","body":{"text":"hello"}}),
+        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+    )
+    .unwrap();
     let facts = OperationFacts {
         strand_id: target.strand_id.as_ref().map(ToString::to_string),
         ..OperationFacts::default()
@@ -853,20 +860,29 @@ fn public_realm_serve_matches_exact_strand_resource_and_requires_signed_scope_fa
         resource_ref: target.strand_id.as_ref().map(ToString::to_string),
     }]);
     restrict.validate().unwrap();
-    assert!(
-        check_signed_execution(&[restrict], &["ak.message.create"], &target, &facts, &event)
+    // The signed Realm and the concrete Strand are different coordinates.
+    // Both ways of supplying the same actual Strand must apply its restriction.
+    for resource_facts in [&facts, &OperationFacts::default()] {
+        assert!(
+            check_signed_execution(
+                std::slice::from_ref(&restrict),
+                &["ak.message.create"],
+                &target,
+                resource_facts,
+                &event,
+            )
             .unwrap()
             .is_empty()
-    );
+        );
+    }
+    let foreign = execution_event(arkret_wire::ScopeRef::realm(
+        arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [76; 32],
+        )),
+    ));
     assert!(
-        check_signed_execution(
-            &[],
-            &["ak.message.create"],
-            &target,
-            &OperationFacts::default(),
-            &event
-        )
-        .is_err()
+        check_signed_execution(&[], &["ak.message.create"], &target, &facts, &foreign).is_err()
     );
     let mut wrong = facts;
     wrong.strand_id = Some(

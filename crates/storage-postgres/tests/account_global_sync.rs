@@ -50,6 +50,7 @@ async fn agent_draft_pending_intent_projects_live_and_terminal_redacted_versions
         .unwrap(),
         arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
     );
+    coland_storage_postgres::test_database::register_account(&pool, &controller).await;
     let controller_key = controller.to_string();
     let controller_actor_key = arkret_wire::ActorId::account(controller.clone())
         .canonical_key()
@@ -170,8 +171,23 @@ async fn agent_draft_pending_intent_projects_live_and_terminal_redacted_versions
 async fn account_global_snapshot_is_frozen_and_changes_are_page_bounded() {
     let pool = pool().await;
     let cas = PgAccountDataStore { pool: pool.clone() };
+    let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
+    let principal = |label| {
+        arkret_wire::DidCoreId::new(format!(
+            "ak:did_core:web:{label}-{}.example",
+            uuid::Uuid::now_v7()
+        ))
+        .unwrap()
+    };
+    let owner = arkret_wire::AccountId::new(principal("global-sync"), station.clone());
+    let peer = arkret_wire::AccountId::new(principal("other"), station);
+    coland_storage_postgres::test_database::register_account(&pool, &owner).await;
+    coland_storage_postgres::test_database::register_account(&pool, &peer).await;
+    let actor = arkret_wire::ActorId::account(owner)
+        .canonical_key()
+        .unwrap();
+    let other = arkret_wire::ActorId::account(peer).canonical_key().unwrap();
     let sync = PgSyncCursorStore { pool };
-    let actor = format!("global-sync-{}", uuid::Uuid::now_v7());
     for n in 0..103 {
         put(&cas, &actor, &format!("key:{n:03}"), 1, false).await;
     }
@@ -212,7 +228,7 @@ async fn account_global_snapshot_is_frozen_and_changes_are_page_bounded() {
     assert_eq!(last.len(), 1);
     assert!(last[0].deleted);
     assert!(
-        sync.account_global_page("another-actor", "station_cas", latest, "", None, 100)
+        sync.account_global_page(&other, "station_cas", latest, "", None, 100)
             .await
             .unwrap()
             .is_empty()
@@ -239,6 +255,11 @@ async fn seed_pcr(
 ) {
     use diesel::sql_types::Text;
     use diesel_async::RunQueryDsl;
+    coland_storage_postgres::test_database::register_account(
+        pool,
+        &arkret_wire::AccountId::new(principal.clone(), station.clone()),
+    )
+    .await;
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO principal_resolutions \
@@ -494,6 +515,11 @@ async fn device_interest_requires_exact_actor_current_membership() {
 
     let discussion = Box::pin(open_discussion(&pool, &format!("device-interest-{run}"))).await;
     let creator = &discussion.unit.transactions[0].event.actor_id;
+    coland_storage_postgres::test_database::register_account(
+        &pool,
+        peer_actor.as_account_id().unwrap(),
+    )
+    .await;
     let recipient = creator.canonical_key().unwrap();
     let founder = creator.signing_principal_id();
     assert!(

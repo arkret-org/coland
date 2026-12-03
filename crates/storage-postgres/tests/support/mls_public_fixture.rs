@@ -48,15 +48,25 @@ pub struct MlsFixture {
 
 impl MlsFixture {
     pub fn new(pool: PgPool, head: &coland_storage::AuthorityCommitTransaction) -> Self {
+        Self::new_with_seed(
+            pool,
+            head,
+            super::device_authorization_history::DeviceHistoryFixtureOptions::default()
+                .founding_device_signing_seed,
+        )
+    }
+
+    pub fn new_with_seed(
+        pool: PgPool,
+        head: &coland_storage::AuthorityCommitTransaction,
+        signing_seed: [u8; 32],
+    ) -> Self {
         let fact = head
             .producer_signer_fact
             .as_ref()
             .and_then(|fact| fact.as_account_device())
             .expect("the accepted discussion creator has its real native Device fact");
         assert_eq!(&fact.actor, head.event.actual_signer());
-        let signing_seed =
-            super::device_authorization_history::DeviceHistoryFixtureOptions::default()
-                .founding_device_signing_seed;
         let key = ed25519_dalek::SigningKey::from_bytes(&signing_seed).verifying_key();
         assert_eq!(
             fact.key.public_key_base64url.as_str(),

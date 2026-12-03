@@ -541,6 +541,7 @@ mod tests {
             .parse::<chrono::DateTime<chrono::Utc>>()
             .unwrap();
         let commit = pending(now);
+        crate::test_database::register_account(&pool, &commit.record.controller_account_id).await;
         let mut conn = crate::pg_conn(&pool).await.unwrap();
 
         commit_agent_draft_pending_intent_in_connection(&mut conn, &commit)

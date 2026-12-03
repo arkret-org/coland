@@ -9,45 +9,25 @@
 //! schema generates the list row from the stored envelope, so every page row
 //! is decided twice here: by the live Spec schema and by the SDK DTO.
 
-mod support;
+#[path = "support/backup_list_writer.rs"]
+mod backup_list_writer;
 
 use std::fs;
-use std::sync::OnceLock;
 
 use arkret_models_crypto::{BackupActiveSeriesPointer, KeyBackupSummary, KeysBackupsPage};
 use arkret_schema::ProtocolSchemaRegistry;
 use arkret_schema_conformance::{default_spec_artifacts_dir, schema_registry_from_spec_artifacts};
-use arkret_wire::{AccountId, ActorId, DidCoreId};
+use arkret_wire::{AccountId, ActorId, RealmCommit};
+use backup_list_writer::BackupListWriter;
 use coland_storage::{KeyBackupListQuery, KeyBackupStore};
-use coland_storage_postgres::{Db, PgKeyBackupStore, PgPool};
+use coland_storage_postgres::PgKeyBackupStore;
 use diesel::sql_types::{Jsonb, Text, Uuid};
 use diesel_async::RunQueryDsl;
 use serde_json::{Value, json};
 
-static TEST_POOL: OnceLock<PgPool> = OnceLock::new();
-
 const METADATA_SCHEMA: &str = "test:backup_metadata";
 const LIST_SCHEMA: &str = "test:keys_backups_page";
 const DIGEST: &str = "sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c";
-const PRIOR_DIGEST: &str =
-    "sha256:1111111111111111111111111111111111111111111111111111111111111111";
-const DEVICE: &str = "ak:device:01904100-0000-7000-8000-000000000001";
-
-async fn test_pool() -> PgPool {
-    if let Some(pool) = TEST_POOL.get() {
-        return pool.clone();
-    }
-    let url = support::contract_database_url();
-    support::ensure_contract_database(&url).await;
-    let pool = Db::connect(Some(&url), Default::default())
-        .await
-        .expect("initialize test database")
-        .pool
-        .expect("a configured URL always yields a pool");
-    let _ = TEST_POOL.set(pool.clone());
-    pool
-}
-
 fn registry() -> ProtocolSchemaRegistry {
     let artifacts = default_spec_artifacts_dir().expect("arkret-spec artifacts checkout");
     let mut registry = schema_registry_from_spec_artifacts(&artifacts).unwrap();
@@ -67,31 +47,14 @@ fn registry() -> ProtocolSchemaRegistry {
     registry
 }
 
-fn account() -> AccountId {
-    let run = uuid::Uuid::now_v7().simple().to_string();
-    AccountId::new(
-        DidCoreId::new(format!("ak:did_core:web:kbm-{run}.example")).unwrap(),
-        DidCoreId::new(format!("ak:did_core:web:station-{run}.example")).unwrap(),
-    )
-}
-
-fn signature_proof() -> Value {
-    json!({
-        "device_id": DEVICE,
-        "verification_method": "did:web:backup.example#device-signer",
-        "signature_algorithm": "Ed25519", "signature": "AAAA",
-        "device_authorize_event_id": "ak:event:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD"
-    })
-}
-
 /// A genesis envelope carrying every envelope-only member the list withholds,
-/// and the tristate members as explicit `null`.
+/// and the nullable expiry as an explicit `null`.
 fn genesis(id: &str, actor: &ActorId, series: &str) -> Value {
     json!({
-        "backup_id": id, "actor_id": actor, "device_id": DEVICE,
+        "backup_id": id, "actor_id": actor,
         "backup_kind": "secret_storage", "backup_version": "kb_1",
-        "series_id": series, "series_sequence": 0, "supersedes_id": null, "expires_at": null,
-        "created_at": "2026-09-09T00:00:00.000Z",
+        "series_id": series, "series_sequence": 0, "expires_at": null,
+        "created_at": "2026-09-15T00:00:00.000Z",
         "encryption": {
             "recipient_method": "secret_storage_key", "recipient_key_ref": "backup-key",
             "aead": {"name": "xchacha20_poly1305", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
@@ -101,37 +64,39 @@ fn genesis(id: &str, actor: &ActorId, series: &str) -> Value {
         "contents": [{"item_kind": "recovery_key_share", "secret_id": "share"}],
         "ciphertext": "AAAA", "ciphertext_digest": DIGEST,
         "plaintext_commitment": DIGEST,
-        "signature_proof": signature_proof(),
         "x_client_hint": {"build": 7}
     })
 }
 
 /// A successor carrying envelope-only refs and the remaining optional metadata.
-fn successor(id: &str, actor: &ActorId, series: &str, prior: &str) -> Value {
+fn successor(
+    id: &str,
+    prior: &arkret_models_crypto::KeyBackup,
+    writer: &BackupListWriter,
+) -> Value {
     json!({
-        "backup_id": id, "actor_id": actor, "device_id": DEVICE,
+        "backup_id": id, "actor_id": prior.actor_id,
         "backup_kind": "secret_storage", "backup_version": "kb_2",
-        "series_id": series, "series_sequence": 1,
-        "supersedes_id": prior, "supersedes_digest": PRIOR_DIGEST,
+        "series_id": prior.series_id, "series_sequence": 1,
+        "supersedes_id": prior.backup_id, "supersedes_digest": arkret_canonical::sha256_digest(prior.signing_payload_bytes().unwrap()),
         "source_commit_ref": {
-            "realm_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
-            "device_generation_ref": 3
+            "realm_commit_id": writer.head().commit_id,
+            "device_generation_ref": 1
         },
         "recovery_policy_ref": {
             "policy_id": "ak:policy:01964137-3000-7000-8000-000000000001",
             "policy_version": 2
         },
         "expires_at": "2027-09-09T00:00:00.000Z",
-        "created_at": "2026-09-10T00:00:00.000Z",
-        "updated_at": "2026-09-11T00:00:00.000Z",
+        "created_at": "2026-09-16T00:00:00.000Z",
+        "updated_at": "2026-09-17T00:00:00.000Z",
         "encryption": {
             "recipient_method": "secret_storage_key", "recipient_key_ref": "backup-key",
             "aead": {"name": "xchacha20_poly1305", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
         },
         "domain_separation": {"subdomain": "secret_storage"},
         "contents": [{"item_kind": "recovery_key_share", "secret_id": "share"}],
-        "ciphertext": "BBBB", "ciphertext_digest": DIGEST,
-        "signature_proof": signature_proof(),
+        "ciphertext": "BBBB", "ciphertext_digest": arkret_canonical::sha256_digest(arkret_canonical::base64url_decode("BBBB").unwrap()),
         "retention": {"deletion_eligible_at": null, "legal_hold": false}
     })
 }
@@ -157,13 +122,13 @@ fn assert_closed_summary(registry: &ProtocolSchemaRegistry, row: &Value) -> KeyB
     summary
 }
 
-fn list_page(account: &AccountId, backups: Vec<Value>) -> Value {
+fn list_page(account: &AccountId, head: &RealmCommit, backups: Vec<Value>) -> Value {
     json!({
         "backups": backups,
         "active_series": {
             "account_id": account,
-            "control_realm_id": "ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5",
-            "authority_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+            "control_realm_id": head.realm_id,
+            "authority_commit_id": head.commit_id,
             "secret_storage": {"state": "absent"}
         },
         "has_more": false
@@ -173,19 +138,26 @@ fn list_page(account: &AccountId, backups: Vec<Value>) -> Value {
 #[tokio::test]
 async fn stored_envelopes_list_as_the_closed_backup_metadata_projection() {
     let registry = registry();
-    let pool = test_pool().await;
+    let writer = BackupListWriter::new().await;
+    let pool = writer.database.pool();
     let backups = PgKeyBackupStore { pool };
-    let account = account();
+    let account = writer.principal.history.account.clone();
     let actor = ActorId::account(account.clone());
     let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
     let first = format!("ak:backup:{}", uuid::Uuid::now_v7());
     let second = format!("ak:backup:{}", uuid::Uuid::now_v7());
+    let first_envelope = writer.sign(genesis(&first, &actor, &series));
+    let second_envelope =
+        serde_json::to_value(writer.sign(successor(&second, &first_envelope, &writer))).unwrap();
     backups
-        .put(first.clone(), genesis(&first, &actor, &series))
+        .put(
+            first.clone(),
+            serde_json::to_value(&first_envelope).unwrap(),
+        )
         .await
         .unwrap();
     backups
-        .put(second.clone(), successor(&second, &actor, &series, &first))
+        .put(second.clone(), second_envelope.clone())
         .await
         .unwrap();
 
@@ -197,14 +169,14 @@ async fn stored_envelopes_list_as_the_closed_backup_metadata_projection() {
     assert_eq!(
         page.payloads[0],
         json!({
-            "backup_id": first, "actor_id": actor, "device_id": DEVICE,
+            "backup_id": first, "actor_id": actor, "device_id": first_envelope.device_id,
             "backup_kind": "secret_storage", "backup_version": "kb_1",
-            "series_id": series, "series_sequence": 0, "supersedes_id": null, "expires_at": null,
-            "created_at": "2026-09-09T00:00:00.000Z", "ciphertext_digest": DIGEST,
+            "series_id": series, "series_sequence": 0, "expires_at": null,
+            "created_at": "2026-09-15T00:00:00.000Z", "ciphertext_digest": DIGEST,
             "encryption": {"recipient_method": "secret_storage_key", "recipient_key_ref": "backup-key"}
         })
     );
-    let mut expected_successor = successor(&second, &actor, &series, &first);
+    let mut expected_successor = second_envelope;
     for member in [
         "domain_separation",
         "contents",
@@ -222,8 +194,28 @@ async fn stored_envelopes_list_as_the_closed_backup_metadata_projection() {
     assert_eq!(page.payloads[1], expected_successor);
 
     let genesis_summary = assert_closed_summary(&registry, &page.payloads[0]);
-    assert_eq!(genesis_summary.supersedes_id, Some(None));
+    assert_eq!(genesis_summary.supersedes_id, None);
     assert_eq!(genesis_summary.expires_at, Some(None));
+
+    // Historical list metadata can explicitly represent a null predecessor,
+    // while the current writer omits it from a signed genesis envelope.
+    let mut legacy = serde_json::to_value(&first_envelope).unwrap();
+    legacy["supersedes_id"] = Value::Null;
+    assert!(serde_json::from_value::<arkret_models_crypto::KeyBackup>(legacy.clone()).is_err());
+    #[derive(diesel::QueryableByName)]
+    struct Projected {
+        #[diesel(sql_type = Jsonb)]
+        metadata: Value,
+    }
+    let projected = diesel::sql_query("SELECT key_backup_list_metadata($1) AS metadata")
+        .bind::<Jsonb, _>(legacy)
+        .get_result::<Projected>(&mut *writer.database.pool().get().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        assert_closed_summary(&registry, &projected.metadata).supersedes_id,
+        Some(None)
+    );
     let successor_summary = assert_closed_summary(&registry, &page.payloads[1]);
     assert_eq!(
         successor_summary
@@ -236,7 +228,7 @@ async fn stored_envelopes_list_as_the_closed_backup_metadata_projection() {
     assert!(page.payloads[1].get("recovery_policy_ref").is_none());
 
     // The whole page is the closed `KeysBackupsPage`.
-    let wire = list_page(&account, page.payloads.clone());
+    let wire = list_page(&account, writer.head(), page.payloads.clone());
     registry.validate_value(LIST_SCHEMA, &wire).unwrap();
     let list = serde_json::from_value::<KeysBackupsPage>(wire).unwrap();
     assert_eq!(list.backups.len(), 2);
@@ -249,13 +241,14 @@ async fn stored_envelopes_list_as_the_closed_backup_metadata_projection() {
 #[tokio::test]
 async fn list_row_is_generated_and_cannot_be_supplied_or_widened() {
     let registry = registry();
-    let pool = test_pool().await;
+    let writer = BackupListWriter::new().await;
+    let pool = writer.database.pool();
     let backups = PgKeyBackupStore { pool: pool.clone() };
-    let account = account();
+    let account = writer.principal.history.account.clone();
     let actor = ActorId::account(account.clone());
     let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
     let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let envelope = genesis(&backup_id, &actor, &series);
+    let envelope = serde_json::to_value(writer.sign(genesis(&backup_id, &actor, &series))).unwrap();
     let row_id = coland_storage::ids::typed_uuid_part_expect_internal(&backup_id);
     let mut conn = pool.get().await.unwrap();
 
@@ -275,7 +268,10 @@ async fn list_row_is_generated_and_cannot_be_supplied_or_widened() {
     .expect_err("a supplied list row must be refused");
     assert!(error.to_string().contains("metadata"), "{error}");
 
-    backups.put(backup_id.clone(), envelope).await.unwrap();
+    backups
+        .put(backup_id.clone(), envelope.clone())
+        .await
+        .unwrap();
     let error = diesel::sql_query("UPDATE key_backups SET metadata=$2 WHERE id=$1")
         .bind::<Uuid, _>(row_id)
         .bind::<Jsonb, _>(&legacy)
@@ -286,7 +282,7 @@ async fn list_row_is_generated_and_cannot_be_supplied_or_widened() {
 
     // Even a raw payload rewrite with unregistered members and extra
     // encryption material still projects to the closed row.
-    let mut widened = genesis(&backup_id, &actor, &series);
+    let mut widened = envelope;
     widened["legacy_member"] = json!("kept out");
     widened["schema"] = json!("ak.schema.key_backup.v1");
     widened["encryption"]["kdf"] = json!({"name": "argon2id"});

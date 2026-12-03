@@ -56,7 +56,15 @@ pub fn sign_fixture_event(event: arkret_wire::Event) -> Option<arkret_wire::Even
     ))
 }
 pub async fn admit_without_profile(pool: &PgPool, station: &DidCoreId, label: &str) -> AccountId {
-    let fixture = fixture(station, label);
+    admit_without_profile_for_did(pool, station_did(station), label).await
+}
+
+pub async fn admit_without_profile_for_did(
+    pool: &PgPool,
+    station_did: arkret_wire::Did,
+    label: &str,
+) -> AccountId {
+    let fixture = fixture_for_did(station_did, label);
     Box::pin(fixture.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
         .await
         .unwrap();
@@ -75,22 +83,7 @@ pub(crate) fn fixture_for_did(
     station_did: arkret_wire::Did,
     label: &str,
 ) -> pcr_genesis::PcrGenesisFixture {
-    let device_identity = arkret_canonical::canonical_json_bytes(&(&station_did, label)).unwrap();
-    pcr_genesis::PcrGenesisFixture::new_with(
-        station_did,
-        device_authorization_history::DeviceHistoryFixtureOptions {
-            local_id: label.to_owned(),
-            founding_device_id: arkret_wire::DeviceId::new(format!(
-                "ak:device:01904100-0000-7000-8000-{}",
-                arkret_canonical::sha256_bytes(device_identity)[..6]
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>(),
-            ))
-            .unwrap(),
-            ..Default::default()
-        },
-    )
+    pcr_genesis::PcrGenesisFixture::new_for_label(station_did, label)
 }
 
 pub fn station_did(station: &DidCoreId) -> arkret_wire::Did {
@@ -158,7 +151,9 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
     .await
     .unwrap();
     drop(conn);
-    Box::pin(fixture.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
+    let persistence = PgPersistenceStore::new(pool.clone());
+    fixture.register_private_owner(&persistence).await.unwrap();
+    Box::pin(fixture.admit_founding_device(&persistence))
         .await
         .unwrap();
     retain_signing_material(&fixture);

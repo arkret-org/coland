@@ -631,7 +631,7 @@ async fn fixture_backup_recovery_toggle(
         let admin = ActorId::account(fixture.pcr.history.account.clone());
         let permission=fixture.admin_event(EventKind::CapabilityGrant,ScopeRef::Realm{realm_id:fixture.realm.clone()},json!({"grant":{
             "schema":"ak.schema.capability.v1","realm_id":fixture.realm,"issuer_id":admin,"subject":admin,
-            "actions":["ak.realm.actor.recovery.set"],"resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
+            "actions":["ak.realm.actor.manage"],"resources":[{"kind":"realm_actor","actor_id":actor}],"constraints":[],
             "issuer_authority_refs":[{"kind":"realm_root","realm_id":fixture.realm,"authority_event_ref":fixture.authority_event_ref,"authority_generation":"0"}],
             "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())
         }}));

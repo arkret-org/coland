@@ -86,6 +86,28 @@ impl PcrGenesisFixture {
         )
     }
 
+    /// Reconstruct the same Human account and device used by a named profile fixture.
+    #[must_use]
+    pub fn new_for_label(station_did: arkret_wire::Did, label: &str) -> Self {
+        let device_identity =
+            arkret_canonical::canonical_json_bytes(&(&station_did, label)).unwrap();
+        Self::new_with(
+            station_did,
+            DeviceHistoryFixtureOptions {
+                local_id: label.to_owned(),
+                founding_device_id: arkret_wire::DeviceId::new(format!(
+                    "ak:device:01904100-0000-7000-8000-{}",
+                    arkret_canonical::sha256_bytes(device_identity)[..6]
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>(),
+                ))
+                .unwrap(),
+                ..Default::default()
+            },
+        )
+    }
+
     /// Build the principal history `options` describe, routed through the
     /// supplied governance Station. Equal options give an equal principal, so
     /// one principal can hold a PCR at each of several Stations.

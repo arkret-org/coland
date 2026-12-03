@@ -112,7 +112,7 @@ pub(super) async fn keypackage_admission(
     authority: &coland_storage::AppletManagedDeviceAuthority,
     child: &GrantId,
     group: &mut arkret_mls::ArkretMlsGroup,
-    manager_archive: &super::realm_native_fixture::FixtureManagerArchive,
+    manager_archive: Option<&super::realm_native_fixture::FixtureManagerArchive>,
 ) {
     use diesel_async::SimpleAsyncConnection as _;
     let original = fixture
@@ -153,6 +153,16 @@ pub(super) async fn keypackage_admission(
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(SigningKey::from_bytes(&seed)),
     )
     .unwrap();
+    let Some(manager_archive) = manager_archive else {
+        boxed_step(|| {
+            admission_native_last_resort(
+                fixture, package, candidate, authority, child, group, recipient, identity, &seed,
+                true,
+            )
+        })
+        .await;
+        return;
+    };
     let method = format!("{}#{}", recipient.native_did, device);
     let mut wrong_device = admission_upload(&identity, &recipient, &seed, false).unsigned();
     wrong_device.device_id = Some(authority.device_id.clone());
@@ -430,7 +440,7 @@ pub(super) async fn keypackage_admission(
     }
     boxed_step(|| {
         admission_native_last_resort(
-            fixture, package, candidate, authority, child, group, recipient, identity, &seed,
+            fixture, package, candidate, authority, child, group, recipient, identity, &seed, false,
         )
     })
     .await;
@@ -592,7 +602,9 @@ async fn admission_native_last_resort(
     recipient: coland_storage::AppletManagedDeviceAuthority,
     identity: arkret_mls::ArkretMlsIdentity,
     seed: &[u8; 32],
+    ledger_contract: bool,
 ) {
+    use coland_storage::MlsKeyPackageStore as _;
     // Both participants use this actual same Station. Its public description
     // advertises the optional feature before either signed claim is authored.
     let (status, description) = boxed_step(|| {
@@ -624,45 +636,47 @@ async fn admission_native_last_resort(
         admission_last_resort_claim(source, &recipient, &candidate.creation_scope, &reference);
     assert!(request.target_keypackage_ref.is_none());
     assert_eq!(request.last_resort_allowed, Some(true));
-    // A real Device signature cannot make the closed exact-reference /
-    // last-resort combination legal. Reject it before accepting the same
-    // correctly authored pool-selection request below.
-    let mut exact_last_resort = request.clone();
-    exact_last_resort.target_keypackage_ref =
-        Some(arkret_wire::KeyPackageRef::new(reference.as_str()).unwrap());
-    assert!(
-        keypackage_claim_authorization_signing_bytes(
-            &exact_last_resort.unsigned_request(),
-            &exact_last_resort.service_binding,
-            &exact_last_resort.requester_authorization,
-        )
-        .is_err(),
-        "the strong authoring API must reject the same closed-invalid combination"
-    );
-    // Keep the actual original claim signature on this wire mutation. The
-    // structure is rejected before authorization; the unchanged valid claim
-    // below must still recover its exact accepted consumption.
-    assert!(exact_last_resort.validate_shape().is_err());
-    let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
-    let (status, problem) = boxed_step(|| {
-        device_post(
-            fixture,
-            source,
-            "/_arkret/self/keys/keypackages/claim",
-            ServiceOperationId::SelfKeysKeypackagesCommandClaimV1,
-            json!(exact_last_resort),
-        )
-    })
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
-    assert_eq!(
-        problem["type"],
-        "https://arkret.org/problems/schema_violation"
-    );
-    assert_eq!(
-        boxed_step(|| obligation_mls_footprint(fixture)).await,
-        before
-    );
+    if !ledger_contract {
+        // A real Device signature cannot make the closed exact-reference /
+        // last-resort combination legal. Reject it before accepting the same
+        // correctly authored pool-selection request below.
+        let mut exact_last_resort = request.clone();
+        exact_last_resort.target_keypackage_ref =
+            Some(arkret_wire::KeyPackageRef::new(reference.as_str()).unwrap());
+        assert!(
+            keypackage_claim_authorization_signing_bytes(
+                &exact_last_resort.unsigned_request(),
+                &exact_last_resort.service_binding,
+                &exact_last_resort.requester_authorization,
+            )
+            .is_err(),
+            "the strong authoring API must reject the same closed-invalid combination"
+        );
+        // Keep the actual original claim signature on this wire mutation. The
+        // structure is rejected before authorization; the unchanged valid claim
+        // below must still recover its exact accepted consumption.
+        assert!(exact_last_resort.validate_shape().is_err());
+        let before = boxed_step(|| obligation_mls_footprint(fixture)).await;
+        let (status, problem) = boxed_step(|| {
+            device_post(
+                fixture,
+                source,
+                "/_arkret/self/keys/keypackages/claim",
+                ServiceOperationId::SelfKeysKeypackagesCommandClaimV1,
+                json!(exact_last_resort),
+            )
+        })
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(
+            problem["type"],
+            "https://arkret.org/problems/schema_violation"
+        );
+        assert_eq!(
+            boxed_step(|| obligation_mls_footprint(fixture)).await,
+            before
+        );
+    }
     let (status, value) = boxed_step(|| {
         device_post(
             fixture,
@@ -688,6 +702,14 @@ async fn admission_native_last_resort(
         claim.claims[0].device_id.as_ref(),
         Some(&recipient.device_id)
     );
+    let issued = fixture
+        .state
+        .test_persistence()
+        .mls_key_packages()
+        .get_peer_claim_by_claim_id(&claim.claims[0].claim_id)
+        .await
+        .unwrap()
+        .unwrap();
     let current = coland_storage_postgres::PgMlsGroupCurrentStore {
         pool: fixture.pool.clone(),
     }
@@ -959,8 +981,72 @@ async fn admission_native_last_resort(
         boxed_step(|| obligation_mls_footprint(fixture)).await,
         before
     );
+    let second = boxed_step(|| {
+        admission_repeat_last_resort(fixture, source, &recipient, candidate, &reference)
+    })
+    .await;
+    assert_ne!(second.claims[0].claim_id, command.claim_id.as_str());
+    let prior = store
+        .mls_key_packages()
+        .get_peer_claim_by_claim_id(command.claim_id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(prior.state, "consumed");
+    assert_eq!(prior.consume_receipt, Some(json!(&outcome.consume_receipt)));
+    let next = store
+        .mls_key_packages()
+        .get_peer_claim_by_claim_id(&second.claims[0].claim_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.state, "last_resort_claimed");
+    assert!(next.consume_receipt.is_none());
+    if ledger_contract {
+        let store = coland_storage_postgres::PgMlsKeyPackageStore {
+            pool: fixture.pool.clone(),
+        };
+        coland_storage::contract_tests::assert_last_resort_claim_ledger_contract(
+            &store,
+            &issued,
+            &prior,
+            &next,
+            &outcome.consume_receipt,
+        )
+        .await;
+        let third = boxed_step(|| {
+            admission_repeat_last_resort(fixture, source, &recipient, candidate, &reference)
+        })
+        .await;
+        let active = store
+            .get_peer_claim_by_claim_id(&third.claims[0].claim_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let expired = store
+            .get_peer_claim(&next.source_id, &next.claim_request_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let revoke = admission_revoke(&recipient, seed, vec![reference]);
+        boxed_step(|| {
+            admission_revoke_last_resort_ledger(
+                fixture, &recipient, seed, &revoke, &prior, &expired, &active,
+            )
+        })
+        .await;
+    }
+}
+
+async fn admission_repeat_last_resort(
+    fixture: &Fixture,
+    source: &coland_storage::AppletManagedDeviceAuthority,
+    recipient: &coland_storage::AppletManagedDeviceAuthority,
+    candidate: &RealmActorCreatePayload,
+    reference: &str,
+) -> KeyPackagesClaimResponseBody {
     let another =
-        admission_last_resort_claim(source, &recipient, &candidate.creation_scope, &reference);
+        admission_last_resort_claim(source, recipient, &candidate.creation_scope, reference);
     let (status, value) = boxed_step(|| {
         device_post(
             fixture,
@@ -979,23 +1065,91 @@ async fn admission_native_last_resort(
     let second: KeyPackagesClaimResponseBody = serde_json::from_value(value).unwrap();
     assert_eq!(second.claim_receipt.request, another.unsigned_request());
     assert_eq!(second.claims[0].keypackage_ref, reference);
-    assert_ne!(second.claims[0].claim_id, command.claim_id.as_str());
-    let prior = store
-        .mls_key_packages()
-        .get_peer_claim_by_claim_id(command.claim_id.as_str())
+    second
+}
+
+async fn admission_revoke_last_resort_ledger(
+    fixture: &Fixture,
+    recipient: &coland_storage::AppletManagedDeviceAuthority,
+    seed: &[u8; 32],
+    revoke: &KeyPackagesRevokeRequestBody,
+    consumed: &coland_storage::PeerKeyPackageClaimLedgerRecord,
+    expired: &coland_storage::PeerKeyPackageClaimLedgerRecord,
+    active: &coland_storage::PeerKeyPackageClaimLedgerRecord,
+) {
+    use coland_storage::MlsKeyPackageStore as _;
+    use diesel_async::SimpleAsyncConnection as _;
+    let store = coland_storage_postgres::PgMlsKeyPackageStore {
+        pool: fixture.pool.clone(),
+    };
+    let send = || {
+        obligation_recipient_post(
+            fixture,
+            recipient,
+            seed,
+            "/_arkret/self/keys/keypackages/revoke",
+            ServiceOperationId::SelfKeysKeypackagesCommandRevokeV1,
+            json!(revoke),
+        )
+    };
+    let id = active.keypackage_id.as_ref().unwrap();
+    let package = store.get(id).await.unwrap().unwrap();
+    assert_eq!(active.state, "last_resort_claimed");
+    assert_eq!(expired.state, "expired");
+    assert_eq!(consumed.state, "consumed");
+    {
+        let mut conn = fixture.pool.get().await.unwrap();
+        conn.batch_execute("CREATE FUNCTION fail_keypackage_revoke_ledger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'revoke ledger failure'; END $$;
+            CREATE TRIGGER fail_keypackage_revoke_ledger BEFORE UPDATE ON peer_keypackage_claims FOR EACH ROW EXECUTE FUNCTION fail_keypackage_revoke_ledger()").await.unwrap();
+    }
+    let (status, problem) = boxed_step(send).await;
+    {
+        let mut conn = fixture.pool.get().await.unwrap();
+        conn.batch_execute("DROP TRIGGER fail_keypackage_revoke_ledger ON peer_keypackage_claims; DROP FUNCTION fail_keypackage_revoke_ledger()").await.unwrap();
+    }
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{problem}");
+    assert_eq!(store.get(id).await.unwrap().as_ref(), Some(&package));
+    assert_eq!(
+        store
+            .get_peer_claim(&active.source_id, &active.claim_request_id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(active)
+    );
+
+    let (status, reply) = boxed_step(send).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let result: KeyPackagesRevokeResponseBody = serde_json::from_value(reply.clone()).unwrap();
+    assert_eq!(result.revoked, revoke.keypackage_refs);
+    assert!(result.failures.is_empty());
+    let (status, repeated) = boxed_step(send).await;
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, reply);
+
+    let reopened = coland_storage_postgres::PgMlsKeyPackageStore {
+        pool: fixture.pool.clone(),
+    };
+    let package = reopened.get(id).await.unwrap().unwrap();
+    assert_eq!(package.claimed_by_mls_group_id.as_deref(), Some("revoked"));
+    let closed = reopened
+        .get_peer_claim(&active.source_id, &active.claim_request_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(prior.state, "consumed");
-    assert_eq!(prior.consume_receipt, Some(json!(&outcome.consume_receipt)));
-    let next = store
-        .mls_key_packages()
-        .get_peer_claim_by_claim_id(&second.claims[0].claim_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(next.state, "last_resort_claimed");
-    assert!(next.consume_receipt.is_none());
+    assert_eq!(closed.state, "revoked");
+    assert_eq!(closed.outcome, active.outcome);
+    assert_eq!(closed.request_digest, active.request_digest);
+    for finalized in [consumed, expired] {
+        assert_eq!(
+            reopened
+                .get_peer_claim(&finalized.source_id, &finalized.claim_request_id)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(finalized)
+        );
+    }
 }
 
 pub(super) async fn keypackage_before_genesis(

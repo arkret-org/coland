@@ -9385,6 +9385,7 @@ mod realm_native_fixture {
         Lifecycle,
         Mls,
         MlsAdmission,
+        LastResortLedger,
         MlsBoundary(realm_actor_mls_fixture::BoundaryCase),
     }
 
@@ -9402,8 +9403,11 @@ mod realm_native_fixture {
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
         };
         let mls = !matches!(suite, NativeSuite::Lifecycle);
+        let ledger_contract = matches!(suite, NativeSuite::LastResortLedger);
         let (fixture, _governor_server) = Box::pin(network_fixture(pool.clone())).await;
-        boxed_step(|| super::native_read_evidence::account_reads(&fixture)).await;
+        if !ledger_contract {
+            boxed_step(|| super::native_read_evidence::account_reads(&fixture)).await;
+        }
         let factory = AppletAuthoringFactory {
             fixture,
             packages: Default::default(),
@@ -9506,8 +9510,12 @@ mod realm_native_fixture {
             arkret_wire::EventAdmissionSubmission::new(event.clone()),
         );
         let body = serde_json::to_value(&request).unwrap();
-        boxed_step(|| realm_creation_writer_failure_rolls_back(&factory.fixture, &package, &body))
+        if !ledger_contract {
+            boxed_step(|| {
+                realm_creation_writer_failure_rolls_back(&factory.fixture, &package, &body)
+            })
             .await;
+        }
         let send = |key: &'static str| {
             factory.fixture.service_post(
                 &package,
@@ -9535,58 +9543,61 @@ mod realm_native_fixture {
             committed.commit.stream_ref,
             arkret_wire::CommitStreamRef::RealmControl { .. }
         ));
-        let digest =
-            arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();
-        let wrong_governor = factory
-            .fixture
-            .state
-            .test_persistence()
-            .authority_commits()
-            .realm_actor_creation_replay(&event, &digest, &candidate.service_id)
-            .await
-            .unwrap_err();
-        assert!(wrong_governor.to_string().contains("stale_realm_authority"));
         let before = committed.commit.clone();
-        let (status, _) = send("realm-create-retry").await;
-        assert_eq!(status, StatusCode::OK);
-        let replay = factory
-            .fixture
-            .state
-            .test_persistence()
-            .authority_commits()
-            .committed_event(&event.event_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(replay.commit, before);
-        boxed_step(|| {
-            realm_creation_uniqueness_refuses_new_originals(
-                &factory.fixture,
-                &package,
-                &registration.event_id,
-                &grant_event,
-                &candidate,
-                &committed,
-                &native.archive,
-            )
-        })
-        .await;
-        boxed_step(|| {
-            realm_creation_quota_exhaustion(
-                &factory.fixture,
-                &package,
-                &registration.event_id,
-                &creation_grant,
-                &native.archive,
-            )
-        })
-        .await;
-        eprintln!("native lifecycle: private material");
-        Box::pin(private_material(&factory.fixture, &candidate, &before)).await;
-        boxed_step(|| {
-            realm_profile_control_and_writer_atomicity(&factory.fixture, &candidate, &before)
-        })
-        .await;
+        if !ledger_contract {
+            let digest =
+                arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&request).unwrap())
+                    .unwrap();
+            let wrong_governor = factory
+                .fixture
+                .state
+                .test_persistence()
+                .authority_commits()
+                .realm_actor_creation_replay(&event, &digest, &candidate.service_id)
+                .await
+                .unwrap_err();
+            assert!(wrong_governor.to_string().contains("stale_realm_authority"));
+            let (status, _) = send("realm-create-retry").await;
+            assert_eq!(status, StatusCode::OK);
+            let replay = factory
+                .fixture
+                .state
+                .test_persistence()
+                .authority_commits()
+                .committed_event(&event.event_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(replay.commit, before);
+            boxed_step(|| {
+                realm_creation_uniqueness_refuses_new_originals(
+                    &factory.fixture,
+                    &package,
+                    &registration.event_id,
+                    &grant_event,
+                    &candidate,
+                    &committed,
+                    &native.archive,
+                )
+            })
+            .await;
+            boxed_step(|| {
+                realm_creation_quota_exhaustion(
+                    &factory.fixture,
+                    &package,
+                    &registration.event_id,
+                    &creation_grant,
+                    &native.archive,
+                )
+            })
+            .await;
+            eprintln!("native lifecycle: private material");
+            Box::pin(private_material(&factory.fixture, &candidate, &before)).await;
+            boxed_step(|| {
+                realm_profile_control_and_writer_atomicity(&factory.fixture, &candidate, &before)
+            })
+            .await;
+        }
         eprintln!("native lifecycle: first Device");
         let device = if mls {
             let mut actions = vec![
@@ -9640,14 +9651,14 @@ mod realm_native_fixture {
                     })
                     .await
                 }
-                NativeSuite::MlsAdmission => {
+                NativeSuite::MlsAdmission | NativeSuite::LastResortLedger => {
                     boxed_step(|| {
                         realm_actor_mls_fixture::run_admission(
                             &factory.fixture,
                             &package,
                             &candidate,
                             &device,
-                            &native.archive,
+                            (!ledger_contract).then_some(&native.archive),
                         )
                     })
                     .await
@@ -9753,6 +9764,11 @@ pub async fn realm_native_continuous_registration_sources(pool: PgPool) {
 
 pub async fn realm_native_mls_admission(pool: PgPool) {
     realm_native_fixture::run_suite(pool, realm_native_fixture::NativeSuite::MlsAdmission).await;
+}
+
+pub async fn realm_native_last_resort_ledger(pool: PgPool) {
+    realm_native_fixture::run_suite(pool, realm_native_fixture::NativeSuite::LastResortLedger)
+        .await;
 }
 
 pub async fn realm_native_review_admission(pool: PgPool) {

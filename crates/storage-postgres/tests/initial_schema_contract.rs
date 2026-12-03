@@ -198,7 +198,9 @@ fn security_rotation_persists_its_authorizing_device_at_creation() {
         .and_then(|tail| tail.split(");").next())
         .expect("security_transactions table");
     assert!(security_transactions.contains("authorizing_device_id text"));
-    assert!(security_transactions.contains("kind = 'recovery' AND authorizing_device_id IS NULL"));
+    assert!(security_transactions.contains(
+        "kind = 'recovery' AND canonical_request IS NOT NULL AND authorizing_device_id IS NULL"
+    ));
     assert!(
         security_transactions
             .contains("kind = 'security_rotation' AND authorizing_device_id IS NOT NULL")

@@ -19,7 +19,7 @@ mod pcr_genesis;
 mod sql_fault_matrix;
 
 use arkret_models_collaboration::account_status::{
-    UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
+    AccountStatusRecord, UnsignedAccountStatusReceipt, UnsignedAccountStatusRecord,
 };
 use arkret_models_collaboration::objects::account_status::AccountStatus;
 use arkret_wire::*;
@@ -79,6 +79,79 @@ impl Fixture {
             native,
             hosting,
         }
+    }
+
+    async fn append_erasure_pending(
+        &self,
+        account: &AccountId,
+        realm: &RealmId,
+        at: chrono::DateTime<chrono::Utc>,
+        public: &arkret_signatures::PublicKeyMaterial,
+    ) -> AccountStatusRecord {
+        let key = ed25519_dalek::SigningKey::from_bytes(&self.native.producer.did_key_seed);
+        let method = DidUrl::new(&self.native.producer.did_key_id).unwrap();
+        let store = PgPersistenceStore::new(self.h.pool.clone());
+        let genesis = UnsignedAccountStatusRecord {
+            schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
+            account_authority_id: self.hosting.clone(),
+            account_id: account.clone(),
+            principal_control_realm_id: realm.clone(),
+            binding_version: 1,
+            status_sequence: 1,
+            previous_account_status_record_id: None,
+            status: AccountStatus::Active,
+            reason_code: None,
+            reason: None,
+            issued_at: at - chrono::Duration::milliseconds(1),
+            expires_at: None,
+        };
+        let append = async |unsigned: UnsignedAccountStatusRecord| {
+            let record = arkret_signatures::account_status::sign_account_status_record(
+                unsigned,
+                method.clone(),
+                &key,
+            )
+            .unwrap();
+            let receipt = arkret_signatures::account_status::sign_account_status_receipt(
+                UnsignedAccountStatusReceipt {
+                    receipt_id: format!("ak:receipt:{}", uuid::Uuid::now_v7())
+                        .parse()
+                        .unwrap(),
+                    account_status_record_id: record.account_status_record_id.clone(),
+                    record_digest: record.payload_digest().unwrap(),
+                    account_authority_id: self.hosting.clone(),
+                    account_id: account.clone(),
+                    status_sequence: record.status_sequence,
+                    receiver_id: self.hosting.clone(),
+                    accepted_at: record.issued_at,
+                    verification_method: method.clone(),
+                },
+                &key,
+            )
+            .unwrap();
+            arkret_signatures::account_status::verify_account_status_record(&record, public)
+                .unwrap();
+            arkret_signatures::account_status::verify_account_status_receipt(&receipt, public)
+                .unwrap();
+            assert!(matches!(
+                store
+                    .account_status_replicas()
+                    .append(&record, &receipt)
+                    .await
+                    .unwrap(),
+                AccountStatusReplicaAppend::Accepted(_)
+            ));
+            record
+        };
+        let active = append(genesis.clone()).await;
+        append(UnsignedAccountStatusRecord {
+            status_sequence: 2,
+            previous_account_status_record_id: Some(active.account_status_record_id),
+            status: AccountStatus::ErasurePending,
+            issued_at: at,
+            ..genesis
+        })
+        .await
     }
 
     async fn admit_g(&self) -> AuthoritySubmitResponseBody {
@@ -383,56 +456,12 @@ async fn accepted_terminal_record_before_h_account_exists_blocks_late_g_install_
     let holder = event.actor_id.as_account_id().unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let signing = ed25519_dalek::SigningKey::from_bytes(&fixture.native.producer.did_key_seed);
-    let method = DidUrl::new(&fixture.native.producer.did_key_id).unwrap();
-    let record = arkret_signatures::account_status::sign_account_status_record(
-        UnsignedAccountStatusRecord {
-            schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
-            account_authority_id: fixture.hosting.clone(),
-            account_id: holder.clone(),
-            principal_control_realm_id: event.realm_id.clone(),
-            binding_version: 1,
-            status_sequence: 1,
-            previous_account_status_record_id: None,
-            status: AccountStatus::ErasurePending,
-            reason_code: None,
-            reason: None,
-            issued_at: at,
-            expires_at: None,
-        },
-        method.clone(),
-        &signing,
-    )
-    .unwrap();
-    let receipt = arkret_signatures::account_status::sign_account_status_receipt(
-        UnsignedAccountStatusReceipt {
-            receipt_id: format!("ak:receipt:{}", uuid::Uuid::now_v7())
-                .parse()
-                .unwrap(),
-            account_status_record_id: record.account_status_record_id.clone(),
-            record_digest: record.payload_digest().unwrap(),
-            account_authority_id: record.account_authority_id.clone(),
-            account_id: holder.clone(),
-            status_sequence: 1,
-            receiver_id: fixture.hosting.clone(),
-            accepted_at: at,
-            verification_method: method,
-        },
-        &signing,
-    )
-    .unwrap();
     let public = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
         bytes: signing.verifying_key().to_bytes().to_vec(),
     };
-    arkret_signatures::account_status::verify_account_status_record(&record, &public).unwrap();
-    arkret_signatures::account_status::verify_account_status_receipt(&receipt, &public).unwrap();
-    assert!(matches!(
-        PgPersistenceStore::new(fixture.h.pool.clone())
-            .account_status_replicas()
-            .append(&record, &receipt)
-            .await
-            .unwrap(),
-        AccountStatusReplicaAppend::Accepted(_)
-    ));
+    fixture
+        .append_erasure_pending(holder, &event.realm_id, at, &public)
+        .await;
     let before = sql_fault_matrix::snapshot(&fixture.h.pool).await;
     let (bundle, freshness, keys) = fixture.certificate().await;
     let error = fixture
@@ -520,6 +549,11 @@ impl DeviceFixture {
             pcr.history.commits[index] = tx.commit.clone();
         }
         pcr.unit.validate().unwrap();
+        coland_storage_postgres::test_database::register_account(
+            &base.h.pool,
+            &pcr.history.account,
+        )
+        .await;
         pcr.admit_founding_device(&PgPersistenceStore::new(base.h.pool.clone()))
             .await
             .unwrap();
@@ -1035,42 +1069,6 @@ impl DeviceFixture {
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let method = DidUrl::new(&self.base.native.producer.did_key_id).unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&self.base.native.producer.did_key_seed);
-        let record = arkret_signatures::account_status::sign_account_status_record(
-            UnsignedAccountStatusRecord {
-                schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
-                account_authority_id: self.base.hosting.clone(),
-                account_id: account.clone(),
-                principal_control_realm_id: realm.clone(),
-                binding_version: 1,
-                status_sequence: 1,
-                previous_account_status_record_id: None,
-                status: AccountStatus::ErasurePending,
-                reason_code: None,
-                reason: None,
-                issued_at: at,
-                expires_at: None,
-            },
-            method.clone(),
-            &key,
-        )
-        .unwrap();
-        let receipt = arkret_signatures::account_status::sign_account_status_receipt(
-            UnsignedAccountStatusReceipt {
-                receipt_id: format!("ak:receipt:{}", uuid::Uuid::now_v7())
-                    .parse()
-                    .unwrap(),
-                account_status_record_id: record.account_status_record_id.clone(),
-                record_digest: record.payload_digest().unwrap(),
-                account_authority_id: record.account_authority_id.clone(),
-                account_id: account.clone(),
-                status_sequence: 1,
-                receiver_id: self.base.hosting.clone(),
-                accepted_at: at,
-                verification_method: method.clone(),
-            },
-            &key,
-        )
-        .unwrap();
         let document = arkret_identity::authenticated_service_document_at(
             &self.service_resolution,
             &self.base.hosting,
@@ -1084,18 +1082,11 @@ impl DeviceFixture {
         let public = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: public.to_bytes().to_vec(),
         };
-        arkret_signatures::account_status::verify_account_status_record(&record, &public).unwrap();
-        arkret_signatures::account_status::verify_account_status_receipt(&receipt, &public)
-            .unwrap();
+        let record = self
+            .base
+            .append_erasure_pending(account, realm, at, &public)
+            .await;
         let store = PgPersistenceStore::new(self.base.h.pool.clone());
-        assert!(matches!(
-            store
-                .account_status_replicas()
-                .append(&record, &receipt)
-                .await
-                .unwrap(),
-            AccountStatusReplicaAppend::Accepted(_)
-        ));
         let pending = AccountErasureExecution {
             receiver_id: self.base.hosting.clone(),
             account_authority_id: record.account_authority_id.clone(),

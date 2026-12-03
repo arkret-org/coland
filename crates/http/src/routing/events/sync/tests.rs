@@ -298,7 +298,7 @@ async fn accepted_leave_preserves_the_ordinary_unavailable_continuation() {
         .member_state(&state, store.as_ref(), &peer.history, account, "leave")
         .await;
     assert!(
-        super::current_details::continuation_heads_covered(&state, account, &body, &after)
+        super::current_details::continuation_heads_covered(&state, None, account, &body, &after)
             .await
             .unwrap()
     );

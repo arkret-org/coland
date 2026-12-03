@@ -953,6 +953,11 @@ async fn current_contact_cas_and_frozen_response_rollback_together_on_conflictin
         created_at: at,
         expires_at: at + chrono::Duration::days(1),
     };
+    coland_storage_postgres::test_database::register_account(
+        &requested.pool,
+        result.authenticated_actor.as_account_id().unwrap(),
+    )
+    .await;
     keys.record(&result).await.unwrap();
     let mut candidate = original.clone();
     candidate.updated_at += chrono::Duration::milliseconds(1);

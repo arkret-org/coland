@@ -208,36 +208,6 @@ async fn contract_station(pool: &PgPool) -> DidCoreId {
     DidCoreId::new(station.station_id).unwrap()
 }
 
-fn page_fixture(
-    id: &str,
-    actor: &arkret_wire::ActorId,
-    series: &str,
-    sequence: u64,
-    previous: Option<&str>,
-) -> serde_json::Value {
-    let mut page = serde_json::json!({
-        "backup_id":id, "actor_id":actor, "backup_kind":"secret_storage", "backup_version":"kb_1",
-        "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "domain_separation":{"subdomain":"secret_storage"},
-        "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
-        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
-        "signature_proof":{
-            "device_id":"ak:device:01904100-0000-7000-8000-000000000001",
-            "verification_method":"did:web:backup.example#device-signer",
-            "signature_algorithm":"Ed25519", "signature":"AAAA",
-            "device_authorize_event_id":"ak:event:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD"
-        }
-    });
-    if let Some(previous) = previous {
-        page["supersedes_id"] = serde_json::json!(previous);
-        page["supersedes_digest"] = serde_json::json!(
-            "sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c"
-        );
-    }
-    page
-}
-
 fn hash(value: &str) -> Hash {
     Hash::new(arkret_canonical::sha256_digest(value.as_bytes())).unwrap()
 }
@@ -1033,19 +1003,24 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let station = contract_station(&pool).await;
-    let fixture = fixture(&station);
+    let principal = coland_test_support::pcr_genesis::PcrGenesisFixture::new(
+        device_history_fixture::did_web_station(&station),
+    );
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    principal
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
+    principal.admit_founding_device(&persistence).await.unwrap();
+    let fixture = &principal.history;
     let account = fixture.account.clone();
     let authorizer = fixture.founding_device_id.clone();
     let device_method = fixture.device_verification_method.clone();
     let device_seed = fixture.founding_device_signing_seed;
     let station_did = fixture.station_did.clone();
-    let genesis = assemble(station.clone(), fixture);
+    let genesis = &principal.unit;
     let realm_id = genesis.submission.pcr_realm_id.clone();
     let at = genesis.transactions[1].commit.committed_at;
-    PgAuthorityCommitStore { pool: pool.clone() }
-        .admit_pcr_genesis_unit(&genesis, at)
-        .await
-        .unwrap();
     let device_status = PgDeviceRevocationStore { pool: pool.clone() };
     assert!(
         device_status
@@ -1114,24 +1089,45 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             .is_err()
     );
 
-    let actor = arkret_wire::ActorId::account(account.clone());
-    let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
-    let first_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let second_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    backups
-        .put(
-            first_id.clone(),
-            page_fixture(&first_id, &actor, &series, 0, None),
-        )
-        .await
-        .unwrap();
-    backups
-        .put(
-            second_id.clone(),
-            page_fixture(&second_id, &actor, &series, 1, Some(&first_id)),
-        )
-        .await
-        .unwrap();
+    let author = PointerAuthor {
+        account: account.clone(),
+        realm_id: realm_id.clone(),
+        method: device_method.clone(),
+        seed: device_seed,
+    };
+    let series = BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
+    let founding_event = &genesis.transactions[1].event.event_id;
+    let first = signed_backup(
+        &author,
+        &authorizer,
+        founding_event,
+        &series,
+        0,
+        None,
+        device_seed,
+        at,
+    );
+    let second = signed_backup(
+        &author,
+        &authorizer,
+        founding_event,
+        &series,
+        1,
+        Some(&first),
+        device_seed,
+        at,
+    );
+    let first_id = first.backup_id.to_string();
+    let second_id = second.backup_id.to_string();
+    for backup in [&first, &second] {
+        backups
+            .put(
+                backup.backup_id.to_string(),
+                serde_json::to_value(backup).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
     let mut first_query = list_query.clone();
     first_query.limit = 1;
     let first_page = backups
@@ -1144,7 +1140,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     assert_eq!(first_page.page.payloads[0]["backup_id"], first_id);
     first_query.after = Some(KeyBackupListPosition {
         backup_kind: "secret_storage".to_owned(),
-        series_id: series,
+        series_id: series.to_string(),
         series_sequence: 0,
         backup_id: first_id,
     });
@@ -1241,12 +1237,6 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         },
     )
     .unwrap();
-    let author = PointerAuthor {
-        account: account.clone(),
-        realm_id: realm_id.clone(),
-        method: device_method.clone(),
-        seed: device_seed,
-    };
     let new_series_id =
         BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
     let envelope = signed_backup(
@@ -1257,6 +1247,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         0,
         None,
         device_seed,
+        at,
     );
     let backup =
         |_suffix: &str| BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap();
@@ -2715,7 +2706,16 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
     use coland_storage::{KeyBackupActiveSeriesCommitOutcome, KeyBackupActiveSeriesCommitWrite};
 
     let (pool, station) = contract_store().await;
-    let fixture = fixture(&station);
+    let principal = coland_test_support::pcr_genesis::PcrGenesisFixture::new(
+        device_history_fixture::did_web_station(&station),
+    );
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    principal
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
+    principal.admit_founding_device(&persistence).await.unwrap();
+    let fixture = &principal.history;
     let account = fixture.account.clone();
     let realm_id = RealmId::new(fixture.events[0].realm_id.to_string()).unwrap();
     let did = fixture.did.clone();
@@ -2727,12 +2727,8 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         method: fixture.device_verification_method.clone(),
         seed: fixture.founding_device_signing_seed,
     };
-    let genesis = assemble(station.clone(), fixture);
+    let genesis = &principal.unit;
     let at = genesis.transactions[1].commit.committed_at;
-    PgAuthorityCommitStore { pool: pool.clone() }
-        .admit_pcr_genesis_unit(&genesis, at)
-        .await
-        .unwrap();
     let authority = genesis.transactions[1].expected_authority.clone();
     let authorize_a = genesis.transactions[1].event.event_id.clone();
     let status = PgDeviceRevocationStore { pool: pool.clone() };
@@ -2887,6 +2883,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         0,
         None,
         author_a.seed,
+        at,
     );
     let rotation_pointer = author_a.event(
         author_a.record(
@@ -3263,18 +3260,23 @@ fn signed_backup(
     sequence: u64,
     predecessor: Option<&arkret_models_crypto::KeyBackup>,
     signing_seed: [u8; 32],
+    created_at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_models_crypto::KeyBackup {
-    let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let mut value = page_fixture(
-        &backup_id,
-        &arkret_wire::ActorId::account(author.account.clone()),
-        series.as_str(),
-        sequence,
-        None,
-    );
-    value["signature_proof"]["device_id"] = serde_json::json!(device_id);
-    value["signature_proof"]["verification_method"] = serde_json::json!(author.method);
-    value["signature_proof"]["device_authorize_event_id"] = serde_json::json!(authorize_event_id);
+    let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 24]>());
+    let mut value = serde_json::json!({
+        "backup_id":format!("ak:backup:{}", uuid::Uuid::now_v7()), "actor_id":arkret_wire::ActorId::account(author.account.clone()), "backup_kind":"secret_storage", "backup_version":"kb_1",
+        "created_at":arkret_canonical::format_timestamp_canonical(created_at), "series_id":series, "series_sequence":sequence,
+        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":nonce}},
+        "domain_separation":{"subdomain":"secret_storage"},
+        "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
+        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
+        "signature_proof":{
+            "device_id":device_id,
+            "verification_method":author.method,
+            "signature_algorithm":"Ed25519", "signature":"AAAA",
+            "device_authorize_event_id":authorize_event_id
+        }
+    });
     if let Some(previous) = predecessor {
         value["supersedes_id"] = serde_json::json!(previous.backup_id);
         value["supersedes_digest"] = serde_json::json!(arkret_canonical::sha256_digest(
@@ -3371,7 +3373,16 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
     };
 
     let (pool, station) = contract_store().await;
-    let fixture = fixture(&station);
+    let principal = coland_test_support::pcr_genesis::PcrGenesisFixture::new(
+        device_history_fixture::did_web_station(&station),
+    );
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    principal
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
+    principal.admit_founding_device(&persistence).await.unwrap();
+    let fixture = &principal.history;
     let account = fixture.account.clone();
     let realm_id = RealmId::new(fixture.events[0].realm_id.to_string()).unwrap();
     let station_did = fixture.station_did.clone();
@@ -3382,12 +3393,8 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
         method: fixture.device_verification_method.clone(),
         seed: fixture.founding_device_signing_seed,
     };
-    let genesis = assemble(station.clone(), fixture);
+    let genesis = &principal.unit;
     let at = genesis.transactions[1].commit.committed_at;
-    PgAuthorityCommitStore { pool: pool.clone() }
-        .admit_pcr_genesis_unit(&genesis, at)
-        .await
-        .unwrap();
     let authority = genesis.transactions[1].expected_authority.clone();
     let authorize_a = genesis.transactions[1].event.event_id.clone();
     let status = PgDeviceRevocationStore { pool: pool.clone() };
@@ -3405,7 +3412,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             recipient_queue_capacity: 0,
         };
 
-    // Two further devices B and C, both approved by A under generation 1.
+    // A approves a separate target for each rotation under generation 1.
     let mut head = genesis.transactions[1].commit.clone();
     let mut install = async |seed: [u8; 32], hpke: [u8; 32]| {
         let device = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
@@ -3450,6 +3457,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
     };
     let device_b = install([97; 32], [7; 32]).await;
     let device_c = install([98; 32], [8; 32]).await;
+    let device_d = install([99; 32], [9; 32]).await;
     let now = head.committed_at;
 
     // A selects the first series; it holds one old envelope.
@@ -3487,6 +3495,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
         0,
         None,
         author_a.seed,
+        at,
     );
     backups
         .put(
@@ -3531,6 +3540,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             0,
             None,
             signing_seed,
+            at,
         );
         let second = signed_backup(
             &author_a,
@@ -3540,6 +3550,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             1,
             Some(&first),
             signing_seed,
+            at,
         );
         let pointer = author_a.event(
             author_a.record(
@@ -3667,11 +3678,11 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
 
     // A rotation whose replacement envelopes are not signed by A's key is
     // refused by the upload unit with no envelope, step or attempt written.
-    let (forged, forged_series, ..) = rotation(&device_c, [0x66; 32]).await;
+    let (forged, forged_series, _, forged_cut) = rotation(&device_c, [0x66; 32]).await;
     let (forged_next, forged_outcome) = with_rotation_step(
         &forged,
         &station,
-        now,
+        forged_cut.committed_at,
         SecurityTransactionStep::UploadNewMaterial,
     );
     let before = rotation_footprint(
@@ -3708,13 +3719,65 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
         .unwrap();
     assert_eq!(unchanged.rotation().unwrap().accepted_steps.len(), 1);
     // The worker then stops the rotation; its accepted revoke stays.
-    let mut aborted = unchanged;
-    aborted.rotation_mut().unwrap().terminal_outcome =
-        Some(SecurityTransactionTerminalOutcome::Aborted {
-            completed_at: now,
-            reason_code: Some("proof_invalid".to_owned()),
+    let abort = async |mut record: SecurityTransactionRecord, reason: &str| {
+        let rotation = record.rotation_mut().unwrap();
+        let completed_at = rotation.accepted_steps.last().unwrap().accepted_at;
+        rotation.terminal_outcome = Some(SecurityTransactionTerminalOutcome::Aborted {
+            completed_at,
+            reason_code: Some(reason.to_owned()),
         });
-    transactions.update(aborted).await.unwrap();
+        transactions.update(record).await.unwrap();
+    };
+    abort(unchanged, "proof_invalid").await;
+
+    // A separate signed first backup already occupies the replacement series.
+    // Its immutable admission survives the failed upload. A subsequent plan
+    // must reserve fresh identities and a fresh series.
+    let (conflicted, occupied_series, _, conflict_cut) = rotation(&device_d, author_a.seed).await;
+    let existing = signed_backup(
+        &author_a,
+        &device_a,
+        &authorize_a,
+        &occupied_series,
+        0,
+        None,
+        author_a.seed,
+        at,
+    );
+    let existing_payload = serde_json::to_value(&existing).unwrap();
+    backups
+        .put(existing.backup_id.to_string(), existing_payload.clone())
+        .await
+        .unwrap();
+    let conflict_id = &conflicted.rotation().unwrap().transaction_id;
+    let before = rotation_footprint(&pool, &occupied_series, conflict_id).await;
+    let (next, outcome) = with_rotation_step(
+        &conflicted,
+        &station,
+        conflict_cut.committed_at,
+        SecurityTransactionStep::UploadNewMaterial,
+    );
+    let conflict = transactions
+        .commit_rotation_upload(RotationUploadCommitWrite {
+            transaction: next,
+            step_outcome: outcome,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        conflict.conflict_code(),
+        Some(coland_storage::ConflictCode::DuplicateConflict),
+        "{conflict}"
+    );
+    assert_eq!(
+        rotation_footprint(&pool, &occupied_series, conflict_id).await,
+        before
+    );
+    assert_eq!(
+        backups.get(existing.backup_id.as_str()).await.unwrap(),
+        Some(existing_payload)
+    );
+    abort(conflicted, "duplicate_conflict").await;
 
     // The genuine rotation revokes B.
     let (decided, series, pointer, covering) = rotation(&device_b, author_a.seed).await;
@@ -3760,49 +3823,6 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             .await
             .is_err()
     );
-    // A reserved id that already holds other bytes refuses the whole upload.
-    let reserved_id = &plan.backup_rotations[0].binding.new_backups[0].backup_id;
-    let squatter = {
-        let mut value = serde_json::to_value(signed_backup(
-            &author_a,
-            &device_a,
-            &authorize_a,
-            &BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap(),
-            0,
-            None,
-            author_a.seed,
-        ))
-        .unwrap();
-        value["backup_id"] = serde_json::json!(reserved_id);
-        value
-    };
-    backups
-        .put(reserved_id.to_string(), squatter.clone())
-        .await
-        .unwrap();
-    let before = rotation_footprint(&pool, &series, &transaction_id).await;
-    let squatted = transactions
-        .commit_rotation_upload(RotationUploadCommitWrite {
-            transaction: upload_next.clone(),
-            step_outcome: upload_outcome.clone(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        squatted.conflict_code(),
-        Some(coland_storage::ConflictCode::DuplicateConflict),
-        "{squatted}"
-    );
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        before
-    );
-    assert_eq!(
-        backups.get(reserved_id.as_str()).await.unwrap(),
-        Some(squatter)
-    );
-    assert!(backups.delete(reserved_id.as_str()).await.unwrap());
-
     // Upload: both envelopes and accepted_steps[1] in one write.
     let uploaded = transactions
         .commit_rotation_upload(RotationUploadCommitWrite {
@@ -5296,10 +5316,39 @@ fn declared_pcr_id(label: &str) -> RealmId {
     ))
 }
 
+async fn provision_controller(
+    pool: &PgPool,
+    station_did: arkret_wire::Did,
+) -> (
+    coland_test_support::pcr_genesis::PcrGenesisFixture,
+    arkret_wire::RealmCommit,
+    arkret_models_crypto::AgentHistoryCustody,
+) {
+    let controller = coland_test_support::pcr_genesis::PcrGenesisFixture::new(station_did.clone());
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    controller
+        .register_private_owner(&persistence)
+        .await
+        .unwrap();
+    controller
+        .admit_founding_device(&persistence)
+        .await
+        .unwrap();
+    let (head, custody) = coland_test_support::agent_origin::admit_controller_history_custody(
+        pool,
+        &controller,
+        &DidUrl::new(format!("{station_did}#authority")).unwrap(),
+        &SigningKey::from_bytes(&[83; 32]),
+    )
+    .await;
+    (controller, head, custody)
+}
+
 /// One controller-signed `ak.agent.provision` in the controller's own PCR.
 #[allow(clippy::too_many_arguments)]
 fn agent_provision_event(
     controller: &arkret_wire::AccountId,
+    custody: &arkret_models_crypto::AgentHistoryCustody,
     realm_id: &RealmId,
     method: &DidUrl,
     seed: [u8; 32],
@@ -5319,6 +5368,7 @@ fn agent_provision_event(
         serde_json::json!({
             "schema": "ak.schema.agent_provision.v1",
             "agent_id": agent_id,
+            "history_custody": custody,
             "controller_principal_id": controller.principal_id,
             "principal_control_realm_id": agent_pcr_id,
             "controller_authorization_ref": "did:webvh:z6mkfixture:agent.example#managed-controller",
@@ -5343,27 +5393,23 @@ async fn agent_provision_commits_four_families_or_none() {
 
     let (pool, station) = contract_store().await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    let admit_genesis = async |fixture: DeviceHistoryFixture| {
-        let genesis = assemble(station.clone(), fixture);
-        store
-            .admit_pcr_genesis_unit(&genesis, genesis.transactions[1].commit.committed_at)
-            .await
-            .unwrap();
-        genesis
-    };
-    let controller_fixture = fixture(&station);
+    let (controller_pcr, controller_head, custody) =
+        provision_controller(&pool, device_history_fixture::did_web_station(&station)).await;
+    let controller_fixture = &controller_pcr.history;
     let controller = controller_fixture.account.clone();
     let controller_realm = RealmId::new(controller_fixture.events[0].realm_id.to_string()).unwrap();
     let method = controller_fixture.device_verification_method.clone();
     let seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
-    let controller_genesis = admit_genesis(controller_fixture).await;
-    let other_fixture = fixture(&station);
+    let controller_genesis = &controller_pcr.unit;
+    let (other_pcr, other_head, other_custody) =
+        provision_controller(&pool, device_history_fixture::did_web_station(&station)).await;
+    let other_fixture = &other_pcr.history;
     let other = other_fixture.account.clone();
     let other_realm = RealmId::new(other_fixture.events[0].realm_id.to_string()).unwrap();
     let other_method = other_fixture.device_verification_method.clone();
     let other_seed = other_fixture.founding_device_signing_seed;
-    let other_genesis = admit_genesis(other_fixture).await;
+    let other_genesis = &other_pcr.unit;
 
     let tx = |authority: &coland_storage::CurrentRealmAuthority,
               event: arkret_wire::Event,
@@ -5381,8 +5427,7 @@ async fn agent_provision_commits_four_families_or_none() {
         .expected_authority
         .clone();
     let other_authority = other_genesis.transactions[1].expected_authority.clone();
-    let head = controller_genesis.transactions[1].commit.clone();
-    let other_head = other_genesis.transactions[1].commit.clone();
+    let head = controller_head;
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let admit = async |authority: &coland_storage::CurrentRealmAuthority,
                        event: &arkret_wire::Event,
@@ -5405,6 +5450,7 @@ async fn agent_provision_commits_four_families_or_none() {
     let provision = |agent: &DidCoreId, pcr: &RealmId, slug: &str, payload_at| {
         agent_provision_event(
             &controller,
+            &custody,
             &controller_realm,
             &method,
             seed,
@@ -5518,6 +5564,7 @@ async fn agent_provision_commits_four_families_or_none() {
     );
     let foreign = agent_provision_event(
         &other,
+        &other_custody,
         &other_realm,
         &other_method,
         other_seed,
@@ -5585,13 +5632,15 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
             .unwrap();
         genesis
     };
-    let controller_fixture = fixture(&station);
+    let (controller_pcr, controller_head, custody) =
+        provision_controller(&pool, device_history_fixture::did_web_station(&station)).await;
+    let controller_fixture = &controller_pcr.history;
     let controller = controller_fixture.account.clone();
     let controller_realm = RealmId::new(controller_fixture.events[0].realm_id.to_string()).unwrap();
     let controller_method = controller_fixture.device_verification_method.clone();
     let controller_seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
-    let controller_genesis = admit_genesis(controller_fixture).await;
+    let controller_genesis = &controller_pcr.unit;
     // The endorsed subject: the profile unit decides accountability by the
     // profile principal, which the provision names as its agent_id.
     let agent_fixture = fixture(&station);
@@ -5617,14 +5666,14 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         .expected_authority
         .clone();
     let agent_authority = agent_genesis.transactions[1].expected_authority.clone();
-    let controller_head = controller_genesis.transactions[1].commit.clone();
     let agent_head = agent_genesis.transactions[1].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let realms = [&controller_realm, &agent_realm];
-    let t0 = agent_head.committed_at;
+    let t0 = controller_head.committed_at.max(agent_head.committed_at);
 
     let before_authorization = agent_provision_event(
         &controller,
+        &custody,
         &controller_realm,
         &controller_method,
         controller_seed,
@@ -5665,6 +5714,7 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
     );
     let provision = agent_provision_event(
         &controller,
+        &custody,
         &controller_realm,
         &controller_method,
         controller_seed,
@@ -5875,14 +5925,9 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         .await
         .unwrap();
     drop(conn);
-    let store = PgAuthorityCommitStore { pool: pool.clone() };
-    let controller_fixture = DeviceHistoryFixture::new_with(
-        historical_station.did.clone(),
-        DeviceHistoryFixtureOptions {
-            local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
-            ..Default::default()
-        },
-    );
+    let (controller_pcr, controller_head, custody) =
+        provision_controller(&pool, historical_station.did.clone()).await;
+    let controller_fixture = &controller_pcr.history;
     historical_control_source::register_device(
         &controller_fixture.account,
         &controller_fixture.founding_device_id,
@@ -5893,18 +5938,11 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
     let method = controller_fixture.device_verification_method.clone();
     let seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
-    let controller_genesis = assemble(station.clone(), controller_fixture);
-    store
-        .admit_pcr_genesis_unit(
-            &controller_genesis,
-            controller_genesis.transactions[1].commit.committed_at,
-        )
-        .await
-        .unwrap();
+    let controller_genesis = &controller_pcr.unit;
     let controller_authority = controller_genesis.transactions[1]
         .expected_authority
         .clone();
-    let head = controller_genesis.transactions[1].commit.clone();
+    let head = controller_head;
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
 
     let agent_did = arkret_wire::Did::new(format!(
@@ -5996,6 +6034,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
     // The controller provisions the Agent, forward-declaring this realm id.
     let provision = agent_provision_event(
         &controller,
+        &custody,
         &controller_realm,
         &method,
         seed,
@@ -6184,13 +6223,9 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             .unwrap();
         genesis
     };
-    let controller_fixture = DeviceHistoryFixture::new_with(
-        historical_station.did.clone(),
-        DeviceHistoryFixtureOptions {
-            local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
-            ..Default::default()
-        },
-    );
+    let (controller_pcr, controller_head, custody) =
+        provision_controller(&pool, historical_station.did.clone()).await;
+    let controller_fixture = &controller_pcr.history;
     historical_control_source::register_device(
         &controller_fixture.account,
         &controller_fixture.founding_device_id,
@@ -6202,7 +6237,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
     let controller_device = controller_fixture.founding_device_id.clone();
-    let controller_genesis = admit_genesis(controller_fixture).await;
     let stranger_fixture = DeviceHistoryFixture::new_with(
         historical_station.did.clone(),
         DeviceHistoryFixtureOptions {
@@ -6219,7 +6253,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let stranger_method = stranger_fixture.device_verification_method.clone();
     let stranger_seed = stranger_fixture.founding_device_signing_seed;
     admit_genesis(stranger_fixture).await;
-    let head = controller_genesis.transactions[1].commit.clone();
+    let head = controller_head;
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let tx = |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| {
         let authority = coland_storage::CurrentRealmAuthority {
@@ -6284,6 +6318,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let agent_pcr = RealmId::from_event_id(&genesis.event_id);
     let mut provision = agent_provision_event(
         &controller,
+        &custody,
         &controller_realm,
         &method,
         seed,

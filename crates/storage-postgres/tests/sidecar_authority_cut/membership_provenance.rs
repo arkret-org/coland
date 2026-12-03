@@ -523,81 +523,76 @@ async fn assert_project_and_home_reads(
         }
     }
 
-    let private_snapshot = store
-        .issue_realm_state_snapshot_for_account(home, controller, &station.core, &sign)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        store
-            .issued_realm_state_snapshot(
-                home,
-                controller,
-                &private_snapshot.snapshot_id,
-                &station.core
-            )
-            .await
-            .unwrap()
-            .as_ref(),
-        Some(&private_snapshot),
-    );
-    let private_stream = &fixture.sidecar_head.commit.stream_ref;
-    assert!(
-        private_snapshot
-            .visible_stream_heads
-            .iter()
-            .any(|head| &head.stream_ref == private_stream
-                && head.commit_id == fixture.sidecar_head.commit.commit_id)
-    );
-    assert!(
-        private_snapshot
-            .retention_and_history_floor
-            .stream_floors
-            .iter()
-            .any(|floor| &floor.stream_ref == private_stream
-                && floor.oldest_position
-                    == fixture.genesis.authority_commit.commit.stream_position)
-    );
-    for stream in [&fixture.create.commit.stream_ref, private_stream] {
-        let request = scan_request(stream);
-        let AccountStreamScan::Page(page) = store
-            .scan_stream_for_account(&request, controller, &station.core)
-            .await
-            .unwrap()
-        else {
-            panic!("owner must receive local history")
-        };
-        page.validate_for_request(&request).unwrap();
-        assert!(!page.truncated);
-        for original in private_originals
-            .iter()
-            .filter(|tx| &tx.commit.stream_ref == stream)
-        {
-            assert!(
-                page.committed_events
-                    .iter()
-                    .any(|item| item.reducer_input() == Some(&original.event)
-                        && item.commit() == &original.commit)
-            );
-        }
-    }
-
-    // A project founder with no private enrollment cannot enumerate the
-    // owner's streams, read the owner's issued snapshot, or scan private history.
     let before = stored(fixture).await;
     let ledger_before = snapshot_ledger(&fixture.owner.pool).await;
+    let cut = store
+        .sidecar_participant_authority_cut(home, &fixture.sidecar, controller)
+        .await
+        .unwrap()
+        .expect("H has accepted the owner's private Sidecar definition");
+    assert_eq!(&cut.controller_account_id, controller);
+    assert_eq!(&cut.realm_id, home);
+    assert_eq!(cut.sidecar_id, fixture.sidecar);
     assert!(
-        store
-            .issued_realm_state_snapshot(
-                home,
-                project_member,
-                &private_snapshot.snapshot_id,
-                &station.core
-            )
-            .await
-            .unwrap()
-            .is_none()
+        cut.visible_stream_heads
+            .iter()
+            .any(|head| head.stream_ref == fixture.create.commit.stream_ref
+                && head.commit_id == fixture.create.commit.commit_id
+                && head.stream_position == fixture.create.commit.stream_position)
     );
+    let private_stream = &fixture.sidecar_head.commit.stream_ref;
+    let coland_storage::AccountRealmStreamList::Listed(heads) = store
+        .list_realm_streams_for_account(home, controller, &station.core)
+        .await
+        .unwrap()
+    else {
+        panic!("H must list the owner's private stream")
+    };
+    let head = heads
+        .iter()
+        .find(|head| &head.stream_ref == private_stream)
+        .unwrap();
+    assert_eq!(head.head_commit_ref, fixture.sidecar_head.commit.commit_id);
+    assert_eq!(
+        head.next_position,
+        fixture.sidecar_head.commit.stream_position + 1
+    );
+    let floor = head.readable_floor.as_ref().unwrap();
+    assert_eq!(
+        floor.oldest_position,
+        fixture.genesis.authority_commit.commit.stream_position
+    );
+    assert_eq!(
+        floor.floor_commit_id,
+        fixture.genesis.authority_commit.commit.commit_id
+    );
+
+    let request = scan_request(private_stream);
+    let AccountStreamScan::Page(page) = store
+        .scan_stream_for_account(&request, controller, &station.core)
+        .await
+        .unwrap()
+    else {
+        panic!("the owner must receive the locally authorized private stream")
+    };
+    page.validate_for_request(&request).unwrap();
+    assert!(!page.truncated);
+    for original in [&fixture.genesis.authority_commit, &fixture.sidecar_head] {
+        assert!(
+            page.committed_events
+                .iter()
+                .any(|item| item.reducer_input() == Some(&original.event)
+                    && item.commit() == &original.commit)
+        );
+    }
+
+    assert!(matches!(
+        store
+            .scan_stream_for_peer(&request, &station.core, &station.core)
+            .await
+            .unwrap(),
+        coland_storage::PeerStreamScan::NotAuthorized
+    ));
     assert!(matches!(
         store
             .list_realm_streams_for_account(home, project_member, &station.core)
@@ -612,18 +607,14 @@ async fn assert_project_and_home_reads(
             .unwrap(),
         AccountStreamScan::NotAuthorized
     ));
-    assert!(
-        store
-            .issue_realm_state_snapshot_for_account(
-                home,
-                project_member,
-                &station.core,
-                &|_| panic!("unauthorized snapshot cannot reach signing")
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    for account in [controller, project_member] {
+        assert!(matches!(
+            store.issue_realm_state_snapshot_for_account(home, account, &station.core,
+                &|_| panic!("the general snapshot must not sign the owner's PCR")).await,
+            Err(coland_storage::PersistenceError::SchemaViolation(reason))
+                if reason == "snapshot disclosure is unproved: a current family outside the disclosure subset has a row"
+        ));
+    }
     assert_eq!(snapshot_ledger(&fixture.owner.pool).await, ledger_before);
     assert_eq!(stored(fixture).await, before);
 }

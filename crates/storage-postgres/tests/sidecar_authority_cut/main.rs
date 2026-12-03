@@ -750,15 +750,27 @@ async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_
         )
         .unwrap()
     );
-    let snapshot = store
-        .realm_state_snapshot_material_for_account(realm_id, &controller)
+    let (device_cut, effective, group, ready) = store
+        .sidecar_access_cut(
+            realm_id,
+            &sidecar,
+            &controller,
+            &principal.history.founding_device_id,
+        )
         .await
         .unwrap()
-        .unwrap();
-    assert!(snapshot.current_state_entries.iter().any(
-        |row| matches!(row, arkret_wire::CurrentState::Value {
-        selector: arkret_wire::CurrentSelector::Sidecar { sidecar_id }, ..
-    } if sidecar_id == &sidecar)
+        .expect("the original owner's device has a private Sidecar view at H");
+    assert_eq!(device_cut, cut);
+    assert_eq!(device_cut.sidecar_id, sidecar);
+    assert_eq!(device_cut.realm_id, *realm_id);
+    assert_eq!(device_cut.controller_account_id, controller);
+    assert!(effective.is_empty());
+    assert!(group.is_none());
+    assert!(!ready);
+    assert!(matches!(
+        store.realm_state_snapshot_material_for_account(realm_id, &controller).await,
+        Err(coland_storage::PersistenceError::SchemaViolation(reason))
+            if reason == "snapshot disclosure is unproved: a current family outside the disclosure subset has a row"
     ));
     let another_station = AccountId::new(
         controller.principal_id.clone(),
@@ -2838,11 +2850,28 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
     );
     let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
     uow.commit_event(join).await.unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);
+    let method = arkret_wire::DidUrl::new(format!("{did}#authority")).unwrap();
+    let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
+        coland_services::authority_commit::build_signed_realm_state_snapshot(
+            material,
+            method.clone(),
+            &key,
+            chrono::Utc::now(),
+        )
+        .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
+    };
     let snapshot = store
-        .realm_state_snapshot_material_for_account(&realm, controller)
+        .issue_stream_history_snapshot_for_account(&realm, controller, &station, &stream, None, &sign)
         .await
-        .unwrap()
-        .unwrap();
+        .expect("H must issue the owner's exact private stream history")
+        .expect("the accepted Sidecar stream has a readable prefix");
+    assert_eq!(
+        snapshot.purpose,
+        arkret_wire::RealmSnapshotPurpose::StreamHistory
+    );
+    snapshot.validate_purpose().unwrap();
+    assert!(snapshot.require_full_recovery().is_err());
     let foreign_snapshot = store
         .realm_state_snapshot_material_for_account(&project, &foreign)
         .await
@@ -2883,33 +2912,17 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
                 }
             ))
     );
-    let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);
-    let method = arkret_wire::DidUrl::new(format!("{did}#authority")).unwrap();
-    let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
-        coland_services::authority_commit::build_signed_realm_state_snapshot(
-            material,
-            method.clone(),
-            &key,
-            chrono::Utc::now(),
-        )
-        .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
-    };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let issued = store
-        .issue_realm_state_snapshot_for_account(&realm, controller, &station, &sign)
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
         store
-            .issued_realm_state_snapshot(&realm, controller, &issued.snapshot_id, &station)
+            .issued_realm_state_snapshot(&realm, controller, &snapshot.snapshot_id, &station)
             .await
             .unwrap(),
-        Some(issued.clone())
+        Some(snapshot.clone())
     );
     assert!(
         store
-            .issued_realm_state_snapshot(&realm, &foreign, &issued.snapshot_id, &station)
+            .issued_realm_state_snapshot(&realm, &foreign, &snapshot.snapshot_id, &station)
             .await
             .unwrap()
             .is_none()
@@ -3023,18 +3036,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
                 .unwrap(),
             AccountStreamScan::NotAuthorized
         ));
-        let coland_storage::PeerStreamScan::Page(peer) = store
-            .scan_stream_for_peer(&request, &station, &station)
-            .await
-            .unwrap()
-        else {
-            panic!("controller Station's peer scan must be served")
-        };
-        peer.validate_for_request(&request).unwrap();
-        assert_eq!(
-            peer.committed_events[0].commit(),
-            &attach.authority_commit.commit
-        );
+        // A Station credential alone cannot read personal Sidecar history, even at H.
         assert!(matches!(
             store
                 .scan_stream_for_peer(&request, &foreign.station_id, &station)
@@ -3044,8 +3046,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         ));
     }
     fixture_future(|| async {
-        // A nonempty tail extends the issued private head, retaining exact
-        // parent Realm authorization sources instead of an empty dependency list.
+        // The bounded tail depends only on the private definition H accepted.
         let mut event = ordinary_realm::event_for_actor(
             EventKind::SidecarContextAttach,
             arkret_wire::ScopeRef::Sidecar { realm_id:realm.clone(), sidecar_id:sidecar.clone() },
@@ -3058,7 +3059,7 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         ordinary_realm::reseal(&mut event);
         let mut next = ordinary_realm::request_for_event(&attach.authority_commit, event, parent.commit.committed_at);
         next.authority_commit.commit.stream_ref = stream.clone();
-        let next = ordinary_realm::source_request(&pool, next).await;
+        let next = ordinary_realm::source_pcr_request(&pool, next).await;
         uow.commit_event(next.clone()).await.unwrap();
         let bounded = coland_storage::AccountRealmWindowRequest {
             realm_id:realm.clone(), account:controller.clone(), issuer:station.clone(), max_window_event_count:1,
@@ -3071,8 +3072,6 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         assert_eq!(frozen.committed_events.len(), 1);
         assert_eq!(frozen.committed_events[0].commit(), &next.authority_commit.commit);
         let basis = frozen.window.window_start_basis.unwrap();
-        issued.require_full_recovery().unwrap();
-        assert_ne!(basis.snapshot_ref, issued.snapshot_id);
         let history = store
             .issued_realm_state_snapshot(&realm, controller, &basis.snapshot_ref, &station)
             .await
@@ -3097,14 +3096,11 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
         assert_eq!(basis.anchor_commit_ref, attach.authority_commit.commit.commit_id);
         let refs = basis.accepted_dependency_refs.as_ref().unwrap();
         assert_eq!(signed_basis.accepted_dependency_refs.as_slice(), refs.as_slice());
-        assert_eq!(refs.len(), 2);
-        let member = unit.transactions.iter().find(|row|row.event.kind == EventKind::MemberState).unwrap();
-        for accepted in [&create.authority_commit, member] {
-            assert!(refs.iter().any(|reference| reference.event_id == accepted.event.event_id
-                && reference.commit_id == accepted.commit.commit_id
-                && reference.stream_ref == accepted.commit.stream_ref
-                && reference.stream_position == accepted.commit.stream_position));
-        }
+        let [definition] = refs.as_slice() else { panic!("only the private create is a cross-stream dependency") };
+        assert_eq!(definition.event_id, create.authority_commit.event.event_id);
+        assert_eq!(definition.commit_id, create.authority_commit.commit.commit_id);
+        assert_eq!(definition.stream_ref, create.authority_commit.commit.stream_ref);
+        assert_eq!(definition.stream_position, create.authority_commit.commit.stream_position);
         assert_eq!(store.account_window_basis(&realm, controller, &bounded.window_cursor, &stream, &station, now_ms).await.unwrap(), Some(basis));
     }).await;
 }

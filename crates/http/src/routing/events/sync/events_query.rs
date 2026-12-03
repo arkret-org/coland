@@ -657,6 +657,23 @@ pub(super) async fn realm_state_snapshot_by_ref(
     if !crate::routing::realm_state_snapshot::account_is_joined_member(state, &realm_id, account)
         .await?
     {
+        if session.agent_session().is_some() {
+            let reader =
+                crate::routing::events::pcr_history::agent_sidecar_reader(state, &session, account)
+                    .await?;
+            let (snapshot, guard) = state
+                .authority_commits()
+                .agent_sidecar_history_by_ref(
+                    &reader,
+                    &project_realm,
+                    &snapshot_id,
+                    &state.service_core_id(),
+                )
+                .await
+                .map_err(crate::routing::realm_state_snapshot::owner_by_ref_error)?
+                .ok_or_else(denied)?;
+            return coland_http::result::guarded_json_ok(snapshot, Some(guard));
+        }
         if let Some(reader) = crate::routing::events::pcr_history::owner_reader(
             state,
             &session,

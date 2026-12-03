@@ -113,6 +113,34 @@ pub(crate) async fn owner_reader(
     }))
 }
 
+/// Bind the private history read to the live Agent runtime and its home Station.
+pub(crate) async fn agent_sidecar_reader(
+    state: &AppState,
+    session: &SessionIdentityState,
+    account: &arkret_wire::AccountId,
+) -> Result<coland_storage::AgentSidecarHistoryReader, AppError> {
+    let agent = session.agent_session().ok_or_else(unavailable)?;
+    if &agent.metadata.account_id != account || account.station_id != state.service_core_id() {
+        return Err(unavailable());
+    }
+    let actor =
+        crate::routing::identity::session_actor::validated_session_actor(state, session).await?;
+    if actor.as_account_id() != Some(account) {
+        return Err(unavailable());
+    }
+    let mut credentials = coland_storage::AccountContentDeliveryInput::default();
+    super::sync::bind_agent_delivery_endpoint(state, session, &actor, account, &mut credentials)
+        .await?;
+    let station_history =
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
+            .await?;
+    Ok(coland_storage::AgentSidecarHistoryReader {
+        account: account.clone(),
+        credentials,
+        station_history,
+    })
+}
+
 pub(crate) async fn mls_material(
     state: &AppState,
     session: &SessionIdentityState,

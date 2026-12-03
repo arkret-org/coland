@@ -213,6 +213,28 @@ pub(super) async fn account_response(
     } else {
         SyncCursor::default()
     };
+    if body.after.is_some()
+        && let Some(agent) = session.agent_session()
+        && !after_cursor.detail_positions.is_empty()
+        && !matches!(
+            current_details::continuation_heads_covered(
+                &state,
+                Some(&session),
+                &agent.metadata.account_id,
+                &body,
+                &after_cursor
+            )
+            .await,
+            Ok(true)
+        )
+    {
+        coland_http::error::render_error_code(
+            coland_http::error::ErrorCode::CursorRevoked,
+            res,
+            "private history continuation is no longer available",
+        );
+        return;
+    }
     if body.after.is_some() && session.agent_session().is_none() {
         let actor = match crate::routing::identity::session_actor::session_actor_from_credential(
             &state, &session,
@@ -429,7 +451,7 @@ pub(super) async fn account_response(
             return;
         }
         if initial_has_delta {
-            let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response,publication.as_ref())).await {
+            let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response, body.filter.as_ref(), publication.as_ref())).await {
                 Ok(guard) => guard,
                 Err(_) => {
                     yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
@@ -494,7 +516,7 @@ pub(super) async fn account_response(
                             &account_checkpoint_frame(final_cursor.clone()),
                         ));
                     } else {
-                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &final_snapshot,publication.as_ref())).await {
+                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &final_snapshot, body.filter.as_ref(), publication.as_ref())).await {
                             Ok(guard) => guard,
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
@@ -583,7 +605,7 @@ pub(super) async fn account_response(
                             yield Err(std::io::Error::other("account cursor authority changed before publication"));
                             break;
                         }
-                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &delta,publication.as_ref())).await {
+                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &delta, body.filter.as_ref(), publication.as_ref())).await {
                             Ok(guard) => guard,
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));

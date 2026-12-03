@@ -66,10 +66,52 @@ async fn self_query(
     {
         return Err(AppError::not_found("signer key unavailable"));
     }
-    guarded_json_ok(
-        resolve_self_signer_keys(state, &session, &body).await?,
-        None,
-    )
+    let mut response = resolve_self_signer_keys(state, &session, &body).await?;
+    let has_private_source = response.resolutions.iter().any(|result| {
+        let SignerKeyResolution::Unavailable {
+            selector: SignerKeyQuerySelector::HistoricalEvent {
+                sender: arkret_models_identity::HistoricalSignerKeyQuerySender::AccountDevice { committed_event_ref, .. }
+            }
+        } = result else { return false; };
+        matches!(&committed_event_ref.stream_ref, arkret_wire::CommitStreamRef::Realm { realm_id } if realm_id == &body.realm_id)
+    });
+    if session.agent_session().is_some()
+        && has_private_source
+        && let Some(account) = actor.as_account_id()
+        && let Ok(reader) =
+            crate::routing::events::pcr_history::agent_sidecar_reader(state, &session, account)
+                .await
+    {
+        let unavailable = || AppError::not_found("signer key unavailable");
+        if let Some((private, guard)) = state
+            .authority_commits()
+            .agent_sidecar_history_signers(
+                &reader,
+                &body.realm_id,
+                &body.queries,
+                &state.service_core_id(),
+            )
+            .await
+            .map_err(|_| unavailable())?
+        {
+            if private.len() != response.resolutions.len() {
+                return Err(unavailable());
+            }
+            for (result, original) in response.resolutions.iter_mut().zip(private) {
+                if original.selector() != result.selector() {
+                    return Err(unavailable());
+                }
+                if matches!(result, SignerKeyResolution::Unavailable { .. }) {
+                    *result = original;
+                }
+            }
+            response
+                .validate_for_request(&body)
+                .map_err(self_result_error)?;
+            return guarded_json_ok(response, Some(guard));
+        }
+    }
+    guarded_json_ok(response, None)
 }
 
 /// Historical dependencies disclose only a fact for an exact Full Event the

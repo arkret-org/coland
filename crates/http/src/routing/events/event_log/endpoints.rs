@@ -44,7 +44,7 @@ async fn get_committed_event(
     // An ordinary Realm's Realm stream is read from this Station's typed
     // current, governing or held as an anchored replica (`federation.md`
     // §4.1.1, `history-visibility.md` §3.1).
-    let view = match state
+    let member_read = state
         .authority_commits()
         .committed_event_for_member(&event_id, &caller, &state.service_core_id())
         .await
@@ -58,7 +58,28 @@ async fn get_committed_event(
             } else {
                 AppError::internal(format!("committed Event read failed: {error}"))
             }
-        })? {
+        })?;
+    if session.agent_session().is_some()
+        && matches!(
+            &member_read,
+            MemberCommittedEventRead::OutsideOrdinaryRealmStream
+                | MemberCommittedEventRead::NotVisible
+        )
+        && let Some(account) = caller.as_account_id()
+        && let Ok(reader) =
+            super::super::pcr_history::agent_sidecar_reader(state, &session, account).await
+        && let Some((original, guard)) = state
+            .authority_commits()
+            .agent_sidecar_history_create(&reader, &event_id, &state.service_core_id())
+            .await
+            .map_err(|_| AppError::not_found("committed event not found"))?
+    {
+        return coland_http::result::guarded_json_ok(
+            CommittedEventView::Full(original),
+            Some(guard),
+        );
+    }
+    let view = match member_read {
         MemberCommittedEventRead::Read(view) => *view,
         MemberCommittedEventRead::NotVisible => {
             return Err(AppError::not_found("committed event not found"));

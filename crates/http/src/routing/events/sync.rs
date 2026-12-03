@@ -418,12 +418,108 @@ pub(crate) async fn native_message_reply_preparation_guard(
         .map_err(|_| denied())
 }
 
+fn private_window_has_other_channels(
+    frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
+) -> bool {
+    frame.to_device.is_some()
+        || frame.device_lists.is_some()
+        || frame.account_data.is_some()
+        || frame.agent_draft_pending_intents.is_some()
+        || frame.notifications.is_some()
+        || frame.realm_list.is_some()
+        || frame.realm_list_changes.is_some()
+        || frame.baseline.is_some()
+        || frame.realm_invalidations.is_some()
+}
+
+enum WindowPublication<'a> {
+    Http(Option<&'a coland_storage::OwnerSidecarWindowPublication>),
+    WebSocket,
+}
+
+async fn agent_detail_delivery_guard(
+    state: &AppState,
+    session: &SessionIdentityState,
+    frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
+    filter: Option<&arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter>,
+    publication: WindowPublication<'_>,
+) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, crate::error::AppError> {
+    let denied = || crate::error::AppError::capability_denied("private window is unavailable");
+    let realms = frame.realms.as_ref().ok_or_else(denied)?;
+    let filter = filter.ok_or_else(denied)?;
+    if realms.entries.is_empty()
+        || private_window_has_other_channels(frame)
+        || frame.validate().is_err()
+    {
+        return Err(denied());
+    }
+    let mut live = None;
+    for (id, detail) in &realms.entries {
+        let realm = RealmId::new(id).map_err(|_| denied())?;
+        if !filter.realm_ids.iter().flatten().any(|r| r == &realm)
+            || !filter.stream_refs.iter().flatten().any(|stream|
+                matches!(stream, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == &realm)) {
+            return Err(denied());
+        }
+        if detail.unavailable.is_some() {
+            continue;
+        }
+        let windows = detail.streams.as_deref().ok_or_else(denied)?;
+        if live.is_some() || detail.current.is_some() || detail.baseline.is_some() || windows.is_empty()
+            || windows.iter().any(|window|
+                !matches!(&window.stream_ref, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == &realm)
+                || !filter.stream_refs.iter().flatten().any(|stream| stream == &window.stream_ref)) {
+            return Err(denied());
+        }
+        live = Some((realm, detail));
+    }
+    let Some((realm, detail)) = live else {
+        if matches!(publication, WindowPublication::Http(Some(_))) {
+            return Err(denied());
+        }
+        // An unavailable entry carries no projection. Recheck the Agent's
+        // ordinary session and endpoint with the same empty membership input.
+        let input = coland_storage::AccountContentDeliveryInput {
+            agent_membership_list: Some(Vec::new()),
+            ..Default::default()
+        };
+        return content_delivery_guard(state, session, &input).await;
+    };
+    let frozen = match publication {
+        WindowPublication::Http(original) => Some(original.ok_or_else(denied)?),
+        WindowPublication::WebSocket => None,
+    };
+    let account = &session
+        .agent_session()
+        .ok_or_else(denied)?
+        .metadata
+        .account_id;
+    let reader = super::pcr_history::agent_sidecar_reader(state, session, account).await?;
+    state
+        .authority_commits()
+        .guard_agent_sidecar_frame(frozen, &reader, &realm, &state.service_core_id(), detail)
+        .await
+        .map(Some)
+        .map_err(|_| denied())
+}
+
 async fn account_frame_delivery_guard(
     state: &AppState,
     session: &SessionIdentityState,
     frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
+    filter: Option<&arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter>,
     publication: Option<&coland_storage::OwnerSidecarWindowPublication>,
 ) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, crate::error::AppError> {
+    if session.agent_session().is_some() && frame.realms.is_some() {
+        return agent_detail_delivery_guard(
+            state,
+            session,
+            frame,
+            filter,
+            WindowPublication::Http(publication),
+        )
+        .await;
+    }
     let input = account_frame_input(session, frame)?;
     if session.human_device_id().is_some()
         && let Some(realms) = &frame.realms
@@ -448,16 +544,7 @@ async fn account_frame_delivery_guard(
             crate::routing::events::pcr_history::owner_reader(state, session, account, realm)
                 .await?
         {
-            if frame.to_device.is_some()
-                || frame.device_lists.is_some()
-                || frame.account_data.is_some()
-                || frame.agent_draft_pending_intents.is_some()
-                || frame.notifications.is_some()
-                || frame.realm_list.is_some()
-                || frame.realm_list_changes.is_some()
-                || frame.baseline.is_some()
-                || frame.realm_invalidations.is_some()
-            {
+            if private_window_has_other_channels(frame) {
                 return Err(crate::error::AppError::capability_denied(
                     "private window contains other channels",
                 ));

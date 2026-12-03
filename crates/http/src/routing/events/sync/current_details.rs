@@ -68,6 +68,61 @@ fn realm_selection(filter: &AccountFilter, realm: &RealmId) -> RealmSelection {
     }
 }
 
+/// Agent private history is selectable only by explicit Sidecar references in this Realm.
+fn agent_selection(filter: &AccountFilter, realm: &RealmId) -> RealmSelection {
+    let targets: Vec<_> = filter.stream_refs.iter().flatten()
+        .filter(|stream| matches!(stream, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == realm))
+        .cloned().collect();
+    if targets.is_empty() {
+        RealmSelection::NotSelected
+    } else {
+        RealmSelection::Explicit(targets)
+    }
+}
+
+enum PrivateHistoryReader {
+    Owner(Box<coland_storage::OwnerSidecarHistoryReader>),
+    Agent(Box<coland_storage::AgentSidecarHistoryReader>),
+}
+
+impl PrivateHistoryReader {
+    async fn visible_heads(
+        &self,
+        state: &AppState,
+        realm: &RealmId,
+        selection: &RealmSelection,
+        minimum: &[arkret_wire::CommitStreamHead],
+    ) -> coland_services::ServiceResult<Vec<arkret_wire::CommitStreamHead>> {
+        let commits = state.authority_commits();
+        let issuer = state.service_core_id();
+        match self {
+            Self::Owner(reader) => {
+                commits
+                    .owner_sidecar_visible_heads(reader, realm, &issuer, minimum)
+                    .await
+            }
+            Self::Agent(reader) => {
+                let mut heads = Vec::new();
+                if let RealmSelection::Explicit(targets) = selection {
+                    for stream in targets {
+                        let required: Vec<_> = minimum
+                            .iter()
+                            .filter(|head| &head.stream_ref == stream)
+                            .cloned()
+                            .collect();
+                        heads.extend(
+                            commits
+                                .agent_sidecar_visible_heads(reader, stream, &issuer, &required)
+                                .await?,
+                        );
+                    }
+                }
+                Ok(heads)
+            }
+        }
+    }
+}
+
 /// Only bindings still selected by this request owe minimum-head coverage.
 pub(super) async fn continuation_heads_covered(
     state: &AppState,
@@ -86,6 +141,24 @@ pub(super) async fn continuation_heads_covered(
         let selection = realm_selection(filter, realm);
         let (heads, _) = selected_visible_heads(&progress.stream_heads, realm, &selection);
         if heads.is_empty() {
+            continue;
+        }
+        if let Some(session) = session.filter(|session| session.agent_session().is_some()) {
+            let selected = agent_selection(filter, realm);
+            if selected == RealmSelection::NotSelected {
+                continue;
+            }
+            let reader =
+                crate::routing::events::pcr_history::agent_sidecar_reader(state, session, account)
+                    .await
+                    .map_err(|_| {
+                        coland_services::ServiceError::SchemaViolation(
+                            "private history reader is unavailable".into(),
+                        )
+                    })?;
+            PrivateHistoryReader::Agent(Box::new(reader))
+                .visible_heads(state, realm, &selected, &heads)
+                .await?;
             continue;
         }
         if heads
@@ -357,7 +430,7 @@ enum Freeze {
 
 async fn freeze(
     state: &AppState,
-    owner: Option<&coland_storage::OwnerSidecarHistoryReader>,
+    private: Option<&PrivateHistoryReader>,
     account: &arkret_wire::AccountId,
     realm: &RealmId,
     max_window_event_count: u32,
@@ -399,8 +472,19 @@ async fn freeze(
     let signing_key = state.notary_signing_key();
     let commits = state.authority_commits();
     let freeze_window = || async {
-        match owner {
-            Some(reader) => {
+        match private {
+            Some(PrivateHistoryReader::Agent(reader)) => {
+                commits
+                    .freeze_agent_sidecar_window(
+                        reader,
+                        &request,
+                        &verification_method,
+                        signing_key.as_ref(),
+                        crate::wire::now(),
+                    )
+                    .await
+            }
+            Some(PrivateHistoryReader::Owner(reader)) => {
                 commits
                     .freeze_owner_sidecar_window(
                         reader,
@@ -424,7 +508,7 @@ async fn freeze(
         }
     };
     let mut frozen = freeze_window().await;
-    if owner.is_none()
+    if private.is_none()
         && baseline_revision.is_some()
         && frozen.as_ref().is_err_and(|error| {
             error.conflict_code() == Some(coland_storage::ConflictCode::DependencyMissing)
@@ -464,17 +548,18 @@ async fn freeze(
                 stream_heads: heads,
                 streams_limited: window.streams_limited,
             };
-            Ok(Freeze::Window(
-                Box::new(window_entry(
-                    realm,
-                    window,
-                    window_cursor.as_str(),
-                    baseline_revision,
-                    owner.is_none(),
-                )),
-                progress,
-                publication,
-            ))
+            let mut entry = window_entry(
+                realm,
+                window,
+                window_cursor.as_str(),
+                baseline_revision,
+                private.is_none(),
+            );
+            if matches!(private, Some(PrivateHistoryReader::Agent(_))) {
+                entry.baseline = None;
+                entry.current = None;
+            }
+            Ok(Freeze::Window(Box::new(entry), progress, publication))
         }
         Ok(None) => Ok(Freeze::Unavailable(RealmDetailErrorCode::NotFound)),
         Err(coland_services::ServiceError::SchemaViolation(reason)) => {
@@ -541,12 +626,17 @@ pub(super) async fn frame(
     let mut last_realm = None;
     let mut delivered_window = false;
     for realm in round_robin(realms, after.detail_next_realm.as_deref()) {
-        let selection = realm_selection(filter, &realm);
+        let agent = session.agent_session().is_some();
+        let selection = if agent {
+            agent_selection(filter, &realm)
+        } else {
+            realm_selection(filter, &realm)
+        };
         if selection == RealmSelection::NotSelected {
             continue;
         }
         let joined = match account.as_ref() {
-            Some(account) if !is_realm_deleted(state, realm.as_str()).await => {
+            Some(account) if !agent && !is_realm_deleted(state, realm.as_str()).await => {
                 match crate::routing::realm_state_snapshot::account_is_joined_member(
                     state,
                     realm.as_str(),
@@ -570,11 +660,23 @@ pub(super) async fn frame(
             }
             _ => false,
         };
-        let owner = match (&account, joined) {
+        let private = match (&account, joined) {
             (Some(account), false) if !is_realm_deleted(state, realm.as_str()).await => {
-                crate::routing::events::pcr_history::owner_reader(state, session, account, &realm)
+                if agent {
+                    let reader = crate::routing::events::pcr_history::agent_sidecar_reader(
+                        state, session, account,
+                    )
+                    .await
+                    .map_err(|_| Box::new(continuation_unavailable()))?;
+                    Some(PrivateHistoryReader::Agent(Box::new(reader)))
+                } else {
+                    crate::routing::events::pcr_history::owner_reader(
+                        state, session, account, &realm,
+                    )
                     .await
                     .map_err(|_| Box::new(continuation_unavailable()))?
+                    .map(|reader| PrivateHistoryReader::Owner(Box::new(reader)))
+                }
             }
             _ => None,
         };
@@ -584,7 +686,7 @@ pub(super) async fn frame(
                 Some(RealmDetailErrorCode::NotFound)
             }
             (RealmSelection::Default | RealmSelection::Explicit(_), Some(_))
-                if !joined && owner.is_none() =>
+                if !joined && private.is_none() =>
             {
                 Some(RealmDetailErrorCode::NotFound)
             }
@@ -593,12 +695,16 @@ pub(super) async fn frame(
                 // newly visible Sidecar can establish position 0 without moving
                 // the Realm head; unfiltered frontier activity may disclose
                 // private stream existence through timing.
-                let heads = match &owner {
-                    Some(reader) => state
-                        .authority_commits()
-                        .owner_sidecar_visible_heads(reader, &realm, &state.service_core_id(), &[])
-                        .await
-                        .map(|heads| (!heads.is_empty()).then_some((0, heads))),
+                let heads = match &private {
+                    Some(reader) => {
+                        let minimum = positions
+                            .get(realm.as_str())
+                            .map_or(&[][..], |progress| progress.stream_heads.as_slice());
+                        reader
+                            .visible_heads(state, &realm, &selection, minimum)
+                            .await
+                            .map(|heads| (!heads.is_empty()).then_some((0, heads)))
+                    }
                     None => state
                         .authority_commits()
                         .realm_state_snapshot_material_for_account(&realm, account)
@@ -608,6 +714,26 @@ pub(super) async fn frame(
                 let (generation, visible_heads) = match heads {
                     Ok(Some(cut)) => cut,
                     Ok(None) => {
+                        positions.remove(realm.as_str());
+                        if report_unavailable {
+                            entries.insert(
+                                realm.to_string(),
+                                unavailable(RealmDetailErrorCode::NotFound),
+                            );
+                            last_realm = Some(realm.to_string());
+                        }
+                        continue;
+                    }
+                    Err(error)
+                        if agent
+                            && matches!(
+                                error.conflict_code(),
+                                Some(
+                                    coland_storage::ConflictCode::CapabilityDenied
+                                        | coland_storage::ConflictCode::RevisionUnavailable
+                                )
+                            ) =>
+                    {
                         positions.remove(realm.as_str());
                         if report_unavailable {
                             entries.insert(
@@ -646,7 +772,7 @@ pub(super) async fn frame(
                     delivered.map_or_else(Vec::new, |progress| progress.stream_heads.clone());
                 let selected_stream_refs = match selection {
                     RealmSelection::Explicit(refs) => Some(refs),
-                    _ if owner.is_some() => Some(
+                    _ if private.is_some() => Some(
                         selected_heads
                             .iter()
                             .map(|head| head.stream_ref.clone())
@@ -656,7 +782,7 @@ pub(super) async fn frame(
                 };
                 match freeze(
                     state,
-                    owner.as_ref(),
+                    private.as_ref(),
                     account,
                     &realm,
                     max_window_event_count,
@@ -667,7 +793,7 @@ pub(super) async fn frame(
                 {
                     Ok(Freeze::Window(mut entry, mut progress, publication)) => {
                         *owner_publication = publication;
-                        if owner.is_some() && streams_limited {
+                        if private.is_some() && streams_limited {
                             entry.streams_limited = Some(true);
                             progress.streams_limited = true;
                         }

@@ -580,6 +580,19 @@ async fn current_delivery(
                     ErrorCode::from_wire(super::cursor::cursor_revoke_error(error).wire_code())
                         .unwrap_or(ErrorCode::TemporarilyUnavailable)
                 })?;
+                if account_frame.realms.is_some() {
+                    current_read_inputs(state, credential, parameters).await?;
+                    return Box::pin(super::agent_detail_delivery_guard(
+                        state,
+                        &credential.session,
+                        account_frame,
+                        p.filter.as_ref(),
+                        super::WindowPublication::WebSocket,
+                    ))
+                    .await
+                    .map(Delivery::Admit)
+                    .map_err(|_| ErrorCode::CapabilityDenied);
+                }
             }
             if let Some(realms) = &account_frame.realms {
                 for (id, detail) in &realms.entries {
@@ -1142,7 +1155,7 @@ async fn connection_inner(
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
                         continue;
                     }
-                    let delivery=match current_delivery(&state,current,&mut frame,&read_inputs).await {
+                    let mut delivery=match current_delivery(&state,current,&mut frame,&read_inputs).await {
                         Ok(Delivery::Admit(guard))=>guard,
                         Ok(Delivery::DiscardSignal)=>{ready.notify_one();continue;},
                         Err(error)=>{
@@ -1167,7 +1180,7 @@ async fn connection_inner(
                         continue;
                     }
                     let ending=terminal(ready_frame);
-                    if delivery.as_ref().is_some_and(|guard| !guard.permits_handoff()) {
+                    if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                         return WebSocketCloseCode::PolicyViolation;
                     }
                     if let Err(code)=send_unmetered(socket,ready_frame).await{return code;}

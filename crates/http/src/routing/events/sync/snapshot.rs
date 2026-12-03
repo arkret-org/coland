@@ -40,6 +40,12 @@ pub(crate) async fn build_publishable_sync_snapshot(
                 "Agent account subscription is unavailable",
             ))
         })?;
+        if let Some(frame) =
+            current_details::frame(state, Some(session), body, after_cursor, owner_publication)
+                .await?
+        {
+            return Ok(frame);
+        }
         let delta = match demand_list::read(state, session, body, after_cursor).await {
             Ok(delta) => delta,
             Err(global_channels::GlobalReadError::Cursor(error)) => {
@@ -64,9 +70,9 @@ pub(crate) async fn build_publishable_sync_snapshot(
             delta.position,
             0,
             Some(json!({"agent_memberships":delta.agent_disclosures})),
-            BTreeMap::new(),
-            false,
-            None,
+            after_cursor.detail_positions.clone(),
+            true,
+            after_cursor.detail_next_realm.clone(),
             &after_cursor.input_authorities,
         )
         .await

@@ -3262,10 +3262,11 @@ fn signed_backup(
     signing_seed: [u8; 32],
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_models_crypto::KeyBackup {
+    let nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 24]>());
     let mut value = serde_json::json!({
         "backup_id":format!("ak:backup:{}", uuid::Uuid::now_v7()), "actor_id":arkret_wire::ActorId::account(author.account.clone()), "backup_kind":"secret_storage", "backup_version":"kb_1",
         "created_at":arkret_canonical::format_timestamp_canonical(created_at), "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
+        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":nonce}},
         "domain_separation":{"subdomain":"secret_storage"},
         "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
         "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
@@ -3411,7 +3412,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             recipient_queue_capacity: 0,
         };
 
-    // Two further devices B and C, both approved by A under generation 1.
+    // A approves a separate target for each rotation under generation 1.
     let mut head = genesis.transactions[1].commit.clone();
     let mut install = async |seed: [u8; 32], hpke: [u8; 32]| {
         let device = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
@@ -3456,6 +3457,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
     };
     let device_b = install([97; 32], [7; 32]).await;
     let device_c = install([98; 32], [8; 32]).await;
+    let device_d = install([99; 32], [9; 32]).await;
     let now = head.committed_at;
 
     // A selects the first series; it holds one old envelope.
@@ -3676,11 +3678,11 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
 
     // A rotation whose replacement envelopes are not signed by A's key is
     // refused by the upload unit with no envelope, step or attempt written.
-    let (forged, forged_series, ..) = rotation(&device_c, [0x66; 32]).await;
+    let (forged, forged_series, _, forged_cut) = rotation(&device_c, [0x66; 32]).await;
     let (forged_next, forged_outcome) = with_rotation_step(
         &forged,
         &station,
-        now,
+        forged_cut.committed_at,
         SecurityTransactionStep::UploadNewMaterial,
     );
     let before = rotation_footprint(
@@ -3717,13 +3719,65 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
         .unwrap();
     assert_eq!(unchanged.rotation().unwrap().accepted_steps.len(), 1);
     // The worker then stops the rotation; its accepted revoke stays.
-    let mut aborted = unchanged;
-    aborted.rotation_mut().unwrap().terminal_outcome =
-        Some(SecurityTransactionTerminalOutcome::Aborted {
-            completed_at: now,
-            reason_code: Some("proof_invalid".to_owned()),
+    let abort = async |mut record: SecurityTransactionRecord, reason: &str| {
+        let rotation = record.rotation_mut().unwrap();
+        let completed_at = rotation.accepted_steps.last().unwrap().accepted_at;
+        rotation.terminal_outcome = Some(SecurityTransactionTerminalOutcome::Aborted {
+            completed_at,
+            reason_code: Some(reason.to_owned()),
         });
-    transactions.update(aborted).await.unwrap();
+        transactions.update(record).await.unwrap();
+    };
+    abort(unchanged, "proof_invalid").await;
+
+    // A separate signed first backup already occupies the replacement series.
+    // Its immutable admission survives the failed upload. A subsequent plan
+    // must reserve fresh identities and a fresh series.
+    let (conflicted, occupied_series, _, conflict_cut) = rotation(&device_d, author_a.seed).await;
+    let existing = signed_backup(
+        &author_a,
+        &device_a,
+        &authorize_a,
+        &occupied_series,
+        0,
+        None,
+        author_a.seed,
+        at,
+    );
+    let existing_payload = serde_json::to_value(&existing).unwrap();
+    backups
+        .put(existing.backup_id.to_string(), existing_payload.clone())
+        .await
+        .unwrap();
+    let conflict_id = &conflicted.rotation().unwrap().transaction_id;
+    let before = rotation_footprint(&pool, &occupied_series, conflict_id).await;
+    let (next, outcome) = with_rotation_step(
+        &conflicted,
+        &station,
+        conflict_cut.committed_at,
+        SecurityTransactionStep::UploadNewMaterial,
+    );
+    let conflict = transactions
+        .commit_rotation_upload(RotationUploadCommitWrite {
+            transaction: next,
+            step_outcome: outcome,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        conflict.conflict_code(),
+        Some(coland_storage::ConflictCode::DuplicateConflict),
+        "{conflict}"
+    );
+    assert_eq!(
+        rotation_footprint(&pool, &occupied_series, conflict_id).await,
+        before
+    );
+    assert_eq!(
+        backups.get(existing.backup_id.as_str()).await.unwrap(),
+        Some(existing_payload)
+    );
+    abort(conflicted, "duplicate_conflict").await;
 
     // The genuine rotation revokes B.
     let (decided, series, pointer, covering) = rotation(&device_b, author_a.seed).await;
@@ -3769,50 +3823,6 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             .await
             .is_err()
     );
-    // A reserved id that already holds other bytes refuses the whole upload.
-    let reserved_id = &plan.backup_rotations[0].binding.new_backups[0].backup_id;
-    let squatter = {
-        let mut value = serde_json::to_value(signed_backup(
-            &author_a,
-            &device_a,
-            &authorize_a,
-            &BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap(),
-            0,
-            None,
-            author_a.seed,
-            at,
-        ))
-        .unwrap();
-        value["backup_id"] = serde_json::json!(reserved_id);
-        value
-    };
-    backups
-        .put(reserved_id.to_string(), squatter.clone())
-        .await
-        .unwrap();
-    let before = rotation_footprint(&pool, &series, &transaction_id).await;
-    let squatted = transactions
-        .commit_rotation_upload(RotationUploadCommitWrite {
-            transaction: upload_next.clone(),
-            step_outcome: upload_outcome.clone(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        squatted.conflict_code(),
-        Some(coland_storage::ConflictCode::DuplicateConflict),
-        "{squatted}"
-    );
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        before
-    );
-    assert_eq!(
-        backups.get(reserved_id.as_str()).await.unwrap(),
-        Some(squatter)
-    );
-    assert!(backups.delete(reserved_id.as_str()).await.unwrap());
-
     // Upload: both envelopes and accepted_steps[1] in one write.
     let uploaded = transactions
         .commit_rotation_upload(RotationUploadCommitWrite {

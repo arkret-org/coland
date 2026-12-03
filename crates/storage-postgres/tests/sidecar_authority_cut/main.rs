@@ -1350,16 +1350,7 @@ async fn consumed_sidecar_agent_requires_exact_controller_owner_and_consume_dige
 
 // Construct the large scenario outside the harness Future's poll frame.
 fn boxed_consumed_sidecar_agent() -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    fixture_future(|| consumed_sidecar_agent_scenario(None, false))
-}
-
-/// G core over real accepted Add/Welcome/claim inputs, without a remote H network gate.
-#[tokio::test]
-async fn governing_sidecar_history_uses_current_agent_incarnation_and_object_read_policies() {
-    fixture_step(fixture_future(|| {
-        consumed_sidecar_agent_scenario(None, true)
-    }))
-    .await;
+    fixture_future(|| consumed_sidecar_agent_scenario(None))
 }
 
 #[derive(Clone, Copy)]
@@ -1754,13 +1745,10 @@ async fn owned_agent_welcome_delivery_rejects_accepted_runtime_key_revocation() 
 }
 
 fn boxed_owned_welcome(case: OwnedWelcomeCase) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    fixture_future(move || consumed_sidecar_agent_scenario(Some(case), false))
+    fixture_future(move || consumed_sidecar_agent_scenario(Some(case)))
 }
 
-async fn consumed_sidecar_agent_scenario(
-    future_case: Option<OwnedWelcomeCase>,
-    governing_history_only: bool,
-) {
+async fn consumed_sidecar_agent_scenario(future_case: Option<OwnedWelcomeCase>) {
     use coland_storage::AgentControlAdmissionWrite;
     eprintln!("[2135-stage] consumed_scenario_poll_started=1");
     let (database, resolution, principal, create, agent_did, agent, genesis,
@@ -2700,17 +2688,15 @@ async fn consumed_sidecar_agent_scenario(
             status().await.unwrap().unwrap().1,
             vec![agent.principal_id.clone()]
         );
-        if !governing_history_only {
-            sidecar_exchange_controls::assert_current(
-                &pool,
-                &principal,
-                &sidecar,
-                &request.authority_commit,
-                &mut group,
-                &agent.principal_id,
-            )
-            .await;
-        }
+        sidecar_exchange_controls::assert_current(
+            &pool,
+            &principal,
+            &sidecar,
+            &request.authority_commit,
+            &mut group,
+            &agent.principal_id,
+        )
+        .await;
         Some((request, group, recipient_group))
     })
         .await;
@@ -2718,21 +2704,17 @@ async fn consumed_sidecar_agent_scenario(
         return;
     };
     fixture_future(|| {
-        membership_provenance::assert_agent_generation_after_consume(
+        membership_provenance::assert_accepted_agent_source_after_consume(
             &pool,
             &principal,
             &agent,
-            &join.authority_commit,
             &request.authority_commit,
             &sidecar,
-            &mut group,
-            &mut recipient_group,
+            &group,
+            &recipient_group,
         )
     })
     .await;
-    if governing_history_only {
-        return;
-    }
     fixture_future(|| {
         sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self_update(
             &pool,

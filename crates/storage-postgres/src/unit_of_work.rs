@@ -4537,6 +4537,7 @@ mod agent_draft_consumption_tests {
         )
         .unwrap();
         let mut conn = crate::pg_conn(&pool).await.unwrap();
+        crate::test_database::register_account(&pool, &controller).await;
         seed_pcr(&mut conn, &controller).await;
         insert_private_source(&mut conn, &proposal).await.unwrap();
         commit_agent_draft_pending_intent_in_connection(
@@ -4658,6 +4659,7 @@ mod agent_draft_consumption_tests {
         )
         .unwrap();
         let mut conn = crate::pg_conn(&pool).await.unwrap();
+        crate::test_database::register_account(&pool, &controller).await;
         seed_pcr(&mut conn, &controller).await;
         insert_private_source(&mut conn, &proposal).await.unwrap();
         commit_agent_draft_pending_intent_in_connection(
@@ -4720,6 +4722,7 @@ mod agent_draft_consumption_tests {
         );
 
         let foreign = account("draft-foreign");
+        crate::test_database::register_account(&pool, &foreign).await;
         seed_pcr(&mut conn, &foreign).await;
         let (foreign_event, foreign_payload) = account_data_event(
             &foreign,

@@ -65,7 +65,10 @@ use horme::RunQueryDsl;
 use crate::db::{Db, PgPool};
 
 /// Register a local Account before exercising its private storage or projections.
-pub async fn register_account(pool: &PgPool, account: &arkret_wire::AccountId) {
+pub async fn register_account(
+    pool: &PgPool,
+    account: &arkret_wire::AccountId,
+) -> coland_storage::AccountPk {
     use coland_storage::PersistenceStore;
 
     crate::PgPersistenceStore::new(pool.clone())
@@ -81,7 +84,7 @@ pub async fn register_account(pool: &PgPool, account: &arkret_wire::AccountId) {
             created_at: chrono::Utc::now(),
         })
         .await
-        .expect("register the exact private Account fixture");
+        .expect("register the exact private Account fixture")
 }
 
 /// Highest slot index the lease pool will hand out.

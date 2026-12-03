@@ -43,7 +43,18 @@ async fn apply(store: &PgAccountDataStore, row: AccountDataRecord, expected_comm
 #[tokio::test]
 async fn station_cas_gc_preserves_current_private_rows_and_marks_old_cursors_unreplayable() {
     let pool = test_pool().await;
-    let actor = format!("ak:did_core:station-cas-retention-{}", uuid::Uuid::now_v7());
+    let account = arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new(format!(
+            "ak:did_core:web:cas-{}.example",
+            uuid::Uuid::now_v7()
+        ))
+        .unwrap(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:station-cas.example").unwrap(),
+    );
+    coland_storage_postgres::test_database::register_account(&pool, &account).await;
+    let actor = arkret_wire::ActorId::account(account)
+        .canonical_key()
+        .unwrap();
     let invite_key = "ak.account.invite_delivery";
     let quarantine_key = "ak.account.holder_quarantine";
     let now = chrono::Utc::now();

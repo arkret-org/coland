@@ -1526,15 +1526,15 @@ async fn postgres_account_notification_upsert_and_remove_stream_as_typed_deltas(
     let notification_uuid = uuid::Uuid::now_v7();
     let notification_id =
         arkret_wire::NotificationId::new(format!("ak:notification:{notification_uuid}")).unwrap();
-    let controller_account_pk = coland_storage::AccountPk(1);
-    let recipient_actor_id = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        arkret_wire::DidCoreId::new(format!("ak:did_core:web:notification-{run_id}.example"))
-            .unwrap(),
-        arkret_wire::DidCoreId::new("ak:did_core:web:principal.example").unwrap(),
-    ));
-    let recipient_id =
+    let account = arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new(format!("ak:did_core:web:controller-{run_id}.example"))
-            .unwrap();
+            .unwrap(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:notification-station.example").unwrap(),
+    );
+    let controller_account_pk =
+        coland_storage_postgres::test_database::register_account(&pool, &account).await;
+    let recipient_id = account.principal_id.clone();
+    let recipient_actor_id = arkret_wire::ActorId::account(account);
     let artifact_id = format!("agent_runtime_approval:{run_id}");
     // The approval correlation id is its own newtype: the frame schema forbids
     // the `ak:` namespace on it, so it is not an opaque local id.
@@ -2526,9 +2526,16 @@ async fn postgres_account_data_cas_treats_an_absent_key_as_revision_zero() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
+    let account = arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new("ak:did_core:web:postgres-cas.example").unwrap(),
+        arkret_wire::DidCoreId::new("ak:did_core:web:station-cas.example").unwrap(),
+    );
+    coland_storage_postgres::test_database::register_account(&pool, &account).await;
+    let actor = arkret_wire::ActorId::account(account)
+        .canonical_key()
+        .unwrap();
     let store = PgAccountDataStore { pool };
     let key = format!("client.postgres-cas.{}", uuid::Uuid::now_v7());
-    let actor = "did:web:postgres-cas.example";
     let invalid_create = AccountDataRecord {
         actor: actor.to_owned(),
         account_data_key: key.clone(),
@@ -2541,7 +2548,7 @@ async fn postgres_account_data_cas_treats_an_absent_key_as_revision_zero() {
         store.compare_and_set(&invalid_create, 7).await.unwrap(),
         AccountDataCasResult::Conflict(None)
     ));
-    assert!(store.get(actor, &key).await.unwrap().is_none());
+    assert!(store.get(&actor, &key).await.unwrap().is_none());
 
     let created = AccountDataRecord {
         actor: actor.to_owned(),

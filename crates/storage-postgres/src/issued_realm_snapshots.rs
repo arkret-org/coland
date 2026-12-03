@@ -3079,7 +3079,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("the snapshot transaction lost a concurrent write race"),
+                .contains("the database transaction lost a concurrent write race"),
             "expected serialization failure mapping: {error}",
         );
         let retained =

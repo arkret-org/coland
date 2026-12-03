@@ -383,15 +383,15 @@ pub(crate) async fn require_forwarded_message_source(
         at,
     )
     .await?;
-    let strand = event
-        .payload
-        .get("strand_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| unavailable("missing message Strand"))?
-        .parse::<arkret_wire::StrandId>()
-        .map_err(unavailable)?;
-    let mut scopes = vec![format!("realm:{}", event.realm_id)];
-    scopes.push(format!("strand:{}:{strand}", event.realm_id));
+    let (target, facts) = coland_storage::agent_message_content_target(event)?;
+    let scopes = vec![
+        format!("realm:{}", event.realm_id),
+        target
+            .strand_id
+            .as_ref()
+            .map(|strand| format!("strand:{}:{strand}", event.realm_id))
+            .ok_or_else(|| unavailable("missing message Strand"))?,
+    ];
     let agent = session.account_id.principal_id.as_str();
     crate::agent_participation_admission::lock_selection(conn, agent, true).await?;
     if !crate::agent_participation_admission::selection_snapshot(conn, agent, &scopes)
@@ -402,18 +402,6 @@ pub(crate) async fn require_forwarded_message_source(
             "failed_precondition: agent_reply_not_permitted".into(),
         ));
     }
-    let target = WireResourceSelector::strand(event.realm_id.clone(), strand.clone());
-    let facts = coland_storage::OperationFacts {
-        strand_id: Some(strand.to_string()),
-
-        track: event
-            .payload
-            .get("track_name")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        object_kind: Some("message".to_owned()),
-        ..Default::default()
-    };
     let operation = coland_storage::AuthorizationOperation {
         actor: &event.actor_id,
         actions: &["ak.message.create"],

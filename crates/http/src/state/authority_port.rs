@@ -669,6 +669,32 @@ impl AuthorityProtocolPort for AppState {
                 Some(_error),
             );
         })?;
+        if event.kind == arkret_wire::EventKind::MessageCreate
+            && let Some(agent) = session.agent_session()
+        {
+            let denied = |detail: &str| {
+                ServiceError::protocol(arkret_wire::ErrorCode::CapabilityDenied, detail.to_owned())
+            };
+            let scope = agent
+                .metadata
+                .scope_details
+                .as_ref()
+                .ok_or_else(|| denied("Agent session has no content scope"))?;
+            let (target, facts) = coland_storage::agent_message_content_target(event)?;
+            let operation = coland_storage::AuthorizationOperation {
+                actor: event.actual_signer(),
+                actions: &["ak.message.create"],
+                target: &target,
+                at: chrono::Utc::now(),
+                facts: &facts,
+            };
+            coland_storage::require_session_content_ceiling(
+                &agent.metadata.scopes,
+                scope,
+                &operation,
+            )
+            .map_err(|_| denied("Agent session does not authorize this message"))?;
+        }
         if let Some(governance) = Box::pin(remote_governance(self, &event.realm_id)).await? {
             let outcome = crate::boxed_future(|| {
                 super::authority_forward::forward_self_event_with_session(

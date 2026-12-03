@@ -338,10 +338,23 @@ async fn accepted_controller(
 
 /// Exercise the real PG read ports with an RFC public group and accepted
 /// handshake Events before the desired Agent has any accepted Add lineage.
+fn assert_no_general_pcr_snapshot(
+    material: coland_storage::PersistenceResult<Option<coland_storage::RealmStateSnapshotMaterial>>,
+) {
+    assert!(
+        matches!(material,
+            Err(coland_storage::PersistenceError::SchemaViolation(ref reason))
+                if reason == "snapshot disclosure is unproved: a current family outside the disclosure subset has a row"
+        ),
+        "{material:?}"
+    );
+}
+
 async fn pending_agent_handshake_reads(
     pool: &coland_storage_postgres::PgPool,
     principal: &std::sync::Arc<pcr_genesis::PcrGenesisFixture>,
     head: &coland_storage::AuthorityCommitTransaction,
+    project_parent: &coland_storage::AuthorityCommitTransaction,
     sidecar: &SidecarId,
     sidecar_genesis: &arkret_wire::EventId,
     agent: &AccountId,
@@ -353,6 +366,7 @@ async fn pending_agent_handshake_reads(
     let pool = pool.clone();
     let principal = principal.clone();
     let head = head.clone();
+    let project_parent = project_parent.clone();
     let sidecar = sidecar.clone();
     let sidecar_genesis = sidecar_genesis.clone();
     let agent = agent.clone();
@@ -566,10 +580,10 @@ async fn pending_agent_handshake_reads(
                 .unwrap();
             group.install_verified_leaf_bindings(accepted_bindings).unwrap();
             let strand = ordinary_realm::next_request(
-                head,
+                &project_parent,
                 EventKind::StrandCreate,
                 &controller.principal_id,
-                serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":realm,
+                serde_json::json!({"object":{"schema":"ak.schema.strand.v1","realm_id":project_parent.event.realm_id,
                     "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
                     "metadata":{"title":"Pending Sidecar source"},"state":"active","created_by":actor,
                     "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
@@ -610,11 +624,8 @@ async fn pending_agent_handshake_reads(
                     .await.unwrap(),
                 AccountStreamScan::NotAuthorized
             ));
-            let coland_storage::AccountRealmStreamList::Listed(streams) = store
-                .list_realm_streams_for_account(realm, agent, &controller.station_id)
-                .await.unwrap()
-            else { panic!("the Agent parent Realm membership remains joined") };
-            assert!(!streams.iter().any(|row| row.stream_ref == stream));
+            assert!(matches!(store.list_realm_streams_for_account(realm, agent, &controller.station_id)
+                .await.unwrap(), coland_storage::AccountRealmStreamList::NotVisible));
             for original in [&genesis.authority_commit, &commit.authority_commit, &context.authority_commit] {
                 assert!(matches!(
                     store.committed_event_for_member(
@@ -640,22 +651,14 @@ async fn pending_agent_handshake_reads(
             ));
             let observed = read(pool, realm, sidecar, controller).await.unwrap().unwrap();
             assert!(observed.desired_agent_ids.contains(&agent.principal_id));
-            // The parent full-Q material remains available even though a
-            // desired-only Agent has no Sidecar leaf or readable interval.
-            let snapshot = store.realm_state_snapshot_material_for_account(realm, agent)
-                .await.unwrap().unwrap();
-            assert!(!snapshot.visible_stream_heads.iter().any(|head| head.stream_ref == stream));
-            assert!(!snapshot.current_state_entries.iter().any(|row| matches!(row,
-                arkret_wire::CurrentState::Value { source_stream_ref, .. }
-                    if source_stream_ref == &stream
-            )));
+            assert_no_general_pcr_snapshot(store.realm_state_snapshot_material_for_account(realm, agent).await);
             // The owner's existing personal stream remains readable while
             // the independently desired Agent is still pending its first Add.
             assert!(matches!(
                 store.scan_stream_for_account(&request, controller, &controller.station_id)
                     .await.unwrap(),
-                AccountStreamScan::Page(page) if page.committed_events.len() == 3
-                    && matches!(&page.committed_events[2], CommittedEventView::Full(row)
+                AccountStreamScan::Page(page) if page.committed_events.len() == 4
+                    && matches!(&page.committed_events[3], CommittedEventView::Full(row)
                         if row.event == context.authority_commit.event)
             ));
             let foreign = AccountId::new(agent.principal_id.clone(),
@@ -678,14 +681,14 @@ async fn pending_agent_handshake_reads(
 }
 
 #[tokio::test]
-async fn sidecar_cut_requires_exact_controller_and_current_parent_join() {
+async fn sidecar_cut_requires_exact_controller_and_survives_source_project_leave() {
     fixture_step(fixture_future(
-        case_sidecar_cut_requires_exact_controller_and_current_parent_join,
+        case_sidecar_cut_requires_exact_controller_and_survives_source_project_leave,
     ))
     .await
 }
 
-async fn case_sidecar_cut_requires_exact_controller_and_current_parent_join() {
+async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_leave() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let historical_station = historical_control_source::HistoricalControlStation::new(
@@ -695,9 +698,10 @@ async fn case_sidecar_cut_requires_exact_controller_and_current_parent_join() {
     let station_did = historical_station.did.clone();
     let principal = accepted_controller(&pool, station_did.clone()).await;
     let controller = principal.history.account.clone();
+    let founder = accepted_controller(&pool, station_did.clone()).await;
     let realm = ordinary_realm::bootstrap_unit_for_account(
         "sidecar-participant-cut",
-        &controller,
+        &founder.history.account,
         &station_did,
     );
     let realm = ordinary_realm::source_bootstrap(&pool, realm).await;
@@ -707,15 +711,22 @@ async fn case_sidecar_cut_requires_exact_controller_and_current_parent_join() {
         .await
         .unwrap();
     let last = realm.transactions.last().unwrap();
-    let create = ordinary_realm::next_request(
-        last,
-        EventKind::SidecarCreate,
-        &controller.principal_id,
-        serde_json::json!({}),
-        last.commit.committed_at,
-    );
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let create = ordinary_realm::source_request(&pool, create).await;
+    let join = ordinary_realm::next_request(
+        last,
+        EventKind::MemberState,
+        &controller.principal_id,
+        serde_json::json!({"member_id":arkret_wire::ActorId::account(controller.clone()),"membership":"join"}),
+        last.commit.committed_at + chrono::TimeDelta::milliseconds(1),
+    );
+    let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
+    uow.commit_event(join.clone()).await.unwrap();
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool,
+        &join.authority_commit,
+        &controller,
+    ))
+    .await;
     uow.commit_event(create.clone()).await.unwrap();
     let realm_id = &create.authority_commit.event.realm_id;
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
@@ -739,15 +750,27 @@ async fn case_sidecar_cut_requires_exact_controller_and_current_parent_join() {
         )
         .unwrap()
     );
-    let snapshot = store
-        .realm_state_snapshot_material_for_account(realm_id, &controller)
+    let (device_cut, effective, group, ready) = store
+        .sidecar_access_cut(
+            realm_id,
+            &sidecar,
+            &controller,
+            &principal.history.founding_device_id,
+        )
         .await
         .unwrap()
-        .unwrap();
-    assert!(snapshot.current_state_entries.iter().any(
-        |row| matches!(row, arkret_wire::CurrentState::Value {
-        selector: arkret_wire::CurrentSelector::Sidecar { sidecar_id }, ..
-    } if sidecar_id == &sidecar)
+        .expect("the original owner's device has a private Sidecar view at H");
+    assert_eq!(device_cut, cut);
+    assert_eq!(device_cut.sidecar_id, sidecar);
+    assert_eq!(device_cut.realm_id, *realm_id);
+    assert_eq!(device_cut.controller_account_id, controller);
+    assert!(effective.is_empty());
+    assert!(group.is_none());
+    assert!(!ready);
+    assert!(matches!(
+        store.realm_state_snapshot_material_for_account(realm_id, &controller).await,
+        Err(coland_storage::PersistenceError::SchemaViolation(reason))
+            if reason == "snapshot disclosure is unproved: a current family outside the disclosure subset has a row"
     ));
     let another_station = AccountId::new(
         controller.principal_id.clone(),
@@ -770,67 +793,58 @@ async fn case_sidecar_cut_requires_exact_controller_and_current_parent_join() {
             .is_none()
     );
     let leave = ordinary_realm::next_request(
-        &create.authority_commit,
+        &join.authority_commit,
         EventKind::MemberState,
         &controller.principal_id,
-        serde_json::json!({"realm_id":realm_id,"member_id":arkret_wire::ActorId::account(controller.clone()),
+        serde_json::json!({"member_id":arkret_wire::ActorId::account(controller.clone()),
             "membership":"leave","reason":"Sidecar authority current matrix"}),
         create.authority_commit.commit.committed_at,
     );
     let leave = ordinary_realm::source_request(&pool, leave).await;
     uow.commit_event(leave).await.unwrap();
     assert!(
-        read(&pool, realm_id, &sidecar, &controller)
+        read(&pool, &last.event.realm_id, &sidecar, &controller)
             .await
             .unwrap()
             .is_none()
     );
+    let retained = read(&pool, realm_id, &sidecar, &controller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retained.participant_authority_digest,
+        cut.participant_authority_digest
+    );
 }
 
 #[tokio::test]
-async fn desired_agents_require_owned_active_key_and_exact_realm_membership() {
+async fn private_sidecar_enrollment_survives_project_member_generation_changes() {
     fixture_step(fixture_future(
-        case_desired_agents_require_owned_active_key_and_exact_realm_membership,
+        case_private_sidecar_enrollment_survives_project_member_generation_changes,
     ))
     .await
 }
 
-async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership() {
+async fn case_private_sidecar_enrollment_survives_project_member_generation_changes() {
     use coland_storage::AgentControlAdmissionWrite;
-    let database = TestDatabase::lease().await;
-    let pool = database.pool();
-    let historical_station = historical_control_source::HistoricalControlStation::new(
-        "sidecar-native-control",
-        [83; 32],
-    );
-    let station_did = historical_station.did.clone();
-    let principal = accepted_controller(&pool, station_did.clone()).await;
+    let fixture = fixture_step(boxed_owned_consumer_fixture(0)).await;
+    let pool = fixture.pool.clone();
+    let station_did = &fixture.station.did;
+    let principal = &fixture.controller;
     let controller = &principal.history.account;
-    let realm = ordinary_realm::bootstrap_unit_for_account(
-        "sidecar-agent-matrix",
-        controller,
-        &station_did,
-    );
-    let realm = ordinary_realm::source_bootstrap(&pool, realm).await;
-    let store = PgAuthorityCommitStore { pool: pool.clone() };
-    store
-        .admit_ordinary_realm_bootstrap_unit(&realm, realm.transactions[0].commit.committed_at)
-        .await
-        .unwrap();
-    let parent = realm.transactions.last().unwrap();
-    let create = ordinary_realm::next_request(
-        parent,
-        EventKind::SidecarCreate,
-        &controller.principal_id,
-        serde_json::json!({}),
-        parent.commit.committed_at,
-    );
+    let parent = &fixture.controller_join;
+    let project = &parent.event.realm_id;
+    let (agent, genesis, provision_ref) = Box::pin(provision_owned_agent(&pool, principal)).await;
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool, parent, controller,
+    ))
+    .await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let create = ordinary_realm::source_request(&pool, create).await;
     uow.commit_event(create.clone()).await.unwrap();
     let realm_id = &create.authority_commit.event.realm_id;
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
-    let (agent, genesis, provision_ref) = provision_owned_agent(&pool, &principal).await;
+    assert_ne!(realm_id, project);
     let no_key = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -847,19 +861,25 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
     let delegation = format!("{agent_did}#managed-controller");
+    let key_at = create
+        .authority_commit
+        .commit
+        .committed_at
+        .max(genesis.commit.committed_at);
     let key_event = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
         &genesis.event.realm_id,
         &delegation,
-        sidecar_agent::agent_key_authorization(
-            &agent_did,
-            &controller.principal_id,
-            genesis.commit.committed_at,
-        ),
-        genesis.commit.committed_at,
+        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, key_at),
+        key_at,
     );
-    let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, 1);
+    let key_commit = sidecar_agent::station_successor(
+        &genesis.commit,
+        &key_event,
+        station_did,
+        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+    );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
         &profiles,
@@ -890,16 +910,36 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         no_key.participant_authority_digest
     );
     let join = ordinary_realm::next_request(
-        &create.authority_commit,
+        parent,
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
             "agent_controller_binding": {"controller_account_id":controller,
                 "controller_membership_generation_ref":parent.event.event_id}}),
-        key_commit.committed_at + chrono::TimeDelta::milliseconds(1),
+        key_commit.committed_at.max(parent.commit.committed_at)
+            + chrono::TimeDelta::milliseconds(1),
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     uow.commit_event(join.clone()).await.unwrap();
+    let project_only = read(&pool, realm_id, &sidecar, controller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(project_only.desired_agent_ids.is_empty());
+    assert_eq!(
+        project_only.participant_authority_digest,
+        not_joined.participant_authority_digest
+    );
+    let private_join = Box::pin(private_agent_enrollment_after(
+        &pool,
+        &create,
+        &sidecar,
+        &agent,
+        arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join,
+        None,
+        key_commit.committed_at,
+    ))
+    .await;
     let joined = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -914,7 +954,7 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
             &[
                 arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityAgent {
                     agent_id: agent.principal_id.clone(),
-                    join_event_ref: join.authority_commit.event.event_id.clone(),
+                    join_event_ref: private_join.authority_commit.event.event_id.clone(),
                 }
             ],
         )
@@ -924,14 +964,18 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         joined.participant_authority_digest,
         not_joined.participant_authority_digest
     );
+    // The member read below samples the live clock at delivery.
+    if let Ok(delay) = (join.authority_commit.commit.committed_at - chrono::Utc::now()).to_std() {
+        tokio::time::sleep(delay).await;
+    }
     let member_reader = PgAuthorityCommitStore { pool: pool.clone() };
     let grant_reader =
         coland_storage_postgres::PgCapabilityGrantCurrentStateStore { pool: pool.clone() };
     let authorization = coland_storage::CapabilityGrantCurrentStateStore::actor_authorization(
         &grant_reader,
-        realm_id,
+        project,
         &arkret_wire::ActorId::account(agent.clone()),
-        chrono::Utc::now(),
+        join.authority_commit.commit.committed_at,
     )
     .await
     .unwrap();
@@ -969,31 +1013,31 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     assert!(
         coland_storage::CapabilityGrantCurrentStateStore::actor_authorization(
             &grant_reader,
-            realm_id,
+            project,
             &arkret_wire::ActorId::account(agent.clone()),
-            chrono::Utc::now(),
+            controller_leave.authority_commit.commit.committed_at,
         )
         .await
         .is_err()
     );
-    // Snapshot and discovery cannot retain membership-derived access after
+    // Project snapshot and discovery cannot retain membership-derived access after
     // the exact controller incarnation terminates, including after reopening.
     let reopened_reader = PgAuthorityCommitStore { pool: pool.clone() };
     assert!(
         reopened_reader
-            .realm_state_snapshot_material_for_account(realm_id, &agent)
+            .realm_state_snapshot_material_for_account(project, &agent)
             .await
             .is_err()
     );
     assert!(
         reopened_reader
-            .list_realm_streams_for_account(realm_id, &agent, &controller.station_id)
+            .list_realm_streams_for_account(project, &agent, &controller.station_id)
             .await
             .is_err()
     );
     assert!(
         reopened_reader
-            .accepted_realm_reader(realm_id, &arkret_wire::ActorId::account(agent.clone()))
+            .accepted_realm_reader(project, &arkret_wire::ActorId::account(agent.clone()))
             .await
             .is_err()
     );
@@ -1011,11 +1055,14 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
             .contains("controller binding is unavailable"),
         "{read_error}"
     );
-    assert!(
-        read(&pool, realm_id, &sidecar, controller)
-            .await
-            .unwrap()
-            .is_none()
+    let away = read(&pool, realm_id, &sidecar, controller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(away.desired_agent_ids, joined.desired_agent_ids);
+    assert_eq!(
+        away.participant_authority_digest,
+        joined.participant_authority_digest
     );
     let controller_rejoin = ordinary_realm::next_request(
         &controller_leave.authority_commit,
@@ -1029,22 +1076,22 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     assert!(
         coland_storage::CapabilityGrantCurrentStateStore::actor_authorization(
             &grant_reader,
-            realm_id,
+            project,
             &arkret_wire::ActorId::account(agent.clone()),
-            chrono::Utc::now(),
+            controller_rejoin.authority_commit.commit.committed_at,
         )
         .await
         .is_err()
     );
     assert!(
         reopened_reader
-            .realm_state_snapshot_material_for_account(realm_id, &agent)
+            .realm_state_snapshot_material_for_account(project, &agent)
             .await
             .is_err()
     );
     assert!(
         reopened_reader
-            .list_realm_streams_for_account(realm_id, &agent, &controller.station_id)
+            .list_realm_streams_for_account(project, &agent, &controller.station_id)
             .await
             .is_err()
     );
@@ -1062,11 +1109,18 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
             .contains("controller binding is unavailable"),
         "{read_error}"
     );
-    let stale_generation = read(&pool, realm_id, &sidecar, controller)
+    let private_after_rejoin = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
-    assert!(stale_generation.desired_agent_ids.is_empty());
+    assert_eq!(
+        private_after_rejoin.desired_agent_ids,
+        joined.desired_agent_ids
+    );
+    assert_eq!(
+        private_after_rejoin.participant_authority_digest,
+        joined.participant_authority_digest
+    );
     let leave = ordinary_realm::next_request_for_actor(
         &controller_rejoin.authority_commit,
         EventKind::MemberState,
@@ -1082,10 +1136,10 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
         .await
         .unwrap()
         .unwrap();
-    assert!(left.desired_agent_ids.is_empty());
+    assert_eq!(left.desired_agent_ids, joined.desired_agent_ids);
     assert_eq!(
         left.participant_authority_digest,
-        stale_generation.participant_authority_digest
+        private_after_rejoin.participant_authority_digest
     );
     let fresh_join = ordinary_realm::next_request(
         &controller_rejoin.authority_commit,
@@ -1100,14 +1154,22 @@ async fn case_desired_agents_require_owned_active_key_and_exact_realm_membership
     // another join without an accepted canonical leave transition.
     let error = uow.commit_event(fresh_join.clone()).await.unwrap_err();
     assert!(error.to_string().contains("invalid_membership_transition"));
+    assert_eq!(
+        member_reader
+            .held_stream_head_commit(&controller_rejoin.authority_commit.commit.stream_ref)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&controller_rejoin.authority_commit.commit),
+    );
     let fresh = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
-    assert!(fresh.desired_agent_ids.is_empty());
+    assert_eq!(fresh.desired_agent_ids, joined.desired_agent_ids);
     assert_eq!(
         fresh.participant_authority_digest,
-        stale_generation.participant_authority_digest
+        private_after_rejoin.participant_authority_digest
     );
 }
 
@@ -1151,19 +1213,15 @@ async fn pending_sidecar_handshake_scenario() {
         .await
         .unwrap();
     let parent = realm.transactions.last().unwrap();
-    let create = ordinary_realm::next_request(
-        parent,
-        EventKind::SidecarCreate,
-        &controller.principal_id,
-        serde_json::json!({}),
-        parent.commit.committed_at,
-    );
+    let (agent, genesis, provision_ref) = provision_owned_agent(&pool, &principal).await;
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool, parent, controller,
+    ))
+    .await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let create = ordinary_realm::source_request(&pool, create).await;
     uow.commit_event(create.clone()).await.unwrap();
     let realm_id = &create.authority_commit.event.realm_id;
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
-    let (agent, genesis, provision_ref) = provision_owned_agent(&pool, &principal).await;
     let no_key = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -1180,19 +1238,24 @@ async fn pending_sidecar_handshake_scenario() {
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = original_genesis.object.initial_resolution.unwrap().did;
     let delegation = format!("{agent_did}#managed-controller");
+    let key_at = genesis
+        .commit
+        .committed_at
+        .max(create.authority_commit.commit.committed_at);
     let key_event = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
         &genesis.event.realm_id,
         &delegation,
-        sidecar_agent::agent_key_authorization(
-            &agent_did,
-            &controller.principal_id,
-            genesis.commit.committed_at,
-        ),
-        genesis.commit.committed_at,
+        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, key_at),
+        key_at,
     );
-    let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, 1);
+    let key_commit = sidecar_agent::station_successor(
+        &genesis.commit,
+        &key_event,
+        &station_did,
+        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+    );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
         &profiles,
@@ -1222,21 +1285,21 @@ async fn pending_sidecar_handshake_scenario() {
         not_joined.participant_authority_digest,
         no_key.participant_authority_digest
     );
-    let join = ordinary_realm::next_request(
-        &create.authority_commit,
-        EventKind::MemberState,
-        &controller.principal_id,
-        serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
-            "agent_controller_binding": {"controller_account_id":controller,
-                "controller_membership_generation_ref":parent.event.event_id}}),
-        key_commit.committed_at + chrono::TimeDelta::milliseconds(1),
-    );
-    let join = ordinary_realm::source_request(&pool, join).await;
-    uow.commit_event(join.clone()).await.unwrap();
+    let join = Box::pin(private_agent_enrollment_after(
+        &pool,
+        &create,
+        &sidecar,
+        &agent,
+        arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join,
+        None,
+        key_commit.committed_at,
+    ))
+    .await;
     Box::pin(pending_agent_handshake_reads(
         &pool,
         &principal,
         &join.authority_commit,
+        parent,
         &sidecar,
         &create.authority_commit.event.event_id,
         &agent,
@@ -1301,33 +1364,18 @@ async fn pending_sidecar_handshake_scenario() {
             .unwrap(),
         coland_storage::AccountStreamScan::NotAuthorized
     ));
-    let snapshot = store
-        .realm_state_snapshot_material_for_account(realm_id, &agent)
-        .await
-        .unwrap()
-        .unwrap();
-    let coland_storage::AccountRealmStreamList::Listed(streams) = store
-        .list_realm_streams_for_account(realm_id, &agent, &controller.station_id)
-        .await
-        .unwrap()
-    else {
-        panic!("the Realm membership remains current")
-    };
-    assert!(!streams.iter().any(|row| row.stream_ref == stale.stream_ref));
-    assert!(
-        !snapshot
-            .visible_stream_heads
-            .iter()
-            .any(|head| head.stream_ref == stale.stream_ref)
+    assert_no_general_pcr_snapshot(
+        store
+            .realm_state_snapshot_material_for_account(realm_id, &agent)
+            .await,
     );
-    assert!(
-        !snapshot
-            .current_state_entries
-            .iter()
-            .any(|row| matches!(row,
-        arkret_wire::CurrentState::Value {source_stream_ref,..}
-        if source_stream_ref == &stale.stream_ref))
-    );
+    assert!(matches!(
+        store
+            .list_realm_streams_for_account(realm_id, &agent, &controller.station_id)
+            .await
+            .unwrap(),
+        coland_storage::AccountRealmStreamList::NotVisible
+    ));
 }
 
 /// Real accepted Sidecar Add, original Welcome and signed durable receipt.
@@ -1342,9 +1390,8 @@ fn boxed_consumed_sidecar_agent() -> Pin<Box<dyn Future<Output = ()> + Send>> {
     fixture_future(|| consumed_sidecar_agent_scenario(None, false))
 }
 
-/// G core over real accepted Add/Welcome/claim inputs, without a remote H network gate.
 #[tokio::test]
-async fn governing_sidecar_history_uses_current_agent_incarnation_and_object_read_policies() {
+async fn personal_sidecar_history_requires_current_private_enrollment_and_endpoint_read_scope() {
     fixture_step(fixture_future(|| {
         consumed_sidecar_agent_scenario(None, true)
     }))
@@ -1748,12 +1795,12 @@ fn boxed_owned_welcome(case: OwnedWelcomeCase) -> Pin<Box<dyn Future<Output = ()
 
 async fn consumed_sidecar_agent_scenario(
     future_case: Option<OwnedWelcomeCase>,
-    governing_history_only: bool,
+    check_history: bool,
 ) {
     use coland_storage::AgentControlAdmissionWrite;
     eprintln!("[2135-stage] consumed_scenario_poll_started=1");
     let (database, resolution, principal, create, agent_did, agent, genesis,
-        key_event, key_commit, join, delegation, station_did, historical_station, content_scope) = fixture_step(fixture_future(move || async move {
+        key_event, key_commit, join, project_parent, delegation, station_did, historical_station, content_scope) = fixture_step(fixture_future(move || async move {
         let database = TestDatabase::lease().await;
         let pool = database.pool();
         let notary_public = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
@@ -1782,14 +1829,14 @@ async fn consumed_sidecar_agent_scenario(
             .await
             .unwrap();
         let parent = realm.transactions.last().unwrap();
-        let create = ordinary_realm::next_request(
-            parent,
-            EventKind::SidecarCreate,
-            &controller.principal_id,
-            serde_json::json!({}),
-            parent.commit.committed_at,
-        );
-        let create = ordinary_realm::source_request(&pool, create).await;
+        let mut create = Box::pin(ordinary_realm::sourced_private_create(&pool, parent, controller)).await;
+        create.authority_commit.commit.signature.verification_method =
+            arkret_wire::DidUrl::new(format!("{station_did}#authority")).unwrap();
+        ordinary_realm::seal_final_commit(&mut create.authority_commit.commit);
+        create.self_producer_guard = Some(coland_storage::SelfProducerCommitGuard::HumanDevice(
+            principal.admit_founding_device(&PgPersistenceStore::new(pool.clone())).await.unwrap(),
+        ));
+
         fixture_commit_step(&pool, create.clone()).await.unwrap();
         let realm_id = &create.authority_commit.event.realm_id;
         let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
@@ -1806,10 +1853,12 @@ async fn consumed_sidecar_agent_scenario(
         });
         let agent_did = historical_control_source::managed_agent_did(
             &controller.principal_id,"owned-sidecar-agent",
-            principal.unit.transactions[1].commit.committed_at,
+            create.authority_commit.commit.committed_at,
         );
-        let (agent, genesis, provision_ref) = fixture_future(|| provision_owned_agent_with_did_and_scope(
-            &pool, &principal, agent_did.clone(), content_scope.as_ref(),
+        let (agent, genesis, provision_ref) = fixture_future(|| provision_owned_agent_binding_phase_at_head(
+            &pool, &principal, agent_did.clone(), content_scope.as_ref(), true,
+            AgentRootSigningMaterial { prepared_inception: None, current_root_seed: &[102; 32] },
+            Some(&create.authority_commit.commit),
         )).await;
         let no_key = read(&pool, realm_id, &sidecar, controller)
             .await
@@ -1858,19 +1907,13 @@ async fn consumed_sidecar_agent_scenario(
             .unwrap();
         assert!(not_joined.desired_agent_ids.is_empty());
         assert_eq!(not_joined.participant_authority_digest, no_key.participant_authority_digest);
-        let join = ordinary_realm::next_request(
-            &create.authority_commit,
-            EventKind::MemberState,
-            &controller.principal_id,
-            serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
-                "agent_controller_binding": {"controller_account_id":controller,
-                    "controller_membership_generation_ref":parent.event.event_id}}),
-            key_commit.committed_at + chrono::TimeDelta::milliseconds(1),
-        );
-        let join = ordinary_realm::source_request(&pool, join).await;
-        fixture_commit_step(&pool, join.clone()).await.unwrap();
+        let join = Box::pin(private_agent_enrollment_after(
+            &pool, &create, &sidecar, &agent,
+            arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join, None, key_commit.committed_at,
+    )).await;
+        let project_parent = parent.clone();
         (database, resolution, principal, create, agent_did, agent, genesis,
-            key_event, key_commit, join, delegation, station_did, historical_station, content_scope)
+            key_event, key_commit, join, project_parent, delegation, station_did, historical_station, content_scope)
     }))
         .await;
     eprintln!("[2135-stage] consumed_initial_setup_ready=1");
@@ -1884,6 +1927,7 @@ async fn consumed_sidecar_agent_scenario(
             &pool,
             &principal,
             &join.authority_commit,
+            &project_parent,
             &sidecar,
             &create.authority_commit.event.event_id,
             &agent,
@@ -2005,18 +2049,6 @@ async fn consumed_sidecar_agent_scenario(
         .unwrap();
         let request_id =
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([39; 32])).unwrap();
-        let mut claim_outcome = sidecar_readiness::claim_outcome(
-            &station_did,
-            &package,
-            &claim_id,
-            &request_id,
-            controller,
-            &agent,
-            &method,
-            &key_event.event_id,
-            &scope,
-            now,
-        );
         let requester_method = principal.history.device_verification_method.clone();
         let requester_authorize = principal.history.events.iter()
             .find(|event| event.kind == EventKind::DeviceAuthorize).unwrap().event_id.clone();
@@ -2064,18 +2096,19 @@ async fn consumed_sidecar_agent_scenario(
         ).unwrap();
         claim_command.validate_shape().unwrap();
         let command_digest = arkret_canonical::canonical_sha256(&claim_command).unwrap();
-        claim_outcome.claims[0].expires_at = claim_command.expires_at;
-        claim_outcome.claim_receipt.request = claim_command.unsigned_request();
-        claim_outcome.claim_receipt.request_digest = arkret_wire::Hash::new(command_digest.clone()).unwrap();
-        claim_outcome.claim_receipt.claims_digest = arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(&claim_outcome.claims).unwrap(),
-        ).unwrap();
-        claim_outcome.claim_receipt.expires_at = claim_command.expires_at;
-        claim_outcome.claim_receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-            &[83; 32], claim_outcome.claim_receipt.signature.kid.as_str(),
-            &arkret_models_crypto::peer_keypackage_claim_receipt_signing_bytes(&claim_outcome.claim_receipt).unwrap(),
-        ).unwrap();
-        claim_outcome.validate_shape().unwrap();
+        let claim_outcome = sidecar_readiness::claim_outcome(
+            &station_did,
+            &package,
+            &claim_id,
+            &request_id,
+            controller,
+            &agent,
+            &method,
+            &key_event.event_id,
+            &scope,
+            now,
+            Some(&claim_command),
+        );
         assert_eq!(packages.record_peer_claim_attempt(&claim_command).await.unwrap(),
             coland_storage::PeerKeyPackageClaimRateDecision::Allowed);
         let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
@@ -2095,7 +2128,7 @@ async fn consumed_sidecar_agent_scenario(
         let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
             sign_claim: std::sync::Arc::new(|bytes| ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83;32]), bytes).to_bytes()),
             post_join: None,
-            request: claim_command, requester: None, mimi_room_uri: None, claim_issuer_resolution: None,
+            request: claim_command, requester: None, mimi_room_uri: None, claim_issuer_resolution: Some(resolution.clone()),
         });
         let group_id = scope.canonical_mls_group_id().unwrap();
         assert!(matches!(
@@ -2159,12 +2192,12 @@ async fn consumed_sidecar_agent_scenario(
                     .unwrap(),
                 )
                 .unwrap(),
-                head.commit.committed_at,
+                now,
             ),
             principal.history.device_verification_method.clone(),
             principal.history.founding_device_signing_seed,
         );
-        let mut request = ordinary_realm::request_for_event(&head, event, head.commit.committed_at);
+        let mut request = ordinary_realm::request_for_event(&head, event, now);
         request.authority_commit.commit.stream_ref = head.commit.stream_ref.clone();
         request.authority_commit.commit.stream_position = head.commit.stream_position + 1;
         request.authority_commit.commit.previous_commit_ref = Some(head.commit.commit_id.clone());
@@ -2283,15 +2316,7 @@ async fn consumed_sidecar_agent_scenario(
             ).await.unwrap().unwrap();
             assert!(status.1.is_empty(), "a real Add is not a consume receipt");
             assert!(status.0.desired_agent_ids.contains(&agent.principal_id));
-            let snapshot = pending.realm_state_snapshot_material_for_account(realm_id, &agent)
-                .await.unwrap().unwrap();
-            let sidecar_stream = arkret_wire::CommitStreamRef::Sidecar {
-                realm_id: realm_id.clone(), sidecar_id: sidecar.clone(),
-            };
-            assert!(snapshot.visible_stream_heads.iter().any(|head| head.stream_ref == sidecar_stream));
-            assert!(snapshot.retention_and_history_floor.stream_floors.iter().any(|floor|
-                floor.stream_ref == sidecar_stream
-                    && floor.oldest_position == accepted.commit.stream_position));
+            assert_no_general_pcr_snapshot(pending.realm_state_snapshot_material_for_account(realm_id, &agent).await);
             let selected = ActorId::account(agent.clone());
             assert!(matches!(
                 pending.committed_event_for_member(&accepted.event.event_id,
@@ -2695,17 +2720,16 @@ async fn consumed_sidecar_agent_scenario(
             status().await.unwrap().unwrap().1,
             vec![agent.principal_id.clone()]
         );
-        if !governing_history_only {
-            sidecar_exchange_controls::assert_current(
-                &pool,
-                &principal,
-                &sidecar,
-                &request.authority_commit,
-                &mut group,
-                &agent.principal_id,
-            )
-            .await;
-        }
+        sidecar_exchange_controls::assert_current(
+            &pool,
+            &principal,
+            &sidecar,
+            &request.authority_commit,
+            &project_parent.event.realm_id,
+            &mut group,
+            &agent.principal_id,
+        )
+        .await;
         Some((request, group, recipient_group))
     })
         .await;
@@ -2713,19 +2737,180 @@ async fn consumed_sidecar_agent_scenario(
         return;
     };
     fixture_future(|| {
-        membership_provenance::assert_agent_generation_after_consume(
+        membership_provenance::assert_accepted_agent_source_after_consume(
             &pool,
             &principal,
             &agent,
-            &join.authority_commit,
             &request.authority_commit,
             &sidecar,
-            &mut group,
-            &mut recipient_group,
+            &group,
+            &recipient_group,
         )
     })
     .await;
-    if governing_history_only {
+    if check_history {
+        let endpoint = coland_storage::AgentEndpointGuard {
+            pcr_realm_id: genesis.event.realm_id.clone(),
+            agent_id: agent.principal_id.clone(),
+            verification_method: arkret_wire::DidUrl::new(format!("{agent_did}#runtime-1"))
+                .unwrap(),
+            authorization_ref: arkret_wire::CommittedEventRef {
+                event_id: key_event.event_id.clone(),
+                commit_id: key_commit.commit_id.clone(),
+                stream_ref: key_commit.stream_ref.clone(),
+                stream_position: key_commit.stream_position,
+            },
+        };
+        let scope = content_scope.as_ref().unwrap();
+        let (_vault, evidence) = fixture_future(|| {
+            retain_delivery_scope_for_runtime(
+                agent_scope_custody::DeliveryScopeFixture {
+                    pool: &pool,
+                    station: &historical_station,
+                    principal: &principal.history,
+                    agent: &agent,
+                    key_event: &key_event,
+                    scope,
+                    endpoint: &endpoint,
+                },
+                true,
+            )
+        })
+        .await;
+        let details = serde_json::from_value(serde_json::json!({
+            "controller_principal_id":controller.principal_id, "agent_key_authorization_ref":key_event.event_id,
+            "realm_ids":[realm_id],"strand_ids":[], "resources":{"realm_ids":[realm_id],"strand_ids":[]},
+            "constraints":{"allowed_tracks":[],"allowed_data_labels":[],"allowed_endpoints":[]},
+            "capability_grant_refs":[],"policy_refs":[]
+        })).unwrap();
+        let credentials = coland_storage::AccountContentDeliveryInput {
+            agent_session_scope: Some((scope.actions.clone(), details)),
+            agent_endpoint: Some(endpoint),
+            qualified_agent_scope_evidence: Some(evidence),
+            credential_expires_at: Some(chrono::Utc::now() + chrono::Duration::minutes(10)),
+            ..Default::default()
+        };
+        let reader = coland_storage::OwnerSidecarHistoryReader {
+            holder: coland_storage::SidecarHistoryHolder::Agent {
+                account: agent.clone(),
+                controller: controller.clone(),
+                credentials: Box::new(credentials),
+            },
+            station_history: historical_station.history.clone(),
+        };
+        let store = PgAuthorityCommitStore { pool: pool.clone() };
+        let stream = &request.authority_commit.commit.stream_ref;
+        let material = store
+            .owner_sidecar_history_material(&reader, stream, &controller.station_id)
+            .await
+            .expect("current effective endpoint has its own read interval");
+        assert_eq!(material.visible_stream_heads.len(), 1);
+        assert_eq!(material.visible_stream_heads[0].stream_ref, *stream);
+        assert_eq!(material.retention_and_history_floor.stream_floors.len(), 1);
+        assert_eq!(
+            material.retention_and_history_floor.stream_floors[0].oldest_position,
+            request.authority_commit.commit.stream_position
+        );
+        // Source-project delivery policy applies to that project's resources.
+        let head = store
+            .held_stream_head_commit(&project_parent.commit.stream_ref)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut project = project_parent.clone();
+        project.event = store
+            .committed_event(&head.event_ref)
+            .await
+            .unwrap()
+            .unwrap()
+            .event;
+        project.commit = head;
+        let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+        let id = format!("ak:policy:{}", uuid::Uuid::now_v7());
+        let founder = arkret_wire::ActorId::account(controller.clone());
+        let policy = ordinary_realm::next_request_for_actor(
+            &project,
+            EventKind::PolicySet,
+            founder.clone(),
+            serde_json::json!({"policy_id":id,"expected_commit_id":null,
+                "value":{"schema":"ak.schema.policy.v1","id":id,"realm_id":project.event.realm_id,
+                    "policy_kind":"agent","default_effect":"allow","created_by":founder,
+                    "created_at":arkret_canonical::format_timestamp_canonical(at),
+                    "rules":[{"rule_id":"source_project_delivery","kind":"agent","effect":"deny",
+                        "agent_target":{"kind":"controller","controller_account_id":controller},
+                        "agent_operations":["deliver"]}]}}),
+            at,
+        );
+        let policy = ordinary_realm::source_request(&pool, policy).await;
+        fixture_commit_step(&pool, policy).await.unwrap();
+        assert_eq!(
+            store
+                .owner_sidecar_history_material(&reader, stream, &controller.station_id)
+                .await
+                .unwrap(),
+            material
+        );
+        let mut missing_scope = reader.clone();
+        if let coland_storage::SidecarHistoryHolder::Agent { credentials, .. } =
+            &mut missing_scope.holder
+        {
+            credentials.agent_session_scope.as_mut().unwrap().0.clear();
+        }
+        assert!(
+            store
+                .owner_sidecar_history_material(&missing_scope, stream, &controller.station_id)
+                .await
+                .is_err()
+        );
+        let head = store
+            .held_stream_head_commit(stream)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut previous = request.clone();
+        previous.authority_commit.event = store
+            .committed_event(&head.event_ref)
+            .await
+            .unwrap()
+            .unwrap()
+            .event;
+        previous.authority_commit.commit = head;
+        use arkret_models_collaboration::events_payloads::sidecar::SidecarMembership;
+        let leave = Box::pin(private_agent_enrollment(
+            &pool,
+            &previous,
+            &sidecar,
+            &agent,
+            SidecarMembership::Leave,
+            Some(join.authority_commit.event.event_id.clone()),
+        ))
+        .await;
+        assert!(
+            store
+                .owner_sidecar_history_material(&reader, stream, &controller.station_id)
+                .await
+                .is_err()
+        );
+        let rejoin = Box::pin(private_agent_enrollment(
+            &pool,
+            &leave,
+            &sidecar,
+            &agent,
+            SidecarMembership::Join,
+            Some(leave.authority_commit.event.event_id.clone()),
+        ))
+        .await;
+        assert_ne!(
+            join.authority_commit.event.event_id,
+            rejoin.authority_commit.event.event_id
+        );
+        assert!(
+            store
+                .owner_sidecar_history_material(&reader, stream, &controller.station_id)
+                .await
+                .is_err(),
+            "enrolling again requires a fresh effective endpoint and floor"
+        );
         return;
     }
     fixture_future(|| {
@@ -2738,6 +2923,7 @@ async fn consumed_sidecar_agent_scenario(
             &key_event,
             &key_commit,
             &request.authority_commit,
+            &project_parent.event.realm_id,
             &sidecar,
             &mut group,
             &mut recipient_group,
@@ -4330,17 +4516,6 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         .unwrap();
     eprintln!("[2135-stage] realm_bootstrap_ready=1");
     let parent = realm.transactions.last().unwrap();
-    let create = ordinary_realm::next_request(
-        parent,
-        EventKind::SidecarCreate,
-        &controller.principal_id,
-        serde_json::json!({}),
-        parent.commit.committed_at,
-    );
-    let create = ordinary_realm::source_request(&pool, create).await;
-    fixture_commit_step(&pool, create.clone()).await.unwrap();
-    let realm_id = &create.authority_commit.event.realm_id;
-    let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
     let endpoint = "https://sidecar-agent.example/".parse().unwrap();
     let local_id = format!("mode-agent-{}", uuid::Uuid::now_v7().simple());
     let next_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
@@ -4371,7 +4546,16 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
     ))
     .await;
     eprintln!("[2135-stage] owned_binding_ready=1");
-    let no_key = read(&pool, realm_id, &sidecar, controller)
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool, parent, controller,
+    ))
+    .await;
+
+    fixture_commit_step(&pool, create.clone()).await.unwrap();
+    let home = &create.authority_commit.event.realm_id;
+    let realm_id = &parent.event.realm_id;
+    let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
+    let no_key = read(&pool, home, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
@@ -4384,19 +4568,24 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
             .is_some()
     );
     let delegation = format!("{agent_did}#managed-controller");
+    let key_at = genesis
+        .commit
+        .committed_at
+        .max(create.authority_commit.commit.committed_at);
     let key_event = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
         &genesis.event.realm_id,
         &delegation,
-        sidecar_agent::agent_key_authorization(
-            &agent_did,
-            &controller.principal_id,
-            genesis.commit.committed_at,
-        ),
-        genesis.commit.committed_at,
+        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, key_at),
+        key_at,
     );
-    let key_commit = sidecar_agent::station_successor(&genesis.commit, &key_event, &station_did, 1);
+    let key_commit = sidecar_agent::station_successor(
+        &genesis.commit,
+        &key_event,
+        &station_did,
+        (key_at - genesis.commit.committed_at).num_seconds() + 1,
+    );
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     historical_control_source::admit_control(
         &profiles,
@@ -4417,7 +4606,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
     )
     .await
     .unwrap();
-    let not_joined = read(&pool, realm_id, &sidecar, controller)
+    let not_joined = read(&pool, home, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
@@ -4427,7 +4616,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         no_key.participant_authority_digest
     );
     let join = ordinary_realm::next_request(
-        &create.authority_commit,
+        parent,
         EventKind::MemberState,
         &controller.principal_id,
         serde_json::json!({"member_id": arkret_wire::ActorId::account(agent.clone()), "membership":"join",
@@ -4440,7 +4629,17 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     fixture_commit_step(&pool, join.clone()).await.unwrap();
-    let joined = read(&pool, realm_id, &sidecar, controller)
+    let private_join = Box::pin(private_agent_enrollment_after(
+        &pool,
+        &create,
+        &sidecar,
+        &agent,
+        arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join,
+        None,
+        key_commit.committed_at,
+    ))
+    .await;
+    let joined = read(&pool, home, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
@@ -4449,12 +4648,12 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         joined.participant_authority_digest,
         arkret_models_collaboration::agent_sidecar::sidecar_participant_authority_digest(
             &sidecar,
-            realm_id,
+            home,
             controller,
             &[
                 arkret_models_collaboration::agent_sidecar::SidecarParticipantAuthorityAgent {
                     agent_id: agent.principal_id.clone(),
-                    join_event_ref: join.authority_commit.event.event_id.clone(),
+                    join_event_ref: private_join.authority_commit.event.event_id.clone(),
                 }
             ],
         )
@@ -4477,15 +4676,8 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
     // A membership Commit can win after the Station builds a candidate. The
     // exact signed mode Event remains valid; only its Station Commit is stale.
     let retry_at = join.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
-    let stale_candidate = agent_mode_request_at(
-        &create.authority_commit,
-        "public",
-        None,
-        &principal,
-        &agent,
-        &guard,
-        retry_at,
-    );
+    let stale_candidate =
+        agent_mode_request_at(parent, "public", None, &principal, &agent, &guard, retry_at);
     let stale_candidate = ordinary_realm::source_request(&pool, stale_candidate).await;
     let exact_retry_event = stale_candidate.authority_commit.event.clone();
     let exact_retry_bytes = arkret_canonical::canonical_json_bytes(&exact_retry_event).unwrap();
@@ -4502,8 +4694,8 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         before_head_race
     );
 
-    let historical_at = key_commit.committed_at + chrono::TimeDelta::milliseconds(2);
-    assert!(historical_at < parent.commit.committed_at);
+    let historical_at = create.authority_commit.commit.committed_at;
+    assert!(historical_at < key_commit.committed_at);
     let mut historical = agent_mode_request_at(
         &join.authority_commit,
         "public",
@@ -4561,7 +4753,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         revision, value, ..
     } = row;
     assert_eq!(value["interaction_mode"], "public");
-    let public_cut = read(&pool, realm_id, &sidecar, controller)
+    let public_cut = read(&pool, home, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
@@ -4594,7 +4786,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         .unwrap()
         .unwrap();
     assert_eq!(value["interaction_mode"], "private");
-    let private_cut = read(&pool, realm_id, &sidecar, controller)
+    let private_cut = read(&pool, home, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
@@ -4774,7 +4966,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         Some(private_revision),
     );
     source_candidate(&pool, &mut stale).await;
-    let before_stale_cut = read(&pool, realm_id, &sidecar, controller)
+    let before_stale_cut = read(&pool, home, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
@@ -4787,7 +4979,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         "{error}"
     );
     assert_eq!(agent_mode_footprint(&pool, realm_id).await, before_stale);
-    let after_stale_cut = read(&pool, realm_id, &sidecar, controller)
+    let after_stale_cut = read(&pool, home, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
@@ -4961,6 +5153,7 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
     key_event: &arkret_wire::Event,
     key_commit: &arkret_wire::RealmCommit,
     template: &coland_storage::AuthorityCommitTransaction,
+    source_project: &arkret_wire::RealmId,
     sidecar: &SidecarId,
     group: &mut arkret_mls::ArkretMlsGroup,
     paused_group: &mut arkret_mls::ArkretMlsGroup,
@@ -5286,18 +5479,18 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
         .await
         .unwrap();
     diesel::sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-        .bind::<diesel::sql_types::Text, _>(realm.as_str())
+        .bind::<diesel::sql_types::Text, _>(source_project.as_str())
         .execute(&mut *parent_writer)
         .await
         .unwrap();
-    // Model a Sidecar writer that also holds the controller PCR and needs to
-    // read the Agent PCR before it can finish.
+    // Keep the source project's lock independently while H releases its private cut.
+    assert_ne!(source_project, realm);
     diesel::sql_query("SAVEPOINT controller_cut")
         .execute(&mut *parent_writer)
         .await
         .unwrap();
     diesel::sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-        .bind::<diesel::sql_types::Text, _>(principal.unit.transactions[0].event.realm_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(realm.as_str())
         .execute(&mut *parent_writer)
         .await
         .unwrap();
@@ -5357,7 +5550,7 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
         "pause must wait for the controller before locking the Agent PCR: {agent_cut:?}"
     );
     paused
-        .expect("Agent lifecycle admission must not wait for a Sidecar parent writer")
+        .expect("Agent lifecycle admission must not wait for the source project writer")
         .unwrap();
     let paused_cut = read(pool, realm, sidecar, controller)
         .await
@@ -12177,6 +12370,7 @@ async fn owned_consumer_queue_later_welcome(
         &key_event.event_id,
         scope,
         now,
+        None,
     );
     let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
         source_id: controller.station_id.to_string(),
@@ -13715,13 +13909,50 @@ async fn private_agent_enrollment(
     membership: arkret_models_collaboration::events_payloads::sidecar::SidecarMembership,
     prior_enrollment: Option<arkret_wire::EventId>,
 ) -> coland_storage::EventCommitRequest {
+    private_agent_enrollment_after(
+        pool,
+        previous,
+        sidecar,
+        agent,
+        membership,
+        prior_enrollment,
+        previous.authority_commit.commit.committed_at,
+    )
+    .await
+}
+
+async fn private_agent_enrollment_after(
+    pool: &coland_storage_postgres::PgPool,
+    previous: &coland_storage::EventCommitRequest,
+    sidecar: &SidecarId,
+    agent: &AccountId,
+    membership: arkret_models_collaboration::events_payloads::sidecar::SidecarMembership,
+    prior_enrollment: Option<arkret_wire::EventId>,
+    earliest: chrono::DateTime<chrono::Utc>,
+) -> coland_storage::EventCommitRequest {
     use arkret_models_collaboration::events_payloads::sidecar::SidecarMemberStatePayload;
     let prior = &previous.authority_commit;
     let scope = arkret_wire::ScopeRef::Sidecar {
         realm_id: prior.event.realm_id.clone(),
         sidecar_id: sidecar.clone(),
     };
-    let at = prior.commit.committed_at + chrono::Duration::milliseconds(1);
+    let home_head = PgAuthorityCommitStore { pool: pool.clone() }
+        .held_stream_head_commit(&arkret_wire::CommitStreamRef::Realm {
+            realm_id: prior.event.realm_id.clone(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let at = prior
+        .commit
+        .committed_at
+        .max(home_head.committed_at)
+        .max(earliest)
+        + chrono::Duration::milliseconds(1);
+    // Admission checks the current Agent ownership cut on H's clock.
+    if let Ok(delay) = (at - chrono::Utc::now()).to_std() {
+        tokio::time::sleep(delay).await;
+    }
     let event = ordinary_realm::event_for_actor(
         EventKind::SidecarMemberState,
         scope.clone(),

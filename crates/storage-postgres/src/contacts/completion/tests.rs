@@ -299,7 +299,8 @@ async fn stage(pool: &PgPool, fixture: &Fixture) {
     let holder = fixture
         .ready
         .intent
-        .binding
+        .plan
+        .response_binding
         .authenticated_actor
         .as_account_id()
         .unwrap();

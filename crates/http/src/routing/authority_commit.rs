@@ -174,6 +174,24 @@ async fn parse_exact_closed_body<T: serde::de::DeserializeOwned>(
     }
 }
 
+async fn parse_self_submission(
+    req: &mut Request,
+    res: &mut Response,
+) -> Option<(SelfAuthoritySubmitRequestBody, Vec<u8>)> {
+    let (request, bytes) =
+        parse_exact_closed_body::<SelfAuthoritySubmitRequestBody>(req, res).await?;
+    if let Err(error) = request.validate() {
+        let code = if error.error_code() == Some(ErrorCode::PayloadTooLarge) {
+            ErrorCode::PayloadTooLarge
+        } else {
+            ErrorCode::SchemaViolation
+        };
+        crate::error::render_error_code(code, res, &validation_error(error));
+        return None;
+    }
+    Some((request, bytes))
+}
+
 fn state(depot: &Depot) -> Result<&AppState, String> {
     depot
         .get_typed::<AppState>()
@@ -536,18 +554,9 @@ async fn submit_managed_device(
             "managed operation differs from actual route",
         );
     }
-    let Some((request, _exact_body)) =
-        parse_exact_closed_body::<SelfAuthoritySubmitRequestBody>(req, res).await
-    else {
+    let Some((request, _exact_body)) = parse_self_submission(req, res).await else {
         return;
     };
-    if let Err(error) = request.validate() {
-        return crate::error::render_error_code(
-            ErrorCode::SchemaViolation,
-            res,
-            &validation_error(error),
-        );
-    }
     let result = app_state
         .authority()
         .submit_managed_device(&device.metadata, &device.authority, request.clone())
@@ -625,18 +634,9 @@ pub(crate) async fn submit_self(req: &mut Request, depot: &Depot, res: &mut Resp
             &error.message,
         );
     }
-    let Some((request, exact_request_body)) =
-        parse_exact_closed_body::<SelfAuthoritySubmitRequestBody>(req, res).await
-    else {
+    let Some((request, exact_request_body)) = parse_self_submission(req, res).await else {
         return;
     };
-    if let Err(error) = request.validate() {
-        return crate::error::render_error_code(
-            ErrorCode::SchemaViolation,
-            res,
-            &validation_error(error),
-        );
-    }
     let authority = app_state.authority();
     #[cfg(feature = "conformance-harness")]
     tracing::warn!(
@@ -753,15 +753,10 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 );
             }
         };
-    let Some((request, _)) =
-        parse_exact_closed_body::<SelfAuthoritySubmitRequestBody>(req, res).await
-    else {
+    let Some((request, _)) = parse_self_submission(req, res).await else {
         return;
     };
     let result = async {
-        request
-            .validate()
-            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
         let SelfAuthoritySubmitRequestBody::Event(submission) = &request else {
             return Err(ServiceError::SchemaViolation(
                 "Service creation requires one original Event".into(),
@@ -922,15 +917,10 @@ async fn submit_applet_control(
     res: &mut Response,
 ) {
     let source = &control.carrier;
-    let Some((request, _)) =
-        parse_exact_closed_body::<SelfAuthoritySubmitRequestBody>(req, res).await
-    else {
+    let Some((request, _)) = parse_self_submission(req, res).await else {
         return;
     };
     let result = async {
-        request
-            .validate()
-            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
         let SelfAuthoritySubmitRequestBody::Event(submission) = &request else {
             return Err(ServiceError::SchemaViolation(
                 "Realm control ingress requires one original Event submission".into(),

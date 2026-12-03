@@ -2064,12 +2064,19 @@ fn load_receive_policy_constraints(
         }
     };
     let allowed_handle_domains =
-        env_csv_cap(values, "COLAND_RECEIVE_POLICY_ALLOWED_HANDLE_DOMAINS").map(|domains| {
-            domains
-                .into_iter()
-                .map(|domain| domain.to_ascii_lowercase())
-                .collect()
-        });
+        env_csv_cap(values, "COLAND_RECEIVE_POLICY_ALLOWED_HANDLE_DOMAINS")
+            .map(|domains| {
+                domains
+                    .into_iter()
+                    .map(|domain| {
+                        arkret_wire::CanonicalDomain::new(arkret_wire::prepare_idna_domain(
+                            &domain,
+                        )?)
+                        .map_err(anyhow::Error::msg)
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()
+            })
+            .transpose()?;
     let trusted_handle_issuer_ids =
         env_did_csv_cap(values, "COLAND_RECEIVE_POLICY_TRUSTED_HANDLE_ISSUERS")?;
     let trusted_directory_ids =

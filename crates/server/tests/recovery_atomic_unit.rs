@@ -869,7 +869,7 @@ async fn fixture_with_damage(
         kind: DidRootProofKind::DidRoot,
         challenge: challenge.clone(),
         verification_method: root_method,
-        signature_algorithm: RecoverySignatureAlgorithm::Ed25519,
+        signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
         signature: signature(
             [70; 32],
             &arkret_canonical::canonical_json_bytes(&transcript).unwrap(),

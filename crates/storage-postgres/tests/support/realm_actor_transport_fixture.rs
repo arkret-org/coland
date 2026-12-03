@@ -119,6 +119,37 @@ async fn realm_device_transport_refusals(
             "{fault}"
         );
     }
+    // The transport signs the exact bytes. Only the complete producer Event
+    // exceeds its budget; its enclosing operation still fits.
+    let mut oversized = json!(original_request);
+    oversized["event"]["payload"]["x_padding"] = json!("");
+    let original_size = arkret_canonical::canonical_json_bytes(&oversized["event"])
+        .unwrap()
+        .len();
+    oversized["event"]["payload"]["x_padding"] =
+        json!("a".repeat(arkret_wire::MAX_EVENT_ENVELOPE_BYTES + 1 - original_size));
+    let mut metadata = original_metadata.clone();
+    metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());
+    let (status, problem) = managed_device_post(
+        fixture,
+        &metadata,
+        &method,
+        "/_arkret/self/events",
+        arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
+        &oversized,
+        &[79; 32],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{problem}");
+    assert_eq!(
+        problem["type"],
+        "https://arkret.org/problems/payload_too_large"
+    );
+    assert_eq!(
+        boxed_step(|| native_business_footprint(fixture)).await,
+        before
+    );
+
     // A new valid HTTP proof recovers the original accepted join and Commit.
     let mut metadata = original_metadata.clone();
     metadata.nonce = arkret_canonical::base64url_encode(rand::random::<[u8; 32]>());

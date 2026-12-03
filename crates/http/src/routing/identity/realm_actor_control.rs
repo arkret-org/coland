@@ -86,7 +86,8 @@ pub(crate) async fn verify(
     http_signature::reject_content_encoding(req, || refused("Content-Encoding is not permitted"))?;
     let bytes = req.payload().await.map_err(refused)?.to_vec();
     if !bytes.is_empty() {
-        arkret_canonical::canonical::validate_canonical_bytes(&bytes).map_err(refused)?;
+        arkret_signatures::http_signature::validate_signed_canonical_json_body(false, &bytes)
+            .map_err(refused)?;
     }
     let carrier = state
         .authority_commits()

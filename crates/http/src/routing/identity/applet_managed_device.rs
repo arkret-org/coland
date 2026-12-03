@@ -104,7 +104,8 @@ pub(crate) async fn verify(
     http_signature::reject_content_encoding(req, || refused("Content-Encoding is not permitted"))?;
     let bytes = req.payload().await.map_err(refused)?.to_vec();
     if !bytes.is_empty() && operation.descriptor().body_class != Some("binary_stream") {
-        arkret_canonical::canonical::validate_canonical_bytes(&bytes).map_err(refused)?;
+        arkret_signatures::http_signature::validate_signed_canonical_json_body(false, &bytes)
+            .map_err(refused)?;
     }
     // Accepted native PUT outcomes remain recoverable after business status,
     // epoch or recipient changes. Authenticate the real original credential

@@ -485,6 +485,9 @@ async fn invite_receive_policy_get_set_round_trips() {
     custom.holder_allowed_introduction_kinds = vec!["consent_grant".to_owned()];
     custom.explicit_address_behavior = InviteReceiveAction::Drop;
     custom.unknown_invites = UnknownInviteAction::Drop;
+    let max_domain =
+        arkret_wire::CanonicalDomain::new(format!("{}.example", "a".repeat(63))).unwrap();
+    custom.allowed_handle_domains = vec![max_domain];
     custom.denied_actor_ids = vec![arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         mallory.clone(),
         arkret_wire::DidCoreId::new("ak:did_core:web:remote.example").unwrap(),
@@ -520,6 +523,28 @@ async fn invite_receive_policy_get_set_round_trips() {
             .await
             .unwrap();
     assert_eq!(reread, custom);
+
+    for field in ["allowed_handle_domains", "denied_handle_domains"] {
+        let mut invalid = serde_json::to_value(&custom).unwrap();
+        invalid[field] = serde_json::json!([format!("{}.example", "a".repeat(64))]);
+        let mut rejected = TestClient::put("http://server/_arkret/self/invite-receive-policy")
+            .add_header("Authorization", format!("Bearer {alice_token}"), true)
+            .add_header(
+                "Arkret-Operation",
+                arkret_wire::ServiceOperationId::SELF_INVITE_RECEIVE_POLICY_RESOURCE_REPLACE_V1,
+                true,
+            )
+            .add_header("content-type", "application/json", true)
+            .body(arkret_canonical::canonical_json_bytes(&invalid).unwrap())
+            .send(&app)
+            .await;
+        assert_eq!(rejected.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
+        let problem: Value = rejected.take_json().await.unwrap();
+        assert_eq!(
+            problem["type"], "https://arkret.org/problems/schema_violation",
+            "{problem}"
+        );
+    }
 
     for mismatched_account in [
         AccountId::new(mallory, alice.station_id.clone()),

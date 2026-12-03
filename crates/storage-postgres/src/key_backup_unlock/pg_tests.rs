@@ -77,7 +77,7 @@ impl Fixture {
                 kind: crypto::DidRootProofKind::DidRoot,
                 challenge: challenge.clone(),
                 verification_method: wire::DidUrl::new("did:web:unlock-test.example#root").unwrap(),
-                signature_algorithm: crypto::RecoverySignatureAlgorithm::Ed25519,
+                signature_algorithm: wire::DetachedSignatureAlgorithm::Ed25519,
                 signature: wire::Base64UrlString::new(signature.clone()).unwrap(),
             }),
         };
@@ -461,6 +461,30 @@ impl Fixture {
         sql_query("SELECT jsonb_build_object('remaining',a.remaining_bytes,'request',e.request_digest,'holder',e.holder,'consumed',e.consumed_at IS NOT NULL,'session_state',s.state,'attempt_windows',(SELECT COALESCE(jsonb_agg(to_jsonb(w) ORDER BY w.window_start),'[]'::jsonb) FROM key_backup_unlock_attempt_windows w WHERE w.authority_id=a.authority_id)) AS payload FROM key_backup_unlock_authorities a JOIN key_backup_unlock_entries e USING(authority_id) JOIN recovery_sessions s ON s.id=$2 WHERE a.authority_id=$1")
             .bind::<Text,_>(SESSION).bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(SESSION))
             .get_result::<JsonPayloadRow>(&mut conn).await.unwrap().payload
+    }
+}
+
+#[tokio::test]
+async fn recovery_unlock_rechecks_the_declared_did_root_algorithm_before_consumption() {
+    let fixture = Fixture::new().await;
+    let before = fixture.ledger().await;
+    for algorithm in ["ML-DSA-65", "Ed25519"] {
+        let mut conn = pg_conn(&fixture.store.pool).await.unwrap();
+        let changed = sql_query("UPDATE recovery_sessions SET proof_payload=jsonb_set(proof_payload,'{proof,signature_algorithm}',to_jsonb($2::text),false) WHERE id=$1")
+            .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(SESSION))
+            .bind::<Text, _>(algorithm)
+            .execute(&mut *conn).await.unwrap();
+        assert_eq!(changed, 1);
+        drop(conn);
+        let result = fixture.consume(Utc::now()).await;
+        if algorithm == "ML-DSA-65" {
+            let error = result.unwrap_err();
+            assert!(matches!(error, PersistenceError::Database(_)), "{error}");
+            assert_eq!(fixture.ledger().await, before);
+        } else {
+            assert_eq!(result.unwrap(), fixture.backup);
+            assert_eq!(fixture.ledger().await["remaining"], 0);
+        }
     }
 }
 

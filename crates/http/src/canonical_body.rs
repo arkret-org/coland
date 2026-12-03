@@ -371,6 +371,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn content_encoding_refusal_leaves_the_original_request_body_unread() {
+        for encoding in ["gzip", "br", "deflate", "identity"] {
+            let mut request = TestClient::post("http://server/_arkret/peer/signal")
+                .add_header("content-type", "application/json", true)
+                .add_header("content-encoding", encoding, true)
+                .body("{}")
+                .build();
+            let mut response = Response::new();
+            let mut ctrl = FlowCtrl::new(vec![]);
+            crate::content_encoding::RejectContentEncodingMiddleware
+                .handle(&mut request, &mut Depot::new(), &mut response, &mut ctrl)
+                .await;
+            assert_eq!(
+                response.status_code,
+                Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+            );
+            let problem: serde_json::Value = response.take_json().await.unwrap();
+            assert_eq!(
+                problem["type"],
+                "https://arkret.org/problems/unsupported_content_encoding"
+            );
+            assert!(
+                matches!(request.body(), salvo::http::ReqBody::Once(bytes) if bytes.as_ref() == b"{}")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn body_without_content_length_is_cached_byte_identically() {
         let body = r#"{"value":"unchanged"}"#.to_owned();
         let mut response = TestClient::post("http://server/_arkret/peer/signal")

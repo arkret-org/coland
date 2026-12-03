@@ -69,7 +69,7 @@ pub async fn register_account(
     pool: &PgPool,
     account: &arkret_wire::AccountId,
 ) -> coland_storage::AccountPk {
-    use coland_storage::PersistenceStore;
+    use coland_storage::IdentityStoreRegistry;
 
     crate::PgPersistenceStore::new(pool.clone())
         .accounts()

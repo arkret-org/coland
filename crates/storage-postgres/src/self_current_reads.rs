@@ -241,6 +241,17 @@ async fn personal_stream_host(
      .get_result::<HistoryBindingRow>(conn).await.optional()?)
 }
 
+pub(crate) async fn current_personal_stream_host(
+    conn: &mut AsyncPgConnection,
+    realm_id: &RealmId,
+    issuer: &DidCoreId,
+) -> PersistenceResult<bool> {
+    Ok(personal_stream_host(conn, realm_id, issuer)
+        .await
+        .map_err(PgTransactionError::into_persistence)?
+        .is_some())
+}
+
 /// Heads, caller visibility and policy provenance are frozen by one snapshot.
 pub(crate) async fn realm_stream_subscription_cut(
     pool: &PgPool,
@@ -297,7 +308,7 @@ pub(crate) async fn realm_stream_subscription_cut(
         Ok(coland_storage::AccountRealmStreamAuthorizationCut { listing, history_digest })
     }).await.map_err(PgTransactionError::into_persistence)
 }
-async fn list_streams_in_connection(
+pub(crate) async fn list_streams_in_connection(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     caller: &ActorId,

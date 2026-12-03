@@ -230,14 +230,21 @@ pub(super) async fn account_response(
             }
         };
         if let Some(account) = actor.as_account_id() {
-            match current_details::continuation_heads_covered(&state, account, &body, &after_cursor)
-                .await
+            match current_details::continuation_heads_covered(
+                &state,
+                Some(&session),
+                account,
+                &body,
+                &after_cursor,
+            )
+            .await
             {
                 Ok(true) => {}
                 outcome => {
                     if matches!(outcome, Ok(false)) {
                         match current_details::continuation_recoverable(
                             &state,
+                            &session,
                             account,
                             &body,
                             &after_cursor,

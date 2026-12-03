@@ -6555,6 +6555,55 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .await
     }
 
+    async fn guard_owner_sidecar_frame(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        issuer: &arkret_wire::DidCoreId,
+        entry: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
+    ) -> PersistenceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
+        crate::issued_realm_snapshots::owner::guard_frame(&self.pool, reader, realm, issuer, entry)
+            .await
+    }
+    async fn owner_sidecar_visible_heads(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        issuer: &arkret_wire::DidCoreId,
+        minimum: &[arkret_wire::CommitStreamHead],
+    ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>> {
+        crate::issued_realm_snapshots::owner::visible_heads(
+            &self.pool, reader, realm, issuer, minimum,
+        )
+        .await
+    }
+
+    async fn owner_sidecar_history_material(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        stream: &arkret_wire::CommitStreamRef,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
+        crate::issued_realm_snapshots::owner::current(&self.pool, reader, stream, issuer).await
+    }
+    async fn freeze_owner_sidecar_window(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        request: &coland_storage::AccountRealmWindowRequest,
+        sign: coland_storage::RealmStateSnapshotSigner<'_>,
+    ) -> PersistenceResult<Option<coland_storage::AccountRealmWindow>> {
+        crate::issued_realm_snapshots::freeze_window(&self.pool, request, sign, Some(reader)).await
+    }
+    async fn owner_sidecar_history_by_ref(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        id: &arkret_wire::RealmSnapshotId,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<coland_storage::HumanPcrHistoryRead<arkret_wire::RealmStateSnapshot>>
+    {
+        crate::issued_realm_snapshots::owner::by_ref(&self.pool, reader, realm, id, issuer).await
+    }
     async fn freeze_account_realm_window(
         &self,
         request: &coland_storage::AccountRealmWindowRequest,

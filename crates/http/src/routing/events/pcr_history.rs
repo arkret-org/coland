@@ -80,6 +80,39 @@ pub(crate) async fn current_reader(
     Ok(reader)
 }
 
+/// The accepted Account-to-PCR binding routes only the owner's local request.
+/// The PG read still proves device, status, private definition and coverage.
+pub(crate) async fn owner_reader(
+    state: &AppState,
+    session: &SessionIdentityState,
+    account: &arkret_wire::AccountId,
+    realm: &arkret_wire::RealmId,
+) -> Result<Option<coland_storage::OwnerSidecarHistoryReader>, AppError> {
+    if session.human_device_id().is_none() || account.station_id != state.service_core_id() {
+        return Ok(None);
+    }
+    let bound = state
+        .persistence()
+        .current_principal(account)
+        .await
+        .map_err(|_| unavailable())?;
+    if !matches!(bound,coland_storage::CurrentPrincipalRead::Ready{pcr_realm_id,..} if pcr_realm_id.as_str()==realm.as_str())
+    {
+        return Ok(None);
+    }
+    let device = current_reader(state, session).await?;
+    if &device.account_id != account {
+        return Err(unavailable());
+    }
+    let station_history =
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
+            .await?;
+    Ok(Some(coland_storage::OwnerSidecarHistoryReader {
+        device,
+        station_history,
+    }))
+}
+
 pub(crate) async fn mls_material(
     state: &AppState,
     session: &SessionIdentityState,

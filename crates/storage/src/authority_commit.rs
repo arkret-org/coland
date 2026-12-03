@@ -1607,6 +1607,13 @@ pub struct HumanPcrHistoryReader {
     pub account_status_observation: Option<AccountStatusCurrentObservation>,
 }
 
+/// Authenticated first-party inputs for the home Station's personal Sidecar history.
+#[derive(Clone, Debug)]
+pub struct OwnerSidecarHistoryReader {
+    pub device: HumanPcrHistoryReader,
+    pub station_history: arkret_models_identity::AuthenticatedServiceResolution,
+}
+
 /// A request-local read result, never serialized or used as an authority token.
 pub enum HumanPcrHistoryRead<T> {
     NotApplicable,
@@ -3355,6 +3362,65 @@ pub trait AuthorityCommitStore: Send + Sync {
         let _ = (realm_id, account, issuer, stream, expected_membership, sign);
         Err(crate::PersistenceError::Internal(
             "stream history issuance is unavailable".into(),
+        ))
+    }
+
+    async fn guard_owner_sidecar_frame(
+        &self,
+        _reader: &OwnerSidecarHistoryReader,
+        _realm: &arkret_wire::RealmId,
+        _issuer: &arkret_wire::DidCoreId,
+        _entry: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
+    ) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>> {
+        Err(crate::PersistenceError::Internal(
+            "owner frame guard unavailable".into(),
+        ))
+    }
+    /// Discover personal stream heads after qualifying the native reader and verifying any resumed
+    /// prefix.
+    async fn owner_sidecar_visible_heads(
+        &self,
+        reader: &OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        issuer: &arkret_wire::DidCoreId,
+        minimum: &[arkret_wire::CommitStreamHead],
+    ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>> {
+        let _ = (reader, realm, issuer, minimum);
+        Err(crate::PersistenceError::Internal(
+            "owner Sidecar heads are unavailable".into(),
+        ))
+    }
+    async fn owner_sidecar_history_material(
+        &self,
+        _reader: &OwnerSidecarHistoryReader,
+        _stream: &arkret_wire::CommitStreamRef,
+        _issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<RealmStateSnapshotMaterial> {
+        Err(crate::PersistenceError::Internal(
+            "owner Sidecar history is unavailable".into(),
+        ))
+    }
+
+    async fn freeze_owner_sidecar_window(
+        &self,
+        _reader: &OwnerSidecarHistoryReader,
+        _request: &AccountRealmWindowRequest,
+        _sign: RealmStateSnapshotSigner<'_>,
+    ) -> PersistenceResult<Option<AccountRealmWindow>> {
+        Err(crate::PersistenceError::Internal(
+            "owner Sidecar window is unavailable".into(),
+        ))
+    }
+
+    async fn owner_sidecar_history_by_ref(
+        &self,
+        _reader: &OwnerSidecarHistoryReader,
+        _realm: &arkret_wire::RealmId,
+        _id: &arkret_wire::RealmSnapshotId,
+        _issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<HumanPcrHistoryRead<RealmStateSnapshot>> {
+        Err(crate::PersistenceError::Internal(
+            "owner Sidecar snapshot is unavailable".into(),
         ))
     }
 

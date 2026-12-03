@@ -318,6 +318,8 @@ pub enum ConflictCode {
     ForkQuarantine,
     /// A Realm with this id already exists.
     RealmAlreadyExists,
+    /// A requested accepted revision or its native source cannot currently be proved.
+    RevisionUnavailable,
     /// A recovery-policy write violates a non-specific policy invariant.
     RecoveryPolicyConflict,
     /// A backup does not bind its subject's accepted recovery policy.
@@ -410,7 +412,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 93] = [
+    pub const ALL: [Self; 94] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -426,6 +428,7 @@ impl ConflictCode {
         Self::DeviceRevocationPending,
         Self::DeviceRevoked,
         Self::DeviceUnauthorized,
+        Self::RevisionUnavailable,
         Self::DidMethodSuccessorInvalid,
         Self::DuplicateConflict,
         Self::EpochMismatch,
@@ -532,6 +535,7 @@ impl ConflictCode {
             Self::DeviceRevocationPending => "device_revocation_pending",
             Self::DeviceRevoked => "device_revoked",
             Self::DeviceUnauthorized => arkret_wire::ErrorCode::DEVICE_UNAUTHORIZED,
+            Self::RevisionUnavailable => arkret_wire::ErrorCode::REVISION_UNAVAILABLE,
             Self::DuplicateConflict => "duplicate_conflict",
             Self::EpochMismatch => arkret_wire::ErrorCode::EPOCH_MISMATCH,
             Self::EpochUpdateRequired => arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED,

@@ -2876,6 +2876,79 @@ impl AuthorityCommitApplication {
             .freeze_account_realm_window(request, &sign)
             .await?)
     }
+    pub async fn freeze_owner_sidecar_window(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        request: &coland_storage::AccountRealmWindowRequest,
+        verification_method: &DidUrl,
+        signing_key: &SigningKey,
+        created_at: DateTime<Utc>,
+    ) -> ServiceResult<Option<coland_storage::AccountRealmWindow>> {
+        let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
+            build_signed_realm_state_snapshot(
+                material,
+                verification_method.clone(),
+                signing_key,
+                created_at,
+            )
+            .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
+        };
+        Ok(self
+            .store()
+            .freeze_owner_sidecar_window(reader, request, &sign)
+            .await?)
+    }
+
+    pub async fn guard_owner_sidecar_frame(
+        &self,
+        publication: &coland_storage::OwnerSidecarWindowPublication,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        issuer: &arkret_wire::DidCoreId,
+        entry: &arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry,
+    ) -> ServiceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
+        Ok(self
+            .store()
+            .guard_owner_sidecar_frame(publication, reader, realm, issuer, entry)
+            .await?)
+    }
+    pub async fn owner_sidecar_visible_heads(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        issuer: &arkret_wire::DidCoreId,
+        minimum: &[arkret_wire::CommitStreamHead],
+    ) -> ServiceResult<Vec<arkret_wire::CommitStreamHead>> {
+        Ok(self
+            .store()
+            .owner_sidecar_visible_heads(reader, realm, issuer, minimum)
+            .await?)
+    }
+
+    pub async fn owner_sidecar_history_material(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        stream: &arkret_wire::CommitStreamRef,
+        issuer: &DidCoreId,
+    ) -> ServiceResult<coland_storage::RealmStateSnapshotMaterial> {
+        Ok(self
+            .store()
+            .owner_sidecar_history_material(reader, stream, issuer)
+            .await?)
+    }
+
+    pub async fn owner_sidecar_history_by_ref(
+        &self,
+        reader: &coland_storage::OwnerSidecarHistoryReader,
+        realm: &arkret_wire::RealmId,
+        id: &arkret_wire::RealmSnapshotId,
+        issuer: &DidCoreId,
+    ) -> ServiceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
+        Ok(self
+            .store()
+            .owner_sidecar_history_by_ref(reader, realm, id, issuer)
+            .await?)
+    }
 
     /// The reserved basis of a frozen window, or `None` once the by-ref
     /// guarantee is lost and the stream must be re-emitted as preview only.

@@ -422,8 +422,66 @@ async fn account_frame_delivery_guard(
     state: &AppState,
     session: &SessionIdentityState,
     frame: &arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame,
+    publication: Option<&coland_storage::OwnerSidecarWindowPublication>,
 ) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, crate::error::AppError> {
     let input = account_frame_input(session, frame)?;
+    if session.human_device_id().is_some()
+        && let Some(realms) = &frame.realms
+        && let [realm] = input.realms.as_slice()
+        && let Some(detail) = realms.entries.get(realm.as_str())
+        && detail.streams.as_ref().is_some_and(|streams| {
+            streams.iter().any(|row| {
+                matches!(
+                    &row.stream_ref,
+                    arkret_wire::CommitStreamRef::Sidecar { .. }
+                )
+            })
+        })
+    {
+        let actor =
+            crate::routing::identity::session_actor::validated_session_actor(state, session)
+                .await?;
+        let account = actor.as_account_id().ok_or_else(|| {
+            crate::error::AppError::capability_denied("invalid history recipient")
+        })?;
+        if let Some(reader) =
+            crate::routing::events::pcr_history::owner_reader(state, session, account, realm)
+                .await?
+        {
+            if frame.to_device.is_some()
+                || frame.device_lists.is_some()
+                || frame.account_data.is_some()
+                || frame.agent_draft_pending_intents.is_some()
+                || frame.notifications.is_some()
+                || frame.realm_list.is_some()
+                || frame.realm_list_changes.is_some()
+                || frame.baseline.is_some()
+                || frame.realm_invalidations.is_some()
+            {
+                return Err(crate::error::AppError::capability_denied(
+                    "private window contains other channels",
+                ));
+            }
+            let frozen = publication.ok_or_else(|| {
+                crate::error::AppError::capability_denied("private window freeze is unavailable")
+            })?;
+            return state
+                .authority_commits()
+                .guard_owner_sidecar_frame(frozen, &reader, realm, &state.service_core_id(), detail)
+                .await
+                .map(Some)
+                .map_err(|_| {
+                    crate::error::AppError::capability_denied(
+                        "private window is no longer readable",
+                    )
+                });
+        }
+    }
+    if publication.is_some() {
+        return Err(crate::error::AppError::capability_denied(
+            "private window recipient is no longer active",
+        ));
+    }
     content_delivery_guard(state, session, &input).await
 }
 

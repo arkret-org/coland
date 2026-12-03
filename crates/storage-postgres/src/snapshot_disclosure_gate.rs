@@ -1206,9 +1206,11 @@ async fn disclosure_facts_in_connection(
             "snapshot cut includes an uncommitted Event".to_owned(),
         ));
     }
-    let caller_floor =
-        crate::account_stream_scan::snapshot_realm_floor_in_connection(conn, realm_id, actor)
-            .await?;
+    let caller_floor = if authority_material.visible_stream_heads.iter().any(|head| matches!(&head.stream_ref, CommitStreamRef::Realm { realm_id: source } if source == realm_id)) {
+        crate::account_stream_scan::snapshot_realm_floor_in_connection(conn, realm_id, actor).await?
+    } else {
+        None
+    };
     let mut message_streams = std::collections::BTreeMap::new();
     for entry in &material.current_state_entries {
         let CurrentState::Value {
@@ -1467,6 +1469,332 @@ async fn call_creation_fact(
     })
 }
 
+/// An effective MLS floor is derived from the current private join original.
+fn require_original_sidecar_enrollment(
+    floors: &[arkret_wire::StreamHistoryFloor],
+    target: &CommitStreamRef,
+    anchor: u64,
+    effective_floor: u64,
+) -> PersistenceResult<()> {
+    if anchor < effective_floor
+        || !floors
+            .iter()
+            .any(|f| &f.stream_ref == target && f.oldest_position == effective_floor)
+    {
+        return Err(rejected("the private history enrollment has changed"));
+    }
+    Ok(())
+}
+
+/// Project one established personal stream and its creation dependency. The
+/// reader, scope and the real PCR floor are checked again on every call.
+pub(crate) async fn owner_history_material(
+    conn: &mut AsyncPgConnection,
+    reader: &coland_storage::OwnerSidecarHistoryReader,
+    stream: &CommitStreamRef,
+    issuer: &arkret_wire::DidCoreId,
+    original: Option<&arkret_wire::RealmStateSnapshot>,
+) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
+    use arkret_event_draft::EventPayloadExt as _;
+    let CommitStreamRef::Sidecar {
+        realm_id,
+        sidecar_id,
+    } = stream
+    else {
+        return Err(rejected("owner history requires an exact Sidecar stream"));
+    };
+    use crate::issued_realm_snapshots::owner::{agent_effective, qualify};
+    qualify(conn, reader, realm_id, issuer).await?;
+    let agent = reader.agent_credentials().is_some();
+    if agent && !agent_effective(conn, reader, stream).await? {
+        return Err(rejected(
+            "current Agent endpoint is not effective on this Sidecar",
+        ));
+    }
+    if !crate::self_current_reads::current_personal_stream_host(conn, realm_id, issuer).await? {
+        return Err(rejected(
+            "private history requires the active registered home PCR",
+        ));
+    }
+    require_audited_families_in_connection(conn).await?;
+    let owner = ActorId::account(reader.controller().clone());
+    let caller = ActorId::account(reader.account().clone());
+    let sidecar_floor = crate::sidecar_authority_cut::caller_floor_in_connection(
+        conn, realm_id, sidecar_id, &caller,
+    )
+    .await?
+    .ok_or_else(|| rejected("the active Sidecar has no owner floor"))?;
+    let parent = CommitStreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    let mut material =
+        crate::authority_commit::realm_state_snapshot_material_in_connection(conn, realm_id)
+            .await?
+            .ok_or_else(|| rejected("the owner's accepted PCR cut is unavailable"))?;
+    let (pcr_floor, access) = if agent {
+        (None, arkret_wire::HistoryAccess::SinceJoin)
+    } else {
+        let first = crate::authority_commit::stream_page_in_connection(
+            conn,
+            &arkret_wire::StreamScanRequestBody {
+                realm_id: realm_id.clone(),
+                stream_ref: parent.clone(),
+                direction: arkret_wire::StreamScanDirection::After(None),
+                limit: 1,
+            },
+        )
+        .await?;
+        let pcr_floor = first
+            .readable_floor
+            .filter(|f| f.oldest_position == 0)
+            .ok_or_else(|| rejected("the owner's PCR inception is unavailable"))?;
+        let [arkret_wire::CommittedEventView::Full(genesis)] = first.committed_events.as_slice()
+        else {
+            return Err(rejected(
+                "owner history requires the accepted PCR inception",
+            ));
+        };
+        let genesis_access = genesis
+            .event
+            .as_realm_create()
+            .map_err(|_| rejected("invalid private history source"))?
+            .object
+            .initial_history_access;
+        let access = material
+            .current_state_entries
+            .iter()
+            .find_map(|row| {
+                let CurrentState::Value {
+                    selector,
+                    source_stream_ref,
+                    value,
+                    ..
+                } = row;
+                (selector == &CurrentSelector::RealmHistoryAccess && source_stream_ref == &parent)
+                    .then_some(value)
+            })
+            .map(|value| serde_json::from_value::<arkret_wire::HistoryAccess>(value.clone()))
+            .transpose()
+            .map_err(|_| rejected("invalid private history source"))?
+            .unwrap_or(genesis_access);
+
+        (Some(pcr_floor), access)
+    };
+    material
+        .visible_stream_heads
+        .retain(|h| &h.stream_ref == stream || (!agent && h.stream_ref == parent));
+    if material.governance_generation != 0
+        || material.visible_stream_heads.len() != if agent { 1 } else { 2 }
+    {
+        return Err(rejected(
+            "the required accepted stream heads are unavailable",
+        ));
+    }
+    let definition = CurrentSelector::Sidecar {
+        sidecar_id: sidecar_id.clone(),
+    };
+    material.current_state_entries.retain(|row| {
+        let CurrentState::Value {
+            selector,
+            source_stream_ref,
+            ..
+        } = row;
+        (source_stream_ref == &parent && selector == &definition) || source_stream_ref == stream
+    });
+    let creation = material
+        .current_state_entries
+        .iter()
+        .find_map(|row| {
+            let CurrentState::Value {
+                selector,
+                revision,
+                value,
+                ..
+            } = row;
+            (selector == &definition).then_some((revision.clone(), value))
+        })
+        .ok_or_else(|| rejected("the owner's accepted Sidecar definition is unavailable"))?;
+    let defined: arkret_models_collaboration::agent_sidecar::AgentSidecar =
+        serde_json::from_value(creation.1.clone())
+            .map_err(|_| rejected("invalid private history source"))?;
+    defined
+        .validate_shape()
+        .map_err(|_| rejected("invalid private history source"))?;
+    if &defined.controller_account_id != reader.controller()
+        || &defined.realm_id != realm_id
+        || &defined.id != sidecar_id
+    {
+        return Err(rejected("Sidecar definition differs from the native owner"));
+    }
+    let create_id = arkret_wire::EventId::from_token_bytes(sidecar_id.token_bytes())
+        .map_err(|_| rejected("invalid Sidecar creation id"))?;
+    let original_create =
+        crate::committed_disclosure::accepted_full_event_in_connection(conn, &create_id)
+            .await?
+            .ok_or_else(|| rejected("Sidecar definition original is unavailable"))?;
+    let create = &original_create;
+    if create.event.kind != arkret_wire::EventKind::SidecarCreate
+        || create.event.actor_id != owner
+        || create.event.executed_by.is_some()
+        || create.event.applet_id.is_some()
+        || create
+            .event
+            .as_sidecar_create()
+            .map_err(|_| rejected("invalid private history source"))?
+            .source_realm_id
+            != defined.source_realm_id
+        || defined.source_realm_id == *realm_id
+        || defined.created_at != create.event.created_at
+        || defined.state != arkret_models_collaboration::agent_sidecar::AgentSidecarState::Active
+        || &create.event.realm_id != realm_id
+        || create.commit.stream_ref != parent
+        || create.event.scope_ref != parent.scope_ref()
+        || arkret_wire::SidecarId::from_event_id(&create.event.event_id) != *sidecar_id
+        || create.commit.event_ref != create.event.event_id
+        || create.commit.commit_id != creation.0.commit_id
+        || create.commit.stream_position != creation.0.stream_position
+    {
+        return Err(rejected(
+            "Sidecar definition does not match the accepted create",
+        ));
+    }
+    let dependency = arkret_wire::CommittedEventRef {
+        stream_ref: parent.clone(),
+        stream_position: create.commit.stream_position,
+        event_id: create.event.event_id.clone(),
+        commit_id: create.commit.commit_id.clone(),
+    };
+    let mut candidate = material.clone();
+    let mut anchor = candidate
+        .visible_stream_heads
+        .iter()
+        .find(|h| &h.stream_ref == stream)
+        .cloned()
+        .ok_or_else(|| rejected("the target has no accepted head"))?;
+    if let Some(signed) = original {
+        signed
+            .validate_purpose()
+            .map_err(|_| rejected("invalid private history source"))?;
+        let basis = signed
+            .history_basis
+            .as_ref()
+            .ok_or_else(|| rejected("missing owner history basis"))?;
+        if signed.realm_id != *realm_id
+            || &basis.account_id != reader.account()
+            || &basis.stream_ref != stream
+            || signed.visible_stream_heads.len() != if agent { 1 } else { 2 }
+            || signed
+                .visible_stream_heads
+                .iter()
+                .any(|h| h.stream_ref == parent)
+                == agent
+            || !signed
+                .visible_stream_heads
+                .iter()
+                .any(|h| &h.stream_ref == stream)
+            || signed.current_state_entries.iter().any(|row| {
+                let CurrentState::Value {
+                    selector,
+                    source_stream_ref,
+                    ..
+                } = row;
+                source_stream_ref != stream
+                    && !(source_stream_ref == &parent && selector == &definition)
+            })
+            || basis.accepted_dependency_refs.as_slice() != std::slice::from_ref(&dependency)
+            || !crate::snapshot_disclosure_gate::continuation_heads_covered_in_material(
+                conn,
+                realm_id,
+                &material,
+                &signed.visible_stream_heads,
+            )
+            .await?
+        {
+            return Err(rejected(
+                "the owner history original is outside the current accepted chain",
+            ));
+        }
+        use arkret_models_collaboration::agent_sidecar::SidecarHistorySnapshotExt as _;
+        crate::issued_realm_snapshots::owner::verify_create_commit(reader, create)?;
+        signed
+            .validate_sidecar_history_create(create)
+            .map_err(|_| rejected("invalid private history source"))?;
+        if crate::issued_realm_snapshots::owner::creation_signer(conn, create)
+            .await?
+            .is_none()
+        {
+            return Err(rejected("private creation signing fact is unavailable"));
+        }
+        require_original_sidecar_enrollment(
+            &signed.retention_and_history_floor.stream_floors,
+            stream,
+            basis.anchor_position,
+            sidecar_floor.oldest_position,
+        )?;
+        anchor.stream_position = basis.anchor_position;
+        anchor.commit_id = basis.anchor_commit_ref.clone();
+        candidate.visible_stream_heads = signed.visible_stream_heads.clone();
+        candidate.current_state_entries = signed.current_state_entries.clone();
+    }
+    let coverage = match &pcr_floor {
+        Some(floor) => RealmRowCoverage::Interval(floor),
+        None => RealmRowCoverage::SidecarCreate(&dependency),
+    };
+    let mut facts =
+        disclosure_facts_in_connection(conn, realm_id, &caller, &material, &candidate).await?;
+    if facts.undisclosed_kind.is_some() {
+        return Err(rejected(
+            "an accepted event kind is outside the disclosure contract",
+        ));
+    }
+    facts.sidecar_floors.clear();
+    facts.sidecar_public_floors.clear();
+    facts.owned_sidecars.clear();
+    facts
+        .sidecar_floors
+        .insert(sidecar_id.clone(), sidecar_floor);
+    facts.owned_sidecars.insert(sidecar_id.clone());
+    crate::call_state_current_states::validate_capture_current_pairs(
+        &candidate.current_state_entries,
+    )?;
+    if original.is_some() {
+        let mut current_facts =
+            disclosure_facts_in_connection(conn, realm_id, &caller, &material, &material).await?;
+        current_facts.sidecar_floors = facts.sidecar_floors.clone();
+        current_facts.sidecar_public_floors.clear();
+        current_facts.owned_sidecars = facts.owned_sidecars.clone();
+        let current =
+            disclose_proved_rows(material, &caller, &current_facts, coverage, Some(access))?;
+        for historical in &candidate.current_state_entries {
+            let CurrentState::Value {
+                selector,
+                source_stream_ref,
+                ..
+            } = historical;
+            if !current.current_state_entries.iter().any(|r| matches!(r,CurrentState::Value{selector:current,source_stream_ref:scope,..} if current==selector && scope==source_stream_ref)) {
+                return Err(rejected("historical subject is no longer disclosable"));
+            }
+        }
+    }
+    let mut narrow = disclose_proved_rows(candidate, &caller, &facts, coverage, Some(access))?;
+    narrow.purpose = arkret_wire::RealmSnapshotPurpose::StreamHistory;
+    narrow.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
+        account_id: reader.account().clone(),
+        stream_ref: stream.clone(),
+        anchor_position: anchor.stream_position,
+        anchor_commit_ref: anchor.commit_id,
+        accepted_dependency_refs: vec![dependency],
+    });
+    if !narrow
+        .current_state_entries
+        .iter()
+        .any(|row| matches!(row,CurrentState::Value{selector,..} if selector==&definition))
+    {
+        return Err(rejected("private definition was not materialized"));
+    }
+    Ok(narrow)
+}
+
 /// Decide the Account's complete disclosure of one candidate cut, or refuse
 /// it whole. Invisible families are omitted, and content rows respect the
 /// Account's independent readable floor on each disclosed stream.
@@ -1479,7 +1807,7 @@ pub(crate) fn disclose_to_account(
 }
 
 pub(crate) fn disclose_to_actor(
-    mut material: coland_storage::RealmStateSnapshotMaterial,
+    material: coland_storage::RealmStateSnapshotMaterial,
     actor: &ActorId,
     facts: &DisclosureFacts,
 ) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
@@ -1496,19 +1824,49 @@ pub(crate) fn disclose_to_actor(
             "accepted Event kind {kind} is outside the disclosure subset"
         )));
     }
-    let caller = actor.clone();
     let Some(floor) = &facts.caller_floor else {
         return Err(rejected(
             "the Account is not a joined member with a provable readable floor",
         ));
     };
+    disclose_proved_rows(
+        material,
+        actor,
+        facts,
+        RealmRowCoverage::Interval(floor),
+        None,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum RealmRowCoverage<'a> {
+    Interval(&'a ReadableFloor),
+    SidecarCreate(&'a arkret_wire::CommittedEventRef),
+}
+
+// Caller-specific admission has completed before this shared row/floor check.
+// Only the native owner branch supplies an independently established PCR policy.
+fn disclose_proved_rows(
+    mut material: coland_storage::RealmStateSnapshotMaterial,
+    actor: &ActorId,
+    facts: &DisclosureFacts,
+    coverage: RealmRowCoverage<'_>,
+    owner_history_access: Option<arkret_wire::HistoryAccess>,
+) -> PersistenceResult<coland_storage::RealmStateSnapshotMaterial> {
+    let realm_floor = match coverage {
+        RealmRowCoverage::Interval(floor) => Some(floor),
+        RealmRowCoverage::SidecarCreate(_) => None,
+    };
+    let caller = actor.clone();
     let realm_stream = CommitStreamRef::Realm {
         realm_id: material.realm_id.clone(),
     };
     material
         .visible_stream_heads
         .retain(|head| match &head.stream_ref {
-            CommitStreamRef::Realm { realm_id } => realm_id == &material.realm_id,
+            CommitStreamRef::Realm { realm_id } => {
+                realm_floor.is_some() && realm_id == &material.realm_id
+            }
             CommitStreamRef::Sidecar {
                 realm_id,
                 sidecar_id,
@@ -1519,10 +1877,11 @@ pub(crate) fn disclose_to_actor(
             }
             _ => false,
         });
-    if !material
-        .visible_stream_heads
-        .iter()
-        .any(|head| head.stream_ref == realm_stream)
+    if realm_floor.is_some()
+        && !material
+            .visible_stream_heads
+            .iter()
+            .any(|head| head.stream_ref == realm_stream)
     {
         return Err(rejected("the disclosed cut has no Realm stream head"));
     }
@@ -1793,18 +2152,25 @@ pub(crate) fn disclose_to_actor(
             revision,
             value,
         } = row;
+        let exact_create = matches!(coverage, RealmRowCoverage::SidecarCreate(reference)
+            if source_stream_ref == &reference.stream_ref
+            && revision.commit_id == reference.commit_id && revision.stream_position == reference.stream_position
+            && matches!(selector, CurrentSelector::Sidecar { sidecar_id } if *sidecar_id == arkret_wire::SidecarId::from_event_id(&reference.event_id)));
         let source_head = material
             .visible_stream_heads
             .iter()
-            .find(|head| &head.stream_ref == source_stream_ref)
-            .ok_or_else(|| rejected("a current row has no visible source head"))?;
-        if revision.stream_position > source_head.stream_position
-            || (revision.stream_position == source_head.stream_position
-                && revision.commit_id != source_head.commit_id)
-        {
-            return Err(rejected(
-                "a current row is not sourced from its disclosed stream prefix",
-            ));
+            .find(|head| &head.stream_ref == source_stream_ref);
+        if !exact_create {
+            let source_head =
+                source_head.ok_or_else(|| rejected("a current row has no visible source head"))?;
+            if revision.stream_position > source_head.stream_position
+                || (revision.stream_position == source_head.stream_position
+                    && revision.commit_id != source_head.commit_id)
+            {
+                return Err(rejected(
+                    "a current row is not sourced from its disclosed stream prefix",
+                ));
+            }
         }
         match selector {
             CurrentSelector::MimiRoomBinding { .. } => {
@@ -2123,7 +2489,8 @@ pub(crate) fn disclose_to_actor(
             }
             CurrentSelector::MessageRevision { message_id } => {
                 let source_floor = match source_stream_ref {
-                    CommitStreamRef::Realm { .. } => floor,
+                    CommitStreamRef::Realm { .. } => realm_floor
+                        .ok_or_else(|| rejected("Realm Message has no readable interval"))?,
                     CommitStreamRef::Sidecar { sidecar_id, .. } => facts
                         .sidecar_floors
                         .get(sidecar_id)
@@ -2144,7 +2511,8 @@ pub(crate) fn disclose_to_actor(
                     target_ref,
                     source_stream_ref,
                     revision,
-                    source_head,
+                    source_head
+                        .ok_or_else(|| rejected("a reaction set has no visible source head"))?,
                     None,
                 )
                 .map_err(|_| rejected("reaction current source differs from its exact cut"))?;
@@ -2264,10 +2632,10 @@ pub(crate) fn disclose_to_actor(
             }
         }
     }
-    let Some(history_access) = history_access else {
+    let Some(history_access) = history_access.or(owner_history_access) else {
         return Err(rejected("the cut has no Realm history-access current"));
     };
-    if !genesis || !root || !own_join {
+    if owner_history_access.is_none() && (!genesis || !root || !own_join) {
         return Err(rejected(
             "the cut omits the genesis, authority root, or the Account's join",
         ));
@@ -2345,10 +2713,13 @@ pub(crate) fn disclose_to_actor(
             } if !visible_messages.contains(&(target_ref.clone(), source_stream_ref.clone()))
         )
     });
-    let mut stream_floors = vec![StreamHistoryFloor {
-        stream_ref: realm_stream,
-        oldest_position: floor.oldest_position,
-    }];
+    let mut stream_floors = realm_floor
+        .map(|floor| StreamHistoryFloor {
+            stream_ref: realm_stream,
+            oldest_position: floor.oldest_position,
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
     stream_floors.extend(
         facts
             .sidecar_floors
@@ -2398,6 +2769,35 @@ mod tests {
 
     fn realm_id() -> RealmId {
         RealmId::from_event_id(&event_id(0x11))
+    }
+
+    #[test]
+    fn later_effective_sidecar_enrollment_refuses_first_generation_snapshot() {
+        let target = CommitStreamRef::Sidecar {
+            realm_id: realm_id(),
+            sidecar_id: arkret_wire::SidecarId::from_event_id(&event_id(0x71)),
+        };
+        let initial = arkret_wire::StreamHistoryFloor {
+            stream_ref: target.clone(),
+            oldest_position: 3,
+        };
+        let later = arkret_wire::StreamHistoryFloor {
+            stream_ref: target.clone(),
+            oldest_position: 11,
+        };
+        let check = |floor: &arkret_wire::StreamHistoryFloor, anchor, effective| {
+            require_original_sidecar_enrollment(
+                std::slice::from_ref(floor),
+                &target,
+                anchor,
+                effective,
+            )
+        };
+        assert!(check(&initial, 5, 3).is_ok());
+        assert!(check(&initial, 5, 11).is_err());
+        assert!(check(&initial, 12, 11).is_err());
+        assert!(check(&later, 5, 11).is_err());
+        assert!(check(&later, 12, 11).is_ok());
     }
 
     fn row(selector: CurrentSelector, position: u64, value: Value) -> CurrentState {

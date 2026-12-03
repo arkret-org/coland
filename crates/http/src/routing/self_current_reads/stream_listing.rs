@@ -98,7 +98,7 @@ pub(super) async fn realm_streams(req: &mut Request, depot: &Depot, res: &mut Re
     match page(state, req, &session, &account).await {
         Ok(page) => {
             no_store(res);
-            res.render(Json(page));
+            salvo::Scribe::render(page, res);
         }
         Err(error) => {
             if let Some(reason) = error.reason_code.as_deref() {
@@ -127,7 +127,7 @@ async fn page(
     req: &mut Request,
     session: &coland_services::identity::SessionIdentityState,
     account: &AccountId,
-) -> Result<RealmStreamPage, AppError> {
+) -> coland_http::result::GuardedJsonResult<RealmStreamPage> {
     let realm = req
         .param::<String>("realm_id")
         .and_then(|id| RealmId::new(id).ok())
@@ -142,11 +142,24 @@ async fn page(
             })?,
         None => 500,
     };
-    let digest = arkret_server::cursor_filter_digest(&serde_json::json!({
+    let private_reader = if session.agent_session().is_some() {
+        crate::routing::events::pcr_history::owner_reader(state, session, account, &realm).await?
+    } else {
+        None
+    };
+    let mut filter = serde_json::json!({
         "operation": ServiceOperationId::SELF_REALM_READ_STREAMS_V1,
         "realm_id": realm, "limit": limit,
-    }))
-    .map_err(cursor_error)?;
+    });
+    if let Some(reader) = &private_reader {
+        let endpoint = reader
+            .agent_credentials()
+            .and_then(|input| input.agent_endpoint.as_ref())
+            .ok_or_else(unavailable)?;
+        filter["private_endpoint"] =
+            serde_json::json!([endpoint.verification_method, endpoint.authorization_ref]);
+    }
+    let digest = arkret_server::cursor_filter_digest(&filter).map_err(cursor_error)?;
     let context = CursorBindingContext::new(
         String::from_utf8(arkret_canonical::canonical_json_bytes(account).map_err(internal)?)
             .map_err(internal)?,
@@ -214,15 +227,34 @@ async fn page(
             chrono::Utc::now().timestamp_millis() + TTL_MS,
         )
     };
-    let live = match state
-        .authority_commits()
-        .list_realm_streams_for_account(&realm, account, &state.service_core_id())
-        .await
-        .map_err(|_| unavailable())?
-    {
-        AccountRealmStreamList::Listed(rows) => rows,
-        AccountRealmStreamList::NotVisible => return Err(AppError::not_found("not found")),
-        AccountRealmStreamList::Unproved(_) => return Err(unavailable()),
+    let (live, guard) = if let Some(reader) = private_reader {
+        let (rows, guard) = state
+            .authority_commits()
+            .private_sidecar_stream_listing(&reader, &realm, &state.service_core_id())
+            .await
+            .map_err(|error| match error {
+                coland_services::ServiceError::SchemaViolation(_) => {
+                    AppError::not_found("not found")
+                }
+                error if error.conflict_code().is_some() => {
+                    AppError::capability_denied("private stream directory unavailable")
+                }
+                _ => unavailable(),
+            })?
+            .ok_or_else(|| AppError::not_found("not found"))?;
+        (rows, Some(guard))
+    } else {
+        let rows = match state
+            .authority_commits()
+            .list_realm_streams_for_account(&realm, account, &state.service_core_id())
+            .await
+            .map_err(|_| unavailable())?
+        {
+            AccountRealmStreamList::Listed(rows) => rows,
+            AccountRealmStreamList::NotVisible => return Err(AppError::not_found("not found")),
+            AccountRealmStreamList::Unproved(_) => return Err(unavailable()),
+        };
+        (rows, None)
     };
     let frozen = if token.is_none() {
         live.clone()
@@ -284,7 +316,7 @@ async fn page(
         return Err(crate::app_error!(Unauthenticated, "session has expired"));
     }
     page.validate().map_err(internal)?;
-    Ok(page)
+    coland_http::result::guarded_json_ok(page, guard)
 }
 
 /// Frozen heads cannot advance, and a stricter current floor cannot be relaxed.

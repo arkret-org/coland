@@ -314,7 +314,9 @@ pub(crate) async fn prepare_self_pcr_outcome_in_connection(
     let Some(guard) = guard.and_then(SelfProducerCommitGuard::human_device_selector) else {
         return Ok(None);
     };
-    if !guard_matches_pcr_target(event, guard) {
+    if !guard_matches_pcr_target(event, guard)
+        || matches!(event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+    {
         return Ok(None);
     }
     // Registration cannot use its not-yet-accepted authorization as history.
@@ -490,9 +492,13 @@ async fn prepare_local_account_device_source_inner(
     // Agent PCR declared by its original provision. The controller's Human
     // PCR is different from that target and cannot classify it as ordinary.
     let native_target = native_control_target_in_connection(conn, &event.realm_id).await?;
+    // A Sidecar has its own Commit stream even when hosted in the signer's
+    // Human PCR. Each Human Event on that stream freezes its admitted source.
+    let private_sidecar = native_target
+        && matches!(&event.scope_ref, arkret_wire::ScopeRef::Sidecar { realm_id, .. } if realm_id == &event.realm_id);
     let private_recovery = native_target
         && crate::security_transactions::local_rekey::prepared_pcr_signer(conn, event).await?;
-    if native_target && !private_recovery {
+    if native_target && !private_recovery && !private_sidecar {
         return Ok(None);
     }
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
@@ -505,7 +511,12 @@ async fn prepare_local_account_device_source_inner(
     .map_err(PgTransactionError::into_persistence)?
     .ok_or_else(|| PersistenceError::Conflict("Human source PCR cut is unavailable".into()))?;
     // Native PCR authoring keeps its separately registered historical contract.
-    if (cut.authority.realm_id == event.realm_id) != private_recovery {
+    if (cut.authority.realm_id == event.realm_id) != (private_recovery || private_sidecar) {
+        if private_sidecar {
+            return Err(PersistenceError::Conflict(
+                "private Sidecar Human producer does not belong to the hosting PCR".into(),
+            ));
+        }
         return Ok(None);
     }
     let accepted =
@@ -1206,13 +1217,21 @@ pub(crate) async fn read(
     realm_id: &arkret_wire::RealmId,
     selector: &SignerKeyQuerySelector,
 ) -> PersistenceResult<Option<SignerKeyResolution>> {
+    let mut conn = pg_conn(pool).await.inspect_err(|_| {
+        historical_fact_diagnostic("historical_read", "database_connection_failed");
+    })?;
+    read_in_connection(&mut conn, realm_id, selector).await
+}
+
+pub(crate) async fn read_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+    selector: &SignerKeyQuerySelector,
+) -> PersistenceResult<Option<SignerKeyResolution>> {
     let Some(target) = selector.committed_event_ref() else {
         historical_fact_diagnostic("ordinary_read", "target_missing");
         return Ok(None);
     };
-    let mut conn = pg_conn(pool).await.inspect_err(|_| {
-        historical_fact_diagnostic("historical_read", "database_connection_failed");
-    })?;
     #[derive(QueryableByName)]
     struct HistoricalRow {
         #[diesel(sql_type=Jsonb)]
@@ -1231,7 +1250,7 @@ pub(crate) async fn read(
             .bind::<Text, _>(target.event_id.as_str())
             .bind::<Jsonb, _>(serde_json::to_value(&target.stream_ref).map_err(PersistenceError::database)?)
             .bind::<BigInt, _>(i64::try_from(target.stream_position).map_err(PersistenceError::database)?)
-            .get_result::<HistoricalRow>(&mut conn)
+            .get_result::<HistoricalRow>(&mut *conn)
             .await
             .optional()
             .map_err(|error| {
@@ -1262,7 +1281,10 @@ pub(crate) async fn read(
             .is_some()
         || (event.applet_id.is_some()
             && matches!(event.actual_signer(), arkret_wire::ActorId::Service { .. })))
-        && !native_control_target_in_connection(&mut conn, &event.realm_id).await?
+        && (matches!(
+            commit.stream_ref,
+            arkret_wire::CommitStreamRef::Sidecar { .. }
+        ) || !native_control_target_in_connection(conn, &event.realm_id).await?)
     {
         let Some(raw) = row.producer_source_fact else {
             historical_fact_diagnostic("ordinary_read", "immutable_fact_not_found");
@@ -1279,7 +1301,7 @@ pub(crate) async fn read(
         &outcome,
         SignerKeyResolution::HistoricalServiceResolved { .. }
     ) {
-        let fact = producer_source_for_commit_in_connection(&mut conn, &event, &commit).await?;
+        let fact = producer_source_for_commit_in_connection(conn, &event, &commit).await?;
         let Some(
             arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
                 fact,
@@ -1319,6 +1341,18 @@ pub(crate) async fn read_self_pcr(
     selector: &SignerKeyQuerySelector,
     recipient: &arkret_wire::AccountId,
 ) -> PersistenceResult<Option<SignerKeyResolution>> {
+    let mut conn = pg_conn(pool).await.inspect_err(|_| {
+        historical_fact_diagnostic("historical_read", "database_connection_failed");
+    })?;
+    read_self_pcr_in_connection(&mut conn, realm_id, selector, recipient).await
+}
+
+pub(crate) async fn read_self_pcr_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+    selector: &SignerKeyQuerySelector,
+    recipient: &arkret_wire::AccountId,
+) -> PersistenceResult<Option<SignerKeyResolution>> {
     let SignerKeyQuerySelector::HistoricalEvent {
         sender: HistoricalSignerKeyQuerySender::AccountDevice { actor, .. },
     } = selector
@@ -1334,9 +1368,6 @@ pub(crate) async fn read_self_pcr(
         historical_fact_diagnostic("restricted_self_pcr_read", "target_missing");
         return Ok(None);
     };
-    let mut conn = pg_conn(pool).await.inspect_err(|_| {
-        historical_fact_diagnostic("historical_read", "database_connection_failed");
-    })?;
     #[derive(QueryableByName)]
     struct SelfRow {
         #[diesel(sql_type = Jsonb)]
@@ -1366,7 +1397,7 @@ pub(crate) async fn read_self_pcr(
             historical_fact_diagnostic("restricted_self_pcr_read", "fact_or_selector_decode_failed");
             PersistenceError::database(error)
         })?)
-        .get_result::<SelfRow>(&mut conn).await.optional().map_err(|error| {
+        .get_result::<SelfRow>(&mut *conn).await.optional().map_err(|error| {
             historical_fact_diagnostic("restricted_self_pcr_read", "database_lookup_failed");
             PersistenceError::database(error)
         })?;
@@ -1512,7 +1543,7 @@ pub(crate) async fn read_self_pcr(
             return Ok(None);
         }
         let provision = sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND c.realm_id=$2 AND e.state='committed'")
-            .bind::<Text,_>(provision_ref.commit_id.as_str()).bind::<Text,_>(pcr.as_str()).get_result::<SourceRow>(&mut conn).await.optional().map_err(|error| {
+            .bind::<Text,_>(provision_ref.commit_id.as_str()).bind::<Text,_>(pcr.as_str()).get_result::<SourceRow>(&mut *conn).await.optional().map_err(|error| {
             historical_fact_diagnostic("restricted_self_pcr_read", "database_lookup_failed");
             PersistenceError::database(error)
         })?;

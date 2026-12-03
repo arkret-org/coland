@@ -50,7 +50,7 @@ pub(crate) fn delivery_guard(
 impl AccountContentDeliveryGuard for HistoryGuard {
     fn permits_handoff(&self) -> bool {
         let now = chrono::Utc::now();
-        self.checked_at <= now && now < self.expires_at
+        self.held.private_clock_permits() && self.checked_at <= now && now < self.expires_at
     }
 
     async fn prepare_handoff(&mut self) -> bool {

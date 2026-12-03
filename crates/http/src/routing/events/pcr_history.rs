@@ -80,6 +80,93 @@ pub(crate) async fn current_reader(
     Ok(reader)
 }
 
+/// The accepted Account-to-PCR binding routes only the owner's local request.
+/// The PG read still proves device, status, private definition and coverage.
+pub(crate) async fn owner_reader(
+    state: &AppState,
+    session: &SessionIdentityState,
+    account: &arkret_wire::AccountId,
+    realm: &arkret_wire::RealmId,
+) -> Result<Option<coland_storage::OwnerSidecarHistoryReader>, AppError> {
+    if account.station_id != state.service_core_id() {
+        return Ok(None);
+    }
+    let routed_controller = match session.agent_session() {
+        Some(agent) => {
+            let Some(details) = &agent.metadata.scope_details else {
+                return Ok(None);
+            };
+            arkret_wire::AccountId::new(
+                details.controller_principal_id.clone(),
+                account.station_id.clone(),
+            )
+        }
+        None => account.clone(),
+    };
+    let bound = state
+        .persistence()
+        .current_principal(&routed_controller)
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if !matches!(bound,coland_storage::CurrentPrincipalRead::Ready{pcr_realm_id,..} if &pcr_realm_id==realm)
+    {
+        return Ok(None);
+    }
+    let holder = if session.agent_session().is_some() {
+        let actor =
+            crate::routing::identity::session_actor::validated_session_actor(state, session)
+                .await?;
+        if actor.as_account_id() != Some(account) {
+            return Err(unavailable());
+        }
+        let mut credentials = coland_storage::AccountContentDeliveryInput::default();
+        super::sync::bind_agent_delivery_endpoint(
+            state,
+            session,
+            &actor,
+            account,
+            &mut credentials,
+        )
+        .await?;
+        let controller = credentials
+            .qualified_agent_scope_evidence
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .accepted_binding()
+            .controller_account
+            .clone();
+        if controller == *account || controller != routed_controller {
+            return Err(unavailable());
+        }
+        coland_storage::SidecarHistoryHolder::Agent {
+            account: account.clone(),
+            controller,
+            credentials: Box::new(credentials),
+        }
+    } else if session.human_device_id().is_some() {
+        let Some(device) = reader(state, session).await? else {
+            return Ok(None);
+        };
+        if &device.account_id != account {
+            return Err(unavailable());
+        }
+        coland_storage::SidecarHistoryHolder::Controller(device)
+    } else {
+        return Ok(None);
+    };
+    let mut holder = holder;
+    if let coland_storage::SidecarHistoryHolder::Controller(device) = &mut holder {
+        resolve_current_status(state, session, device).await?;
+    }
+    let station_history =
+        crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
+            .await?;
+    Ok(Some(coland_storage::OwnerSidecarHistoryReader {
+        holder,
+        station_history,
+    }))
+}
+
 pub(crate) async fn mls_material(
     state: &AppState,
     session: &SessionIdentityState,

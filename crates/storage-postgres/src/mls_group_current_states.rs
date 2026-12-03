@@ -591,7 +591,7 @@ async fn freeze_add_claims(
             });
         let source = sources
             .next()
-            .ok_or_else(|| binding_mismatch("Add has no claim for its RFC leaf"))?;
+            .ok_or_else(|| failed_precondition("Add has no claim for its RFC leaf"))?;
         let claim = &source.claim_attestation;
         let issuer = leaf
             .actor_id
@@ -606,7 +606,7 @@ async fn freeze_add_claims(
             || claim.effective_scope != transaction.event.scope_ref
             || transaction.commit.committed_at >= claim.expires_at
         {
-            return Err(binding_mismatch(
+            return Err(failed_precondition(
                 "Add claim differs from the accepted proposal or admission cut",
             ));
         }
@@ -1298,7 +1298,7 @@ pub(crate) async fn require_native_welcome_target(
     let native = match &welcome.delivery.recipient_actor_id {
         actor if actor.as_realm_actor_id().is_some() => {
             if actor.as_realm_actor_id().unwrap().realm_id != welcome.delivery.realm_id {
-                return Err(binding_mismatch(
+                return Err(failed_precondition(
                     "Realm Welcome recipient belongs to another Realm",
                 ));
             }
@@ -1337,7 +1337,7 @@ pub(crate) async fn require_native_welcome_target(
         || welcome.delivery.recipient_actor_id != guard.authority.actor_id.clone()
         || !matches!(&welcome.delivery.recipient_endpoint,arkret_wire::MlsWelcomeRecipientEndpoint::Device{device_id} if device_id==&guard.authority.device_id)
     {
-        return Err(binding_mismatch(
+        return Err(failed_precondition(
             "Welcome differs from its native recipient proof",
         ));
     }
@@ -1541,7 +1541,7 @@ async fn checked_claim_deadline(
             .map_err(PersistenceError::database)?
             != outcome.claim_receipt.claims_digest.as_str()
     {
-        return Err(binding_mismatch(
+        return Err(failed_precondition(
             "Add Welcome differs from its original claim target",
         ));
     }
@@ -1563,7 +1563,7 @@ async fn checked_claim_deadline(
         }
     }
     if matches != 1 {
-        return Err(binding_mismatch(
+        return Err(failed_precondition(
             "Add original package does not match one consumed Add",
         ));
     }

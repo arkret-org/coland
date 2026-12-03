@@ -4,6 +4,8 @@
 //! manifest must never become readable merely because its ID is known.
 //! The caller must prove same-cut account disclosure before calling `issue`.
 
+pub(crate) mod owner;
+
 use super::{
     AsyncConnection, AsyncPgConnection, Jsonb, OptionalExtension, PersistenceError,
     PersistenceResult, PgPool, PgTransactionError, QueryableByName, RunQueryDsl, Text, Timestamptz,
@@ -1953,6 +1955,15 @@ pub(crate) async fn freeze_account_realm_window(
     request: &coland_storage::AccountRealmWindowRequest,
     sign: coland_storage::RealmStateSnapshotSigner<'_>,
 ) -> PersistenceResult<Option<coland_storage::AccountRealmWindow>> {
+    freeze_window(pool, request, sign, None).await
+}
+
+pub(crate) async fn freeze_window(
+    pool: &PgPool,
+    request: &coland_storage::AccountRealmWindowRequest,
+    sign: coland_storage::RealmStateSnapshotSigner<'_>,
+    owner: Option<&coland_storage::OwnerSidecarHistoryReader>,
+) -> PersistenceResult<Option<coland_storage::AccountRealmWindow>> {
     use arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow;
 
     if !(1..=100).contains(&request.max_window_event_count) {
@@ -1972,9 +1983,12 @@ pub(crate) async fn freeze_account_realm_window(
     let mut conn = SnapshotIssuanceConnection::acquire(pool, &request.realm_id).await?;
     let result = conn
         .transaction::<_, PgTransactionError, _>(async move |conn| {
-            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                .execute(&mut *conn)
-                .await?;
+            sql_query(owner::preparation_isolation(owner)).execute(&mut *conn).await?;
+            // Agent qualification takes the owner and exclusive Realm cut before
+            // reading tenure. Concurrent freezes must never upgrade shared tenure locks.
+            if let Some(reader) = owner.filter(|r| r.agent_credentials().is_some()) {
+                crate::boxed_future(|| owner::qualify(conn, reader, &request.realm_id, &request.issuer)).await?;
+            }
             // Reservations and issued-snapshot GC exclude each other exactly like
             // Account sync reservations and version GC (0441).
             crate::sync_cursor::retention::lock(conn, false).await?;
@@ -1989,16 +2003,13 @@ pub(crate) async fn freeze_account_realm_window(
             else {
                 return Ok(None);
             };
-            let Some(mut material) = crate::boxed_future(|| {
-                crate::snapshot_disclosure_gate::account_snapshot_material_in_connection(
-                    conn,
-                    &request.realm_id,
-                    &request.account,
-                )
-            })
-            .await?
-            else {
-                return Ok(None);
+            let (mut material, owner_cuts) = if let Some(reader) = owner {
+                crate::boxed_future(|| owner::window_material(conn, reader, request)).await?
+            } else {
+                let Some(material) = crate::boxed_future(|| {
+                    crate::snapshot_disclosure_gate::account_snapshot_material_in_connection(conn, &request.realm_id, &request.account)
+                }).await? else { return Ok(None); };
+                (material,Vec::new())
             };
             let generation = material.governance_generation;
             if i64::try_from(generation).ok() != Some(tenure.generation) {
@@ -2006,6 +2017,7 @@ pub(crate) async fn freeze_account_realm_window(
                     window_rejected("material generation differs from the locked tenure").into(),
                 );
             }
+            if owner.is_none() {
             require_snapshot_serving_cut(
                 conn,
                 &request.account,
@@ -2014,6 +2026,9 @@ pub(crate) async fn freeze_account_realm_window(
                 &material,
             )
             .await?;
+            } else if tenure.service_id != request.issuer.as_str() {
+                return Err(undisclosable("private history requires the home governor").into());
+            }
             if tenure.service_id != request.issuer.as_str()
                 && let Some(pin) = crate::replica_current::pin_disclosure::window_basis(conn, &request.realm_id, &request.account).await?
                 && (pin.pending || pin.other_reader)
@@ -2061,6 +2076,10 @@ pub(crate) async fn freeze_account_realm_window(
                 .max_window_event_count
                 .min((100 / selected_heads.len()) as u32)
                 .max(1);
+            let mut owner_publication = owner.map(|_| coland_storage::OwnerSidecarWindowPublication {
+                account:request.account.clone(), realm:request.realm_id.clone(), cursor:request.window_cursor.clone(),
+                expires_at_ms:request.expires_at_ms, streams:Vec::with_capacity(selected_heads.len()),
+            });
             let mut windows = Vec::with_capacity(selected_heads.len());
             let mut committed_events = Vec::new();
             for head in &selected_heads {
@@ -2122,10 +2141,17 @@ pub(crate) async fn freeze_account_realm_window(
                     .load::<SnapshotJsonRow>(&mut *conn)
                     .await?;
                     for candidate in candidates {
-                        let snapshot: arkret_wire::RealmStateSnapshot =
-                            serde_json::from_value(candidate.snapshot_json)
-                                .map_err(PersistenceError::database)?;
-                        if crate::boxed_future(|| stream_history_original(conn, &request.account, &request.issuer, &tenure.service_id, &snapshot, &stream_ref, head, floor, sign)).await?.is_some() {
+                        let snapshot: arkret_wire::RealmStateSnapshot = match serde_json::from_value(candidate.snapshot_json) {
+                            Ok(snapshot)=>snapshot,
+                            Err(_) if owner.is_some()=>continue,
+                            Err(error)=>return Err(PersistenceError::database(error).into()),
+                        };
+                        let visible = if let Some(reader) = owner {
+                            crate::boxed_future(|| owner::candidate(conn, reader,&snapshot,&stream_ref,head,&request.issuer)).await?.is_some()
+                        } else {
+                            crate::boxed_future(|| stream_history_original(conn, &request.account, &request.issuer, &tenure.service_id, &snapshot, &stream_ref, head, floor, sign)).await?.is_some()
+                        };
+                        if visible {
                             head_basis_available = true;
                             break;
                         }
@@ -2298,11 +2324,21 @@ pub(crate) async fn freeze_account_realm_window(
                     .load::<SnapshotJsonRow>(&mut *conn)
                     .await?;
                     for candidate in candidates {
-                        let snapshot: arkret_wire::RealmStateSnapshot =
-                            serde_json::from_value(candidate.snapshot_json)
-                                .map_err(PersistenceError::database)?;
-                        let Some(snapshot) = crate::boxed_future(|| stream_history_original(conn, &request.account, &request.issuer, &tenure.service_id, &snapshot, &stream_ref, &anchor, floor, sign)).await? else { continue; };
-                        let Some(candidate_basis) = crate::boxed_future(|| disclosed_basis_from_snapshot(conn, &request.account, &snapshot, &stream_ref, &anchor, floor)).await? else { continue; };
+                        let snapshot: arkret_wire::RealmStateSnapshot = match serde_json::from_value(candidate.snapshot_json) {
+                            Ok(snapshot)=>snapshot,
+                            Err(_) if owner.is_some()=>continue,
+                            Err(error)=>return Err(PersistenceError::database(error).into()),
+                        };
+                        let candidate_basis = if let Some(reader) = owner {
+                            if crate::boxed_future(|| owner::candidate(conn, reader,&snapshot,&stream_ref,&anchor,&request.issuer)).await?.is_none() {continue;}
+                            let Some(mut basis) = basis_from_snapshot(&snapshot,&stream_ref,&anchor,floor) else {continue;};
+                            basis.accepted_dependency_refs = Some(snapshot.history_basis.as_ref().ok_or_else(||undisclosable("owner history basis is missing"))?.accepted_dependency_refs.clone());
+                            basis
+                        } else {
+                            let Some(narrow) = crate::boxed_future(|| stream_history_original(conn, &request.account, &request.issuer, &tenure.service_id, &snapshot, &stream_ref, &anchor, floor, sign)).await? else { continue; };
+                            let Some(basis) = crate::boxed_future(|| disclosed_basis_from_snapshot(conn, &request.account, &narrow, &stream_ref, &anchor, floor)).await? else { continue; };
+                            basis
+                        };
                         sql_query(
                             "INSERT INTO realm_state_snapshot_window_reservations \
                      (window_cursor, account_id, stream_key, snapshot_id, expires_at_ms) \
@@ -2311,7 +2347,7 @@ pub(crate) async fn freeze_account_realm_window(
                         .bind::<Text, _>(&request.window_cursor)
                         .bind::<Text, _>(&account_key)
                         .bind::<Text, _>(&stream_key)
-                        .bind::<Text, _>(snapshot.snapshot_id.as_str())
+                        .bind::<Text, _>(candidate_basis.snapshot_ref.as_str())
                         .bind::<super::BigInt, _>(request.expires_at_ms)
                         .execute(&mut *conn)
                         .await?;
@@ -2331,6 +2367,9 @@ pub(crate) async fn freeze_account_realm_window(
                     e2ee_epoch: None,
                 };
                 window.validate().map_err(PersistenceError::database)?;
+                if let Some(publication)=&mut owner_publication {
+                    publication.streams.push((window.clone(),start));
+                }
                 windows.push(window);
             }
             // Budget the entire atomic detail payload before publishing any
@@ -2357,7 +2396,17 @@ pub(crate) async fn freeze_account_realm_window(
             }
             // Issue the complete signed cut once, after all per-stream basis
             // reservations have been proved in this same transaction.
-            if tenure.service_id == request.issuer.as_str() {
+            if let Some(reader) = owner {
+                for cut in owner_cuts {
+                    match crate::boxed_future(|| owner::issue_head(conn, reader, &cut, sign)).await {
+                        Ok(()) => {}
+                        Err(PersistenceError::SchemaViolation(reason)) => {
+                            tracing::warn!(%reason, "private history original could not be issued");
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            } else if tenure.service_id == request.issuer.as_str() {
                 let head_snapshot = sign(&material)?;
                 if !coland_storage::signed_snapshot_matches_material(&head_snapshot, &material) {
                     return Err(PersistenceError::Internal(
@@ -2380,6 +2429,7 @@ pub(crate) async fn freeze_account_realm_window(
                 .next()
                 .ok_or_else(|| window_rejected("no selected window"))?;
             Ok(Some(coland_storage::AccountRealmWindow {
+                owner_publication,
                 governance_generation: generation,
                 window,
                 additional_windows: windows.collect(),
@@ -3079,7 +3129,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("the snapshot transaction lost a concurrent write race"),
+                .contains("the database transaction lost a concurrent write race"),
             "expected serialization failure mapping: {error}",
         );
         let retained =

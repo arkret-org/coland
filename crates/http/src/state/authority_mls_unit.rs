@@ -27,7 +27,10 @@
 
 use std::collections::BTreeMap;
 
-use arkret_mls::{MlsPublicEndpointLeaf, MlsPublicGroupTracker, MlsPublicHandshakeTransition};
+use arkret_mls::{
+    MlsPublicEndpointLeaf, MlsPublicGroupTracker, MlsPublicHandshakeTransition,
+    MlsVerifiedAddProposalLeaf,
+};
 use arkret_models_collaboration::authority_commit::{MlsAddClaimSource, MlsGroupStateMaterial};
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::events_payloads::mls_proposal_admission::MlsProposalSenderClass;
@@ -659,15 +662,15 @@ async fn stage_mls_public_blob(
 /// scope's current group, whose resulting GroupContext binding is the
 /// payload binding and names the current base, epoch and key-access revision.
 enum PreparedCommit {
-    Ready(Box<MlsStateInstallation>, Vec<MlsPublicEndpointLeaf>),
-    KeyAccessRefused(Vec<MlsPublicEndpointLeaf>),
+    Ready(Box<MlsStateInstallation>, Vec<MlsVerifiedAddProposalLeaf>),
+    KeyAccessRefused(Vec<MlsVerifiedAddProposalLeaf>),
 }
 
 #[cfg(test)]
 async fn verify_commit(
     state: &AppState,
     event: &Event,
-) -> ServiceResult<(MlsStateInstallation, Vec<MlsPublicEndpointLeaf>)> {
+) -> ServiceResult<(MlsStateInstallation, Vec<MlsVerifiedAddProposalLeaf>)> {
     match prepare_commit(state, event, None, None).await? {
         PreparedCommit::Ready(installation, leaves) => Ok((*installation, leaves)),
         PreparedCommit::KeyAccessRefused(_) => Err(binding_mismatch(
@@ -823,6 +826,32 @@ async fn prepare_commit(
     let extension = tracker
         .governance_binding()
         .map_err(|error| binding_mismatch(error.to_string()))?;
+    // A runtime may sign several different KeyPackages with the same leaf key.
+    // Retain the actual Add bytes even on a governance refusal: a correctable
+    // Welcome mismatch must be identified before recording an Event decision.
+    let expected_welcomes = if external.is_some() {
+        Vec::new()
+    } else {
+        let mut expected = Vec::with_capacity(added_leaves.len());
+        for proposal in consumed_proposals.iter().filter(|p| p.proposal_type == 1) {
+            let add =
+                arkret_mls::verify_add_proposal_leaf(&proposal.proposal_wire).map_err(schema)?;
+            if !added_leaves.iter().any(|leaf| {
+                leaf.actor_id == add.actor_id && leaf.signature_key == add.leaf_signature_key
+            }) {
+                return Err(schema(
+                    "consumed Add differs from the verified post-transition leaf",
+                ));
+            }
+            expected.push(add);
+        }
+        if expected.len() != added_leaves.len() {
+            return Err(schema(
+                "consumed Add count differs from the verified post-transition tree",
+            ));
+        }
+        expected
+    };
     let binding_check = arkret_mls::verify_governance_binding_against_public_state_and_payload(
         &extension,
         &arkret_mls::MlsGovernanceBindingPublicState::new(
@@ -865,7 +894,7 @@ async fn prepare_commit(
             && arkret_mls::verify_next_epoch_governance_binding(&group_id, group.epoch, &extension)
                 .is_ok()
         {
-            return Ok(PreparedCommit::KeyAccessRefused(added_leaves));
+            return Ok(PreparedCommit::KeyAccessRefused(expected_welcomes));
         }
         return Err(binding_mismatch(rejection.code()));
     }
@@ -930,11 +959,7 @@ async fn prepare_commit(
             consumed_proposals,
             public_blobs,
         }),
-        if external.is_some() {
-            Vec::new()
-        } else {
-            added_leaves
-        },
+        expected_welcomes,
     ))
 }
 
@@ -956,7 +981,7 @@ async fn verify_welcomes(
     state: &AppState,
     event: &Event,
     welcomes: &[MlsWelcomeDelivery],
-    added_leaves: &[MlsPublicEndpointLeaf],
+    added_leaves: &[MlsVerifiedAddProposalLeaf],
     producer_key: &arkret_signatures::PublicKeyMaterial,
     forward: Option<(&arkret_wire::DidCoreId, &[MlsAddClaimSource])>,
 ) -> ServiceResult<Vec<VerifiedMlsWelcome>> {
@@ -972,7 +997,7 @@ async fn verify_welcomes(
         .ok_or_else(|| schema("an MLS Commit carries its producer proof"))?;
     let mut unmatched = added_leaves
         .iter()
-        .map(|leaf| (leaf.signature_key.as_str().to_owned(), leaf))
+        .map(|leaf| (leaf.leaf_signature_key.as_str().to_owned(), leaf))
         .collect::<BTreeMap<_, _>>();
     let local = state.service_core_id();
     let mut received = forward.into_iter().flat_map(|(_, sources)| sources);
@@ -1049,8 +1074,13 @@ async fn verify_welcomes(
             .ok_or_else(|| {
                 failed_precondition("claimed leaf key does not occur once in the Add")
             })?;
-        if leaf.actor_id != proof.actor_id {
-            return Err(failed_precondition("Add leaf belongs to another recipient"));
+        if leaf.actor_id != proof.actor_id
+            || proof.keypackage_ref.as_str()
+                != arkret_canonical::sha256_digest(&leaf.key_package_bytes)
+        {
+            return Err(failed_precondition(
+                "Welcome claim does not name the consumed Add KeyPackage",
+            ));
         }
         let (claim, guard) = if owner == local {
             let (claim, record, ..) = resolve_claim(state, event, welcome, None).await?;

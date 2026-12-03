@@ -141,6 +141,10 @@ pub(super) async fn acquire(
         verification_method: endpoint.verification_method.clone(),
     };
     for (request, page) in &input.stream_scans {
+        if !matches!(&request.stream_ref, CommitStreamRef::Sidecar { sidecar_id, .. } if ready.contains(sidecar_id))
+        {
+            return Err(denied());
+        }
         let live = crate::account_stream_scan::scan_stream_for_account_in_connection(
             guard.connection(),
             request,
@@ -175,16 +179,19 @@ pub(super) async fn acquire(
         {
             return Err(denied());
         }
-        if !ready.contains(sidecar_id)
-            && let Some(event) = row.reducer_input()
-            && !crate::sidecar_access::handshake_event_in_connection(
+        if !ready.contains(sidecar_id) {
+            let Some(event) = row.reducer_input() else {
+                return Err(denied());
+            };
+            if !crate::sidecar_access::handshake_event_in_connection(
                 guard.connection(),
                 event,
                 &actor,
             )
             .await?
-        {
-            return Err(denied());
+            {
+                return Err(denied());
+            }
         }
     }
     for welcome in &input.future_materials {

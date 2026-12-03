@@ -604,9 +604,12 @@ pub async fn source_request(pool: &PgPool, request: EventCommitRequest) -> Event
 
 pub async fn source_pcr_request(pool: &PgPool, request: EventCommitRequest) -> EventCommitRequest {
     let request = signed_source_request(pool, request).await;
-    assert!(
-        request.authority_commit.producer_signer_fact.is_none(),
-        "native PCR history supplies the producer key"
+    let tx = &request.authority_commit;
+    assert_eq!(
+        tx.producer_signer_fact.is_some(),
+        matches!(tx.event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
+            && tx.event.account_device_producer().unwrap().is_some(),
+        "a Human Sidecar row freezes its original source even in the owner's PCR"
     );
     request
 }
@@ -908,6 +911,16 @@ pub async fn private_create(
         std::cmp::max(project.commit.committed_at, home.commit.committed_at)
             + chrono::Duration::seconds(1),
     )
+}
+
+/// Sign the project locator through the controller's own accepted PCR history.
+pub async fn sourced_private_create(
+    pool: &PgPool,
+    project: &AuthorityCommitTransaction,
+    owner: &arkret_wire::AccountId,
+) -> EventCommitRequest {
+    let request = Box::pin(private_create(pool, project, owner)).await;
+    Box::pin(source_pcr_request(pool, request)).await
 }
 
 pub fn attach_request(

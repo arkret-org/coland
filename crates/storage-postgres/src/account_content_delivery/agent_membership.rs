@@ -94,10 +94,8 @@ pub(super) async fn acquire(
     }
     if targets.is_empty() {
         targets.push(
-            serde_json::from_value(
-                serde_json::json!({"kind":"actor","actor_id":account.principal_id}),
-            )
-            .map_err(PersistenceError::database)?,
+            serde_json::from_value(serde_json::json!({"kind":"actor","actor_id":actor}))
+                .map_err(PersistenceError::database)?,
         );
     }
     Box::pin(crate::agent_current_states::lock_agent_producer_current(

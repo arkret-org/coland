@@ -148,7 +148,7 @@ pub(crate) async fn scan_stream_for_actor_in_connection(
             caller_realm_floor_in_connection(conn, &request.realm_id, &caller_actor).await?
         }
         (CommitStreamRef::Sidecar { sidecar_id, .. }, true) => {
-            crate::sidecar_authority_cut::public_material_floor_in_connection(
+            crate::sidecar_authority_cut::caller_floor_in_connection(
                 conn,
                 &request.realm_id,
                 sidecar_id,
@@ -1224,13 +1224,43 @@ pub(crate) async fn committed_event_for_member_in_connection(
         else {
             return Ok(Read::NotVisible);
         };
-        let floor = if tenure.service_id == issuer.as_str() {
-            crate::sidecar_authority_cut::public_material_floor_in_connection(
-                conn, &realm_id, sidecar_id, caller,
-            )
-            .await?
-        } else {
-            None
+        if tenure.service_id != issuer.as_str() {
+            return Ok(Read::NotVisible);
+        }
+        let floor = match crate::sidecar_authority_cut::caller_floor_in_connection(
+            conn, &realm_id, sidecar_id, caller,
+        )
+        .await?
+        {
+            Some(floor) => Some(floor),
+            None => {
+                let handshake_floor = crate::sidecar_authority_cut::handshake_floor_in_connection(
+                    conn, &realm_id, sidecar_id, caller,
+                )
+                .await?;
+                if handshake_floor
+                    .as_ref()
+                    .is_some_and(|f| commit.stream_position >= f.oldest_position)
+                {
+                    let handshake = match &event {
+                        Some(event) => {
+                            crate::sidecar_access::handshake_event_in_connection(
+                                conn, event, caller,
+                            )
+                            .await?
+                        }
+                        None => false,
+                    };
+                    if !handshake {
+                        return Err(PersistenceError::Conflict(
+                            "capability_denied: pending Sidecar endpoint has no business history"
+                                .into(),
+                        )
+                        .into());
+                    }
+                }
+                handshake_floor
+            }
         };
         if floor.is_none_or(|floor| commit.stream_position < floor.oldest_position) {
             return Ok(Read::NotVisible);

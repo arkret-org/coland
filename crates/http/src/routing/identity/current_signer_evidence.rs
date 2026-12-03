@@ -4,8 +4,8 @@ use arkret_canonical::base64url::base64url_decode;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
 use arkret_models_identity::{
-    CurrentDeviceSigningKey, CurrentSignerKeyQuerySender, ResolvedSignerKey,
-    SignerKeyQueryResponseBody, SignerKeyQuerySelector, SignerKeyResolution,
+    CurrentDeviceSigningKey, CurrentSignerKeyQuerySender, HistoricalSignerKeyQuerySender,
+    ResolvedSignerKey, SignerKeyQueryResponseBody, SignerKeyQuerySelector, SignerKeyResolution,
     SignerKeysQueryRequestBody,
 };
 use arkret_wire::{
@@ -66,10 +66,80 @@ async fn self_query(
     {
         return Err(AppError::not_found("signer key unavailable"));
     }
-    guarded_json_ok(
-        resolve_self_signer_keys(state, &session, &body).await?,
-        None,
-    )
+    crate::routing::events::require_agent_session_scope(
+        &session,
+        arkret_wire::ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
+    )?;
+    let mut result = resolve_self_signer_keys(state, &session, &body).await?;
+    if (session.agent_session().is_some()
+        || body.queries.iter().any(|s| {
+            s.committed_event_ref().is_some_and(|r| {
+                matches!(r.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. })
+            })
+        }))
+        && let Some(account) = &body.recipient_account_id
+        && let Some(reader) = crate::routing::events::pcr_history::owner_reader(
+            state,
+            &session,
+            account,
+            &body.realm_id,
+        )
+        .await?
+    {
+        let events = body
+            .queries
+            .iter()
+            .filter_map(|q| match q {
+                SignerKeyQuerySelector::HistoricalEvent {
+                    sender:
+                        HistoricalSignerKeyQuerySender::AccountDevice {
+                            actor,
+                            committed_event_ref,
+                            ..
+                        },
+                } if session.agent_session().is_some()
+                    && actor.as_account_id() == Some(reader.controller())
+                    && committed_event_ref.stream_ref
+                        == (arkret_wire::CommitStreamRef::Realm {
+                            realm_id: body.realm_id.clone(),
+                        }) =>
+                {
+                    Some(committed_event_ref.event_id.clone())
+                }
+                _ => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let sidecar_selectors = body.queries.iter().filter(|s|
+            s.committed_event_ref().is_some_and(|r| matches!(&r.stream_ref, arkret_wire::CommitStreamRef::Sidecar { realm_id, .. } if realm_id == &body.realm_id))
+        ).cloned().collect::<Vec<_>>();
+        if (!events.is_empty() || !sidecar_selectors.is_empty())
+            && let Some((originals, guard)) = state
+                .authority_commits()
+                .private_sidecar_originals(
+                    &reader,
+                    &body.realm_id,
+                    &events,
+                    &sidecar_selectors,
+                    &state.service_core_id(),
+                )
+                .await
+                .map_err(|_| AppError::not_found("signer key unavailable"))?
+        {
+            for (selector, resolution) in body.queries.iter().zip(&mut result.resolutions) {
+                if let Some((_, key)) = originals.iter().find(|(_, key)| key.selector() == selector)
+                {
+                    *resolution = key.clone();
+                }
+            }
+            result
+                .validate_for_request(&body)
+                .map_err(self_result_error)?;
+            return guarded_json_ok(result, Some(guard));
+        }
+    }
+    guarded_json_ok(result, None)
 }
 
 /// Historical dependencies disclose only a fact for an exact Full Event the
@@ -293,7 +363,12 @@ pub(crate) async fn resolve_self_signer_keys(
                     found.flatten()
                 }
             }
-        } else if !ordinary && self_recipient && selector.actor().as_account_id() == Some(recipient)
+        } else if !ordinary
+            && self_recipient
+            && selector.actor().as_account_id() == Some(recipient)
+            && !selector.committed_event_ref().is_some_and(|r| {
+                matches!(r.stream_ref, arkret_wire::CommitStreamRef::Sidecar { .. })
+            })
         {
             let found = observed_signer_lookup(
                 state

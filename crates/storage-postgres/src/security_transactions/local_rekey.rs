@@ -515,6 +515,7 @@ pub(crate) fn private_pcr_fact(
     fact: &arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
 ) -> bool {
     event.kind == arkret_wire::EventKind::MlsCommit
+        && event.scope_ref == ScopeRef::realm(event.realm_id.clone())
         && event.payload.contains_key("recovery_binding")
         && fact.key.authorization_ref.stream_ref.realm_id() == &event.realm_id
 }

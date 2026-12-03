@@ -35,16 +35,49 @@ pub(crate) async fn commit_sidecar_ensure_unit(
     // cover. Freeze one batch timestamp only after every producer is verified;
     // the atomic commit still rechecks the original authorization guards.
     let committed_at = chrono::Utc::now();
-    let mut commands = Vec::with_capacity(verified_events.len());
+    let mut commands: Vec<coland_services::events::CommitAcceptedEventCommand> =
+        Vec::with_capacity(verified_events.len());
     for (event, producer) in verified_events {
+        let candidate = if let Some(first) = commands.first() {
+            let create = &first.authority_commit.commit;
+            let mut fact = state
+                .authority_commits()
+                .prepare_account_device_signer_fact(&event, committed_at)
+                .await?;
+            if let Some(fact) = &mut fact
+                && fact.key.authorization_ref.stream_ref == create.stream_ref
+            {
+                // This atomically preceding create advances the owner's PCR before
+                // attach is admitted. Its source authorization and time stay fixed.
+                // The write transaction rederives the complete fact after the create.
+                if create.previous_commit_ref.as_ref() != Some(&fact.key.revision.commit_id)
+                    || fact.key.revision.stream_position.checked_add(1)
+                        != Some(create.stream_position)
+                    || fact.key.governance_generation != create.governance_generation
+                {
+                    return Err(ServiceError::protocol(
+                        arkret_wire::ErrorCode::TemporarilyUnavailable,
+                        "Sidecar ensure source changed while preparing the atomic unit",
+                    ));
+                }
+                fact.key.revision = arkret_wire::CurrentRevision {
+                    commit_id: create.commit_id.clone(),
+                    stream_position: create.stream_position,
+                };
+            }
+            fact.map(Into::into)
+        } else {
+            None
+        };
         let transaction = state
             .authority_commits()
-            .prepare_self_event_transaction(
+            .prepare_self_event_transaction_with_signer_fact(
                 &event,
                 &state.service_core_id(),
                 method.clone(),
                 state.notary_signing_key().as_ref(),
                 committed_at,
+                candidate.as_ref(),
             )
             .await?;
         let envelope = serde_json::to_value(&event)

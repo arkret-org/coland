@@ -966,6 +966,46 @@ async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_d
 }
 
 #[tokio::test]
+async fn unproved_parent_session_budget_cannot_authorize_an_unbounded_child() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let actor = local(&pool, "delegated-member").await;
+    let discussion = discussion(&pool, "delegated-budget", &actor).await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let limit = serde_json::json!({"constraint_kind":"temporal","effect":"allow",
+        "evaluation_class":"external","max_session_duration":"PT2H","inactivity_timeout":"PT30M"});
+    let founder = founder_actor();
+    let parent = grant(
+        &pool,
+        &discussion,
+        &discussion.head.authority_commit,
+        &founder,
+        &["ak.message.create"],
+        serde_json::json!([limit, {"constraint_kind":"authority_control",
+            "effect":"allow","max_authority_depth":1}]),
+    )
+    .await;
+    uow.commit_event(parent.clone()).await.unwrap();
+    let event = &parent.authority_commit.event;
+    let mut body = event.payload.get("grant").unwrap().clone();
+    body["issuer_authority_refs"] = serde_json::json!([{"kind":"grant",
+            "grant_id":arkret_wire::GrantId::from_event_id(&event.event_id)}]);
+    body["subject"] = serde_json::json!(actor);
+    // The child declares no issuer session limit and supplies no evidence for the parent.
+    body["constraints"] = serde_json::json!([{"constraint_kind":"authority_control",
+            "effect":"allow","max_authority_depth":0}]);
+    let child = by(
+        &pool,
+        &parent.authority_commit,
+        arkret_wire::EventKind::CapabilityGrant,
+        &founder,
+        serde_json::json!({"grant":body}),
+    )
+    .await;
+    assert_refused(&pool, &uow, child, ConflictCode::TemporarilyUnavailable).await;
+}
+
+#[tokio::test]
 async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome() {
     use arkret_models_collaboration::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
     use coland_storage::session_budget::SessionBudgetAdmission;
@@ -974,9 +1014,17 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let actor = local(&pool, "timed-member").await;
     let discussion = discussion(&pool, "timed-realm", &actor).await;
-    let grant=grant(&pool,&discussion,&discussion.head.authority_commit,&actor,&["ak.message.create"],
-        serde_json::json!([{"constraint_kind":"temporal","effect":"allow","evaluation_class":"external",
-        "max_session_duration":"PT2H","inactivity_timeout":"PT30M"}])).await;
+    let limit = serde_json::json!({"constraint_kind":"temporal","effect":"allow",
+        "evaluation_class":"external","max_session_duration":"PT2H","inactivity_timeout":"PT30M"});
+    let grant = grant(
+        &pool,
+        &discussion,
+        &discussion.head.authority_commit,
+        &actor,
+        &["ak.message.create"],
+        serde_json::json!([limit]),
+    )
+    .await;
     uow.commit_event(grant.clone()).await.unwrap();
     let start = grant.authority_commit.commit.committed_at;
     let candidate = |previous: &coland_storage::AuthorityCommitTransaction, minutes, text| {
@@ -1007,16 +1055,14 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
             authorization_ref: fact.key.authorization_ref.clone(),
         },
     ));
+    let session = arkret_wire::SessionGrantRef::new(
+        account.station_id.clone(),
+        arkret_wire::SessionGrantId::new(format!("ak:session_grant:{}", uuid::Uuid::now_v7()))
+            .unwrap(),
+    );
     let source = |request: &EventCommitRequest| {
         let operation = SessionBudgetOperation {
-            grant: arkret_wire::SessionGrantRef::new(
-                account.station_id.clone(),
-                arkret_wire::SessionGrantId::new(format!(
-                    "ak:session_grant:{}",
-                    uuid::Uuid::now_v7()
-                ))
-                .unwrap(),
-            ),
+            grant: session.clone(),
             account_id: account.clone(),
             audience_id: account.station_id.clone(),
             event_id: request.authority_commit.event.event_id.clone(),
@@ -1059,11 +1105,12 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
     coland_storage_postgres::session_budget::finish(&reopened, &pending)
         .await
         .unwrap();
-    let late = ordinary_realm::source_request(
+    let mut late = ordinary_realm::source_request(
         &pool,
         candidate(&first.authority_commit, 50, "at deadline"),
     )
     .await;
+    late.self_producer_guard = first.self_producer_guard.clone();
     source(&late)
         .scope(assert_refused(
             &pool,

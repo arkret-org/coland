@@ -420,7 +420,7 @@ pub(super) async fn account_response(
             return;
         }
         if initial_has_delta {
-            let delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response)).await {
+            let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response)).await {
                 Ok(guard) => guard,
                 Err(_) => {
                     yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
@@ -428,7 +428,7 @@ pub(super) async fn account_response(
                 }
             };
             let line = ndjson_line(&response);
-            if delivery.as_ref().is_some_and(|guard| !guard.permits_handoff()) {
+            if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                 return;
             }
@@ -483,7 +483,7 @@ pub(super) async fn account_response(
                             &account_checkpoint_frame(final_cursor.clone()),
                         ));
                     } else {
-                        let delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &final_snapshot)).await {
+                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &final_snapshot)).await {
                             Ok(guard) => guard,
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
@@ -491,7 +491,7 @@ pub(super) async fn account_response(
                             }
                         };
                         let line = ndjson_line(&final_snapshot);
-                        if delivery.as_ref().is_some_and(|guard| !guard.permits_handoff()) {
+                        if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                             yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                             return;
                         }
@@ -570,7 +570,7 @@ pub(super) async fn account_response(
                             yield Err(std::io::Error::other("account cursor authority changed before publication"));
                             break;
                         }
-                        let delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &delta)).await {
+                        let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &delta)).await {
                             Ok(guard) => guard,
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
@@ -578,7 +578,7 @@ pub(super) async fn account_response(
                             }
                         };
                         let line = ndjson_line(&delta);
-                        if delivery.as_ref().is_some_and(|guard| !guard.permits_handoff()) {
+                        if let Some(guard) = delivery.as_mut() && !guard.prepare_handoff().await {
                             yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                             return;
                         }

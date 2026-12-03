@@ -92,6 +92,7 @@ impl PrivateHistoryReader {
         realm: &RealmId,
         selection: &RealmSelection,
         minimum: &[arkret_wire::CommitStreamHead],
+        window_cursor: Option<&str>,
     ) -> coland_services::ServiceResult<Vec<arkret_wire::CommitStreamHead>> {
         let commits = state.authority_commits();
         let issuer = state.service_core_id();
@@ -105,14 +106,16 @@ impl PrivateHistoryReader {
                 let mut heads = Vec::new();
                 if let RealmSelection::Explicit(targets) = selection {
                     for stream in targets {
-                        let required: Vec<_> = minimum
-                            .iter()
-                            .filter(|head| &head.stream_ref == stream)
-                            .cloned()
-                            .collect();
+                        let previous = minimum.iter().find(|head| &head.stream_ref == stream);
                         heads.extend(
                             commits
-                                .agent_sidecar_visible_heads(reader, stream, &issuer, &required)
+                                .agent_sidecar_visible_heads(
+                                    reader,
+                                    stream,
+                                    &issuer,
+                                    previous.map_or(&[], std::slice::from_ref),
+                                    previous.and(window_cursor),
+                                )
                                 .await?,
                         );
                     }
@@ -157,7 +160,13 @@ pub(super) async fn continuation_heads_covered(
                         )
                     })?;
             PrivateHistoryReader::Agent(Box::new(reader))
-                .visible_heads(state, realm, &selected, &heads)
+                .visible_heads(
+                    state,
+                    realm,
+                    &selected,
+                    &heads,
+                    Some(progress.window_cursor.as_str()),
+                )
                 .await?;
             continue;
         }
@@ -697,11 +706,15 @@ pub(super) async fn frame(
                 // private stream existence through timing.
                 let heads = match &private {
                     Some(reader) => {
-                        let minimum = positions
-                            .get(realm.as_str())
-                            .map_or(&[][..], |progress| progress.stream_heads.as_slice());
+                        let previous = positions.get(realm.as_str()).filter(|_| agent);
                         reader
-                            .visible_heads(state, &realm, &selection, minimum)
+                            .visible_heads(
+                                state,
+                                &realm,
+                                &selection,
+                                previous.map_or(&[][..], |p| p.stream_heads.as_slice()),
+                                previous.map(|p| p.window_cursor.as_str()),
+                            )
                             .await
                             .map(|heads| (!heads.is_empty()).then_some((0, heads)))
                     }

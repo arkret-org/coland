@@ -52,7 +52,7 @@ async fn call(
         checked_at,
         expires_at,
     } = &response
-        && (returned != operation
+        && (returned.as_ref() != operation
             || started_at > activity_at
             || activity_at > checked_at
             || checked_at >= expires_at)

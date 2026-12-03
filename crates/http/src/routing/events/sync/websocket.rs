@@ -594,6 +594,24 @@ async fn current_delivery(
                     .map_err(|_| ErrorCode::CapabilityDenied);
                 }
             }
+            if credential.session.human_device_id().is_some() && account_frame.realms.is_some() {
+                let WebSocketOpenParameters::Account(p) = parameters else {
+                    return Err(ErrorCode::SchemaViolation);
+                };
+                current_read_inputs(state, credential, parameters).await?;
+                if let Some(guard) = Box::pin(super::owner_detail_delivery_guard(
+                    state,
+                    &credential.session,
+                    account_frame,
+                    p.filter.as_ref(),
+                    super::WindowPublication::WebSocket,
+                ))
+                .await
+                .map_err(|_| ErrorCode::CapabilityDenied)?
+                {
+                    return Ok(Delivery::Admit(Some(guard)));
+                }
+            }
             if let Some(realms) = &account_frame.realms {
                 for (id, detail) in &realms.entries {
                     if detail.unavailable.is_some() {

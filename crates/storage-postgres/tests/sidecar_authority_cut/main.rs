@@ -963,6 +963,10 @@ async fn case_private_agent_enrollment_survives_project_member_generation_change
         joined.participant_authority_digest,
         not_joined.participant_authority_digest
     );
+    // The member read below samples the live clock at delivery.
+    if let Ok(delay) = (join.authority_commit.commit.committed_at - chrono::Utc::now()).to_std() {
+        tokio::time::sleep(delay).await;
+    }
     let member_reader = PgAuthorityCommitStore { pool: pool.clone() };
     let grant_reader =
         coland_storage_postgres::PgCapabilityGrantCurrentStateStore { pool: pool.clone() };
@@ -970,7 +974,7 @@ async fn case_private_agent_enrollment_survives_project_member_generation_change
         &grant_reader,
         project,
         &arkret_wire::ActorId::account(agent.clone()),
-        chrono::Utc::now(),
+        join.authority_commit.commit.committed_at,
     )
     .await
     .unwrap();
@@ -1010,7 +1014,7 @@ async fn case_private_agent_enrollment_survives_project_member_generation_change
             &grant_reader,
             project,
             &arkret_wire::ActorId::account(agent.clone()),
-            chrono::Utc::now(),
+            controller_leave.authority_commit.commit.committed_at,
         )
         .await
         .is_err()
@@ -1073,7 +1077,7 @@ async fn case_private_agent_enrollment_survives_project_member_generation_change
             &grant_reader,
             project,
             &arkret_wire::ActorId::account(agent.clone()),
-            chrono::Utc::now(),
+            controller_rejoin.authority_commit.commit.committed_at,
         )
         .await
         .is_err()

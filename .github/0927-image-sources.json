@@ -1,0 +1,27 @@
+{
+  "coauth": {
+    "arkret-rust-sdk": "d24f792219e53a29b6e62389b65c0a194d34e5dd",
+    "arkret-spec": "729fce1ed59599dadda368fa4ed752c590fc0f23",
+    "bridges": "87a2b1956fd41a330fb60098be15161caaab0bb8",
+    "coauth": "db67fdfb38ec81ec8d59ed191610bc6b1a370449",
+    "coland": "a49d4509fd60389816e221c0446556725a853d8d",
+    "cotest": "8d31885eef811670525e485e9eb7635e8ddcff7a",
+    "floria": "aa322d9c0f4291c9b706172bbd29b2ccc3693005",
+    "garth": "f2c2409731fe25529372c10223e850e68b57a127"
+  },
+  "coland": {
+    "arkret-rust-sdk": "d24f792219e53a29b6e62389b65c0a194d34e5dd",
+    "arkret-spec": "729fce1ed59599dadda368fa4ed752c590fc0f23",
+    "bridges": "5799a2d43b3dc4a741f9264e43c01a08751ea3a2",
+    "coland": "c904e30eb4f9183564a32fa897dc3c3d2266b5a0",
+    "floria": "c336fa6ce2423b1b1d25276f4e47de3171b055ae",
+    "garth": "f2c2409731fe25529372c10223e850e68b57a127"
+  },
+  "inkson": {
+    "arkret-rust-sdk": "d24f792219e53a29b6e62389b65c0a194d34e5dd",
+    "arkret-spec": "729fce1ed59599dadda368fa4ed752c590fc0f23",
+    "chime": "5296e2c3ba6fd0d483e121aa8467f2a62fead222",
+    "garth": "f2c2409731fe25529372c10223e850e68b57a127",
+    "inkson": "3fb4d47dd1e9c7303fd5b011923b606c97978439"
+  }
+}

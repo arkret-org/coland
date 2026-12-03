@@ -22,14 +22,6 @@ struct Current {
 }
 
 #[derive(diesel::QueryableByName)]
-struct Owner {
-    #[diesel(sql_type = Jsonb)]
-    controller_account_id: serde_json::Value,
-    #[diesel(sql_type = Jsonb)]
-    value: serde_json::Value,
-}
-
-#[derive(diesel::QueryableByName)]
 struct Attached {
     #[diesel(sql_type = Jsonb)]
     context_ref: serde_json::Value,
@@ -85,38 +77,22 @@ pub(crate) async fn commit_in_connection(
         .map_err(PersistenceError::database)?;
     if authorize {
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
-        let owner = diesel::sql_query(
-            "SELECT controller_account_id,value FROM sidecar_current_states \
-             WHERE realm_id=$1 AND sidecar_id=$2 FOR SHARE",
-        )
-        .bind::<Text, _>(event.realm_id.as_str())
-        .bind::<Text, _>(payload.sidecar_id.as_str())
-        .get_result::<Owner>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        .ok_or_else(|| {
-            refused(
-                ConflictCode::CapabilityDenied,
-                "Sidecar controller is unavailable",
-            )
-        })?;
         let account = event.actor_id.as_account_id().ok_or_else(|| {
             refused(
                 ConflictCode::CapabilityDenied,
                 "Sidecar control has no controller Account",
             )
         })?;
-        if owner.controller_account_id
-            != serde_json::to_value(account).map_err(PersistenceError::database)?
-            || owner.value["state"] != "active"
-            || crate::member_state_admission::locked_membership(
-                conn,
-                &event.realm_id,
-                &event.actor_id,
-            )
-            .await?
-                != "join"
+        if crate::sidecar_membership_provenance::controller_in_connection(
+            conn,
+            &event.realm_id,
+            &payload.sidecar_id,
+        )
+        .await?
+        .as_ref()
+            != Some(account)
+            || crate::human_account_identity::human_realm_in_connection(conn, account).await?
+                != event.realm_id
         {
             return Err(refused(
                 ConflictCode::CapabilityDenied,

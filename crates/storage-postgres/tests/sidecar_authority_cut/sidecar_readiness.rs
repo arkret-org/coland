@@ -12,17 +12,31 @@ pub(super) fn claim_outcome(
     authorization: &arkret_wire::EventId,
     scope: &arkret_wire::ScopeRef,
     at: chrono::DateTime<chrono::Utc>,
+    signed_request: Option<&arkret_models_crypto::KeyPackagesClaimRequestBody>,
 ) -> arkret_models_crypto::KeyPackagesClaimResponseBody {
     use arkret_models_crypto::{
         KeyPackageClaimRecord, KeyPackagesClaimResponseBody, PeerKeyPackageClaimReceipt,
         PeerKeyPackagesClaimFields,
     };
-    let expires_at = at + chrono::TimeDelta::milliseconds(3_000_000);
+    let expires_at = signed_request.map_or(at + chrono::TimeDelta::minutes(50), |request| {
+        request.expires_at
+    });
     let kid = format!("{station_did}#authority");
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(
         &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
         0,
     )
+    .unwrap();
+    let request: PeerKeyPackagesClaimFields = signed_request.map_or_else(|| serde_json::from_value(serde_json::json!({
+        "claim_request_id":request_id,"requester_account_id":controller,"intended_realm_id":scope.realm_id(),"effective_scope":scope,
+        "mls_group_id":scope.canonical_mls_group_id().unwrap(),"claim_purpose":"realm_membership",
+        "required_capabilities":package.capabilities,"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
+        "target_agent_id":agent.principal_id,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
+    })).unwrap(), |request| request.unsigned_request());
+    let request_digest = arkret_wire::Hash::new(match signed_request {
+        Some(command) => arkret_canonical::canonical_sha256(command).unwrap(),
+        None => arkret_canonical::canonical_sha256(&request).unwrap(),
+    })
     .unwrap();
     let record = KeyPackageClaimRecord {
         claim_attestation: coland_test_support::signed_claim::issue(
@@ -34,7 +48,7 @@ pub(super) fn claim_outcome(
             },
             authorization,
             request_id,
-            arkret_wire::Hash::new(format!("sha256:{}", "6".repeat(64))).unwrap(),
+            request_digest.clone(),
             claim_id,
             package.keypackage_ref.as_str(),
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
@@ -62,15 +76,9 @@ pub(super) fn claim_outcome(
         last_resort: None,
     };
     record.validate_shape().unwrap();
-    let request:PeerKeyPackagesClaimFields=serde_json::from_value(serde_json::json!({
-        "claim_request_id":request_id,"requester_account_id":controller,"intended_realm_id":scope.realm_id(),"effective_scope":scope,
-        "mls_group_id":scope.canonical_mls_group_id().unwrap(),"claim_purpose":"realm_membership",
-        "required_capabilities":package.capabilities,"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
-        "target_agent_id":agent.principal_id,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
-    })).unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {
         claim_request_id: request_id.clone(),
-        request_digest: arkret_wire::Hash::new(format!("sha256:{}", "6".repeat(64))).unwrap(),
+        request_digest,
         claims_digest: arkret_wire::Hash::new(
             arkret_canonical::canonical_sha256(&[&record]).unwrap(),
         )

@@ -16,6 +16,7 @@ pub(super) async fn assert_current(
     principal: &pcr_genesis::PcrGenesisFixture,
     sidecar: &SidecarId,
     head: &coland_storage::AuthorityCommitTransaction,
+    source_project: &arkret_wire::RealmId,
     group: &mut arkret_mls::ArkretMlsGroup,
     agent: &arkret_wire::DidCoreId,
 ) {
@@ -27,8 +28,9 @@ pub(super) async fn assert_current(
     };
     let stream = CommitStreamRef::from_scope(&scope, None).unwrap();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
+    // Observe the H-side transaction projections, including unchanged rows on rejection.
     let before = store
-        .realm_state_snapshot_material_for_account(realm, controller)
+        .realm_state_snapshot_material(realm)
         .await
         .unwrap()
         .unwrap();
@@ -112,7 +114,7 @@ pub(super) async fn assert_current(
     );
     let metadata = serde_json::json!({"sidecar_exchange_binding":{
         "schema":"ak.schema.agent_sidecar_event_exchange_binding.v1","exchange_id":"pg-sidecar-current-000001","role":"request",
-        "request_context":{"source_track_ref":{"realm_id":realm,"strand_id":strand_id,"track_name":"discussion"},
+        "request_context":{"source_track_ref":{"realm_id":source_project,"strand_id":strand_id,"track_name":"discussion"},
             "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"pg-request-1","addressed_agent_ids":[agent]}
     }});
     let metadata = encrypt(
@@ -181,7 +183,7 @@ pub(super) async fn assert_current(
             .is_err()
         );
         let after = store
-            .realm_state_snapshot_material_for_account(realm, controller)
+            .realm_state_snapshot_material(realm)
             .await
             .unwrap()
             .unwrap();
@@ -190,7 +192,7 @@ pub(super) async fn assert_current(
     }
     fixture_commit_step(pool, request.clone()).await.unwrap();
     let messages = store
-        .realm_state_snapshot_material_for_account(realm, controller)
+        .realm_state_snapshot_material(realm)
         .await
         .unwrap()
         .unwrap();
@@ -236,10 +238,43 @@ pub(super) async fn assert_current(
         )],
     )
     .await;
+    let outsider = super::accepted_controller(pool, principal.history.station_did.clone()).await;
+    let foreign_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let mut foreign = ordinary_realm::event_for_actor(
+        EventKind::AgentSidecarExchangeControl,
+        scope.clone(),
+        ActorId::account(outsider.history.account.clone()),
+        serde_json::to_value(&payload).unwrap(),
+        foreign_at,
+    );
+    foreign.semantic_refs = accepted.authority_commit.event.semantic_refs.clone();
+    let foreign = device_authorization_history::sign_event(
+        foreign,
+        outsider.history.device_verification_method.clone(),
+        outsider.history.founding_device_signing_seed,
+    );
+    let mut candidate =
+        ordinary_realm::request_for_event(&request.authority_commit, foreign, foreign_at);
+    candidate.authority_commit.commit.stream_ref = stream.clone();
+    ordinary_realm::seal_final_commit(&mut candidate.authority_commit.commit);
+    let denied = store
+        .prepare_account_device_signer_fact(
+            &candidate.authority_commit.event,
+            candidate.authority_commit.commit.committed_at,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        denied
+            .to_string()
+            .contains("private Sidecar Human producer does not belong to the hosting PCR"),
+        "{denied}"
+    );
+    assert!(fixture_commit_step(pool, candidate).await.is_err());
     fixture_commit_step(pool, accepted.clone()).await.unwrap();
     fixture_commit_step(pool, accepted.clone()).await.unwrap();
     let material = store
-        .realm_state_snapshot_material_for_account(realm, controller)
+        .realm_state_snapshot_material(realm)
         .await
         .unwrap()
         .unwrap();
@@ -297,7 +332,7 @@ pub(super) async fn assert_current(
         .await;
         assert!(fixture_commit_step(pool, refused).await.is_err());
         let after = store
-            .realm_state_snapshot_material_for_account(realm, controller)
+            .realm_state_snapshot_material(realm)
             .await
             .unwrap()
             .unwrap();

@@ -3055,6 +3055,47 @@ fn mls_keypackage_contract_row(
     }
 }
 
+fn publication_row(
+    package: arkret_models_crypto::MlsKeyPackageRecord,
+    device: &DeviceRevocationGateSelector,
+) -> MlsKeyPackageRow {
+    assert_eq!(
+        package.actor_id,
+        arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            device.principal_id.clone(),
+            device.station_id.clone()
+        ))
+    );
+    let bytes = arkret_canonical::base64url_decode(&package.keypackage).unwrap();
+    MlsKeyPackageRow {
+        id: package.keypackage_id,
+        keypackage_ref: package.keypackage_ref.to_string(),
+        keypackage_digest: arkret_canonical::sha256_digest(&bytes),
+        owner_actor_id: package.actor_id,
+        effective_scope: None,
+        actor_id: device.principal_id.to_string(),
+        device_id: Some(device.device_id.clone()),
+        endpoint_verification_method: None,
+        key_package_bytes: bytes,
+        capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities).unwrap(),
+        capabilities: package.capabilities,
+        last_resort: package.last_resort,
+        last_resort_realm_id: None,
+        lifetime_not_before: package.created_at.timestamp(),
+        lifetime_not_after: package
+            .expires_at
+            .expect("RFC KeyPackage expiry")
+            .timestamp(),
+        claimed_by_mls_group_id: None,
+        device_authorize_event_id: Some(device.authorization_ref.event_id.to_string()),
+        agent_key_authorize_event_id: None,
+        claimed_at: None,
+        claim_expires_at_unix_ms: None,
+        consumed_at: None,
+        created_at: package.created_at.timestamp(),
+    }
+}
+
 /// The canonical MLS group id of a contract Realm named by `label`.
 ///
 /// A group id is derived from its effective scope, never authored, so a
@@ -3075,20 +3116,20 @@ fn contract_mls_group_id(label: &str) -> String {
 /// The revocation gate compares the whole committed reference, so the claim
 /// carries the exact selector of the device that published the KeyPackage.
 fn mls_claim<'a>(
-    id: &'a str,
+    row: &'a MlsKeyPackageRow,
     target: MlsKeyPackageClaimTarget<'a>,
     device: &'a DeviceRevocationGateSelector,
 ) -> MlsKeyPackageClaim<'a> {
     MlsKeyPackageClaim {
         applet_device_scope_guard: None,
-        id,
+        id: &row.id,
         target,
         intended_realm_id: None,
         device_authorize_event_id: Some(device.authorization_ref.event_id.as_str()),
         agent_key_authorize_event_id: None,
         device_revocation_gate: Some(device.clone()),
-        claimed_at: 10,
-        claim_expires_at_unix_ms: Some(20_500),
+        claimed_at: row.created_at,
+        claim_expires_at_unix_ms: Some(row.created_at * 1000 + 10_500),
     }
 }
 
@@ -3100,24 +3141,18 @@ pub async fn assert_mls_keypackage_retirement_contract(
     accounts: &dyn super::AccountStore,
     namespace: &str,
     device: &DeviceRevocationGateSelector,
+    packages: [arkret_models_crypto::MlsKeyPackageRecord; 5],
 ) {
-    let owner_account_id = mls_keypackage_contract_account(accounts, device).await;
-    let published =
-        mls_keypackage_contract_row(namespace, "published", owner_account_id.clone(), device);
-    let claimed =
-        mls_keypackage_contract_row(namespace, "claimed", owner_account_id.clone(), device);
-    let consumed =
-        mls_keypackage_contract_row(namespace, "consumed", owner_account_id.clone(), device);
-    let late =
-        mls_keypackage_contract_row(namespace, "late-consume", owner_account_id.clone(), device);
-    let revoked = mls_keypackage_contract_row(namespace, "revoked", owner_account_id, device);
+    mls_keypackage_contract_account(accounts, device).await;
+    let [published, claimed, consumed, late, revoked] =
+        packages.map(|p| publication_row(p, device));
     for row in [&published, &claimed, &consumed, &late, &revoked] {
         assert!(store.put(row).await.expect("publish KeyPackage"));
     }
 
     let retired = store
         .try_claim(mls_claim(
-            &published.id,
+            &published,
             MlsKeyPackageClaimTarget::Retire,
             device,
         ))
@@ -3132,7 +3167,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &published.id,
+                &published,
                 MlsKeyPackageClaimTarget::Group(&group_after_retirement),
                 device,
             ))
@@ -3144,7 +3179,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     let group_id = contract_mls_group_id(namespace);
     store
         .try_claim(mls_claim(
-            &claimed.id,
+            &claimed,
             MlsKeyPackageClaimTarget::Group(&group_id),
             device,
         ))
@@ -3154,7 +3189,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &claimed.id,
+                &claimed,
                 MlsKeyPackageClaimTarget::Retire,
                 device
             ))
@@ -3165,7 +3200,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
 
     store
         .try_claim(mls_claim(
-            &consumed.id,
+            &consumed,
             MlsKeyPackageClaimTarget::Group(&group_id),
             device,
         ))
@@ -3173,13 +3208,18 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .expect("claim KeyPackage before consume")
         .expect("ordinary KeyPackage must be claimable");
     store
-        .consume_claim(&consumed.id, &group_id, 15_000, None)
+        .consume_claim(
+            &consumed.id,
+            &group_id,
+            consumed.created_at * 1000 + 5_000,
+            None,
+        )
         .await
         .expect("consume KeyPackage")
         .expect("claimed KeyPackage must be consumable");
     store
         .try_claim(mls_claim(
-            &late.id,
+            &late,
             MlsKeyPackageClaimTarget::Group(&group_id),
             device,
         ))
@@ -3188,7 +3228,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .expect("ordinary KeyPackage must be claimable");
     assert!(
         store
-            .consume_claim(&late.id, &group_id, 20_900, None)
+            .consume_claim(&late.id, &group_id, late.created_at * 1000 + 10_900, None)
             .await
             .expect("consume after fractional deadline")
             .is_none(),
@@ -3208,7 +3248,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &consumed.id,
+                &consumed,
                 MlsKeyPackageClaimTarget::Retire,
                 device
             ))
@@ -3219,7 +3259,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
 
     store
         .try_claim(mls_claim(
-            &revoked.id,
+            &revoked,
             MlsKeyPackageClaimTarget::Revoke,
             device,
         ))
@@ -3229,7 +3269,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &revoked.id,
+                &revoked,
                 MlsKeyPackageClaimTarget::Retire,
                 device
             ))

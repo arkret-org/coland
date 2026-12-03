@@ -233,7 +233,12 @@ async fn postgres_adapter_guards_repair_device_snapshots_atomically() {
 /// through its registered unit; the fixture's fresh WebVH local id gives every
 /// run its own principal (and so its own Account) in the shared contract
 /// database.
-async fn confirmed_contract_device(pool: &PgPool) -> coland_storage::DeviceRevocationGateSelector {
+async fn confirmed_contract_device(
+    pool: &PgPool,
+) -> (
+    coland_storage::DeviceRevocationGateSelector,
+    arkret_mls::ArkretMlsIdentity,
+) {
     use diesel::sql_types::Text;
     use diesel_async::RunQueryDsl;
     #[derive(diesel::QueryableByName)]
@@ -252,14 +257,24 @@ async fn confirmed_contract_device(pool: &PgPool) -> coland_storage::DeviceRevoc
             .await
             .unwrap();
     drop(conn);
-    pcr_genesis::PcrGenesisFixture::new(device_authorization_history::did_web_station(
-        &station.station_id.parse().unwrap(),
-    ))
-    .admit_founding_device(&coland_storage_postgres::PgPersistenceStore::new(
-        pool.clone(),
-    ))
-    .await
-    .expect("accepted PCR genesis")
+    let principal = pcr_genesis::PcrGenesisFixture::new(
+        device_authorization_history::did_web_station(&station.station_id.parse().unwrap()),
+    );
+    let device = principal
+        .admit_founding_device(&coland_storage_postgres::PgPersistenceStore::new(
+            pool.clone(),
+        ))
+        .await
+        .expect("accepted PCR genesis");
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        arkret_wire::ActorId::account(principal.history.account.clone()),
+        principal.history.founding_device_id,
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
+            ed25519_dalek::SigningKey::from_bytes(&principal.history.founding_device_signing_seed),
+        ),
+    )
+    .unwrap();
+    (device, identity)
 }
 
 #[tokio::test]
@@ -2292,11 +2307,13 @@ async fn postgres_adapter_satisfies_mls_keypackage_retirement_contract() {
     let namespace = format!("postgres-retirement-{}", uuid::Uuid::now_v7());
     let store = PgMlsKeyPackageStore { pool: pool.clone() };
     let accounts = coland_storage_postgres::PgAccountStore { pool: pool.clone() };
-    let device = confirmed_contract_device(&pool).await;
-    assert_mls_keypackage_retirement_contract(&store, &accounts, &namespace, &device).await;
+    let (device, identity) = confirmed_contract_device(&pool).await;
+    let packages = std::array::from_fn(|_| identity.key_package_record().unwrap());
+    let retired_id = packages[0].keypackage_id.clone();
+    assert_mls_keypackage_retirement_contract(&store, &accounts, &namespace, &device, packages)
+        .await;
 
     let restarted_store = PgMlsKeyPackageStore { pool };
-    let retired_id = format!("{namespace}-keypackage-published");
     let replayed = restarted_store
         .get(&retired_id)
         .await
@@ -2313,7 +2330,7 @@ async fn postgres_adapter_satisfies_last_resort_claim_ledger_contract() {
     let namespace = format!("postgres-last-resort-{}", uuid::Uuid::now_v7());
     let store = PgMlsKeyPackageStore { pool: pool.clone() };
     let accounts = coland_storage_postgres::PgAccountStore { pool: pool.clone() };
-    let device = confirmed_contract_device(&pool).await;
+    let (device, _) = confirmed_contract_device(&pool).await;
     assert_last_resort_claim_ledger_contract(&store, &accounts, &namespace, &device).await;
 
     let restarted_store = PgMlsKeyPackageStore { pool };

@@ -295,6 +295,14 @@ async fn controller_rejoin_case() {
     );
     let leave = ordinary_realm::source_request(pool, leave).await;
     fixture_commit_step(pool, leave.clone()).await.unwrap();
+    let away = stored(&fixture).await;
+    assert_eq!(away["basis"], before["basis"]);
+    assert_eq!(
+        away["basis"]["controller_create_event_ref"],
+        json!(fixture.create_event_id)
+    );
+    assert_eq!(away["current"], before["current"]);
+    assert_eq!(away["public_state"], before["public_state"]);
     let rejoin = ordinary_realm::next_request_for_actor(
         &leave.authority_commit,
         EventKind::MemberState,
@@ -456,10 +464,18 @@ pub(super) async fn assert_agent_generation_after_consume(
         original_source["basis"]["agent_join_event_refs"],
         json!([original_join.event.event_id])
     );
-    assert_eq!(
-        original_source["basis"]["controller_join_event_ref"],
-        original_join.event.payload["agent_controller_binding"]["controller_membership_generation_ref"]
-    );
+    let controller_create: arkret_wire::EventId =
+        serde_json::from_value(original_source["basis"]["controller_create_event_ref"].clone())
+            .unwrap();
+    let original = store
+        .committed_event(&controller_create)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.event.kind, EventKind::SidecarCreate);
+    assert_eq!(original.event.actor_id.as_account_id(), Some(controller));
+    assert_eq!(&original.event.realm_id, realm);
+    assert_eq!(&SidecarId::from_event_id(&original.event.event_id), sidecar);
     let original_endpoint = agent_origin(pool, &scope, agent).await;
     let before = groups.current(&scope).await.unwrap().unwrap();
     assert!(
@@ -774,8 +790,8 @@ pub(super) async fn assert_agent_generation_after_consume(
         json!([rejoin.authority_commit.event.event_id])
     );
     assert_eq!(
-        confirmed["basis"]["controller_join_event_ref"],
-        original_source["basis"]["controller_join_event_ref"]
+        confirmed["basis"]["controller_create_event_ref"],
+        json!(controller_create)
     );
     assert_eq!(
         source_for_event(pool, &accepted_add.event.event_id).await,

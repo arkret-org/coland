@@ -13590,9 +13590,51 @@ async fn agent_content_session_current_management_deny_blocks_membership_source(
     .await;
 }
 
+/// A controller signs the private enrollment on the Sidecar stream at H.
+async fn private_agent_enrollment(
+    pool: &coland_storage_postgres::PgPool,
+    previous: &coland_storage::EventCommitRequest,
+    sidecar: &SidecarId,
+    agent: &AccountId,
+    membership: arkret_models_collaboration::events_payloads::sidecar::SidecarMembership,
+    prior_enrollment: Option<arkret_wire::EventId>,
+) -> coland_storage::EventCommitRequest {
+    use arkret_models_collaboration::events_payloads::sidecar::SidecarMemberStatePayload;
+    let prior = &previous.authority_commit;
+    let scope = arkret_wire::ScopeRef::Sidecar {
+        realm_id: prior.event.realm_id.clone(),
+        sidecar_id: sidecar.clone(),
+    };
+    let at = prior.commit.committed_at + chrono::Duration::milliseconds(1);
+    let event = ordinary_realm::event_for_actor(
+        EventKind::SidecarMemberState,
+        scope.clone(),
+        prior.event.actor_id.clone(),
+        serde_json::to_value(SidecarMemberStatePayload {
+            agent_account_id: agent.clone(),
+            membership,
+            predecessor_event_ref: prior_enrollment,
+            private_reply_allowed: None,
+        })
+        .unwrap(),
+        at,
+    );
+    let mut request = ordinary_realm::request_for_event(prior, event, at);
+    let stream = arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap();
+    if prior.commit.stream_ref != stream {
+        request.authority_commit.commit.stream_position = 0;
+        request.authority_commit.commit.previous_commit_ref = None;
+    }
+    request.authority_commit.commit.stream_ref = stream;
+    let request = Box::pin(ordinary_realm::source_pcr_request(pool, request)).await;
+    fixture_commit_step(pool, request.clone()).await.unwrap();
+    request
+}
+
 #[tokio::test]
 async fn agent_content_session_sidecar_desired_precedes_effective_payload_access() {
     fixture_step(fixture_future(|| async {
+        use arkret_models_collaboration::events_payloads::sidecar::SidecarMembership;
         use coland_storage::AgentStore;
         let fixture = boxed_owned_consumer_fixture(1).await;
         let request = content_session_request(&fixture, None);
@@ -13616,9 +13658,34 @@ async fn agent_content_session_sidecar_desired_precedes_effective_payload_access
         .await
         .unwrap()
         .unwrap();
+        let agent = &fixture.agents[0];
+        assert_ne!(&agent.join.event.realm_id, home);
+        assert_eq!(agent.join.event.kind, EventKind::MemberState);
+        assert!(
+            cut.desired_agent_ids.is_empty(),
+            "source project membership cannot enroll an Agent into the private stream"
+        );
+        let join = Box::pin(private_agent_enrollment(
+            &fixture.pool,
+            &create,
+            &sidecar,
+            &agent.account,
+            SidecarMembership::Join,
+            None,
+        ))
+        .await;
+        let admitted = read(
+            &fixture.pool,
+            home,
+            &sidecar,
+            &fixture.controller.history.account,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
-            cut.desired_agent_ids,
-            vec![fixture.agents[0].account.principal_id.clone()]
+            admitted.desired_agent_ids,
+            vec![agent.account.principal_id.clone()]
         );
         let source = content_session_source(&fixture.pool, &request)
             .await
@@ -13638,6 +13705,65 @@ async fn agent_content_session_sidecar_desired_precedes_effective_payload_access
         assert!(
             access.1.is_empty(),
             "session issuance does not make a pending endpoint effective"
+        );
+        assert!(access.2.is_none());
+        let leave = Box::pin(private_agent_enrollment(
+            &fixture.pool,
+            &join,
+            &sidecar,
+            &agent.account,
+            SidecarMembership::Leave,
+            Some(join.authority_commit.event.event_id.clone()),
+        ))
+        .await;
+        let disabled = read(
+            &fixture.pool,
+            home,
+            &sidecar,
+            &fixture.controller.history.account,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(disabled.desired_agent_ids.is_empty());
+        assert_eq!(
+            cut.participant_authority_digest,
+            disabled.participant_authority_digest
+        );
+        let rejoin = Box::pin(private_agent_enrollment(
+            &fixture.pool,
+            &leave,
+            &sidecar,
+            &agent.account,
+            SidecarMembership::Join,
+            Some(leave.authority_commit.event.event_id.clone()),
+        ))
+        .await;
+        assert_ne!(
+            join.authority_commit.event.event_id,
+            rejoin.authority_commit.event.event_id
+        );
+        let access = coland_storage_postgres::sidecar_authority_cut::read_access(
+            &fixture.pool,
+            home,
+            &sidecar,
+            &fixture.controller.history.account,
+            &fixture.controller.history.founding_device_id,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            access.0.desired_agent_ids,
+            vec![agent.account.principal_id.clone()]
+        );
+        assert_ne!(
+            access.0.participant_authority_digest,
+            admitted.participant_authority_digest
+        );
+        assert!(
+            access.1.is_empty(),
+            "enrollment alone cannot make an Agent effective"
         );
         assert!(access.2.is_none());
         let agent_store = coland_storage_postgres::PgAgentStore {

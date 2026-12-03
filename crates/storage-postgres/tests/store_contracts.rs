@@ -46,28 +46,19 @@ use coland_storage_postgres::{
 async fn postgres_agent_participation_cas_mismatch_has_zero_effect_and_serializes_replacement() {
     use coland_storage::AgentParticipationStore;
     use coland_storage_postgres::PgAgentParticipationStore;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
     let _guard = DB_GUARD.lock().await;
+    let (origin, principal) = admitted_agent_record().await;
+    let pool = origin.pool.clone();
+    let agent = principal.id.clone();
+    PgAgentStore { pool: pool.clone() }
+        .put(principal)
+        .await
+        .unwrap();
     let store = PgAgentParticipationStore { pool: pool.clone() };
     let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
     ));
-    let scid = format!("z{}", uuid::Uuid::now_v7().simple());
-    let agent = format!("ak:did_core:webvh:{scid}");
-    PgAgentStore { pool: pool.clone() }
-        .put(AgentPrincipalRecord::new(
-            agent.clone(),
-            "ak:did_core:web:controller.example".to_owned(),
-            realm.to_string(),
-            arkret_wire::DidUrl::new(format!("did:webvh:{scid}:agent.example#managed-controller"))
-                .unwrap(),
-            arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
-            chrono::Utc::now(),
-        ))
-        .await
-        .unwrap();
     let record = |version, allowed| {
         serde_json::json!({
             "agent_id":agent,"scope_kind":"realm","scope_key":format!("realm:{realm}"),
@@ -1411,41 +1402,43 @@ async fn postgres_queue_refuses_a_second_envelope_under_one_event_id() {
     );
 }
 
+async fn admitted_agent_record() -> (
+    coland_test_support::agent_origin::OriginFixture,
+    AgentPrincipalRecord,
+) {
+    let origin = Box::pin(coland_test_support::agent_origin::OriginFixture::new()).await;
+    Box::pin(origin.stage(&origin.provision)).await;
+    Box::pin(origin.admit_provision()).await;
+    Box::pin(origin.stage(&origin.genesis)).await;
+    Box::pin(origin.admit_genesis()).await.unwrap();
+    let provision =
+        arkret_models_collaboration::events_payloads::agent::AgentProvisionPayload::try_from(
+            &origin.provision.event,
+        )
+        .unwrap();
+    let record = AgentPrincipalRecord::new(
+        provision.agent_id.to_string(),
+        provision.controller_principal_id.to_string(),
+        provision.principal_control_realm_id.to_string(),
+        provision.controller_authorization_ref,
+        arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
+        origin.genesis.commit.committed_at,
+    );
+    (origin, record)
+}
+
 #[tokio::test]
 async fn postgres_agent_store_accepts_spec_agent_binding() {
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let _db_guard = DB_GUARD.lock().await;
-    let store = PgAgentStore { pool: pool.clone() };
-    let suffix = uuid::Uuid::now_v7().simple().to_string();
-    let scid = format!("zTest{suffix}");
-    let agent_id = format!("ak:did_core:webvh:{scid}");
-    let did = format!("did:webvh:{scid}:agent.example");
-    let now = chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros())
-        .expect("timestamp round-trip");
-    let record = AgentPrincipalRecord::new(
-        agent_id.clone(),
-        "ak:did_core:web:controller.example".to_owned(),
-        event_derived_realm_id(agent_id.as_bytes()),
-        arkret_wire::DidUrl::new(format!("{did}#managed-controller")).unwrap(),
-        arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
-        now,
-    );
-
+    let _guard = DB_GUARD.lock().await;
+    let (origin, record) = admitted_agent_record().await;
+    let store = PgAgentStore {
+        pool: origin.pool.clone(),
+    };
     store
         .put(record.clone())
         .await
-        .expect("spec-valid Agent binding must persist");
-    assert_eq!(store.get(&agent_id).await.unwrap(), Some(record));
-
-    use diesel::sql_types::Text;
-    use diesel_async::RunQueryDsl;
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("DELETE FROM agent_principals WHERE id = $1")
-        .bind::<Text, _>(&agent_id)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+        .expect("accepted Agent binding");
+    assert_eq!(store.get(&record.id).await.unwrap(), Some(record));
 }
 
 #[tokio::test]

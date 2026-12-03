@@ -13,6 +13,12 @@ mod accepted_pcr_account;
 #[path = "../../../test-support/src/device_authorization_history.rs"]
 #[allow(dead_code)]
 mod device_authorization_history;
+#[path = "../support/historical_control_source.rs"]
+#[allow(
+    dead_code,
+    reason = "The recipient uses the shared Station history fixture."
+)]
+mod historical_control_source;
 #[path = "../support/historical_human.rs"]
 mod historical_human;
 #[path = "../support/hydration.rs"]
@@ -5145,29 +5151,51 @@ fn replicated_welcome(
     }
 }
 
-/// A signed fixture handed to storage after the serving layer has verified
-/// both Station signatures and the exact committed-replication provenance.
-/// This PG test checks atomic durability, not historical DID resolution.
-fn recipient_claim_source(
+/// Verify both historical Station signatures and persist the exact batch that
+/// the recipient transaction will consult when deciding this delivery.
+async fn retain_recipient_claim(
     commit: &EventCommitRequest,
-    welcome: &coland_storage::VerifiedMlsWelcome,
-    claim_key: &coland_storage::MlsWelcomeClaimLedgerKey,
-    authorization_event_ref: &arkret_wire::EventId,
-) -> (
-    arkret_models_collaboration::authority_commit::MlsAddClaimSource,
-    serde_json::Value,
-) {
+    mut welcome: coland_storage::VerifiedMlsWelcome,
+    package: arkret_models_crypto::MlsKeyPackageRecord,
+    target: &coland_storage::DeviceRevocationGateSelector,
+    authority: &historical_control_source::HistoricalControlStation,
+    pool: &PgPool,
+) -> coland_storage::VerifiedMlsWelcome {
     use arkret_models_crypto::{
         KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody,
         PeerKeyPackageClaimReceipt, PeerKeyPackagesClaimFields,
         peer_keypackage_claim_receipt_signing_bytes,
     };
+    let claim_key = welcome.claim.as_ref().unwrap();
     let delivery = &welcome.delivery;
-    let at = commit.authority_commit.commit.committed_at;
-    let verification_method = format!(
-        "{}#station-key-1",
-        device_authorization_history::did_web_station(&member_station())
+    let account = delivery.recipient_actor_id.as_account_id().unwrap();
+    assert_eq!(&account.principal_id, &target.principal_id);
+    assert_eq!(&account.station_id, &target.station_id);
+    assert_eq!(&target.station_id, &authority.core);
+    let device_id = arkret_wire::DeviceId::new(&target.device_id).unwrap();
+    assert_eq!(package.actor_id, delivery.recipient_actor_id);
+    assert_eq!(
+        package.endpoint,
+        arkret_models_crypto::MlsEndpointIdentity::human_device(
+            account.principal_id.clone(),
+            device_id.clone()
+        )
     );
+    assert_eq!(
+        delivery.recipient_endpoint,
+        arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            device_id: device_id.clone()
+        }
+    );
+    let authorization_event_ref = &target.authorization_ref.event_id;
+    let leaf = arkret_mls::author_leaf_from_key_package_bytes(
+        &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
+        0,
+    )
+    .unwrap();
+    let at = commit.authority_commit.commit.committed_at;
+    assert!(at >= package.created_at);
+    let verification_method = format!("{}#authority", authority.did);
     let placeholder = || KeyOperationSignature {
         kid: arkret_wire::NonEmptyString::new(verification_method.clone()).unwrap(),
         signature_algorithm: Some(arkret_wire::NonEmptyString::new("Ed25519").unwrap()),
@@ -5183,30 +5211,25 @@ fn recipient_claim_source(
             &arkret_wire::Base64UrlString::new(claim_key.claim_request_id.clone()).unwrap(),
             arkret_wire::Hash::new(claim_key.request_digest.clone()).unwrap(),
             &delivery.keypackage_claim_ref,
-            "ak:keypackage:test",
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([7; 32])).unwrap(),
+            package.keypackage_ref.as_str(),
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+                leaf.signature_key,
+            ))
+            .unwrap(),
             at,
             at + chrono::Duration::hours(1),
             &verification_method,
             &[19; 32],
         ),
         claim_id: delivery.keypackage_claim_ref.to_string(),
-        keypackage_ref: "ak:keypackage:test".to_owned(),
+        keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: delivery.recipient_actor_id.clone(),
-        principal_id: delivery
-            .recipient_actor_id
-            .as_account_id()
-            .unwrap()
-            .principal_id
-            .clone(),
-        device_id: Some(match &delivery.recipient_endpoint {
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } => device_id.clone(),
-            _ => unreachable!("fixture uses a device"),
-        }),
+        principal_id: account.principal_id.clone(),
+        device_id: Some(device_id),
         agent_id: None,
         agent_verification_method: None,
-        keypackage: "AQ".to_owned(),
-        capabilities: vec![arkret_models_crypto::ARKRET_CONTENT_V1.to_owned()],
+        keypackage: package.keypackage,
+        capabilities: package.capabilities,
         device_authorize_event_id: Some(authorization_event_ref.clone()),
         agent_key_authorize_event_id: None,
         expires_at: at + chrono::Duration::hours(1),
@@ -5235,7 +5258,7 @@ fn recipient_claim_source(
         )
         .unwrap(),
         source_id: STATION.parse().unwrap(),
-        destination_id: member_station(),
+        destination_id: authority.core.clone(),
         claim_authority_ref: None,
         request,
         claimed_at: at,
@@ -5251,56 +5274,65 @@ fn recipient_claim_source(
     let outcome = KeyPackagesClaimResponseBody {
         claim_request_id: receipt.claim_request_id.clone(),
         claims: vec![record],
-        claim_receipt: receipt.clone(),
+        claim_receipt: receipt,
     };
-    use arkret_models_identity::{
-        AuthenticatedServiceResolution, DidBindingEvidenceKind, DidBindingEvidenceReceipt,
-        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
-        normalized_did_document_digest,
-    };
-    let did = device_authorization_history::did_web_station(&member_station());
-    let public = ed25519_dalek::SigningKey::from_bytes(&[19; 32]).verifying_key();
-    let document = serde_json::from_value(serde_json::json!({
-        "id":did,
-        "verificationMethod":[{"id":verification_method,"type":"Multikey","controller":did,
-            "publicKeyMultibase":arkret_canonical::ed25519_pubkey_to_did_key_multibase(public.as_bytes())}],
-        "assertionMethod":[verification_method],
-        "service":[{"id":format!("{did}#service"),"type":"ArkretService","service_kind":"station","serviceEndpoint":"https://member-station.example/"}]
-    })).unwrap();
-    let digest = normalized_did_document_digest(&document).unwrap();
-    let version = format!(
-        "synthetic-jcs-sha256:{}",
-        digest.as_str().trim_start_matches("sha256:")
+    arkret::verify_keypackage_claim_outcome(&outcome, &authority.history).unwrap();
+    let mut conn = pool.get().await.unwrap();
+    assert_eq!(
+        diesel::sql_query(
+            "UPDATE peer_keypackage_claims SET outcome=$1
+        WHERE source_id=$2 AND claim_request_id=$3 AND request_digest=$4"
+        )
+        .bind::<Jsonb, _>(serde_json::to_value(&outcome).unwrap())
+        .bind::<Text, _>(&claim_key.source_id)
+        .bind::<Text, _>(&claim_key.claim_request_id)
+        .bind::<Text, _>(&claim_key.request_digest)
+        .execute(&mut *conn)
+        .await
+        .unwrap(),
+        1
     );
-    let history = AuthenticatedServiceResolution {
-        service_id: member_station(),
-        service_kind: "station".into(),
-        normalized_did_document: document,
-        method_history_evidence: ResolutionMethodHistoryEvidence::DidWebDocument {
-            boundary: ResolutionMethodEvidenceBoundary {
-                from_method_history_head: digest.to_string(),
-                to_method_history_head: digest.to_string(),
-                from_version_id: version.clone(),
-                to_version_id: version,
-            },
-            evidence: DidBindingEvidenceReceipt {
-                kind: DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                method: "web".into(),
-                document_digest: digest,
-                method_proofs: vec![],
-            },
-        },
-    };
-    let proof = outcome.claims[0].claim_attestation.clone();
-    arkret::verify_keypackage_claim_outcome(&outcome, &history).unwrap();
-    (
+    welcome.claim_source = Some(
         arkret_models_collaboration::authority_commit::MlsAddClaimSource {
-            claim_attestation: proof,
-            claim_issuer_resolution: history,
+            claim_attestation: outcome.claims[0].claim_attestation.clone(),
+            claim_issuer_resolution: authority.history.clone(),
             leaf_allocation: None,
         },
-        serde_json::to_value(outcome).unwrap(),
+    );
+    welcome
+}
+
+async fn hosted_claim_recipient(
+    pool: &PgPool,
+    station: &historical_control_source::HistoricalControlStation,
+    index: u8,
+) -> (
+    arkret_wire::ActorId,
+    coland_storage::DeviceRevocationGateSelector,
+    arkret_mls::ArkretMlsIdentity,
+) {
+    let pcr = pcr_genesis::PcrGenesisFixture::new_with(
+        station.did.clone(),
+        device_authorization_history::DeviceHistoryFixtureOptions {
+            local_id: format!("welcome-recipient-{index}"),
+            founding_device_id: device_authorization_history::device(index),
+            founding_device_signing_seed: [index; 32],
+            ..Default::default()
+        },
+    );
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    pcr.register_private_owner(&persistence).await.unwrap();
+    let device = pcr.admit_founding_device(&persistence).await.unwrap();
+    let actor = arkret_wire::ActorId::account(pcr.history.account.clone());
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        actor.clone(),
+        pcr.history.founding_device_id.clone(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
+            ed25519_dalek::SigningKey::from_bytes(&pcr.history.founding_device_signing_seed),
+        ),
     )
+    .unwrap();
+    (actor, device, identity)
 }
 
 /// The `ak.mls.commit` payload of a Commit over `base` at `previous_epoch`.
@@ -5393,35 +5425,28 @@ async fn replicated_welcomes_queue_with_their_commit_replica_or_on_replay() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    {
-        let mut conn = pool.get().await.unwrap();
-        diesel::sql_query(
-            "INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)",
-        )
-        .bind::<Text, _>(MEMBER_STATION)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    }
-    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let device = pcr_genesis::PcrGenesisFixture::new(
-        device_authorization_history::did_web_station(&member_station()),
-    )
-    .admit_founding_device(&persistence)
-    .await
-    .expect("accepted hosted recipient device");
-    let bob = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        device.principal_id.clone(),
-        member_station(),
-    ));
+    let authority =
+        historical_control_source::HistoricalControlStation::new("welcome-member", [19; 32]);
+    database.bind_device_inventory_station(authority.core.as_str());
+    let (bob, device, identity) = hosted_claim_recipient(&pool, &authority, 81).await;
+    let package = identity.key_package_record().unwrap();
+    let expired_package = identity.key_package_record().unwrap();
+    let later_package = identity.key_package_record().unwrap();
+    let (stranger, stranger_device, stranger_identity) =
+        hosted_claim_recipient(&pool, &authority, 82).await;
+    let stranger_package = stranger_identity.key_package_record().unwrap();
     let genesis_governor = TestDatabase::lease().await;
     let genesis_pool = genesis_governor.pool();
     let unit = heap_future(|| admit(&genesis_pool, "replica-welcomes", "public")).await;
     let realm_id = unit.transactions[0].event.realm_id.clone();
     let last = unit.transactions.last().unwrap();
+    let received = |request, opens| coland_storage::CommittedReplica {
+        local_service_id: authority.core.clone(),
+        ..replica(&unit, request, opens)
+    };
     let join = membership_request(last, bob.clone(), &bob, "join");
     store
-        .install_committed_replica(&replica(&unit, &join, true))
+        .install_committed_replica(&received(&join, true))
         .await
         .unwrap();
     anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &bob)]).await;
@@ -5441,19 +5466,43 @@ async fn replicated_welcomes_queue_with_their_commit_replica_or_on_replay() {
     let live = member_claim(&pool, &claim(1), "claimed").await;
     let expired = member_claim(&pool, &claim(2), "expired").await;
     let stranger_claim = member_claim(&pool, &claim(3), "claimed").await;
-    let passing = replicated_welcome(&commit, &bob, &device.device_id, &claim(1), live);
+    let passing = retain_recipient_claim(
+        &commit,
+        replicated_welcome(&commit, &bob, &device.device_id, &claim(1), live),
+        package,
+        &device,
+        &authority,
+        &pool,
+    )
+    .await;
     let welcomes = vec![
         passing.clone(),
-        replicated_welcome(&commit, &bob, &device.device_id, &claim(2), expired),
-        replicated_welcome(
+        retain_recipient_claim(
             &commit,
-            &remote_member("replica-stranger"),
-            &device.device_id,
-            &claim(3),
-            stranger_claim,
-        ),
+            replicated_welcome(&commit, &bob, &device.device_id, &claim(2), expired),
+            expired_package,
+            &device,
+            &authority,
+            &pool,
+        )
+        .await,
+        retain_recipient_claim(
+            &commit,
+            replicated_welcome(
+                &commit,
+                &stranger,
+                &stranger_device.device_id,
+                &claim(3),
+                stranger_claim,
+            ),
+            stranger_package,
+            &stranger_device,
+            &authority,
+            &pool,
+        )
+        .await,
     ];
-    let mut item = replica(&unit, &commit, false);
+    let mut item = received(&commit, false);
     item.welcomes = welcomes.clone();
     assert!(
         store.install_committed_replica(&item).await.is_err(),
@@ -5501,11 +5550,19 @@ async fn replicated_welcomes_queue_with_their_commit_replica_or_on_replay() {
         last.commit.committed_at,
     ));
     store
-        .install_committed_replica(&replica(&unit, &second, false))
+        .install_committed_replica(&received(&second, false))
         .await
         .unwrap();
     let later = member_claim(&pool, &claim(4), "claimed").await;
-    let late = replicated_welcome(&second, &bob, &device.device_id, &claim(4), later);
+    let late = retain_recipient_claim(
+        &second,
+        replicated_welcome(&second, &bob, &device.device_id, &claim(4), later),
+        later_package,
+        &device,
+        &authority,
+        &pool,
+    )
+    .await;
     for _ in 0..2 {
         assert_eq!(
             store
@@ -5538,35 +5595,23 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    {
-        let mut conn = pool.get().await.unwrap();
-        diesel::sql_query(
-            "INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)",
-        )
-        .bind::<Text, _>(MEMBER_STATION)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    }
-    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
-    let device = pcr_genesis::PcrGenesisFixture::new(
-        device_authorization_history::did_web_station(&member_station()),
-    )
-    .admit_founding_device(&persistence)
-    .await
-    .unwrap();
-    let bob = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        device.principal_id.clone(),
-        member_station(),
-    ));
+    let authority =
+        historical_control_source::HistoricalControlStation::new("welcome-member", [19; 32]);
+    database.bind_device_inventory_station(authority.core.as_str());
+    let (bob, device, identity) = hosted_claim_recipient(&pool, &authority, 81).await;
+    let package = identity.key_package_record().unwrap();
     let genesis_governor = TestDatabase::lease().await;
     let genesis_pool = genesis_governor.pool();
     let unit = heap_future(|| admit(&genesis_pool, "roster-outbox", "public")).await;
     let last = unit.transactions.last().unwrap();
     let realm_id = last.event.realm_id.clone();
+    let received = |request, opens| coland_storage::CommittedReplica {
+        local_service_id: authority.core.clone(),
+        ..replica(&unit, request, opens)
+    };
     let join = membership_request(last, bob.clone(), &bob, "join");
     store
-        .install_committed_replica(&replica(&unit, &join, true))
+        .install_committed_replica(&received(&join, true))
         .await
         .unwrap();
     anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &bob)]).await;
@@ -5581,29 +5626,21 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         last.commit.committed_at,
     ));
     store
-        .install_committed_replica(&replica(&unit, &commit, false))
+        .install_committed_replica(&received(&commit, false))
         .await
         .unwrap();
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
     let claim = member_claim(&pool, &claim_id, "claimed").await;
-    let mut first = replicated_welcome(&commit, &bob, &device.device_id, &claim_id, claim.clone());
-    let (witness, outcome_json) =
-        recipient_claim_source(&commit, &first, &claim, &device.authorization_ref.event_id);
-    first.claim_source = Some(witness.clone());
-    {
-        let mut conn = pool.get().await.unwrap();
-        diesel::sql_query(
-            "UPDATE peer_keypackage_claims SET outcome=$1 \
-             WHERE source_id=$2 AND claim_request_id=$3 AND request_digest=$4",
-        )
-        .bind::<Jsonb, _>(outcome_json)
-        .bind::<Text, _>(&claim.source_id)
-        .bind::<Text, _>(&claim.claim_request_id)
-        .bind::<Text, _>(&claim.request_digest)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    }
+    let first = retain_recipient_claim(
+        &commit,
+        replicated_welcome(&commit, &bob, &device.device_id, &claim_id, claim),
+        package,
+        &device,
+        &authority,
+        &pool,
+    )
+    .await;
+    let witness = first.claim_source.clone().unwrap();
     for _ in 0..2 {
         assert_eq!(
             store
@@ -5642,12 +5679,15 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
     );
     assert_eq!(recipient_winner_count(&pool).await, 1);
 
-    // Same Welcome, different signed historical claim: the frozen row wins.
+    // Altered bytes cannot replace the exact claim held in the recipient ledger.
     let mut conflicting = first.clone();
-    let other_auth =
-        arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x46; 32]);
-    let (other_witness, _) = recipient_claim_source(&commit, &first, &claim, &other_auth);
-    conflicting.claim_source = Some(other_witness);
+    conflicting
+        .claim_source
+        .as_mut()
+        .unwrap()
+        .claim_attestation
+        .signature
+        .signature = arkret_wire::Base64UrlString::new("AA").unwrap();
     store
         .queue_replicated_welcomes(
             &commit.authority_commit.event,

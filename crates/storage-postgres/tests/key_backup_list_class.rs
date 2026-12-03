@@ -6,165 +6,21 @@
 //! private classes and class-less rows are rejected by the initial schema,
 //! not filtered out at read time.
 
-mod support;
-
-use std::sync::OnceLock;
+#[path = "support/backup_list_writer.rs"]
+mod backup_list_writer;
 
 use arkret_models_crypto::{BackupActiveSeriesPointer, BackupActiveSeriesState};
-use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, DidCoreId, Event, EventKind, RealmCommit, RealmId,
-    ScopeRef,
-};
+use arkret_wire::{AccountId, ActorId, RealmCommit};
+use backup_list_writer::BackupListWriter;
 use coland_storage::{KeyBackupListQuery, KeyBackupStore};
-use coland_storage_postgres::{Db, PgKeyBackupStore, PgPool};
-use diesel::sql_types::{BigInt, Binary, Jsonb, Nullable, Text, Timestamptz, Uuid};
+use coland_storage_postgres::PgKeyBackupStore;
+use diesel::sql_types::{Jsonb, Text, Uuid};
 use diesel_async::RunQueryDsl;
-
-static TEST_POOL: OnceLock<PgPool> = OnceLock::new();
-
-async fn test_pool() -> PgPool {
-    if let Some(pool) = TEST_POOL.get() {
-        return pool.clone();
-    }
-    let url = support::contract_database_url();
-    support::ensure_contract_database(&url).await;
-    let pool = Db::connect(Some(&url), Default::default())
-        .await
-        .expect("initialize test database")
-        .pool
-        .expect("a configured URL always yields a pool");
-    let _ = TEST_POOL.set(pool.clone());
-    pool
-}
-
-fn unique() -> String {
-    uuid::Uuid::now_v7().simple().to_string()
-}
-
-fn random_digest() -> [u8; 32] {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(uuid::Uuid::now_v7().as_bytes()).into()
-}
-
-fn commit(event: &Event, realm_id: &RealmId) -> RealmCommit {
-    let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
-    RealmCommit {
-        producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest(random_digest()),
-        realm_id: realm_id.clone(),
-        stream_ref: CommitStreamRef::Realm {
-            realm_id: realm_id.clone(),
-        },
-        stream_position: 0,
-        previous_commit_ref: None,
-        event_ref: event.event_id.clone(),
-        governance_generation: 0,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
-            event.event_id.clone(),
-        ),
-        committed_at: now,
-        signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
-            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
-            verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
-                .unwrap(),
-            signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "aa".repeat(32))).unwrap(),
-            created_at: now,
-            signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
-        },
-    }
-}
-
-/// A PCR whose confirmed head is its genesis commit and that has no accepted
-/// pointer: the producer must answer the explicit `absent` branch.
-async fn seed_confirmed_pcr(pool: &PgPool) -> (AccountId, RealmCommit) {
-    let run = unique();
-    let account = AccountId::new(
-        DidCoreId::new(format!("ak:did_core:web:kb-{run}.example")).unwrap(),
-        DidCoreId::new(format!("ak:did_core:web:station-{run}.example")).unwrap(),
-    );
-    let realm_id = RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-        arkret_canonical::DigestSuite::Sha256,
-        random_digest(),
-    ));
-    let genesis = arkret_wire::test_support::raw_event(
-        EventKind::RealmCreate.as_str(),
-        ScopeRef::Realm {
-            realm_id: realm_id.clone(),
-        },
-        account.principal_id.clone(),
-        account.station_id.clone(),
-        serde_json::json!({"genesis": true, "run": run}),
-    )
-    .unwrap();
-    let genesis_commit = commit(&genesis, &realm_id);
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) \
-         VALUES($1,0,$2,$3)",
-    )
-    .bind::<Text, _>(realm_id.as_str())
-    .bind::<Text, _>(account.station_id.as_str())
-    .bind::<Jsonb, _>(serde_json::to_value(&genesis_commit.authority_ref).unwrap())
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    diesel::sql_query(
-        "INSERT INTO principal_resolutions \
-         (principal_id,station_id,pcr_realm_id,genesis_event_id,current_event_id,projection,updated_at) \
-         VALUES($1,$2,$3,$4,$4,'{}'::jsonb,now())",
-    )
-    .bind::<Text, _>(account.principal_id.as_str())
-    .bind::<Text, _>(account.station_id.as_str())
-    .bind::<Text, _>(realm_id.as_str())
-    .bind::<Text, _>(genesis.event_id.as_str())
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    let token =
-        coland_storage::ids::event_token_part_expect_internal(genesis.event_id.as_str(), "event");
-    diesel::sql_query(
-        "INSERT INTO canonical_events \
-         (id,digest_suite,digest,actor_id,realm_id,scope_ref,kind,canonical_bytes,envelope,state,received_at,committed_at) \
-         VALUES($1,1,$2,$3,$4,$5,$6,'\\x00'::bytea,$7,'committed',$8,$8)",
-    )
-    .bind::<Binary, _>(token.to_vec())
-    .bind::<Binary, _>(token[1..].to_vec())
-    .bind::<Text, _>(genesis.actor_id.to_string())
-    .bind::<Text, _>(genesis.realm_id.as_str())
-    .bind::<Jsonb, _>(serde_json::to_value(&genesis.scope_ref).unwrap())
-    .bind::<Text, _>(genesis.kind.as_str())
-    .bind::<Jsonb, _>(serde_json::to_value(&genesis).unwrap())
-    .bind::<Timestamptz, _>(genesis_commit.committed_at)
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    diesel::sql_query(
-        "INSERT INTO realm_commits \
-         (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) \
-         SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9",
-    )
-    .bind::<Text, _>(genesis_commit.commit_id.as_str())
-    .bind::<Text, _>(genesis_commit.realm_id.as_str())
-    .bind::<Text, _>(arkret_canonical::canonical_json_string(&genesis_commit.stream_ref).unwrap())
-    .bind::<Jsonb, _>(serde_json::to_value(&genesis_commit.stream_ref).unwrap())
-    .bind::<BigInt, _>(0)
-    .bind::<Nullable<Text>, _>(None::<&str>)
-    .bind::<Jsonb, _>(serde_json::to_value(&genesis_commit).unwrap())
-    .bind::<Timestamptz, _>(genesis_commit.committed_at)
-    .bind::<Binary, _>(token.to_vec())
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    (account, genesis_commit)
-}
 
 fn envelope(id: &str, actor: &ActorId, series: &str, backup_kind: &str) -> serde_json::Value {
     serde_json::json!({
         "backup_id":id, "actor_id":actor, "backup_kind":backup_kind, "backup_version":"kb_1",
-        "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":0,
+        "created_at":"2026-09-15T00:00:00.000Z", "series_id":series, "series_sequence":0,
         "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
         "domain_separation":{"subdomain":"secret_storage"},
         "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
@@ -223,8 +79,10 @@ fn page_query(actor: &ActorId, backup_kind: Option<&str>) -> KeyBackupListQuery 
 
 #[tokio::test]
 async fn confirmed_list_pointer_is_the_single_secret_storage_class() {
-    let pool = test_pool().await;
-    let (account, head) = seed_confirmed_pcr(&pool).await;
+    let writer = BackupListWriter::new().await;
+    let pool = writer.database.pool();
+    let account = writer.principal.history.account.clone();
+    let head = writer.head();
     let backups = PgKeyBackupStore { pool: pool.clone() };
     let actor = ActorId::account(account.clone());
 
@@ -233,14 +91,20 @@ async fn confirmed_list_pointer_is_the_single_secret_storage_class() {
         .await
         .unwrap()
         .expect("confirmed PCR head yields a pointer result");
-    assert_closed_absent_state(&initial, &account, &head);
+    assert_closed_absent_state(&initial, &account, head);
 
     let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
     let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
     backups
         .put(
             backup_id.clone(),
-            envelope(&backup_id, &actor, &series, "secret_storage"),
+            serde_json::to_value(writer.sign(envelope(
+                &backup_id,
+                &actor,
+                &series,
+                "secret_storage",
+            )))
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -275,8 +139,10 @@ async fn confirmed_list_pointer_is_the_single_secret_storage_class() {
 
 #[tokio::test]
 async fn initial_schema_rejects_every_other_backup_class() {
-    let pool = test_pool().await;
-    let (account, head) = seed_confirmed_pcr(&pool).await;
+    let writer = BackupListWriter::new().await;
+    let pool = writer.database.pool();
+    let account = writer.principal.history.account.clone();
+    let head = writer.head();
     let backups = PgKeyBackupStore { pool: pool.clone() };
     let actor = ActorId::account(account.clone());
     let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
@@ -336,7 +202,7 @@ async fn initial_schema_rejects_every_other_backup_class() {
          VALUES($1,$2,$3,'mls_history',$4,$5,0,$6,now())",
     )
     .bind::<Text, _>(head.realm_id.as_str())
-    .bind::<Text, _>(format!("mls-history-{}", unique()))
+    .bind::<Text, _>(format!("mls-history-{}", uuid::Uuid::now_v7().simple()))
     .bind::<Jsonb, _>(serde_json::to_value(&actor).unwrap())
     .bind::<Text, _>(head.event_ref.as_str())
     .bind::<Text, _>(head.commit_id.as_str())

@@ -964,3 +964,118 @@ async fn grant_budget_uses_original_acceptance_across_reopened_store_and_exact_d
     )
     .await;
 }
+
+#[tokio::test]
+async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome() {
+    use arkret_models_collaboration::session_grants::{SessionBudgetCheck, SessionBudgetOperation};
+    use coland_storage::session_budget::SessionBudgetAdmission;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let actor = local(&pool, "timed-member").await;
+    let discussion = discussion(&pool, "timed-realm", &actor).await;
+    let grant=grant(&pool,&discussion,&discussion.head.authority_commit,&actor,&["ak.message.create"],
+        serde_json::json!([{"constraint_kind":"temporal","effect":"allow","evaluation_class":"external",
+        "max_session_duration":"PT2H","inactivity_timeout":"PT30M"}])).await;
+    uow.commit_event(grant.clone()).await.unwrap();
+    let start = grant.authority_commit.commit.committed_at;
+    let candidate = |previous: &coland_storage::AuthorityCommitTransaction, minutes, text| {
+        ordinary_realm::next_request_for_actor(
+            previous,
+            arkret_wire::EventKind::MessageCreate,
+            actor.clone(),
+            message_payload(&discussion.strand_id, text),
+            start + chrono::TimeDelta::minutes(minutes),
+        )
+    };
+    let mut first =
+        ordinary_realm::source_request(&pool, candidate(&grant.authority_commit, 40, "inside"))
+            .await;
+    let account = actor.as_account_id().unwrap();
+    let fact = first
+        .authority_commit
+        .producer_signer_fact
+        .as_ref()
+        .unwrap()
+        .as_account_device()
+        .unwrap();
+    first.self_producer_guard = Some(coland_storage::SelfProducerCommitGuard::HumanDevice(
+        coland_storage::DeviceRevocationGateSelector {
+            principal_id: account.principal_id.clone(),
+            station_id: account.station_id.clone(),
+            device_id: fact.device_id.to_string(),
+            authorization_ref: fact.key.authorization_ref.clone(),
+        },
+    ));
+    let source = |request: &EventCommitRequest| {
+        let operation = SessionBudgetOperation {
+            grant: arkret_wire::SessionGrantRef::new(
+                account.station_id.clone(),
+                arkret_wire::SessionGrantId::new(format!(
+                    "ak:session_grant:{}",
+                    uuid::Uuid::now_v7()
+                ))
+                .unwrap(),
+            ),
+            account_id: account.clone(),
+            audience_id: account.station_id.clone(),
+            event_id: request.authority_commit.event.event_id.clone(),
+            event_kind: arkret_wire::EventKind::MessageCreate,
+        };
+        let observation = Some(std::sync::Arc::new(SessionBudgetCheck::Current {
+            operation: operation.clone(),
+            started_at: start,
+            activity_at: start + chrono::TimeDelta::minutes(20),
+            checked_at: request.authority_commit.commit.committed_at,
+            expires_at: start + chrono::TimeDelta::hours(2),
+        }));
+        SessionBudgetAdmission {
+            operation,
+            observation,
+        }
+    };
+    assert_refused(&pool, &uow, first.clone(), ConflictCode::CapabilityDenied).await;
+    let binding = source(&first);
+    binding
+        .clone()
+        .scope(uow.commit_event(first.clone()))
+        .await
+        .unwrap();
+    binding
+        .clone()
+        .scope(uow.commit_event(first.clone()))
+        .await
+        .unwrap();
+    let reopened = coland_storage_postgres::Db::connect(Some(database.url()), Default::default())
+        .await
+        .unwrap()
+        .pool
+        .unwrap();
+    let pending = coland_storage_postgres::session_budget::claim(&reopened)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending, binding.operation);
+    coland_storage_postgres::session_budget::finish(&reopened, &pending)
+        .await
+        .unwrap();
+    let late = ordinary_realm::source_request(
+        &pool,
+        candidate(&first.authority_commit, 50, "at deadline"),
+    )
+    .await;
+    source(&late)
+        .scope(assert_refused(
+            &pool,
+            &uow,
+            late,
+            ConflictCode::CapabilityDenied,
+        ))
+        .await;
+    assert!(
+        coland_storage_postgres::session_budget::claim(&reopened)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

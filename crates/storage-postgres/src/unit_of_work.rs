@@ -3403,6 +3403,14 @@ async fn commit_prepared_event_effects(
         })
         .await?;
 
+        if request.self_producer_guard.is_some()
+            && let Some(binding) =
+                coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
+            && binding.operation.qualifies_as_activity()
+        {
+            crate::session_budget::enqueue(conn, &binding.operation).await?;
+        }
+
         if !matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
             && !matches!(
                 audit_unit,

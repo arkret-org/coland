@@ -28,6 +28,7 @@ pub mod query_rows;
 pub mod schema;
 
 pub use db::{Db, PgPool, PoolTuning};
+pub mod session_budget;
 pub(crate) use query_rows::{ExistsRow, JsonPayloadRow};
 
 mod account_content_delivery;

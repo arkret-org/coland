@@ -370,7 +370,7 @@ fn prune_introspection_cache_locked(
     });
 }
 
-fn introspection_http_client(
+pub(crate) fn introspection_http_client(
     raw_url: &str,
     development_mode: bool,
 ) -> Result<(reqwest::Url, reqwest::Client), String> {

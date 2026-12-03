@@ -753,15 +753,19 @@ impl AuthorityProtocolPort for AppState {
             }
         }
         require_guarded_unit_event(&request)?;
-        crate::boxed_future(|| {
+        let admission = crate::routing::session_budget::prepare(self, session, event).await?;
+        let commit = crate::boxed_future(|| {
             super::authority_self_event_unit::commit_event_unit(
                 self,
                 &request,
                 super::authority_self_event_unit::AdmittedProducer::Local(Box::new(producer_guard)),
                 super::authority_self_event_unit::SelfEventUnitEffects::default(),
             )
-        })
-        .await
+        });
+        match admission {
+            Some(bound) => bound.scope(commit).await,
+            None => commit.await,
+        }
         .inspect_err(|_error| {
             #[cfg(feature = "conformance-harness")]
             crate::routing::trace_submission_refusal(

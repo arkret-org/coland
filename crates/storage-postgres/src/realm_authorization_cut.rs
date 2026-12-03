@@ -3871,6 +3871,9 @@ impl RealmAuthorizationCut {
         event: &arkret_wire::Event,
         facts: &mut OperationFacts,
     ) -> PersistenceResult<()> {
+        facts.session_budget =
+            coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
+                .and_then(|binding| binding.observation);
         if matches!(
             event.kind,
             EventKind::ReactionAdd | EventKind::ReactionRemove

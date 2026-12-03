@@ -64,11 +64,13 @@ const RESERVED_SUITE: &str = "MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed2551
 const REGISTRATION_BEARER: &str = "fixture-registration";
 
 fn test_config() -> AppConfig {
-    AppConfig {
-        development_mode: true,
-        embedded_webvh_registration_bearer: Some(REGISTRATION_BEARER.to_owned()),
-        ..coland_test_support::app_config()
-    }
+    coland_test_support::with_account_projection_channel(
+        AppConfig {
+            development_mode: true,
+            ..coland_test_support::app_config()
+        },
+        REGISTRATION_BEARER,
+    )
 }
 
 /// One accepted PCR Account with a development session bound to its

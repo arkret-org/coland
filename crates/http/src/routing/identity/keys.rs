@@ -18,7 +18,7 @@ use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
-use super::{bearer_token, now, sha256_hex};
+use super::now;
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 use crate::wire::{
@@ -48,11 +48,7 @@ pub(super) fn router() -> Router {
         .push(Router::with_path("keys/claim").post(keys_claim))
 }
 
-/// Product-surface (`/_coland/gate/account/...`) router carrying the
-/// server-to-server device signing-key directory read used by the Account Authority process
-/// (coauth) to verify device holder proofs. Mounted under `_coland`, not the
-/// `/_arkret` protocol root: it is a deployment-local integration read, not a
-/// spec operation.
+/// Deployment-local device signing-key directory for authorized readers.
 pub(super) fn product_router() -> Router {
     Router::with_path("gate/account/device-signing-keys/query").post(device_signing_keys_query)
 }
@@ -1333,42 +1329,6 @@ async fn keys_claim(
     })
 }
 
-/// Server-to-server bearer gate for the device signing-key directory read.
-///
-/// Reuses the deployment's `COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER`: the Auth
-/// Server (coauth) already holds this static bearer for the same Station (it registers embedded
-/// `did:webvh` records with it), so the directory read it issues while verifying a device holder
-/// proof rides the same trust edge without minting a second credential. Compared in constant-ish
-/// form via SHA-256 digests of both sides.
-fn require_device_directory_bearer(state: &AppState, req: &Request) -> Result<(), AppError> {
-    let Some(expected) = state
-        .config()
-        .embedded_webvh_registration_bearer
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Err(crate::app_error!(
-            TemporarilyUnavailable,
-            "device signing-key directory read requires COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER",
-        ));
-    };
-    let Some(provided) = bearer_token(req)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Err(AppError::unauthenticated(
-            "device signing-key directory read requires Authorization: Bearer <token>",
-        ));
-    };
-    if sha256_hex(provided.as_bytes()) != sha256_hex(expected.as_bytes()) {
-        return Err(AppError::unauthenticated(
-            "invalid device signing-key directory bearer",
-        ));
-    }
-    Ok(())
-}
-
 #[salvo::oapi::endpoint(
     operation_id = "org.arkret.coland.gate.account.device_signing_keys.query",
     tags("identity")
@@ -1383,7 +1343,7 @@ async fn device_signing_keys_query(
     req: &mut Request,
 ) -> JsonResult<DeviceSigningKeyDirectoryView> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    require_device_directory_bearer(state, req)?;
+    super::did::require_embedded_webvh_registration_bearer(state, req)?;
 
     let body = body.into_inner();
     let principal_id = body.principal_id;

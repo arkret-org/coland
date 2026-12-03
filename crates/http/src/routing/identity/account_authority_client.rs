@@ -29,12 +29,12 @@ impl<'a> AccountAuthorityClient<'a> {
             .as_deref()
             .ok_or_else(|| {
                 AppError::unsupported_feature(
-                    "session grant introspection requires COLAND_SESSION_GRANT_INTROSPECTION_URL outside development mode",
+                    "session grant introspection requires the internal authority channel",
                 )
             })?;
         let logout_url = config.auth_session_logout_url.as_deref().ok_or_else(|| {
             AppError::unsupported_feature(
-                "Auth-side session logout requires COLAND_AUTH_SESSION_LOGOUT_URL",
+                "Auth-side session logout requires the internal authority channel",
             )
         })?;
         let channel = config.internal_authority_channel.as_ref().ok_or_else(|| {

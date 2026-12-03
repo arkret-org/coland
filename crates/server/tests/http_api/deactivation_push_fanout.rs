@@ -73,17 +73,21 @@ fn deactivation_never_sends_principal_to_legacy_gateway() {
             );
             assert_eq!(parsed.notary_signing_key_seed, Some(stable_notary_seed));
             assert_eq!(parsed.trust_domain, fixture.trust_domain);
-            let state = coland_test_support::app_state(AppConfig {
-                public_base_url: fixture.public_base_url,
-                object_storage: fixture.object_storage,
-                did_resolver_allow_methods: fixture.did_resolver_allow_methods,
-                development_mode: fixture.development_mode,
-                embedded_webvh_registration_bearer: fixture.embedded_webvh_registration_bearer,
-                seed_demo_data: fixture.seed_demo_data,
-                federation_outbound_enabled: false,
-                resumable_upload_dir: fixture.resumable_upload_dir,
-                ..parsed
-            });
+            let state = coland_test_support::app_state(
+                coland_test_support::with_account_projection_channel(
+                    AppConfig {
+                        public_base_url: fixture.public_base_url,
+                        object_storage: fixture.object_storage,
+                        did_resolver_allow_methods: fixture.did_resolver_allow_methods,
+                        development_mode: fixture.development_mode,
+                        seed_demo_data: fixture.seed_demo_data,
+                        federation_outbound_enabled: false,
+                        resumable_upload_dir: fixture.resumable_upload_dir,
+                        ..parsed
+                    },
+                    ACCOUNT_REGISTER_BEARER,
+                ),
+            );
             let admin = dev_token(state.clone()).await;
             let _token = register_account(
                 state.clone(),

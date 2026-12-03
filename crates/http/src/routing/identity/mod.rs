@@ -128,13 +128,7 @@ pub fn local_router() -> Router {
                 // the Account Authority after canonical registration.
                 .push(account::local_gate_router()),
         )
-        // Server-to-server device signing-key directory read at
-        // `/_coland/gate/account/device-signing-keys/query`. The Account Authority process
-        // (coauth) calls this while verifying a device holder proof
-        // (session-grant refresh / soft-logout restore): the holder key is the
-        // `ak.device.authorize`-authorized device signing key projected into
-        // this Station's directory, NOT a DID-document
-        // verificationMethod. Bearer-gated (see `keys::product_router`).
+        // Deployment-local device signing-key directory.
         .push(keys::product_router())
         .push(account::local_service_router())
         .push(Router::with_path("root").push(recovery::router()))

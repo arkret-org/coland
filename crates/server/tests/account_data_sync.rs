@@ -22,18 +22,20 @@ const ACCOUNT_DATA_PATH: &str = "/_arkret/self/account-data/ak.push_rules";
 const INTROSPECTION_PATH: &str = "/_coauth/internal/session-grants/introspect";
 
 fn test_config() -> AppConfig {
-    AppConfig {
-        development_mode: true,
-        embedded_webvh_registration_bearer: Some("fixture-registration".to_owned()),
-        ..coland_test_support::app_config()
-    }
+    coland_test_support::with_account_projection_channel(
+        AppConfig {
+            development_mode: true,
+            ..coland_test_support::app_config()
+        },
+        "fixture-channel",
+    )
 }
 
 async fn account_session(state: &AppState, fixture: &PcrGenesisFixture) -> String {
     fixture.admit(state).await.expect("durable PCR genesis");
     let app = service(state.clone());
     let mut registration = TestClient::post("http://server/_coland/gate/account/project")
-        .add_header("authorization", "Bearer fixture-registration", true)
+        .add_header("authorization", "Bearer fixture-channel", true)
         .add_header("content-type", "application/json", true)
         .body(
             arkret_canonical::canonical_json_bytes(&json!({
@@ -585,6 +587,42 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
     assert_eq!(missing["current_revision"], 2, "{missing}");
 }
 
+#[tokio::test]
+async fn account_projection_writes_use_only_the_internal_channel() {
+    let mut config = test_config();
+    config.embedded_webvh_registration_bearer = Some("fixture-webvh".to_owned());
+    let state = coland_test_support::app_state(config);
+    let fixture = PcrGenesisFixture::new(state.service_did());
+    fixture.admit(&state).await.expect("durable PCR genesis");
+    let station = service(state);
+    let principal = fixture.history.account.principal_id;
+    let writes = [
+        (
+            "http://server/_coland/gate/account/project".to_owned(),
+            json!({"principal_id": principal, "did": fixture.history.did}),
+        ),
+        (
+            format!("http://server/_coland/accounts/{principal}/localparts"),
+            json!({"localpart": "fixture", "is_primary": true}),
+        ),
+    ];
+    for (path, body) in writes {
+        for (credential, accepted) in [("fixture-webvh", false), ("fixture-channel", true)] {
+            let response = TestClient::post(&path)
+                .add_header("authorization", format!("Bearer {credential}"), true)
+                .json(&body)
+                .send(&station)
+                .await;
+            let status = response.status_code.expect("response status");
+            if accepted {
+                assert!(status.is_success(), "{path}: {status}");
+            } else {
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+            }
+        }
+    }
+}
+
 /// `device-lifecycle.md` §10.1: a verified device_summary's provenance is
 /// exactly `verification_source` plus `authorized_event_ref`, so the account
 /// projection returns the verified founding device instead of failing closed.
@@ -595,7 +633,7 @@ async fn verified_device_summary_carries_only_authorization_provenance() {
     fixture.admit(&state).await.expect("durable PCR genesis");
     let app = service(state.clone());
     let mut projection = TestClient::post("http://server/_coland/gate/account/project")
-        .add_header("authorization", "Bearer fixture-registration", true)
+        .add_header("authorization", "Bearer fixture-channel", true)
         .add_header("content-type", "application/json", true)
         .body(
             arkret_canonical::canonical_json_bytes(&json!({

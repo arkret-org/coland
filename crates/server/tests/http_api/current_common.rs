@@ -179,7 +179,6 @@ pub(crate) fn test_config() -> AppConfig {
             ..IceServersConfig::default()
         },
         development_mode: true,
-        embedded_webvh_registration_bearer: Some(ACCOUNT_REGISTER_BEARER.to_owned()),
         // Tests use fixed-time HLC fixtures; window=0 disables replay-window
         // enforcement so they keep passing.
         resumable_upload_dir: std::env::temp_dir().join("coland-test-resumable-uploads"),

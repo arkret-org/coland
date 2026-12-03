@@ -129,38 +129,6 @@ pub(crate) async fn trusted_account_authority_id(state: &AppState) -> Result<Did
         .map(|(service_id, _)| service_id)
 }
 
-/// One resolved registered deployment-internal authenticated channel.
-///
-/// Built only from explicit deployment configuration plus this Station's own
-/// verified identity. Nothing in it comes from the request.
-pub(crate) struct RegisteredInternalChannel {
-    credential: String,
-}
-
-impl RegisteredInternalChannel {}
-
-fn registered_internal_authority_channel_from_config(
-    config: &crate::config::AppConfig,
-) -> Result<RegisteredInternalChannel, AppError> {
-    let authority_url = config
-        .account_authority_url
-        .as_deref()
-        .ok_or_else(|| AppError::capability_denied("Account Authority is not configured"))?;
-    CanonicalServiceUrl::canonicalize(authority_url).map_err(|error| {
-        AppError::internal(format!(
-            "configured Account Authority URL is invalid: {error}"
-        ))
-    })?;
-    let channel_config = config.internal_authority_channel.as_ref().ok_or_else(|| {
-        AppError::capability_denied(
-            "no deployment-internal authenticated channel is registered for this Account Authority",
-        )
-    })?;
-    Ok(RegisteredInternalChannel {
-        credential: channel_config.credential().to_owned(),
-    })
-}
-
 fn constant_time_credential_eq(expected: &str, presented: &str) -> bool {
     use subtle::ConstantTimeEq as _;
 
@@ -175,20 +143,26 @@ fn constant_time_credential_eq(expected: &str, presented: &str) -> bool {
 pub(in crate::routing) fn authenticate_account_authority_private_request(
     state: &AppState,
     req: &Request,
-) -> Result<RegisteredInternalChannel, AppError> {
-    let channel = registered_internal_authority_channel_from_config(state.config())?;
-    if !internal_channel_request_is_authentic(&channel, req.headers()) {
+) -> Result<(), AppError> {
+    let channel = state
+        .config()
+        .internal_authority_channel
+        .as_ref()
+        .ok_or_else(|| {
+            AppError::capability_denied("Account Authority private channel is not configured")
+        })?;
+    if !internal_channel_request_is_authentic(channel.credential(), req.headers()) {
         return Err(AppError::unauthenticated(
             "caller is not authenticated on the Account Authority private channel",
         ));
     }
-    Ok(channel)
+    Ok(())
 }
 
 /// The credential and transport-input half of the private-channel check, separated from
 /// configuration resolution so both halves are directly testable.
 fn internal_channel_request_is_authentic(
-    channel: &RegisteredInternalChannel,
+    credential: &str,
     headers: &salvo::http::HeaderMap,
 ) -> bool {
     let presented = headers
@@ -204,7 +178,7 @@ fn internal_channel_request_is_authentic(
     let Some(presented) = presented else {
         return false;
     };
-    if !constant_time_credential_eq(&channel.credential, presented) {
+    if !constant_time_credential_eq(credential, presented) {
         return false;
     }
     // §2.5.1: with no signature covering the transport shell, the request MUST
@@ -1670,12 +1644,6 @@ mod internal_channel_tests {
         ])
     }
 
-    fn channel() -> RegisteredInternalChannel {
-        RegisteredInternalChannel {
-            credential: CREDENTIAL.to_owned(),
-        }
-    }
-
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut headers = HeaderMap::new();
         for (name, value) in pairs {
@@ -1692,7 +1660,7 @@ mod internal_channel_tests {
     }
 
     fn authentic(pairs: &[(&str, &str)]) -> bool {
-        internal_channel_request_is_authentic(&channel(), &headers(pairs))
+        internal_channel_request_is_authentic(CREDENTIAL, &headers(pairs))
     }
 
     #[test]

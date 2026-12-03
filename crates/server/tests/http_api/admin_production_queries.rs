@@ -27,7 +27,11 @@ fn admin_actors_query_returns_typed_rows_and_walks_cursor() {
 }
 
 async fn admin_actors_query_returns_typed_rows_and_walks_cursor_body() {
-    let state = coland_test_support::app_state(test_config());
+    let state =
+        coland_test_support::app_state(coland_test_support::with_account_projection_channel(
+            test_config(),
+            ACCOUNT_REGISTER_BEARER,
+        ));
     let token = dev_token(state.clone()).await;
     let _bob = register_account(
         state.clone(),
@@ -223,7 +227,11 @@ fn admin_actors_query_applies_and_echoes_filters() {
 }
 
 async fn admin_actors_query_applies_and_echoes_filters_body() {
-    let state = coland_test_support::app_state(test_config());
+    let state =
+        coland_test_support::app_state(coland_test_support::with_account_projection_channel(
+            test_config(),
+            ACCOUNT_REGISTER_BEARER,
+        ));
     let token = dev_token(state.clone()).await;
     let _bob = register_account(
         state.clone(),
@@ -411,7 +419,11 @@ fn admin_devices_query_filters_by_name_or_id() {
 }
 
 async fn admin_devices_query_filters_by_name_or_id_body() {
-    let state = coland_test_support::app_state(test_config());
+    let state =
+        coland_test_support::app_state(coland_test_support::with_account_projection_channel(
+            test_config(),
+            ACCOUNT_REGISTER_BEARER,
+        ));
     let token = dev_token(state.clone()).await;
     let _bob = register_account(
         state.clone(),

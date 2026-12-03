@@ -55,6 +55,14 @@ pub fn app_config() -> AppConfig {
     }
 }
 
+pub fn with_account_projection_channel(mut config: AppConfig, credential: &str) -> AppConfig {
+    config
+        .account_authority_url
+        .get_or_insert_with(|| "https://auth.example".to_owned());
+    config.register_test_internal_authority_channel(credential);
+    config
+}
+
 /// Lease a database and seed the fixture service identity into it.
 ///
 /// Coland stores through one adapter, so a fixture takes a real database

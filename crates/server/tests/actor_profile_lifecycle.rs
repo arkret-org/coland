@@ -20,11 +20,13 @@ use salvo::test::{ResponseExt, TestClient};
 use serde_json::{Value, json};
 
 fn test_config() -> AppConfig {
-    AppConfig {
-        development_mode: true,
-        embedded_webvh_registration_bearer: Some("fixture-registration".to_owned()),
-        ..coland_test_support::app_config()
-    }
+    coland_test_support::with_account_projection_channel(
+        AppConfig {
+            development_mode: true,
+            ..coland_test_support::app_config()
+        },
+        "fixture-registration",
+    )
 }
 
 fn problem_code(body: &Value) -> &str {

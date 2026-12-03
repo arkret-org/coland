@@ -205,6 +205,7 @@ async fn postgres_adapter_guards_repair_device_snapshots_atomically() {
     let mut source = pcr_genesis::PcrGenesisFixture::new(
         device_authorization_history::did_web_station(&station.station_id.parse().unwrap()),
     );
+    coland_storage_postgres::test_database::register_account(&pool, &source.history.account).await;
     let founding = source
         .admit_founding_device(&persistence)
         .await
@@ -1498,14 +1499,36 @@ fn event_derived_realm_id(seed: &[u8]) -> String {
     arkret_identifiers::RealmId::from_event_id(&event_id).to_string()
 }
 
+async fn registered_contract_owners(
+    pool: &PgPool,
+    namespace: &str,
+) -> (arkret_wire::AccountId, arkret_wire::AccountId) {
+    let principal =
+        arkret_wire::DidCoreId::new(format!("ak:did_core:web:{namespace}.example")).unwrap();
+    let owner = |station| {
+        arkret_wire::AccountId::new(
+            principal.clone(),
+            arkret_wire::DidCoreId::new(format!("ak:did_core:web:{namespace}-{station}.example"))
+                .unwrap(),
+        )
+    };
+    let local = owner("station");
+    let other = owner("other-station");
+    for account in [&local, &other] {
+        coland_storage_postgres::test_database::register_account(pool, account).await;
+    }
+    (local, other)
+}
+
 #[tokio::test]
 async fn postgres_adapter_satisfies_shared_idempotency_contract() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
-    let store = PgIdempotencyStore { pool };
     let namespace = format!("postgres-contract-{}", uuid::Uuid::now_v7());
-    assert_idempotency_store_contract(&store, &namespace).await;
+    let (local, other) = registered_contract_owners(&pool, &namespace).await;
+    let store = PgIdempotencyStore { pool };
+    assert_idempotency_store_contract(&store, &namespace, &local, &other).await;
 }
 
 #[tokio::test]
@@ -1932,9 +1955,19 @@ async fn postgres_adapter_satisfies_mimi_consent_correlation_contract() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
-    let store = PgMimiConsentCorrelationStore { pool };
     let namespace = format!("postgres-mimi-consent-{}", uuid::Uuid::now_v7());
-    assert_mimi_consent_correlation_store_contract(&store, &namespace).await;
+    let (holder, alternate) = registered_contract_owners(&pool, &namespace).await;
+    let requester = arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new(format!("ak:did_core:web:{namespace}-requester.example"))
+            .unwrap(),
+        holder.station_id.clone(),
+    );
+    coland_storage_postgres::test_database::register_account(&pool, &requester).await;
+    let store = PgMimiConsentCorrelationStore { pool };
+    assert_mimi_consent_correlation_store_contract(
+        &store, &namespace, &requester, &holder, &alternate,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1942,9 +1975,21 @@ async fn postgres_adapter_atomically_admits_authority_events() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let _db_guard = DB_GUARD.lock().await;
-    let authority = PgAuthorityCommitStore { pool };
     let namespace = format!("postgres-atomic-admission-{}", uuid::Uuid::now_v7());
-    assert_atomic_event_admission_contract(&authority, &namespace).await;
+    let discussion = Box::pin(ordinary_realm::open_human_discussion(&pool, &namespace)).await;
+    let head = &discussion.head.authority_commit;
+    let at = head.commit.committed_at + chrono::Duration::milliseconds(1);
+    let accepted = discussion.message_after(head, "accepted", at);
+    let accepted = Box::pin(ordinary_realm::source_request(&pool, accepted)).await;
+    let competing = discussion.message_after(head, "competing for the same position", at);
+    let competing = Box::pin(ordinary_realm::source_request(&pool, competing)).await;
+    let authority = PgAuthorityCommitStore { pool };
+    assert_atomic_event_admission_contract(
+        &authority,
+        &accepted.authority_commit,
+        &competing.authority_commit,
+    )
+    .await;
 }
 
 #[tokio::test]

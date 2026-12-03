@@ -953,14 +953,16 @@ fn registration_outcome(
     outcome
 }
 
-pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, namespace: &str) {
+pub async fn assert_idempotency_store_contract(
+    store: &dyn IdempotencyStore,
+    namespace: &str,
+    account: &arkret_wire::AccountId,
+    other_station_account: &arkret_wire::AccountId,
+) {
     let now = database_timestamp_now();
-    let principal_id = DidCoreId::new(format!("ak:did_core:web:{namespace}.example"))
-        .expect("idempotency principal id");
-    let authenticated_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        principal_id.clone(),
-        DidCoreId::new(format!("ak:did_core:web:{namespace}-station.example")).unwrap(),
-    ));
+    assert_eq!(account.principal_id, other_station_account.principal_id);
+    assert_ne!(account.station_id, other_station_account.station_id);
+    let authenticated_actor = arkret_wire::ActorId::account(account.clone());
     let operation_id = "arkret://operations/contract/idempotency".to_owned();
     let idempotency_key = format!("idempotency:{namespace}");
     let first = IdempotencyRecord {
@@ -998,10 +1000,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
         "the first response must win a duplicate-key race"
     );
 
-    let other_station_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        principal_id.clone(),
-        DidCoreId::new(format!("ak:did_core:web:{namespace}-other-station.example")).unwrap(),
-    ));
+    let other_station_actor = arkret_wire::ActorId::account(other_station_account.clone());
     let mut other_station = first.clone();
     other_station.authenticated_actor = other_station_actor.clone();
     other_station.response_body = serde_json::json!({"station": "other"});
@@ -1083,17 +1082,19 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
 pub async fn assert_mimi_consent_correlation_store_contract(
     store: &dyn MimiConsentCorrelationStore,
     namespace: &str,
+    requester: &arkret_wire::AccountId,
+    holder: &arkret_wire::AccountId,
+    alternate_holder: &arkret_wire::AccountId,
 ) {
     let now = database_timestamp_now();
     let consent_id = format!("ak:consent:{namespace}");
     let first = MimiConsentCorrelationRecord {
         consent_id: consent_id.clone(),
-        requester_actor_id: format!(
-            "{{\"account_id\":{{\"principal_id\":\"ak:did_core:web:{namespace}-requester.example\",\"station_id\":\"ak:did_core:web:{namespace}-requester-station.example\"}},\"kind\":\"account\"}}"
-        ),
-        holder_account_id: format!(
-            "{{\"principal_id\":\"ak:did_core:web:{namespace}-holder.example\",\"station_id\":\"ak:did_core:web:{namespace}-holder-station.example\"}}"
-        ),
+        requester_actor_id: arkret_canonical::canonical_json_string(
+            &arkret_wire::ActorId::account(requester.clone()),
+        )
+        .unwrap(),
+        holder_account_id: arkret_canonical::canonical_json_string(holder).unwrap(),
         purpose: "voice_call".to_owned(),
         strand_id: None,
         source_id: Some(format!("ak:did_core:web:{namespace}-provider.example")),
@@ -1108,9 +1109,10 @@ pub async fn assert_mimi_consent_correlation_store_contract(
     );
 
     let mut competing = first.clone();
-    competing.holder_account_id = format!(
-        "{{\"principal_id\":\"ak:did_core:web:{namespace}-holder.example\",\"station_id\":\"ak:did_core:web:{namespace}-other-station.example\"}}"
-    );
+    assert_eq!(holder.principal_id, alternate_holder.principal_id);
+    assert_ne!(holder.station_id, alternate_holder.station_id);
+    competing.holder_account_id =
+        arkret_canonical::canonical_json_string(alternate_holder).unwrap();
     store
         .put(&competing)
         .await
@@ -1871,56 +1873,44 @@ mls_state: None, welcomes: vec![], recipient_queue_capacity: 0 },
 
 pub async fn assert_atomic_event_admission_contract(
     authority: &dyn AuthorityCommitStore,
-    namespace: &str,
+    accepted: &AuthorityCommitTransaction,
+    competing: &AuthorityCommitTransaction,
 ) {
-    let now = database_timestamp_now();
-    let event_uuid = uuid::Uuid::now_v7();
-    let atomic_realm_id = contract_realm_id(&format!(
-        "atomic-authority-admission:{namespace}:{event_uuid}"
-    ));
-    let atomic_principal_id = format!("ak:did_core:web:atomic-{namespace}.example");
-    let mut atomic_stream = ContractCommitStream::new(&atomic_realm_id);
-    atomic_stream.install(authority).await;
-    let atomic_event =
-        canonical_wire_event_record("", &atomic_principal_id, &atomic_realm_id, 0, now);
-    let atomic_event_id = arkret_wire::EventId::new(atomic_event.event_id.clone()).unwrap();
-    let atomic_transaction = atomic_stream.accept(&atomic_event);
+    let now = accepted
+        .commit
+        .committed_at
+        .max(competing.commit.committed_at);
+    assert_eq!(accepted.commit.stream_ref, competing.commit.stream_ref);
+    assert_eq!(
+        accepted.commit.previous_commit_ref,
+        competing.commit.previous_commit_ref
+    );
+    assert_ne!(accepted.event.event_id, competing.event.event_id);
     assert_eq!(
         authority
-            .admit_event_transaction(&atomic_transaction, now)
+            .admit_event_transaction(accepted, now)
             .await
             .expect("atomically admit producer Event"),
         AuthorityCommitWriteOutcome::Committed
     );
     assert_eq!(
         authority
-            .admit_event_transaction(&atomic_transaction, now)
+            .admit_event_transaction(accepted, now)
             .await
             .expect("exact atomic admission retry"),
         AuthorityCommitWriteOutcome::Duplicate,
         "an exact retry replays the unique committed Event"
     );
-    let failed_event = canonical_wire_event_record(
-        "",
-        &atomic_principal_id,
-        &atomic_realm_id,
-        1,
-        now + Duration::milliseconds(1),
-    );
-    let failed_event_id = arkret_wire::EventId::new(failed_event.event_id.clone()).unwrap();
-    let mut broken_transaction = atomic_stream.order(&failed_event);
-    broken_transaction.commit.previous_commit_ref =
-        Some(arkret_wire::RealmCommitId::from_digest([0xfe; 32]));
     assert!(
         authority
-            .admit_event_transaction(&broken_transaction, now)
+            .admit_event_transaction(competing, now)
             .await
             .is_err(),
         "a wrong predecessor must reject the whole atomic admission"
     );
     assert!(
         authority
-            .queued_event(&failed_event_id)
+            .queued_event(&competing.event.event_id)
             .await
             .expect("inspect failed atomic admission")
             .is_none(),
@@ -1928,7 +1918,7 @@ pub async fn assert_atomic_event_admission_contract(
     );
     assert!(
         authority
-            .committed_event(&atomic_event_id)
+            .committed_event(&accepted.event.event_id)
             .await
             .expect("read exact atomic admission replay")
             .is_some()

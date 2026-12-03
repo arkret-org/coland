@@ -49,5 +49,5 @@ pub(super) async fn from_scan(
     }
     row.validate_shape().map_err(PersistenceError::database)?;
     super::agent::verify_home_commit(history, issuer, row)?;
-    crate::agent_producer_signer_keys::private_message_key(conn, row, selector).await
+    crate::agent_producer_signer_keys::private_business_key(conn, row, selector).await
 }

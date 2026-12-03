@@ -110,13 +110,14 @@ pub(crate) async fn commit_in_connection(
         if owner.controller_account_id
             != serde_json::to_value(account).map_err(PersistenceError::database)?
             || owner.value["state"] != "active"
-            || crate::member_state_admission::locked_membership(
+            || crate::sidecar_authority_cut::controller_floor_in_connection(
                 conn,
                 &event.realm_id,
+                &payload.sidecar_id,
                 &event.actor_id,
             )
             .await?
-                != "join"
+            .is_none()
         {
             return Err(refused(
                 ConflictCode::CapabilityDenied,

@@ -118,7 +118,7 @@ pub(crate) async fn human_author_candidate_realms_in_connection(
     // Mirror prepare_local_account_device_source_inner's native-unit branch.
     // Those units own their PCR locking; this selects locks only and cannot
     // authorize an Event or turn a replaceable role index into authority.
-    if message_sidecar(event).is_none()
+    if business_sidecar(event).is_none()
         && native_control_target_in_connection(conn, &event.realm_id).await?
     {
         return Ok(Vec::new());
@@ -377,12 +377,28 @@ async fn confirmed_human_outcome_in_connection(
     human_outcome_in_connection(conn, event, commit, &guard).await
 }
 
-fn message_sidecar(event: &arkret_wire::Event) -> Option<&arkret_wire::SidecarId> {
-    match &event.scope_ref {
+fn business_sidecar(event: &arkret_wire::Event) -> Option<&arkret_wire::SidecarId> {
+    business_sidecar_scope(&event.realm_id, &event.scope_ref, &event.kind)
+}
+
+fn business_sidecar_scope<'a>(
+    realm: &arkret_wire::RealmId,
+    scope: &'a arkret_wire::ScopeRef,
+    kind: &arkret_wire::EventKind,
+) -> Option<&'a arkret_wire::SidecarId> {
+    match scope {
         arkret_wire::ScopeRef::Sidecar {
             realm_id,
             sidecar_id,
-        } if realm_id == &event.realm_id && event.kind == arkret_wire::EventKind::MessageCreate => {
+        } if realm_id == realm
+            && matches!(
+                kind,
+                arkret_wire::EventKind::MessageCreate
+                    | arkret_wire::EventKind::MessageRevise
+                    | arkret_wire::EventKind::MessageRedact
+                    | arkret_wire::EventKind::AgentSidecarExchangeControl
+            ) =>
+        {
             Some(sidecar_id)
         }
         _ => None,
@@ -393,7 +409,7 @@ fn guard_matches_pcr_target(
     event: &arkret_wire::Event,
     guard: &coland_storage::DeviceRevocationGateSelector,
 ) -> bool {
-    message_sidecar(event).is_none()
+    business_sidecar(event).is_none()
         && &event.realm_id == guard.authorization_ref.stream_ref.realm_id()
 }
 
@@ -507,10 +523,10 @@ async fn prepare_local_account_device_source_inner(
     let native_target = native_control_target_in_connection(conn, &event.realm_id).await?;
     let private_recovery = native_target
         && crate::security_transactions::local_rekey::prepared_pcr_signer(conn, event).await?;
-    // Only H's controller Device writes a Human application message to this
+    // Only H's controller Device writes a Human application event to this
     // stream. The governance realm is the controller's PCR; the target is not
     // its control log. Private control and recovery units retain their own rules.
-    let own_sidecar_message = if let Some(sidecar) = message_sidecar(event) {
+    let own_sidecar_business = if let Some(sidecar) = business_sidecar(event) {
         if !native_target
             || event.actor_id.as_account_id() != Some(&producer.account_id)
             || event.executed_by.is_some()
@@ -525,14 +541,14 @@ async fn prepare_local_account_device_source_inner(
             .is_none()
         {
             return Err(PersistenceError::Conflict(
-                "personal Sidecar message has no accepted local controller".into(),
+                "personal Sidecar business event has no accepted local controller".into(),
             ));
         }
         true
     } else {
         false
     };
-    if native_target && !private_recovery && !own_sidecar_message {
+    if native_target && !private_recovery && !own_sidecar_business {
         return Ok(None);
     }
     let cut = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
@@ -545,12 +561,12 @@ async fn prepare_local_account_device_source_inner(
     .map_err(PgTransactionError::into_persistence)?
     .ok_or_else(|| PersistenceError::Conflict("Human source PCR cut is unavailable".into()))?;
     // Native PCR authoring keeps its separately registered historical contract.
-    if own_sidecar_message && cut.authority.realm_id != event.realm_id {
+    if own_sidecar_business && cut.authority.realm_id != event.realm_id {
         return Err(PersistenceError::Conflict(
             "Sidecar Device authority differs from its governing PCR".into(),
         ));
     }
-    if (cut.authority.realm_id == event.realm_id) != (private_recovery || own_sidecar_message) {
+    if (cut.authority.realm_id == event.realm_id) != (private_recovery || own_sidecar_business) {
         return Ok(None);
     }
     let accepted =
@@ -890,6 +906,14 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
         }
         validate_producer_fact_binding(&transaction.event, &transaction.commit, Some(&fact))?;
         return Ok(None);
+    }
+    if let Some(sidecar) = business_sidecar(&transaction.event)
+        && !matches!(&transaction.commit.stream_ref, arkret_wire::CommitStreamRef::Sidecar { realm_id, sidecar_id }
+            if realm_id == &transaction.event.realm_id && sidecar_id == sidecar)
+    {
+        return Err(PersistenceError::Conflict(
+            "Sidecar signer target differs from the accepting stream".into(),
+        ));
     }
     let prepared = prepare_local_account_device_source_in_connection(
         conn,
@@ -1247,7 +1271,7 @@ pub(crate) async fn account_device_source_for_commit_in_connection(
 }
 
 /// Called after the authenticated private scan returns this precise Full row.
-pub(super) async fn private_message_key(
+pub(super) async fn private_business_key(
     conn: &mut AsyncPgConnection,
     full: &arkret_wire::CommittedEventFullView,
     selector: &SignerKeyQuerySelector,
@@ -1262,7 +1286,8 @@ pub(super) async fn private_message_key(
     let Some(proof) = &event.producer_proof else {
         return Ok(None);
     };
-    if message_sidecar(event).is_none()
+    if !matches!((&commit.stream_ref,business_sidecar(event)), (arkret_wire::CommitStreamRef::Sidecar { realm_id, sidecar_id },Some(scope_sidecar))
+        if realm_id == &event.realm_id && sidecar_id == scope_sidecar)
         || event.applet_id.is_some()
         || event.executed_by.is_some()
         || selector.actor() != &event.actor_id
@@ -1408,7 +1433,7 @@ pub(crate) async fn read(
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let commit: arkret_wire::RealmCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
-    if message_sidecar(&event).is_some() {
+    if business_sidecar(&event).is_some() {
         // Only the owning Station's qualified principal endpoint may deliver it.
         return Ok(None);
     }
@@ -1925,5 +1950,45 @@ pub(crate) async fn retain_prepared_producer_in_connection(
             Ok(())
         }
         _ => retain_prepared_applet_in_connection(conn, event, commit, fact).await,
+    }
+}
+
+#[cfg(test)]
+mod personal_sidecar_tests {
+    use arkret_wire::{EventId, EventKind, RealmId, ScopeRef, SidecarId};
+
+    use super::business_sidecar_scope;
+
+    #[test]
+    fn business_signers_follow_the_sidecar_stream_and_registered_event_kind() {
+        let event = |byte| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [byte; 32]);
+        let realm = RealmId::from_event_id(&event(1));
+        let id = SidecarId::from_event_id(&event(2));
+        let sidecar = ScopeRef::Sidecar {
+            realm_id: realm.clone(),
+            sidecar_id: id.clone(),
+        };
+        let pcr = ScopeRef::Realm {
+            realm_id: realm.clone(),
+        };
+        for kind in [
+            EventKind::MessageCreate,
+            EventKind::MessageRevise,
+            EventKind::MessageRedact,
+            EventKind::AgentSidecarExchangeControl,
+        ] {
+            assert_eq!(business_sidecar_scope(&realm, &sidecar, &kind), Some(&id));
+            assert_eq!(business_sidecar_scope(&realm, &pcr, &kind), None);
+        }
+        for native in [
+            EventKind::SidecarCreate,
+            EventKind::SidecarContextAttach,
+            EventKind::SidecarMemberState,
+            EventKind::MlsGenesis,
+            EventKind::MlsCommit,
+        ] {
+            assert_eq!(business_sidecar_scope(&realm, &sidecar, &native), None);
+            assert_eq!(business_sidecar_scope(&realm, &pcr, &native), None);
+        }
     }
 }

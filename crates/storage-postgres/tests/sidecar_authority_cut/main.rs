@@ -6657,11 +6657,21 @@ enum ManagementAaCase {
     WrongReceivingStation,
     CallerTerminal,
     ControllerTerminal,
+    RejoinPending,
+    RejoinApproved,
+    PolicyRevision,
+    InteractionRevision,
     RetainedVoteTerminal,
     UnusedForeignAdministrator,
     WriterHeldCut,
     RealExpiry,
     ConsumedReplay,
+}
+
+#[derive(diesel::QueryableByName)]
+struct ReviewPinSnapshot {
+    #[diesel(sql_type = diesel::sql_types::Jsonb)]
+    value: serde_json::Value,
 }
 
 async fn management_review_atomic_join_scenario(
@@ -6807,7 +6817,7 @@ async fn management_review_atomic_join_scenario(
         },
     };
     let reviews = coland_storage_postgres::PgAgentStore { pool: pool.clone() };
-    let before = agent_mode_footprint(&pool, realm).await;
+    let mut before = agent_mode_footprint(&pool, realm).await;
     if let Some(case) = aa_case {
         if matches!(
             case,
@@ -6993,6 +7003,72 @@ async fn management_review_atomic_join_scenario(
     let lookup = ManagementReviewLookupRequestBody {
         request_id: body.request_id.clone(),
     };
+    if aa_case.is_none() && !withdraw_approver && !use_http {
+        use diesel::sql_types::Text;
+        use diesel_async::RunQueryDsl;
+        let mut conn = pool.get().await.unwrap();
+        let saved = diesel::sql_query(
+            "SELECT immutable_pins AS value FROM management_review_requests WHERE request_id=$1",
+        )
+        .bind::<Text, _>(&body.request_id)
+        .get_result::<ReviewPinSnapshot>(&mut conn)
+        .await
+        .unwrap()
+        .value;
+        assert_eq!(saved["ownership"]["agent"], serde_json::json!(agent));
+        assert_eq!(
+            saved["ownership"]["controller"],
+            serde_json::json!(controller)
+        );
+        assert_eq!(
+            saved["ownership"]["provision"]["event"]["actor_id"],
+            serde_json::json!(body.requester_actor_id)
+        );
+        assert_eq!(
+            saved["controller_join"]["event"]["event_id"],
+            serde_json::json!(join.authority_commit.event.event_id)
+        );
+        assert!(saved["policy_revisions"][0].get("updated_at").is_none());
+        // An unreadable join source cannot prove a new membership generation.
+        let update = "UPDATE member_state_current_states SET current_stream_position=current_stream_position+$3 WHERE realm_id=$1 AND member_id=$2";
+        for delta in [100_i64, -100] {
+            assert_eq!(
+                diesel::sql_query(update)
+                    .bind::<Text, _>(realm.as_str())
+                    .bind::<Text, _>(body.requester_actor_id.to_string())
+                    .bind::<diesel::sql_types::BigInt, _>(delta)
+                    .execute(&mut conn)
+                    .await
+                    .unwrap(),
+                1
+            );
+            let result = reviews
+                .management_review_status(
+                    &body.requester_actor_id,
+                    &lookup,
+                    &current,
+                    chrono::Utc::now(),
+                )
+                .await;
+            if delta > 0 {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("revision_unavailable")
+                );
+            } else {
+                assert_eq!(result.unwrap().status, ManagementReviewStatus::Pending);
+            }
+        }
+    }
+    if aa_case == Some(ManagementAaCase::RejoinPending) {
+        Box::pin(check_controller_rejoin(
+            &pool, &policy, &body, &current, &producer,
+        ))
+        .await;
+        return;
+    }
     // A real requester signature cannot become a designated administrator vote.
     let self_vote = management_native_vote(
         &requester,
@@ -7089,6 +7165,59 @@ async fn management_review_atomic_join_scenario(
     };
     assert_eq!(approved.status, ManagementReviewStatus::Approved);
     assert_eq!(agent_mode_footprint(&pool, realm).await, before);
+    if aa_case == Some(ManagementAaCase::PolicyRevision) {
+        let mut revised = serde_json::to_value(&policy.authority_commit.event.payload).unwrap();
+        revised["expected_commit_id"] = serde_json::json!(policy.authority_commit.commit.commit_id);
+        // Same designated voter and quorum, new accepted policy revision.
+        revised["value"]["rules"][0]["rule_id"] = serde_json::json!("revised_review_rule");
+        let updated = Box::pin(ordinary_realm::source_request(
+            &pool,
+            ordinary_realm::next_request_for_actor(
+                &policy.authority_commit,
+                EventKind::PolicySet,
+                administrator.clone(),
+                revised,
+                chrono::Utc::now(),
+            ),
+        ))
+        .await;
+        fixture_commit_step(&pool, updated).await.unwrap();
+        assert_eq!(
+            reviews
+                .management_review_status(
+                    &body.requester_actor_id,
+                    &lookup,
+                    &current,
+                    chrono::Utc::now()
+                )
+                .await
+                .unwrap()
+                .status,
+            ManagementReviewStatus::Superseded
+        );
+        assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 0);
+        return;
+    }
+    if aa_case == Some(ManagementAaCase::RejoinApproved) {
+        Box::pin(check_controller_rejoin(
+            &pool, &policy, &body, &current, &producer,
+        ))
+        .await;
+        return;
+    }
+    if aa_case.is_none() && !withdraw_approver && !use_http {
+        use diesel_async::SimpleAsyncConnection;
+        let mut conn = pool.get().await.unwrap();
+        // Exercise the unconsumed ledger shape written by the previous station
+        // version, then touch the live SQL rows without changing either revision.
+        conn.batch_execute("UPDATE management_review_requests SET
+            immutable_pins=jsonb_set(immutable_pins,'{policy_revisions,0,updated_at}',to_jsonb(now())),
+            approval_basis=jsonb_set(approval_basis,'{0,administrator_current,realm_authority_root,updated_at}',to_jsonb(now()));
+            UPDATE policy_current_states SET updated_at=updated_at+interval '1 second';
+            UPDATE realm_authority_root_current_states SET updated_at=updated_at+interval '1 second';").await.unwrap();
+        drop(conn);
+        before = agent_mode_footprint(&pool, realm).await;
+    }
     if let Some(case) = aa_case
         && matches!(
             case,
@@ -7399,9 +7528,24 @@ async fn management_review_atomic_join_scenario(
             .status,
         ManagementReviewStatus::Approved
     );
-    fixture_commit_batch_step(&pool, batch.clone())
-        .await
-        .unwrap();
+    if aa_case.is_none() && !withdraw_approver && !use_http {
+        let restarted =
+            coland_storage_postgres::Db::connect(Some(database.url()), Default::default())
+                .await
+                .unwrap()
+                .pool
+                .unwrap();
+        let (first, retry) = tokio::join!(
+            fixture_commit_batch_step(&pool, batch.clone()),
+            fixture_commit_batch_step(&restarted, batch.clone())
+        );
+        first.unwrap();
+        retry.unwrap();
+    } else {
+        fixture_commit_batch_step(&pool, batch.clone())
+            .await
+            .unwrap();
+    }
     assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 1);
     assert_eq!(
         reviews
@@ -7621,6 +7765,42 @@ async fn management_review_atomic_join_scenario(
         ManagementReviewStatus::Approved
     );
     assert_eq!(agent_mode_footprint(&pool, realm).await, accepted);
+    if aa_case == Some(ManagementAaCase::InteractionRevision) {
+        let mut payload = serde_json::to_value(&publish.authority_commit.event.payload).unwrap();
+        payload["interaction_mode"] = serde_json::json!("private");
+        let mut private = Box::pin(ordinary_realm::source_request(
+            &pool,
+            ordinary_realm::next_request_for_actor(
+                &execution.authority_commit,
+                EventKind::AgentInteractionSet,
+                body.requester_actor_id.clone(),
+                payload,
+                chrono::Utc::now(),
+            ),
+        ))
+        .await;
+        private.self_producer_guard = Some(producer);
+        fixture_commit_step(&pool, private).await.unwrap();
+        let lookup = ManagementReviewLookupRequestBody {
+            request_id: public_body.request_id.clone(),
+        };
+        assert_eq!(
+            reviews
+                .management_review_status(
+                    &body.requester_actor_id,
+                    &lookup,
+                    &current,
+                    chrono::Utc::now()
+                )
+                .await
+                .unwrap()
+                .status,
+            ManagementReviewStatus::Superseded
+        );
+        // Only the preceding Agent join was consumed.
+        assert_eq!(management_review_consumed_vote_count(&pool, realm).await, 1);
+        return;
+    }
     let mut execution_public = Box::pin(ordinary_realm::source_request(
         &pool,
         ordinary_realm::request_for_event(
@@ -8037,6 +8217,113 @@ async fn management_review_http_post<T: serde::Serialize>(
     assert!(!result.request_id.is_empty());
     result
 }
+#[tokio::test]
+async fn management_review_controller_rejoin_invalidates_pending_and_approved() {
+    for case in [
+        ManagementAaCase::RejoinPending,
+        ManagementAaCase::RejoinApproved,
+    ] {
+        fixture_step(fixture_future(move || {
+            management_review_atomic_join_scenario(false, false, Some(case))
+        }))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn management_review_policy_and_interaction_revisions_supersede() {
+    for case in [
+        ManagementAaCase::PolicyRevision,
+        ManagementAaCase::InteractionRevision,
+    ] {
+        fixture_step(fixture_future(move || {
+            management_review_atomic_join_scenario(false, false, Some(case))
+        }))
+        .await;
+    }
+}
+
+async fn check_controller_rejoin(
+    pool: &coland_storage_postgres::PgPool,
+    policy: &coland_storage::EventCommitRequest,
+    request: &arkret_models_integration::ManagementReviewRequestBody,
+    current: &coland_storage::ManagementReviewCurrent,
+    producer: &coland_storage::SelfProducerCommitGuard,
+) {
+    use arkret_models_integration::management_review::*;
+    use coland_storage::AgentStore;
+    let actor = &request.requester_actor_id;
+    let mut head = policy.authority_commit.clone();
+    for membership in ["leave", "join"] {
+        let update = Box::pin(ordinary_realm::source_request(
+            pool,
+            ordinary_realm::next_request_for_actor(
+                &head,
+                EventKind::MemberState,
+                actor.clone(),
+                serde_json::json!({"member_id":actor,"membership":membership}),
+                chrono::Utc::now(),
+            ),
+        ))
+        .await;
+        head = update.authority_commit.clone();
+        fixture_commit_step(pool, update).await.unwrap();
+    }
+    let reviews = coland_storage_postgres::PgAgentStore { pool: pool.clone() };
+    let lookup = ManagementReviewLookupRequestBody {
+        request_id: request.request_id.clone(),
+    };
+    assert_eq!(
+        reviews
+            .management_review_status(actor, &lookup, current, chrono::Utc::now())
+            .await
+            .unwrap()
+            .status,
+        ManagementReviewStatus::Superseded
+    );
+    assert_eq!(
+        management_review_consumed_vote_count(pool, &head.event.realm_id).await,
+        0
+    );
+
+    let ManagementReviewTarget::Event { event } = &request.target;
+    let mut payload = serde_json::to_value(&event.payload).unwrap();
+    payload["agent_controller_binding"]["controller_membership_generation_ref"] =
+        serde_json::json!(head.event.event_id);
+    let fresh = Box::pin(ordinary_realm::source_request(
+        pool,
+        ordinary_realm::next_request_for_actor(
+            &head,
+            EventKind::MemberState,
+            actor.clone(),
+            payload,
+            chrono::Utc::now(),
+        ),
+    ))
+    .await;
+    let fresh_request = ManagementReviewRequestBody {
+        request_id: format!("{}-rejoined", request.request_id),
+        target: ManagementReviewTarget::Event {
+            event: Box::new(fresh.authority_commit.event),
+        },
+        ..request.clone()
+    };
+    assert_eq!(
+        reviews
+            .management_review_request(
+                actor,
+                &fresh_request,
+                Some(producer),
+                current,
+                chrono::Utc::now()
+            )
+            .await
+            .unwrap()
+            .status,
+        ManagementReviewStatus::Pending
+    );
+}
+
 #[tokio::test]
 async fn management_review_standard_http_operations_retain_signed_candidate() {
     fixture_step(fixture_future(

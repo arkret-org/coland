@@ -3,6 +3,7 @@ use arkret_models_integration::RealmActorCreatePayload;
 use coland_storage::ManagementReviewCurrent;
 
 use super::*;
+use crate::capability_grant_current_states::CapabilityGrantCurrentStateReadRow;
 
 pub(super) fn native_event(request: &ManagementReviewRequestBody) -> bool {
     matches!(&request.target, ManagementReviewTarget::Event {event} if event.applet_id.is_some())
@@ -65,13 +66,14 @@ pub(super) async fn event_pins(
         if pins["requester"] != json!(request.requester_actor_id) {
             return Err(hidden());
         }
-        let authority =
-            sql_query("SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1")
-                .bind::<Text, _>(event.realm_id.as_str())
-                .get_result::<JsonRow>(&mut *conn)
-                .await
-                .map_err(PersistenceError::database)?;
-        if authority.value["service_id"] != json!(current.station_id) {
+        let authority = sql_query(
+            "SELECT to_jsonb(service_id) AS value FROM realm_authorities WHERE realm_id=$1",
+        )
+        .bind::<Text, _>(event.realm_id.as_str())
+        .get_result::<JsonRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if authority.value != json!(current.station_id) {
             return Err(hidden());
         }
         return Ok((pins, decision.review_requirements));
@@ -131,36 +133,20 @@ pub(super) async fn event_pins(
     };
     let (policies, decision) =
         crate::applet_device_admission::select_management(conn, event, &registration, at).await?;
-    let ids = policies
-        .iter()
-        .map(|p| p.id.to_string())
-        .collect::<Vec<_>>();
-    let revisions=sql_query("SELECT to_jsonb(p) AS value FROM policy_current_states p WHERE policy_id=ANY($1) ORDER BY policy_id FOR SHARE")
-        .bind::<diesel::sql_types::Array<Text>,_>(ids).load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let membership=sql_query("SELECT to_jsonb(m) AS value FROM member_state_current_states m WHERE realm_id=$1 AND member_id=$2 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.actor_id.to_string()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let revisions = evidence::policy_revisions(conn, &policies).await?;
+    let membership = evidence::membership(conn, &event.realm_id, &event.actor_id).await?;
 
-    let mut pending = std::collections::BTreeSet::from([event
-        .authorization_ref
-        .as_ref()
-        .ok_or_else(hidden)?
-        .to_string()]);
-    let mut grants = std::collections::BTreeMap::new();
-    while let Some(id) = pending.pop_first() {
-        if grants.contains_key(&id) {
-            continue;
-        }
-        let row=sql_query("SELECT to_jsonb(g) AS value FROM capability_grant_current_states g WHERE realm_id=$1 AND grant_id=$2 FOR SHARE")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&id).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(hidden)?;
-        let value: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant =
-            serde_json::from_value(row.value["value"].clone()).map_err(invalid)?;
-        for source in value.issuer_authority_refs {
-            if let arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::Grant {grant_id}=source {pending.insert(grant_id.to_string());}
-        }
-        grants.insert(id, row.value);
-    }
-    let root=sql_query("SELECT to_jsonb(r) AS value FROM realm_authority_root_current_states r WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let grants = grant_chain(
+        conn,
+        &event.realm_id,
+        event
+            .authorization_ref
+            .as_ref()
+            .ok_or_else(hidden)?
+            .to_string(),
+    )
+    .await?;
+    let root = evidence::authority_root(conn, &event.realm_id, true).await?;
     let identity = crate::realm_actor_control_source::current(conn, &authority.actor_id).await?;
     let profile = crate::realm_actor_control::optional_current_source(
         conn,
@@ -172,8 +158,8 @@ pub(super) async fn event_pins(
         json!({"producer":source,"original_proof":event.producer_proof,"scope":event.scope_ref,
         "device_scopes":authority.scopes,"device_expires_at":authority.expires_at,"device_generation":authority.current_device_generation_ref,
         "registration":registration,"installation_status":installation["status"],"package":installation["package"],"registration_event":installation["registration_event"],
-        "scope_profile":scope_profile,"resolution":identity.value.resolution,"resolution_source":identity.current_event,"profile":profile,"membership":membership.map(|r|r.value),
-        "grant_revisions":grants,"authority_root":root.value,"policies":policies,"policy_revisions":revisions.into_iter().map(|r|r.value).collect::<Vec<_>>() }),
+        "scope_profile":scope_profile,"resolution":identity.value.resolution,"resolution_source":identity.current_event,"profile":profile,"membership":membership,
+        "grant_revisions":grants,"authority_root":root,"policies":policies,"policy_revisions":revisions }),
         decision.review_requirements,
     ))
 }
@@ -253,12 +239,12 @@ pub(super) async fn pins(
     )
     .await?;
     let authority =
-        sql_query("SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1")
+        sql_query("SELECT to_jsonb(service_id) AS value FROM realm_authorities WHERE realm_id=$1")
             .bind::<Text, _>(event.realm_id.as_str())
             .get_result::<JsonRow>(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
-    if authority.value["service_id"] != json!(current.station_id) {
+    if authority.value != json!(current.station_id) {
         return Err(refused(
             "revision_unavailable",
             "creation reviewer is not the current governor",
@@ -269,33 +255,14 @@ pub(super) async fn pins(
         .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(scope_key).bind::<Text,_>(candidate.service_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let (policies, decision) = select_current_creation(conn, event, at).await?;
-    let ids = policies
-        .iter()
-        .map(|policy| policy.id.to_string())
-        .collect::<Vec<_>>();
-    let revisions = sql_query("SELECT to_jsonb(p) AS value FROM policy_current_states p WHERE policy_id=ANY($1) ORDER BY policy_id FOR SHARE")
-        .bind::<diesel::sql_types::Array<Text>,_>(ids).load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let mut pending =
-        std::collections::BTreeSet::from([candidate.creation_authorization_ref.to_string()]);
-    let mut grants = std::collections::BTreeMap::new();
-    while let Some(id) = pending.pop_first() {
-        if grants.contains_key(&id) {
-            continue;
-        }
-        let row = sql_query("SELECT to_jsonb(g) AS value FROM capability_grant_current_states g WHERE realm_id=$1 AND grant_id=$2 FOR SHARE")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&id).get_result::<JsonRow>(&mut *conn)
-            .await.optional().map_err(PersistenceError::database)?.ok_or_else(hidden)?;
-        let grant: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant =
-            serde_json::from_value(row.value["value"].clone()).map_err(invalid)?;
-        for source in grant.issuer_authority_refs {
-            if let arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::Grant { grant_id } = source {
-                pending.insert(grant_id.to_string());
-            }
-        }
-        grants.insert(id, row.value);
-    }
-    let root = sql_query("SELECT to_jsonb(r) AS value FROM realm_authority_root_current_states r WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let revisions = evidence::policy_revisions(conn, &policies).await?;
+    let grants = grant_chain(
+        conn,
+        &event.realm_id,
+        candidate.creation_authorization_ref.to_string(),
+    )
+    .await?;
+    let root = evidence::authority_root(conn, &event.realm_id, true).await?;
     // Signing time is not a mutable security pin. Keep the verified original
     // producer key and its exact registration/grant source coordinates instead.
     let mut signer = json!(signer);
@@ -308,8 +275,8 @@ pub(super) async fn pins(
         "original_target_digest":request.target.canonical_target_digest().map_err(invalid)?,
         "registration":installation.value["registration_event"],"package":installation.value["package"],
         "installation_status":installation.value["status"],"grant_revisions":grants,
-        "authority_root":root.value,"policies":policies,
-        "policy_revisions":revisions.into_iter().map(|row| row.value).collect::<Vec<_>>()}),
+        "authority_root":root,"policies":policies,
+        "policy_revisions":revisions}),
         decision.review_requirements,
     ))
 }
@@ -373,4 +340,30 @@ pub(super) async fn select_current_creation(
         ));
     }
     Ok((policies, decision))
+}
+
+async fn grant_chain(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    first: String,
+) -> PersistenceResult<std::collections::BTreeMap<String, CapabilityGrantCurrentStateReadRow>> {
+    let mut pending = std::collections::BTreeSet::from([first]);
+    let mut grants = std::collections::BTreeMap::new();
+    while let Some(id) = pending.pop_first() {
+        if grants.contains_key(&id) {
+            continue;
+        }
+        let row = sql_query("SELECT realm_id, grant_id, status, current_event_id, current_commit_id, current_stream_ref, current_stream_position, value FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=$2 FOR SHARE")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(&id).get_result::<CapabilityGrantCurrentStateReadRow>(&mut *conn)
+            .await.optional().map_err(PersistenceError::database)?.ok_or_else(hidden)?;
+        let grant: arkret_models_collaboration::governance::grant_constraint::CapabilityGrant =
+            serde_json::from_value(row.value.clone()).map_err(invalid)?;
+        for source in grant.issuer_authority_refs {
+            if let arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef::Grant { grant_id } = source {
+                pending.insert(grant_id.to_string());
+            }
+        }
+        grants.insert(id, row);
+    }
+    Ok(grants)
 }

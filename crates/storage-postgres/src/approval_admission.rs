@@ -519,13 +519,8 @@ async fn qualify_principal_or_actor(
             _ => false,
         };
         if qualified {
-            #[derive(QueryableByName)]
-            struct RootBasis {
-                #[diesel(sql_type=Jsonb)]
-                value: serde_json::Value,
-            }
-            let root_basis=sql_query("SELECT to_jsonb(r) AS value FROM realm_authority_root_current_states r WHERE realm_id=$1")
-                .bind::<Text,_>(realm.as_str()).get_result::<RootBasis>(&mut *conn).await.map_err(PersistenceError::database)?;
+            let root_basis =
+                crate::management_review_pins::authority_root(conn, realm, false).await?;
             let grants = authorization
                 .grants
                 .iter()
@@ -537,7 +532,7 @@ async fn qualify_principal_or_actor(
                 .collect::<Vec<_>>();
             let basis = serde_json::json!({"actor_id":actor,"membership":"join","membership_revision":member.membership_revision,
                 "evaluated_at":arkret_canonical::format_timestamp_canonical(at),
-                "action":action,"approver_capability_action":approver_action,"target":target,"effective_grants":grants,"owner_aggregate":owner_covers,"realm_authority_root":root_basis.value});
+                "action":action,"approver_capability_action":approver_action,"target":target,"effective_grants":grants,"owner_aggregate":owner_covers,"realm_authority_root":root_basis});
             return Ok(Some(basis));
         }
     }

@@ -5,11 +5,13 @@ use arkret_models_collaboration::events_payloads::{
 use arkret_models_identity::{ActorProfile, AppletInteractionIntent, AppletInteractionMode};
 use arkret_wire::{Event, EventKind, RealmCommit, ScopeRef};
 use coland_storage::{AppletManagedDeviceScopeGuard, PersistenceError, PersistenceResult};
-use diesel::sql_types::{Array, Jsonb, Text, Timestamptz};
+use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 use serde_json::{Value, json};
+
+use crate::management_review_pins as evidence;
 
 fn denied(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("failed_precondition: {detail}"))
@@ -171,18 +173,12 @@ pub(crate) async fn publish_basis(
     ) {
         return Err(denied("current management Policy refuses public intent"));
     }
-    let ids = policies
-        .iter()
-        .map(|policy| policy.id.to_string())
-        .collect::<Vec<_>>();
-    let revisions = sql_query("SELECT to_jsonb(p) AS value FROM policy_current_states p WHERE policy_id=ANY($1) ORDER BY policy_id FOR SHARE")
-        .bind::<Array<Text>,_>(ids).load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let actor_currents = sql_query("SELECT to_jsonb(r) AS value FROM realm_actor_current_states r WHERE realm_id=$1 AND selector->'actor_id'=$2 AND selector->>'kind' IN ('realm_actor_control','realm_actor_manager','realm_actor_status','realm_actor_profile','realm_actor_recovery') ORDER BY selector::text FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(event.actor_id)).load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let root = sql_query("SELECT to_jsonb(r) AS value FROM realm_authority_root_current_states r WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let bundle = sql_query("SELECT to_jsonb(p) AS value FROM realm_policy_bundle_current_states p WHERE realm_id=$1 FOR SHARE")
-        .bind::<Text,_>(event.realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let revisions = evidence::policy_revisions(conn, &policies).await?;
+    let actor_currents = sql_query("SELECT realm_id, actor_id, selector, source_stream_ref, current_commit_id, current_stream_position, value FROM realm_actor_current_states WHERE realm_id=$1 AND selector->'actor_id'=$2 AND selector->>'kind' IN ('realm_actor_control','realm_actor_manager','realm_actor_status','realm_actor_profile','realm_actor_recovery') ORDER BY selector::text FOR SHARE")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(event.actor_id)).load::<evidence::ActorCurrentPin>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let root = evidence::authority_root(conn, &event.realm_id, true).await?;
+    let bundle = sql_query("SELECT realm_id, current_commit_id, current_stream_position, value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR SHARE")
+        .bind::<Text,_>(event.realm_id.as_str()).get_result::<evidence::PolicyBundlePin>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let mut fact = json!(admission.fact);
     fact.as_object_mut()
         .ok_or_else(|| denied("invalid control fact"))?
@@ -190,9 +186,9 @@ pub(crate) async fn publish_basis(
     Ok((
         json!({"producer":fact,"profile":admission.pins(),"requester":service,
         "registration":registration,"installation_status":installation["status"],"installation_registration":installation["registration_event"],"package":installation["package"],
-        "actor_currents":actor_currents.into_iter().map(|row| row.value).collect::<Vec<_>>(),
-        "authority_root":root.value,"policy_bundle":bundle.map(|row| row.value),
-        "policy_revisions":revisions.into_iter().map(|row| row.value).collect::<Vec<_>>() }),
+        "actor_currents":actor_currents,
+        "authority_root":root,"policy_bundle":bundle,
+        "policy_revisions":revisions }),
         decision,
     ))
 }

@@ -129,6 +129,15 @@ async fn realm_review_open_and_approve(
         "actual Account approval: {approved}"
     );
     assert_eq!(approved["status"], "approved");
+    {
+        use diesel_async::SimpleAsyncConnection;
+        let mut conn = fixture.pool.get().await.unwrap();
+        conn.batch_execute("UPDATE policy_current_states SET updated_at=now();
+            UPDATE member_state_current_states SET updated_at=now();
+            UPDATE capability_grant_current_states SET updated_at=now();
+            UPDATE realm_authority_root_current_states SET updated_at=now();
+            UPDATE realm_policy_bundle_current_states SET updated_at=now();").await.unwrap();
+    }
     (request, vote)
 }
 

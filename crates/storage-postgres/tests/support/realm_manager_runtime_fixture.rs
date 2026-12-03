@@ -294,6 +294,11 @@ async fn run_manager_runtime_transfer(
     boxed_step(|| previous_runtime.ensure_realm_membership(&other_device))
         .await
         .unwrap();
+    boxed_step(|| {
+        author.maintain_backup_series(&other_candidate.actor_id, &other_candidate.creation_scope)
+    })
+    .await
+    .unwrap();
     let other_before = snapshot(fixture, &other_candidate.actor_id).await;
 
     let human_group =
@@ -537,6 +542,14 @@ async fn run_manager_runtime_transfer(
     boxed_step(|| runtime.ensure_realm_membership(&receiving_device))
         .await
         .unwrap();
+    boxed_step(|| {
+        receiving_author.maintain_backup_series(
+            &receiving_candidate.actor_id,
+            &receiving_candidate.creation_scope,
+        )
+    })
+    .await
+    .unwrap();
     let receiving_before = snapshot(fixture, &receiving_candidate.actor_id).await;
     let retained_originals = retained_store
         .entries_with_prefix("managed-authoring/original/")

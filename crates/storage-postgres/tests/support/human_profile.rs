@@ -83,22 +83,7 @@ pub(crate) fn fixture_for_did(
     station_did: arkret_wire::Did,
     label: &str,
 ) -> pcr_genesis::PcrGenesisFixture {
-    let device_identity = arkret_canonical::canonical_json_bytes(&(&station_did, label)).unwrap();
-    pcr_genesis::PcrGenesisFixture::new_with(
-        station_did,
-        device_authorization_history::DeviceHistoryFixtureOptions {
-            local_id: label.to_owned(),
-            founding_device_id: arkret_wire::DeviceId::new(format!(
-                "ak:device:01904100-0000-7000-8000-{}",
-                arkret_canonical::sha256_bytes(device_identity)[..6]
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>(),
-            ))
-            .unwrap(),
-            ..Default::default()
-        },
-    )
+    pcr_genesis::PcrGenesisFixture::new_for_label(station_did, label)
 }
 
 pub fn station_did(station: &DidCoreId) -> arkret_wire::Did {

@@ -83,3 +83,49 @@ pub async fn publish(
     );
     package
 }
+
+/// Publish this device's root for the accepted native epoch through the native backup store.
+pub async fn publish_epoch(
+    pool: &PgPool,
+    principal: &PcrGenesisFixture,
+    group: &arkret::ArkretMlsGroup,
+    reference: &arkret_wire::EventId,
+) -> KeyBackup {
+    use coland_storage::MlsGroupCurrentStore as _;
+    let current = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() }
+        .current(group.scope())
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(current.epoch, group.epoch());
+    assert_eq!(&current.current_mls_commit_event_ref, reference);
+    let context = ContentRootContext {
+        effective_scope: group.scope().clone(),
+        genesis_event_ref: current.genesis_event_ref,
+        epoch: group.epoch(),
+        group_state_ref: reference.clone(),
+        cipher_suite: group.group_ciphersuite_canonical_id().unwrap().into(),
+        encryption_backup_strategy: arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
+        backup_strategy_ref: group.scope().realm_id().event_id(),
+    };
+    let root = group.export_content_root(&context).unwrap();
+    let entry = ContentRootBackupEntry {
+        item_kind: ContentRootItemKind::ContentEpochRoot,
+        secret_id: format!("epoch_root_{}", group.epoch()),
+        root_ref: arkret::crypto::content_history::content_root_ref(&root, &context).unwrap(),
+        root_context: context,
+        root_base64url: root,
+    };
+    let key = ed25519_dalek::SigningKey::from_bytes(
+        &crate::device_authorization_history::STATION_AUTHORITY_SEED,
+    );
+    let (head, custody) = crate::agent_origin::admit_controller_history_custody(
+        pool,
+        principal,
+        &principal.history.authority_method(),
+        &key,
+    )
+    .await;
+    publish(pool, principal, head, custody, vec![entry]).await
+}

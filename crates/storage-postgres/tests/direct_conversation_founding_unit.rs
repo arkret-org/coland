@@ -3320,62 +3320,6 @@ fn mls_commit_payload(
     .unwrap()
 }
 
-/// Publish this device's root for the accepted Direct epoch through the native backup store.
-async fn publish_direct_root(
-    pair: &Pair,
-    principal: &pcr_genesis::PcrGenesisFixture,
-    group: &arkret_mls::ArkretMlsGroup,
-    reference: &arkret_wire::EventId,
-) -> arkret_models_crypto::KeyBackup {
-    use arkret_models_crypto::{ContentRootBackupEntry, ContentRootContext, ContentRootItemKind};
-    use coland_storage::MlsGroupCurrentStore as _;
-    let current = coland_storage_postgres::PgMlsGroupCurrentStore {
-        pool: pair.pool.clone(),
-    }
-    .current(group.scope())
-    .await
-    .unwrap()
-    .unwrap()
-    .value;
-    assert_eq!(current.epoch, group.epoch());
-    assert_eq!(&current.current_mls_commit_event_ref, reference);
-    let context = ContentRootContext {
-        effective_scope: group.scope().clone(),
-        genesis_event_ref: current.genesis_event_ref,
-        epoch: group.epoch(),
-        group_state_ref: reference.clone(),
-        cipher_suite: group.group_ciphersuite_canonical_id().unwrap().into(),
-        encryption_backup_strategy: arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
-        backup_strategy_ref: group.scope().realm_id().event_id(),
-    };
-    let root = group.export_content_root(&context).unwrap();
-    let entry = ContentRootBackupEntry {
-        item_kind: ContentRootItemKind::ContentEpochRoot,
-        secret_id: format!("epoch_root_{}", group.epoch()),
-        root_ref: arkret_crypto::content_history::content_root_ref(&root, &context).unwrap(),
-        root_context: context,
-        root_base64url: root,
-    };
-    let key = ed25519_dalek::SigningKey::from_bytes(
-        &device_authorization_history::STATION_AUTHORITY_SEED,
-    );
-    let (head, custody) = coland_test_support::agent_origin::admit_controller_history_custody(
-        &pair.pool,
-        principal,
-        &principal.history.authority_method(),
-        &key,
-    )
-    .await;
-    coland_test_support::human_content_backup::publish(
-        &pair.pool,
-        principal,
-        head,
-        custody,
-        vec![entry],
-    )
-    .await
-}
-
 struct DirectMessageSender {
     group: arkret_mls::ArkretMlsGroup,
     backup: arkret_models_crypto::KeyBackup,
@@ -3389,7 +3333,9 @@ impl DirectMessageSender {
         group: arkret_mls::ArkretMlsGroup,
         reference: &arkret_wire::EventId,
     ) -> Self {
-        let backup = publish_direct_root(pair, principal, &group, reference).await;
+        let backup =
+            coland_test_support::human_content_backup::publish_epoch(&pair.pool, principal, &group, reference)
+                .await;
         Self {
             group,
             backup,

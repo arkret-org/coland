@@ -11,6 +11,9 @@ mod historical_control_source;
 #[allow(dead_code)]
 mod device_authorization_history;
 mod membership_provenance;
+#[path = "../support/mls_public_fixture.rs"]
+#[allow(dead_code)]
+mod mls_public_fixture;
 #[path = "../support/ordinary_realm.rs"]
 #[expect(
     dead_code,
@@ -3907,39 +3910,21 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
     .unwrap();
 
     let at = key_commit.committed_at + chrono::TimeDelta::milliseconds(1);
-    let mut group = ordinary_realm::next_request(
-        parent,
-        EventKind::MlsGenesis,
-        &controller.principal_id,
-        serde_json::json!({
-            "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-            "group_info_ref":format!("ak:blob:sha256:{}", "3".repeat(64)),
-            "ratchet_tree_ref":format!("ak:blob:sha256:{}", "4".repeat(64)),
-            "creator_leaf_authority":{
-                "leaf_signature_key_base64url":arkret_canonical::base64url_encode(
-                    ed25519_dalek::SigningKey::from_bytes(&principal.history.founding_device_signing_seed).verifying_key().as_bytes()),
-                "endpoint":{"kind":"device","device_id":principal.history.founding_device_id},
-                "authorization_event_ref":principal.unit.transactions[1].event.event_id
-            },
-            "governance_binding":arkret_models_crypto::MlsGovernanceBindingPayload::realm(realm_id.clone(),None,0,0,0).unwrap(),
-            "created_at":arkret_canonical::format_timestamp_canonical(at)
-        }),
-        at,
-    );
-    // The storage boundary consumes an already verified installation, just
-    // as the founding-unit storage matrix does. No RFC verification is claimed.
-    group.authority_commit.mls_state = Some(coland_storage::MlsStateInstallation {
-        recovery_source: None,
-        effective_scope: group.authority_commit.event.scope_ref.clone(),
-        base: None,
-        epoch: 0,
-        public_state: b"storage-verified-public-state".to_vec(),
-        member_principals: std::collections::BTreeSet::from([arkret_wire::ActorId::account(
-            controller.clone(),
-        )]),
-        consumed_proposals: Vec::new(),
-        public_blobs: Vec::new(),
-    });
+    let group = {
+        let mls = mls_public_fixture::MlsFixture::new_with_seed(
+            pool.clone(),
+            parent,
+            principal.history.founding_device_signing_seed,
+        );
+        let request = ordinary_realm::next_request(
+            parent,
+            EventKind::MlsGenesis,
+            &controller.principal_id,
+            mls.genesis_payload(realm_id, at),
+            at,
+        );
+        mls.with_installation(request, None, 0)
+    };
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let group = ordinary_realm::source_request(&pool, group).await;
     uow.commit_event(group.clone()).await.unwrap();

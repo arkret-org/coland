@@ -16,9 +16,15 @@ pub struct BackupListWriter {
 
 impl BackupListWriter {
     pub async fn new() -> Self {
+        Self::with_principal(PcrGenesisFixture::new(
+            "did:web:backup-list.example".parse().unwrap(),
+        ))
+        .await
+    }
+
+    pub async fn with_principal(principal: PcrGenesisFixture) -> Self {
         let database = TestDatabase::lease().await;
         let persistence = PgPersistenceStore::new(database.pool());
-        let principal = PcrGenesisFixture::new("did:web:backup-list.example".parse().unwrap());
         let mut conn = database.pool().get().await.unwrap();
         diesel::sql_query(
             "INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1)",

@@ -4,6 +4,8 @@
     reason = "This integration binary uses only the AppletAuthoringFactory subset of the shared fixture."
 )]
 mod applet_authoring;
+#[path = "support/backup_list_writer.rs"]
+mod backup_list_writer;
 #[path = "../../test-support/src/device_authorization_history.rs"]
 #[allow(dead_code)]
 mod device_authorization_history;
@@ -387,136 +389,123 @@ async fn postgres_notification_relay_delivers_large_payload_by_committed_referen
 
 #[tokio::test]
 async fn postgres_key_backup_identity_and_series_round_trip() {
-    use arkret_wire::{AccountId, ActorId, DidCoreId};
-    use coland_storage::{KeyBackupStore, PersistenceError};
+    use arkret_wire::ActorId;
+    use backup_list_writer::BackupListWriter;
+    use coland_storage::{ConflictCode, KeyBackupStore};
     use coland_storage_postgres::PgKeyBackupStore;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let _db_guard = DB_GUARD.lock().await;
-    let principal = DidCoreId::new(format!(
-        "ak:did_core:web:backup-{}.example",
-        uuid::Uuid::now_v7().simple()
-    ))
-    .unwrap();
-    let actor = |station| {
-        ActorId::account(AccountId::new(
-            principal.clone(),
-            DidCoreId::new(station).unwrap(),
-        ))
-    };
-    let actor_a = actor("ak:did_core:web:station-a.example");
-    let actor_b = actor("ak:did_core:web:station-b.example");
-    let series_id = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
-    let mut records = Vec::new();
-    for actor_id in [&actor_a, &actor_b] {
-        let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-        let payload = backup_page_envelope(&backup_id, actor_id, &series_id, 0, None);
-        PgKeyBackupStore { pool: pool.clone() }
-            .put(backup_id.clone(), payload.clone())
-            .await
-            .unwrap();
-        records.push((backup_id, payload));
-    }
-    let reopened = PgKeyBackupStore { pool };
-    for ((backup_id, payload), actor_id) in records.iter().zip([&actor_a, &actor_b]) {
-        assert_eq!(
-            reopened.get(backup_id).await.unwrap().as_ref(),
-            Some(payload)
+    use coland_test_support::pcr_genesis::PcrGenesisFixture;
+    let _guard = DB_GUARD.lock().await;
+    let options =
+        coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions::default();
+    let mut writers = Vec::new();
+    for station in ["did:web:station-a.example", "did:web:station-b.example"] {
+        writers.push(
+            BackupListWriter::with_principal(PcrGenesisFixture::new_with(
+                station.parse().unwrap(),
+                options.clone(),
+            ))
+            .await,
         );
+    }
+    let first = &writers[0].principal.history.account;
+    let second = &writers[1].principal.history.account;
+    assert_eq!(first.principal_id, second.principal_id);
+    assert_ne!(first.station_id, second.station_id);
+    let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
+    for (writer, other) in [(&writers[0], second), (&writers[1], first)] {
+        let store = PgKeyBackupStore {
+            pool: writer.database.pool(),
+        };
+        let actor = ActorId::account(writer.principal.history.account.clone());
+        let page = backup_page_envelope(writer, &series, None, "backup-key");
+        let id = page.backup_id.to_string();
+        let payload = serde_json::to_value(&page).unwrap();
+        store.put(id.clone(), payload.clone()).await.unwrap();
+        let reopened = PgKeyBackupStore {
+            pool: writer.database.pool(),
+        };
+        assert_eq!(reopened.get(&id).await.unwrap(), Some(payload.clone()));
         assert_eq!(
-            reopened
-                .list_for_actor(&actor_id.to_string())
-                .await
-                .unwrap(),
+            reopened.list_for_actor(&actor.to_string()).await.unwrap(),
             vec![payload.clone()]
         );
+        assert!(
+            reopened
+                .list_for_actor(&ActorId::account(other.clone()).to_string())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let duplicate = backup_page_envelope(writer, &series, None, "backup-key");
+        let error = reopened
+            .put(
+                duplicate.backup_id.to_string(),
+                serde_json::to_value(duplicate).unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.conflict_code(),
+            Some(ConflictCode::SeriesSeqNotMonotonic),
+            "{error}"
+        );
+        assert!(
+            reopened
+                .list_for_actor(first.principal_id.as_str())
+                .await
+                .is_err()
+        );
+        assert_eq!(reopened.get(&id).await.unwrap(), Some(payload));
     }
-    let duplicate_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let mut duplicate = records[0].1.clone();
-    duplicate["backup_id"] = duplicate_id.clone().into();
-    assert!(matches!(
-        reopened.put(duplicate_id, duplicate).await,
-        Err(PersistenceError::Conflict(_))
-    ));
-    let mut invalid = records[0].1.clone();
-    invalid["actor_id"] = principal.to_string().into();
-    assert!(reopened.put(records[0].0.clone(), invalid).await.is_err());
-    assert!(reopened.list_for_actor(principal.as_str()).await.is_err());
-    assert_eq!(
-        reopened.get(&records[0].0).await.unwrap().as_ref(),
-        Some(&records[0].1)
-    );
 }
 
-/// One stored backup page.
-///
-/// `supersedes` names the page this one replaces. A series genesis has none;
-/// every successor must name one, because the model refuses a successor that
-/// cannot be chained back to the page it replaces.
 fn backup_page_envelope(
-    id: &str,
-    actor: &arkret_wire::ActorId,
+    writer: &backup_list_writer::BackupListWriter,
     series: &str,
-    sequence: u64,
-    supersedes: Option<&str>,
-) -> serde_json::Value {
+    predecessor: Option<&arkret_models_crypto::KeyBackup>,
+    key_ref: &str,
+) -> arkret_models_crypto::KeyBackup {
+    let bytes = vec![0u8; 75_000];
     let mut page = serde_json::json!({
-        "backup_id":id, "actor_id":actor, "backup_kind":"secret_storage", "backup_version":"kb_1",
-        "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
+        "backup_id":format!("ak:backup:{}", uuid::Uuid::now_v7()), "backup_kind":"secret_storage", "backup_version":"kb_1",
+        "created_at":arkret_canonical::format_timestamp_canonical(writer.head().committed_at),
+        "series_id":series,"series_sequence":predecessor.map_or(0, |p| p.series_sequence+1),
+        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":key_ref, "aead":{"name":"xchacha20_poly1305", "nonce":arkret_canonical::base64url_encode(rand::random::<[u8;24]>())}},
         "domain_separation":{"subdomain":"secret_storage"},
         "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
-        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
-        // A stored page names the device that signed it and the committed
-        // authorization that device held, so the page is attributable after
-        // the fact rather than anonymous bytes.
-        "signature_proof":{
-            "device_id":"ak:device:01904100-0000-7000-8000-000000000001",
-            "verification_method":"did:web:backup.example#device-signer",
-            "signature_algorithm":"Ed25519",
-            "signature":"AAAA",
-            "device_authorize_event_id":"ak:event:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD"
-        }
+        "ciphertext":arkret_canonical::base64url_encode(&bytes), "ciphertext_digest":arkret_canonical::sha256_digest(&bytes)
     });
-    if let Some(previous) = supersedes {
-        page["supersedes_id"] = serde_json::json!(previous);
-        page["supersedes_digest"] = serde_json::json!(
-            "sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c"
-        );
+    if let Some(previous) = predecessor {
+        page["supersedes_id"] = serde_json::json!(previous.backup_id);
+        page["supersedes_digest"] = serde_json::json!(arkret_canonical::sha256_digest(
+            previous.signing_payload_bytes().unwrap()
+        ));
     }
-    page
+    writer.sign(page)
 }
 
 #[tokio::test]
 async fn postgres_key_backup_pages_are_ordered_bounded_and_revisioned() {
     use coland_storage::{KeyBackupListPosition, KeyBackupListQuery, KeyBackupStore};
     use coland_storage_postgres::PgKeyBackupStore;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
     let _guard = DB_GUARD.lock().await;
-    let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        arkret_wire::DidCoreId::new(format!(
-            "ak:did_core:web:page-{}.example",
-            uuid::Uuid::now_v7().simple()
-        ))
-        .unwrap(),
-        arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-    ));
+    let writer = backup_list_writer::BackupListWriter::new().await;
+    let actor = arkret_wire::ActorId::account(writer.principal.history.account.clone());
     let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
-    let store = PgKeyBackupStore { pool: pool.clone() };
-    let mut ids: Vec<String> = Vec::new();
-    for sequence in 0..5 {
-        let id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-        let mut body = backup_page_envelope(
-            &id,
-            &actor,
-            &series,
-            sequence,
-            ids.last().map(String::as_str),
-        );
-        body["ciphertext"] = "A".repeat(100_000).into();
-        store.put(id.clone(), body).await.unwrap();
+    let store = PgKeyBackupStore {
+        pool: writer.database.pool(),
+    };
+    let mut ids = Vec::new();
+    let mut previous = None;
+    for _ in 0..5 {
+        let page = backup_page_envelope(&writer, &series, previous.as_ref(), "backup-key");
+        let id = page.backup_id.to_string();
+        store
+            .put(id.clone(), serde_json::to_value(&page).unwrap())
+            .await
+            .unwrap();
         ids.push(id);
+        previous = Some(page);
     }
     let mut query = KeyBackupListQuery {
         actor_id: actor.to_string(),
@@ -539,28 +528,44 @@ async fn postgres_key_backup_pages_are_ordered_bounded_and_revisioned() {
     );
     query.after = Some(KeyBackupListPosition {
         backup_kind: "secret_storage".into(),
-        series_id: series,
+        series_id: series.clone(),
         series_sequence: 1,
         backup_id: ids[1].clone(),
     });
-    let reopened = PgKeyBackupStore { pool: pool.clone() };
+    let reopened = PgKeyBackupStore {
+        pool: writer.database.pool(),
+    };
     reopened.get(&ids[0]).await.unwrap();
     let second = reopened.list_page(&query).await.unwrap();
     assert_eq!(second.revision, first.revision);
     assert_eq!(second.payloads[0]["series_sequence"], 2);
     assert_eq!(second.payloads[1]["series_sequence"], 3);
-    reopened.delete(&ids[4]).await.unwrap();
+    assert!(reopened.delete(&ids[0]).await.unwrap());
     assert_eq!(reopened.list_page(&query).await.unwrap().revision, 6);
-    let mut replacement = reopened.get(&ids[3]).await.unwrap().unwrap();
-    // Only the closed `backup_metadata` projection reaches a list row
-    // (decision 0095 keeps `contents` out of it), so the page grows through a
-    // listed member.
-    replacement["encryption"]["recipient_key_ref"] = "k".repeat(910_000).into();
-    reopened.put(ids[3].clone(), replacement).await.unwrap();
+    // Two individually listable metadata rows exceed the aggregate page budget.
+    query.after = Some(KeyBackupListPosition {
+        backup_kind: "secret_storage".into(),
+        series_id: series.clone(),
+        series_sequence: 4,
+        backup_id: ids[4].clone(),
+    });
+    let key_ref = "k".repeat(460_000);
+    for _ in 0..2 {
+        let page = backup_page_envelope(&writer, &series, previous.as_ref(), &key_ref);
+        reopened
+            .put(
+                page.backup_id.to_string(),
+                serde_json::to_value(&page).unwrap(),
+            )
+            .await
+            .unwrap();
+        previous = Some(page);
+    }
     let bounded = reopened.list_page(&query).await.unwrap();
-    assert_eq!(bounded.revision, 7);
+    assert_eq!(bounded.revision, 8);
     assert!(bounded.byte_limited);
     assert_eq!(bounded.payloads.len(), 1);
+    assert_eq!(bounded.payloads[0]["series_sequence"], 5);
     query.limit = 202;
     assert!(reopened.list_page(&query).await.is_err());
 }
@@ -1407,6 +1412,13 @@ async fn admitted_agent_record() -> (
     AgentPrincipalRecord,
 ) {
     let origin = Box::pin(coland_test_support::agent_origin::OriginFixture::new()).await;
+    origin
+        .controller
+        .register_private_owner(&coland_storage_postgres::PgPersistenceStore::new(
+            origin.pool.clone(),
+        ))
+        .await
+        .unwrap();
     Box::pin(origin.stage(&origin.provision)).await;
     Box::pin(origin.admit_provision()).await;
     Box::pin(origin.stage(&origin.genesis)).await;

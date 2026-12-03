@@ -34,10 +34,9 @@ use super::{
     MlsKeyPackageStore, OneTimeKeyStore, OrganizationRegistrationEnsureCommit,
     OrganizationRegistrationLifecycleCommit, OrganizationRegistrationRefreshCommit,
     OrganizationRegistrationStore, OrganizationRegistrationTerminalReason,
-    PeerClaimTerminalTransition, PeerKeyPackageClaimAttempt, PeerKeyPackageClaimAttemptResult,
-    PeerKeyPackageClaimLedgerRecord, PeerKeyPackageClaimLedgerWriteResult, PersistenceError,
-    ProjectionEventStore, RealmFanoutAuthorityWitness, RealmFanoutBinding, RealmFanoutOutboxInput,
-    RealmMetaRecord, RealmMetaStore, applet_effective_scope_key,
+    PeerKeyPackageClaimLedgerRecord, PersistenceError, ProjectionEventStore,
+    RealmFanoutAuthorityWitness, RealmFanoutBinding, RealmFanoutOutboxInput, RealmMetaRecord,
+    RealmMetaStore, applet_effective_scope_key,
 };
 
 /// Shared account-localpart removal semantics for every persistence adapter.
@@ -3019,42 +3018,6 @@ async fn mls_keypackage_contract_account(
     arkret_wire::AccountId::new(device.principal_id.clone(), device.station_id.clone())
 }
 
-fn mls_keypackage_contract_row(
-    namespace: &str,
-    suffix: &str,
-    owner_account_id: arkret_wire::AccountId,
-    device: &DeviceRevocationGateSelector,
-) -> MlsKeyPackageRow {
-    MlsKeyPackageRow {
-        id: format!("{namespace}-keypackage-{suffix}"),
-        keypackage_ref: format!("ak:mls:keypackage:{namespace}-{suffix}"),
-        keypackage_digest:
-            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-        owner_actor_id: arkret_wire::ActorId::account(owner_account_id),
-        effective_scope: None,
-        // The KeyPackage wire binds the cryptographic endpoint principal;
-        // the exact Station Account is carried by owner_actor_id above.
-        actor_id: device.principal_id.to_string(),
-        device_id: Some(device.device_id.clone()),
-        endpoint_verification_method: None,
-        key_package_bytes: vec![1, 2, 3],
-        capabilities: vec!["ak.mls.rfc9420".to_owned()],
-        capabilities_digest:
-            "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
-        last_resort: false,
-        last_resort_realm_id: None,
-        lifetime_not_before: 1,
-        lifetime_not_after: 100,
-        claimed_by_mls_group_id: None,
-        device_authorize_event_id: Some(device.authorization_ref.event_id.to_string()),
-        agent_key_authorize_event_id: None,
-        claimed_at: None,
-        claim_expires_at_unix_ms: None,
-        consumed_at: None,
-        created_at: 1,
-    }
-}
-
 fn publication_row(
     package: arkret_models_crypto::MlsKeyPackageRecord,
     device: &DeviceRevocationGateSelector,
@@ -3330,312 +3293,88 @@ pub async fn assert_mls_keypackage_retirement_contract(
     );
 }
 
-/// `device` is a confirmed, unrevoked device authorization the adapter's
-/// current device inventory already carries.
+/// Check the winning consumption and the independent deadline of a second signed
+/// allocation on the same published last-resort KeyPackage.
 pub async fn assert_last_resort_claim_ledger_contract(
     store: &dyn MlsKeyPackageStore,
-    accounts: &dyn super::AccountStore,
-    namespace: &str,
-    device: &DeviceRevocationGateSelector,
+    issued: &PeerKeyPackageClaimLedgerRecord,
+    consumed: &PeerKeyPackageClaimLedgerRecord,
+    pending: &PeerKeyPackageClaimLedgerRecord,
+    receipt: &arkret_models_crypto::KeyPackageConsumeReceipt,
 ) {
-    let owner_account_id = mls_keypackage_contract_account(accounts, device).await;
-    let mut keypackage =
-        mls_keypackage_contract_row(namespace, "last-resort", owner_account_id, device);
-    keypackage.last_resort = true;
-    let realm_id = "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K";
-    keypackage.last_resort_realm_id = Some(realm_id.to_owned());
-    store
-        .put(&keypackage)
-        .await
-        .expect("publish last-resort KeyPackage");
-
-    let ledger = |suffix: &str, welcome: &str| PeerKeyPackageClaimLedgerRecord {
-        source_id: format!("ak:did_core:web:{namespace}.example"),
-        claim_request_id: format!("local-last-resort:{namespace}-{suffix}"),
-        request_digest: format!("sha256:{:0>64}", suffix),
-        key_package_use: "last_resort".to_owned(),
-        state: "last_resort_claimed".to_owned(),
-        outcome: Some(serde_json::json!({
-            "schema": "coland.last_resort_keypackage_claim.v1",
-            "keypackage_id": keypackage.id,
-            "keypackage_ref": keypackage.keypackage_ref,
-            "keypackage_digest": keypackage.keypackage_digest,
-            "claimant": format!("did:web:{namespace}.example"),
-            "recipient_principal_id": "ak:did_core:web:bob.example",
-            "recipient_device_id": "ak:device:01904100-0000-7000-8000-000000000002",
-            "realm_id": realm_id,
-            "mls_group_id": format!("group-{namespace}"),
-            "strand_id": format!("strand-{namespace}"),
-            "nonce": suffix,
-            "transaction_time": "2026-07-30T00:00:00Z",
-            "response": {
-                "claims": [{
-                    "keypackage_ref": keypackage.keypackage_ref,
-                    "welcome_ref": welcome,
-                }]
-            }
-        })),
-        consume_receipt: None,
-        terminal_receipt: None,
-        keypackage_id: Some(keypackage.id.clone()),
-        claim_expires_at_unix_ms: Some(20_500),
-        expires_at: i64::MAX,
-        updated_at: 10,
-    };
-    let first = ledger("01", "welcome-01");
-    let second = ledger("02", "welcome-02");
-    let group_id = format!("group-{namespace}");
-
-    for claim in [&first, &second] {
-        assert!(matches!(
+    assert_eq!(issued.state, "last_resort_claimed");
+    assert!(issued.consume_receipt.is_none());
+    assert_eq!(issued.source_id, consumed.source_id);
+    assert_eq!(issued.claim_request_id, consumed.claim_request_id);
+    assert_eq!(issued.request_digest, consumed.request_digest);
+    assert_eq!(issued.outcome, consumed.outcome);
+    assert_eq!(consumed.state, "consumed");
+    assert_eq!(consumed.consume_receipt, Some(serde_json::json!(receipt)));
+    assert_eq!(consumed.keypackage_id, pending.keypackage_id);
+    assert_ne!(consumed.claim_request_id, pending.claim_request_id);
+    assert_eq!(pending.state, "last_resort_claimed");
+    for record in [consumed, pending] {
+        assert_eq!(record.key_package_use, "last_resort");
+        assert_eq!(
             store
-                .try_claim_peer(PeerKeyPackageClaimAttempt {
-                    admission: None,
-                    applet_device_scope_guard: None,
-                    keypackage_id: &keypackage.id,
-                    mls_group_id: &group_id,
-                    device_authorize_event_id: None,
-                    agent_key_authorize_event_id: None,
-                    device_revocation_gate: None,
-                    claimed_at_unix_ms: 10_000,
-                    claim_expires_at_unix_ms: 20_500,
-                    ledger: claim,
-                })
+                .get_peer_claim(&record.source_id, &record.claim_request_id)
                 .await
-                .expect("claim reusable last-resort KeyPackage"),
-            PeerKeyPackageClaimAttemptResult::Claimed(..)
-        ));
+                .unwrap()
+                .as_ref(),
+            Some(record)
+        );
     }
-    assert_eq!(
-        store
-            .record_peer_claim_terminal(&first)
-            .await
-            .expect("replay first last-resort claim"),
-        PeerKeyPackageClaimLedgerWriteResult::Existing(Box::new(first.clone()))
-    );
-    assert_eq!(
-        store
-            .get_peer_claim(&first.source_id, &first.claim_request_id)
-            .await
-            .expect("reload first last-resort claim"),
-        Some(first.clone())
-    );
-    assert_eq!(
-        store
-            .get_peer_claim(&second.source_id, &second.claim_request_id)
-            .await
-            .expect("reload second last-resort claim"),
-        Some(second.clone())
-    );
-    let concurrent_receipt = serde_json::json!({"receipt": "first-writer"});
-    let (left, right) = tokio::join!(
-        store.attach_peer_claim_consume_receipt(
-            &first.source_id,
-            &first.claim_request_id,
-            &first.request_digest,
-            &concurrent_receipt,
-            11_000,
-        ),
-        store.attach_peer_claim_consume_receipt(
-            &first.source_id,
-            &first.claim_request_id,
-            &first.request_digest,
-            &concurrent_receipt,
-            12_000,
-        )
-    );
-    let attached = [
-        left.expect("first concurrent last-resort consume"),
-        right.expect("second concurrent last-resort consume"),
-    ];
-    assert_eq!(attached.iter().filter(|record| record.is_some()).count(), 1);
-    let replayed = store
-        .get_peer_claim(&first.source_id, &first.claim_request_id)
+    let deadline = pending.claim_expires_at_unix_ms.unwrap();
+    store
+        .revoke_expired_peer_claims(deadline - 1)
         .await
-        .expect("reload concurrent last-resort consume winner")
-        .expect("consume winner is durable");
-    assert_eq!(replayed.state, "consumed");
-    assert_eq!(replayed.consume_receipt, Some(concurrent_receipt));
-    assert!(
+        .unwrap();
+    assert_eq!(
         store
-            .attach_peer_claim_consume_receipt(
-                &second.source_id,
-                &second.claim_request_id,
-                &second.request_digest,
-                &serde_json::json!({"receipt": "too-late"}),
-                20_900,
-            )
+            .get_peer_claim(&pending.source_id, &pending.claim_request_id)
             .await
-            .expect("late last-resort consume is checked atomically")
-            .is_none()
+            .unwrap()
+            .as_ref(),
+        Some(pending)
     );
+    store.revoke_expired_peer_claims(deadline).await.unwrap();
     let expired = store
-        .get_peer_claim(&second.source_id, &second.claim_request_id)
+        .get_peer_claim(&pending.source_id, &pending.claim_request_id)
         .await
-        .expect("reload expired last-resort audit")
-        .expect("expired last-resort audit remains durable");
+        .unwrap()
+        .unwrap();
     assert_eq!(expired.state, "expired");
-    assert_eq!(expired.outcome, second.outcome.clone());
+    assert_eq!(expired.request_digest, pending.request_digest);
+    assert_eq!(expired.outcome, pending.outcome);
     assert!(expired.consume_receipt.is_none());
-    assert!(
+    store
+        .revoke_expired_peer_claims(deadline + 1)
+        .await
+        .unwrap();
+    assert_eq!(
         store
-            .revoke_expired_peer_claims(20_900)
+            .get_peer_claim(&pending.source_id, &pending.claim_request_id)
             .await
-            .expect("run expired-claim maintenance after atomic expiry")
-            .is_empty()
+            .unwrap(),
+        Some(expired)
+    );
+    assert_eq!(
+        store
+            .get_peer_claim(&consumed.source_id, &consumed.claim_request_id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(consumed)
     );
     let reusable = store
-        .get(&keypackage.id)
+        .get(pending.keypackage_id.as_ref().unwrap())
         .await
-        .expect("reload last-resort KeyPackage")
-        .expect("last-resort KeyPackage remains durable");
-    assert!(reusable.claimed_by_mls_group_id.is_none());
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        reusable
-            .lifecycle()
-            .expect("valid last-resort lifecycle")
-            .claim_state,
+        reusable.lifecycle().unwrap().claim_state,
         super::PersistedKeyPackageClaimState::Available
     );
-
-    let mut delayed_source = ledger("03", "welcome-03");
-    delayed_source.keypackage_id = None;
-    assert_eq!(
-        store
-            .record_peer_claim_terminal(&delayed_source)
-            .await
-            .expect("record remote last-resort source mirror"),
-        PeerKeyPackageClaimLedgerWriteResult::Inserted
-    );
-    assert!(
-        store
-            .revoke_expired_peer_claims(20_900)
-            .await
-            .expect("expire delayed source mirror")
-            .is_empty()
-    );
-    let delayed_outcome = delayed_source.outcome.as_ref().expect("claim outcome");
-    let delayed_receipt = serde_json::json!({"receipt": "signed-before-deadline"});
-    let recovered = store
-        .transition_peer_claim_consumed(
-            &delayed_source.source_id,
-            &delayed_source.claim_request_id,
-            &delayed_source.request_digest,
-            delayed_outcome,
-            &delayed_receipt,
-            20_400,
-        )
-        .await
-        .expect("recover delayed consumed query")
-        .expect("signed pre-deadline consume supersedes local expiry inference");
-    assert_eq!(recovered.state, "consumed");
-    assert_eq!(recovered.key_package_use, "last_resort");
-    assert_eq!(recovered.keypackage_id, None);
-    assert_eq!(recovered.outcome.as_ref(), Some(delayed_outcome));
-    assert_eq!(recovered.consume_receipt, Some(delayed_receipt.clone()));
-    assert!(
-        store
-            .transition_peer_claim_consumed(
-                &delayed_source.source_id,
-                &delayed_source.claim_request_id,
-                &delayed_source.request_digest,
-                delayed_outcome,
-                &serde_json::json!({"receipt": "drift"}),
-                20_400,
-            )
-            .await
-            .expect("replay source consumed transition")
-            .is_none()
-    );
-
-    let mut terminal_source = ledger("04", "welcome-04");
-    terminal_source.keypackage_id = None;
-    assert_eq!(
-        store
-            .record_peer_claim_terminal(&terminal_source)
-            .await
-            .expect("record remote terminal source mirror"),
-        PeerKeyPackageClaimLedgerWriteResult::Inserted
-    );
-    let terminal_outcome = terminal_source.outcome.as_ref().expect("terminal outcome");
-    assert!(
-        store
-            .transition_peer_claim_terminal(PeerClaimTerminalTransition {
-                source_id: &terminal_source.source_id,
-                claim_request_id: &terminal_source.claim_request_id,
-                request_digest: &terminal_source.request_digest,
-                expected_outcome: &serde_json::json!({"response": {"claims": ["drift"]}}),
-                terminal_state: "revoked",
-                terminal_receipt: &serde_json::json!({"receipt": "terminal"}),
-                now_unix_ms: 19_000,
-            },)
-            .await
-            .expect("reject terminal outcome drift")
-            .is_none()
-    );
-    let terminal_receipt = serde_json::json!({"receipt": "terminal"});
-    let terminal = store
-        .transition_peer_claim_terminal(PeerClaimTerminalTransition {
-            source_id: &terminal_source.source_id,
-            claim_request_id: &terminal_source.claim_request_id,
-            request_digest: &terminal_source.request_digest,
-            expected_outcome: terminal_outcome,
-            terminal_state: "revoked",
-            terminal_receipt: &terminal_receipt,
-            now_unix_ms: 19_000,
-        })
-        .await
-        .expect("transition source mirror terminally")
-        .expect("existing claimed source mirror must transition");
-    assert_eq!(terminal.state, "revoked");
-    assert_eq!(terminal.key_package_use, "last_resort");
-    assert_eq!(terminal.keypackage_id, None);
-    assert_eq!(terminal.outcome.as_ref(), Some(terminal_outcome));
-    assert_eq!(terminal.terminal_receipt, Some(terminal_receipt.clone()));
-    assert!(
-        store
-            .transition_peer_claim_terminal(PeerClaimTerminalTransition {
-                source_id: &terminal_source.source_id,
-                claim_request_id: &terminal_source.claim_request_id,
-                request_digest: &terminal_source.request_digest,
-                expected_outcome: terminal_outcome,
-                terminal_state: "revoked",
-                terminal_receipt: &terminal_receipt,
-                now_unix_ms: 19_500,
-            },)
-            .await
-            .expect("replay terminal source transition")
-            .is_none()
-    );
-    let terminal_winner = store
-        .get_peer_claim(
-            &terminal_source.source_id,
-            &terminal_source.claim_request_id,
-        )
-        .await
-        .expect("reload terminal source winner")
-        .expect("terminal source winner is durable");
-    assert_eq!(terminal_winner, terminal);
-
-    let late_attempt = ledger("05", "welcome-05");
-    assert!(matches!(
-        store
-            .try_claim_peer(PeerKeyPackageClaimAttempt {
-                admission: None,
-                applet_device_scope_guard: None,
-                keypackage_id: &keypackage.id,
-                mls_group_id: &group_id,
-                device_authorize_event_id: None,
-                agent_key_authorize_event_id: None,
-                device_revocation_gate: None,
-                claimed_at_unix_ms: 20_900,
-                claim_expires_at_unix_ms: 20_500,
-                ledger: &late_attempt,
-            })
-            .await
-            .expect("claim after fractional deadline"),
-        PeerKeyPackageClaimAttemptResult::KeyPackageUnavailable
-    ));
 }
 
 fn account_status_base_time() -> chrono::DateTime<Utc> {

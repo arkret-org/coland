@@ -486,6 +486,25 @@ pub(crate) async fn lists_for_actor_in_connection(
             updated_at: strand.updated_at,
         });
     }
+    let cut =
+        crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(conn, realm_id, actor)
+            .await?;
+    if cut.has_sensitive_read_rules() {
+        let auth = cut
+            .bounded_actor_authorization_in_connection(conn, chrono::Utc::now())
+            .await?;
+        for row in &mut spaces {
+            let target =
+                arkret_wire::WireResourceSelector::space(realm_id.clone(), row.space_id.clone());
+            project_sensitive_row(&auth, &target, row.created_by.clone(), false, row)?;
+        }
+        for row in &mut strands {
+            let target =
+                arkret_wire::WireResourceSelector::strand(realm_id.clone(), row.strand_id.clone());
+            project_sensitive_row(&auth, &target, row.created_by.clone(), true, row)?;
+            row.validate().map_err(PersistenceError::database)?;
+        }
+    }
     Ok(Some((
         SpacePage {
             realm_id: realm_id.clone(),
@@ -502,6 +521,56 @@ pub(crate) async fn lists_for_actor_in_connection(
             has_more: false,
         },
     )))
+}
+
+/// These views flatten Strand display metadata. Structural identifiers,
+/// placement and assignment fields can have more than one representation.
+fn project_sensitive_row<T: serde::Serialize + serde::de::DeserializeOwned>(
+    auth: &coland_storage::ActorRealmAuthorization,
+    target: &arkret_wire::WireResourceSelector,
+    owner: Option<ActorId>,
+    strand: bool,
+    row: &mut T,
+) -> PersistenceResult<()> {
+    use arkret_wire::CapabilityActionId;
+    let facts = coland_storage::OperationFacts {
+        target_owner: owner,
+        ..Default::default()
+    };
+    let actions = [
+        CapabilityActionId::EventRead.as_str(),
+        CapabilityActionId::ObjectReadMetadata.as_str(),
+    ];
+    let rules = auth.sensitive_read_fields(&actions, target, &facts)?;
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let mut value = serde_json::to_value(&*row).map_err(PersistenceError::database)?;
+    let fields = value
+        .as_object_mut()
+        .ok_or_else(|| corrupt("object projection has no fields"))?;
+    let mut unsafe_structure = false;
+    fields.retain(|name, item| {
+        let path = match (strand, name.as_str()) {
+            (true, "title") => "metadata.title",
+            (true, "summary") => "metadata.summary",
+            (_, "strand_id" | "space_id") => "id",
+            _ => name,
+        };
+        let original = item.clone();
+        let keep = rules.project(path, item) && (path == name || rules.project(name, item));
+        if (!keep || *item != original) && !matches!(name.as_str(), "title" | "summary" | "topic") {
+            unsafe_structure = true;
+        }
+        keep
+    });
+    if unsafe_structure {
+        return Err(PersistenceError::Conflict(
+            "capability_denied: sensitive structural projection cannot be represented".into(),
+        ));
+    }
+    *row = serde_json::from_value(value).map_err(PersistenceError::database)?;
+    Ok(())
 }
 
 /// Read public lists and every accepted current dependency at one database cut.

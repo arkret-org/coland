@@ -215,7 +215,10 @@ impl ReadProof {
                 |source| self.context.root_current(source),
             ) {
                 Ok(sources) => sources,
-                Err(arkret_policy::grant_authority::AuthorityError::Closed) => continue,
+                Err(
+                    arkret_policy::grant_authority::AuthorityError::Closed
+                    | arkret_policy::grant_authority::AuthorityError::UnprovedPath,
+                ) => continue,
                 Err(error) => return Err(PersistenceError::Conflict(error.to_string())),
             };
             sources.push(grant);

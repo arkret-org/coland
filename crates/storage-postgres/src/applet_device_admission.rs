@@ -486,6 +486,8 @@ async fn business_basis_source(
     let (target, mut facts) = cut.event_operation(event);
     cut.complete_event_facts_in_connection(conn, event, &mut facts)
         .await?;
+    source.ensure_event(event, at)?;
+    facts.sessionless_operation = Some((source.actor().clone(), action, target.clone()));
     facts.applet_id = Some(registration.applet_id.to_string());
     facts.registration_epoch = Some(registration.registration_epoch.to_string());
     let id: GrantId = event

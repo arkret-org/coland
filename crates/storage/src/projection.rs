@@ -268,7 +268,11 @@ enum AuthorizationLayer {
 
 impl ActorRealmAuthorization {
     fn source_error(error: arkret_policy::grant_authority::AuthorityError) -> PersistenceError {
-        let code = if error == arkret_policy::grant_authority::AuthorityError::Unproved {
+        let code = if matches!(
+            error,
+            arkret_policy::grant_authority::AuthorityError::Unproved
+                | arkret_policy::grant_authority::AuthorityError::UnprovedPath
+        ) {
             "revision_unavailable"
         } else {
             "capability_denied"
@@ -455,7 +459,10 @@ impl ActorRealmAuthorization {
                 |source| self.source_cut.root_current(source),
             ) {
                 Ok(_) => positive.push(*grant),
-                Err(arkret_policy::grant_authority::AuthorityError::Closed) => {}
+                Err(
+                    arkret_policy::grant_authority::AuthorityError::Closed
+                    | arkret_policy::grant_authority::AuthorityError::UnprovedPath,
+                ) => {}
                 Err(error) => return Err(Self::source_error(error)),
             }
         }
@@ -492,6 +499,52 @@ impl ActorRealmAuthorization {
         Vec<&arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
     > {
         self.current_candidates(action, target)
+    }
+
+    /// Collect output obligations at the same authorization cut as the read.
+    /// Include contributing ancestors and the independently bound Agent ceiling.
+    pub fn sensitive_read_fields(
+        &self,
+        actions: &[&str],
+        target: &arkret_wire::WireResourceSelector,
+        facts: &crate::OperationFacts,
+    ) -> PersistenceResult<arkret_policy::grant_evaluation::SensitiveReadFields> {
+        let mut fields = arkret_policy::grant_evaluation::SensitiveReadFields::default();
+        let mut add = |auth: &Self| -> PersistenceResult<()> {
+            let op = crate::AuthorizationOperation {
+                actor: &auth.actor,
+                actions,
+                at: auth.evaluated_at,
+                target,
+                facts,
+            };
+            for &action in actions {
+                for grant in auth.current_candidates(action, target)? {
+                    fields.include(grant, &op, action);
+                    if grant.owned_agent_issuer().is_some() {
+                        continue;
+                    }
+                    let sources = arkret_policy::grant_authority::current_candidate_sources(
+                        grant,
+                        action,
+                        target,
+                        &auth.source_cut.grants,
+                        auth.evaluated_at,
+                        |source| auth.source_cut.root_current(source),
+                    )
+                    .map_err(Self::source_error)?;
+                    for source in sources {
+                        fields.include(source, &op, action);
+                    }
+                }
+            }
+            Ok(())
+        };
+        add(self)?;
+        if let Some(ceiling) = &self.agent_ceiling {
+            add(&ceiling.controller)?;
+        }
+        Ok(fields)
     }
 
     /// Positive lineage/window qualification only. The caller must still

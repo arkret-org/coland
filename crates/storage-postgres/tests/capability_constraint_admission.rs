@@ -1079,3 +1079,307 @@ async fn issuer_session_budget_is_bound_to_one_message_and_its_durable_outcome()
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn assigned_strand_field_rule_tracks_committed_relations() {
+    use arkret_wire::EventKind;
+    use serde_json::json;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let member = local(&pool, "assigned-editor").await;
+    let discussion = discussion(&pool, "conditional-assignment", &member).await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let permission = grant(
+        &pool,
+        &discussion,
+        &discussion.head.authority_commit,
+        &member,
+        &["ak.strand.update"],
+        json!([{
+            "constraint_kind":"field_access","effect":"allow","allowed_write_fields":["metadata.title"]
+        }, {
+            "constraint_kind":"field_access","effect":"deny",
+            "condition":{"kind":"actor_is_assignee"},"denied_write_fields":["metadata.title"]
+        }]),
+    )
+    .await;
+    uow.commit_event(permission.clone()).await.unwrap();
+    let patch = |title: &str| {
+        json!({"strand_id":discussion.strand_id,
+        "patch":{"metadata.title":{"$op":"set","value":title}}})
+    };
+    let before = by(
+        &pool,
+        &permission.authority_commit,
+        EventKind::StrandUpdate,
+        &member,
+        patch("before assignment"),
+    )
+    .await;
+    uow.commit_event(before.clone()).await.unwrap();
+    let tuple =
+        json!({"relation_kind":"assigned_to","from_ref":discussion.strand_id,"to_ref":member});
+    let mut domain = tuple.clone();
+    domain["domain_kind"] = json!("tuple");
+    let assignment = by(
+        &pool,
+        &before.authority_commit,
+        EventKind::RelationCreate,
+        &founder_actor(),
+        json!({"primary_conflict_domain":domain,"expected_commit_id":null,"relation":tuple}),
+    )
+    .await;
+    uow.commit_event(assignment.clone()).await.unwrap();
+    let refused = by(
+        &pool,
+        &assignment.authority_commit,
+        EventKind::StrandUpdate,
+        &member,
+        patch("after assignment"),
+    )
+    .await;
+    assert_refused(&pool, &uow, refused, ConflictCode::CapabilityDenied).await;
+}
+
+#[tokio::test]
+async fn same_scope_child_preserves_parent_selector_at_admission() {
+    use arkret_wire::{EventKind, GrantId, WireResourceSelector};
+    use serde_json::json;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let member = local(&pool, "standby").await;
+    let discussion = discussion(&pool, "same-scope", &member).await;
+    let founder = founder_actor();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let parent = grant(
+        &pool,
+        &discussion,
+        &discussion.head.authority_commit,
+        &founder,
+        &["ak.message.create"],
+        json!([{
+            "constraint_kind":"authority_control", "effect":"allow", "authority_scope":"same_scope",
+            "max_authority_depth":1
+        }]),
+    )
+    .await;
+    uow.commit_event(parent.clone()).await.unwrap();
+    let event = &parent.authority_commit.event;
+    let mut body = event.payload.get("grant").unwrap().clone();
+    body["issuer_authority_refs"] =
+        json!([{"kind":"grant", "grant_id":GrantId::from_event_id(&event.event_id)}]);
+    body["subject"] = json!(member);
+    body["constraints"][0]["max_authority_depth"] = json!(0);
+    let mut narrowed = body.clone();
+    narrowed["resources"] = json!([WireResourceSelector::strand(
+        discussion.realm_id.clone(),
+        discussion.strand_id.clone()
+    )]);
+    let refused = by(
+        &pool,
+        &parent.authority_commit,
+        EventKind::CapabilityGrant,
+        &founder,
+        json!({"grant":narrowed}),
+    )
+    .await;
+    let error = uow.commit_event(refused.clone()).await.unwrap_err();
+    assert!(
+        error.to_string().contains("authority_scope_mismatch"),
+        "{error}"
+    );
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    assert!(
+        store
+            .committed_event(&refused.authority_commit.event.event_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let child = by(
+        &pool,
+        &parent.authority_commit,
+        EventKind::CapabilityGrant,
+        &founder,
+        json!({"grant":body}),
+    )
+    .await;
+    uow.commit_event(child.clone()).await.unwrap();
+    assert!(
+        store
+            .committed_event(&child.authority_commit.event.event_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn strand_projection_masks_signed_source_fields_at_the_read_cut() {
+    use arkret_wire::EventKind;
+    use serde_json::json;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let member = local(&pool, "projection-reader").await;
+    let discussion = discussion(&pool, "sensitive-display", &member).await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let edit = by(
+        &pool,
+        &discussion.head.authority_commit,
+        EventKind::StrandUpdate,
+        &founder_actor(),
+        json!({"strand_id": discussion.strand_id, "patch":{
+            "metadata.title":{"$op":"set","value":"confidential title"},
+            "metadata.summary":{"$op":"set","value":"private summary"}
+        }}),
+    )
+    .await;
+    uow.commit_event(edit.clone()).await.unwrap();
+    let visible = || async {
+        let (_, page, _) = store
+            .object_projection_delivery_for_actor(&discussion.realm_id, &member, false)
+            .await
+            .unwrap()
+            .unwrap();
+        serde_json::to_value(
+            page.strands
+                .into_iter()
+                .find(|row| row.strand_id == discussion.strand_id)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let initial = visible().await;
+    assert_eq!(initial["title"], "confidential title");
+    assert_eq!(initial["summary"], "private summary");
+    let redaction = grant(&pool, &discussion, &edit.authority_commit, &member,
+        &["ak.object.read_metadata"], json!([{
+            "constraint_kind":"field_access","effect":"allow","sensitive_fields":["metadata.title"],"sensitive_handling":"redact"
+        },{
+            "constraint_kind":"field_access","effect":"allow","sensitive_fields":["metadata.summary"],"sensitive_handling":"omit"
+        }])).await;
+    uow.commit_event(redaction.clone()).await.unwrap();
+    let masked = visible().await;
+    assert_eq!(masked["title"], "[redacted]");
+    assert!(masked.get("summary").is_none());
+    assert_eq!(masked["strand_id"], initial["strand_id"]);
+    let fallback = grant(&pool, &discussion, &redaction.authority_commit, &member,
+        &["ak.object.read_metadata"], json!([{
+            "constraint_kind":"field_access","effect":"allow","sensitive_fields":["metadata.title"],"sensitive_handling":"hash"
+        }])).await;
+    uow.commit_event(fallback).await.unwrap();
+    let reduced = visible().await;
+    assert!(reduced.get("title").is_none() && reduced.get("summary").is_none());
+}
+
+#[tokio::test]
+async fn realm_projection_resolves_the_actual_controller_from_the_accepted_root() {
+    use serde_json::json;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let reader = local(&pool, "realm-condition-reader").await;
+    let realm = discussion(&pool, "realm-controller-read", &reader).await;
+    let controller = founder_actor();
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let rule = json!([{"constraint_kind":"field_access","effect":"deny",
+        "condition":{"kind":"actor_is_controller"},"denied_read_fields":["archived"]}]);
+    assert!(
+        store
+            .realm_lifecycle_for_actor(&realm.realm_id, &controller)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let ordinary = grant(
+        &pool,
+        &realm,
+        &realm.head.authority_commit,
+        &reader,
+        &["ak.event.read"],
+        rule.clone(),
+    )
+    .await;
+    uow.commit_event(ordinary.clone()).await.unwrap();
+    assert!(
+        store
+            .realm_lifecycle_for_actor(&realm.realm_id, &reader)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let root = grant(
+        &pool,
+        &realm,
+        &ordinary.authority_commit,
+        &controller,
+        &["ak.event.read"],
+        rule,
+    )
+    .await;
+    uow.commit_event(root).await.unwrap();
+    let error = store
+        .realm_lifecycle_for_actor(&realm.realm_id, &controller)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("refuses Realm projection disclosure"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn committed_plain_message_proves_the_encryption_condition_on_its_own_selector() {
+    use arkret_wire::{CommittedEventView, MessageId};
+    use coland_storage::MemberCommittedEventRead;
+    use serde_json::json;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let reader = local(&pool, "message-condition-reader").await;
+    let realm = discussion(&pool, "message-encryption-read", &reader).await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let post = message(
+        &pool,
+        &realm,
+        &realm.head.authority_commit,
+        &founder_actor(),
+        "original visible body",
+    )
+    .await;
+    uow.commit_event(post.clone()).await.unwrap();
+    let event_id = &post.authority_commit.event.event_id;
+    let message_id = MessageId::from_event_id(event_id);
+    let read = || async {
+        let MemberCommittedEventRead::Read(view) = store
+            .committed_event_for_member(event_id, &reader, &ordinary_realm::station())
+            .await.unwrap() else { panic!("a readable Commit must survive withholding") };
+        assert_eq!(view.commit().event_ref, *event_id);
+        matches!(*view, CommittedEventView::Full(_))
+    };
+    assert!(read().await);
+    let mut previous = post.authority_commit.clone();
+    for (kind, visible) in [
+        ("object_is_encrypted", true),
+        ("object_is_unencrypted", false),
+    ] {
+        let mut rule = grant(&pool,&realm,&previous,&reader,&["ak.event.read"],json!([{
+            "constraint_kind":"field_access","effect":"deny","condition":{"kind":kind},"denied_read_fields":["content.body"]
+        }])).await.authority_commit.event;
+        rule.payload.get_mut("grant").unwrap()["resources"] = json!([{
+            "kind":"message","realm_id":realm.realm_id,"message_id":message_id
+        }]);
+        ordinary_realm::reseal(&mut rule);
+        let request = ordinary_realm::source_request(
+            &pool,
+            ordinary_realm::request_for_event(&previous, rule, previous.commit.committed_at),
+        )
+        .await;
+        uow.commit_event(request.clone()).await.unwrap();
+        previous = request.authority_commit;
+        assert_eq!(read().await, visible, "{kind}");
+    }
+}

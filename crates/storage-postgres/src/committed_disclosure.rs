@@ -119,16 +119,16 @@ pub(crate) async fn full_event_for_member_in_connection(
     ) {
         return Ok(false);
     }
-    if ordinary_agent_read_ceiling(
-        crate::account_stream_scan::realm_purpose(conn, &row.event.realm_id).await?,
-    ) && let Some(controller) =
-        crate::realm_authorization_cut::owned_controller_snapshot_in_connection(
-            conn,
-            &row.event.realm_id,
-            caller,
-            at,
-        )
-        .await?
+    let purpose = crate::account_stream_scan::realm_purpose(conn, &row.event.realm_id).await?;
+    if ordinary_agent_read_ceiling(purpose)
+        && let Some(controller) =
+            crate::realm_authorization_cut::owned_controller_snapshot_in_connection(
+                conn,
+                &row.event.realm_id,
+                caller,
+                at,
+            )
+            .await?
     {
         let agent = caller.as_account_id().ok_or_else(|| {
             PersistenceError::Conflict("failed_precondition: Agent account unavailable".into())
@@ -181,6 +181,21 @@ pub(crate) async fn full_event_for_member_in_connection(
             .await?
         {
             return Ok(false);
+        }
+    } else if ordinary_agent_read_ceiling(purpose) && !is_shared_realm_genesis(row) {
+        // Ordinary membership proves a read source. Current read constraints
+        // can still withhold the canonical bytes while preserving their Commit.
+        let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
+            conn,
+            &row.event.realm_id,
+            caller,
+        )
+        .await?;
+        if let Err(error) = cut.require_membership_read_constraints(&row.event, at, None) {
+            if error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied) {
+                return Ok(false);
+            }
+            return Err(error);
         }
     }
     crate::boxed_future(|| member_event_visible_in_connection(conn, row, caller, at)).await

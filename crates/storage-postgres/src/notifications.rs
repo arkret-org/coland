@@ -597,24 +597,7 @@ impl NotificationStore for PgNotificationStore {
                     Ok((fanout_actor(&row.actor_id)?, level))
                 })
                 .collect::<PersistenceResult<BTreeMap<_, _>>>()?;
-            let active_assignees = sql_query(FANOUT_ASSIGNEES_SQL)
-                .bind::<Text, _>(realm_id.as_str())
-                .bind::<Text, _>(strand_id.as_str())
-                .load::<FanoutValueRow>(&mut *conn)
-                .await?
-                .into_iter()
-                .map(|row| {
-                    let relation =
-                        serde_json::from_value::<Relation>(row.value).map_err(|error| {
-                            fanout_corrupt(format!("Relation current value is invalid: {error}"))
-                        })?;
-                    relation
-                        .to_ref
-                        .as_actor_id()
-                        .cloned()
-                        .ok_or_else(|| fanout_corrupt("assignment target is not an Actor"))
-                })
-                .collect::<PersistenceResult<BTreeSet<_>>>()?;
+            let active_assignees = active_strand_assignees(conn, &realm_id, &strand_id).await?;
             Ok(NotificationFanoutBasis {
                 joined_members,
                 strand,
@@ -650,6 +633,31 @@ const FANOUT_WATCH_LEVELS_SQL: &str = "SELECT watcher_actor_id AS actor_id, valu
      FROM strand_watch_current_states \
      WHERE realm_id=$1 AND strand_id=$2 AND value<>'null'::jsonb \
      ORDER BY watcher_actor_id";
+
+pub(crate) async fn active_strand_assignees(
+    conn: &mut diesel_async::AsyncPgConnection,
+    realm_id: &RealmId,
+    strand_id: &StrandId,
+) -> PersistenceResult<BTreeSet<ActorId>> {
+    sql_query(FANOUT_ASSIGNEES_SQL)
+        .bind::<Text, _>(realm_id.as_str())
+        .bind::<Text, _>(strand_id.as_str())
+        .load::<FanoutValueRow>(conn)
+        .await
+        .map_err(PersistenceError::database)?
+        .into_iter()
+        .map(|row| {
+            let relation = serde_json::from_value::<Relation>(row.value).map_err(|error| {
+                fanout_corrupt(format!("Relation current value is invalid: {error}"))
+            })?;
+            relation
+                .to_ref
+                .as_actor_id()
+                .cloned()
+                .ok_or_else(|| fanout_corrupt("assignment target is not an Actor"))
+        })
+        .collect::<PersistenceResult<BTreeSet<_>>>()
+}
 
 const FANOUT_ASSIGNEES_SQL: &str = "SELECT value FROM relation_current_states \
      WHERE realm_id=$1 AND state='active' \

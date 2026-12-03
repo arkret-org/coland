@@ -110,7 +110,17 @@ fn conflict(detail: impl Into<String>) -> PersistenceError {
 }
 
 fn authority_error(error: arkret_policy::grant_authority::AuthorityError) -> PersistenceError {
-    if error == arkret_policy::grant_authority::AuthorityError::Unproved {
+    use arkret_policy::grant_authority::AuthorityError;
+    if matches!(
+        error,
+        AuthorityError::ScopeMismatch | AuthorityError::UnsupportedScope
+    ) {
+        return schema_violation(error.to_string());
+    }
+    if matches!(
+        error,
+        AuthorityError::Unproved | AuthorityError::UnprovedPath
+    ) {
         conflict("temporarily_unavailable: grant authority facts are unavailable")
     } else {
         conflict(error.to_string())

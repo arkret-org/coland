@@ -114,7 +114,11 @@ fn capability_denied(detail: impl std::fmt::Display) -> PersistenceError {
 fn current_authority_error(
     error: arkret_policy::grant_authority::AuthorityError,
 ) -> PersistenceError {
-    if error == arkret_policy::grant_authority::AuthorityError::Unproved {
+    if matches!(
+        error,
+        arkret_policy::grant_authority::AuthorityError::Unproved
+            | arkret_policy::grant_authority::AuthorityError::UnprovedPath
+    ) {
         PersistenceError::Conflict(format!(
             "revision_unavailable: current grant source is unproved: {error}"
         ))
@@ -1123,6 +1127,15 @@ impl RealmAuthorizationCut {
 
     /// Whether the cut's Realm is a Direct Conversation, whose Events name
     /// their profile authority source instead of a Realm root or grant.
+    pub(crate) fn has_sensitive_read_rules(&self) -> bool {
+        self.grants.values().any(|grant| {
+            grant
+                .constraints
+                .iter()
+                .any(|rule| !rule.sensitive_fields.is_empty())
+        })
+    }
+
     pub(crate) fn is_direct_conversation(&self) -> bool {
         self.direct_conversation.is_some()
     }
@@ -2107,6 +2120,9 @@ impl RealmAuthorizationCut {
         action: CapabilityActionId,
         approvals: &[coland_storage::VerifiedGrantApproval],
     ) -> PersistenceResult<()> {
+        if self.grants.is_empty() {
+            return Ok(());
+        }
         let (content_target, mut facts) = self.event_operation(event);
         facts.write_fields = None;
         // A patch Event's author/time is not the target object's creator/time.
@@ -2115,7 +2131,8 @@ impl RealmAuthorizationCut {
         facts.target_created_at = None;
         // A full envelope exposes every payload field; unknown narrower facts
         // retain the evaluator's fail-closed deny/quarantine/review semantics.
-        facts.read_fields = None;
+        facts.read_fields = Some(arkret_policy::grant_evaluation::ReadFieldSet::Unknown);
+        facts.message_encrypted = Self::original_message_encryption(event);
         facts.applet_id = None;
         facts.executed_by = None;
         facts.registration_epoch = None;
@@ -2144,6 +2161,9 @@ impl RealmAuthorizationCut {
             if authorization
                 .evaluate_with_approvals_checked(operation.actions, target, &facts, approvals)?
                 .is_refusal()
+                || !authorization
+                    .sensitive_read_fields(operation.actions, target, &facts)?
+                    .is_empty()
             {
                 return Err(capability_denied(
                     "a current grant refuses canonical Event disclosure",
@@ -2151,6 +2171,44 @@ impl RealmAuthorizationCut {
             }
         }
         Ok(())
+    }
+
+    /// Only the exact original Message is proved here. A mixed object, blob
+    /// reference, later revision or resource alias has no object-wide verdict.
+    fn original_message_encryption(
+        event: &arkret_wire::Event,
+    ) -> Option<(RealmId, arkret_wire::MessageId, bool)> {
+        use arkret_models_collaboration::events_payloads::message::{
+            ContentBlockKind, MessageCreatePayload,
+        };
+        if event.kind != EventKind::MessageCreate {
+            return None;
+        }
+        let message: MessageCreatePayload =
+            serde_json::from_value(serde_json::to_value(&event.payload).ok()?).ok()?;
+        if !message.blob_refs.is_empty()
+            || message.metadata.is_some()
+            || message.mimi_provenance.is_some()
+        {
+            return None;
+        }
+        let encrypted = match (&message.content, &message.encrypted_content) {
+            (None, Some(_)) => true,
+            (Some(text), None)
+                if message.encrypted_metadata.is_none()
+                    && text.kind == ContentBlockKind::Text
+                    && text.parts.is_empty()
+                    && text.extra.keys().all(|field| field == "format") =>
+            {
+                false
+            }
+            _ => return None,
+        };
+        Some((
+            event.realm_id.clone(),
+            arkret_wire::MessageId::from_event_id(&event.event_id),
+            encrypted,
+        ))
     }
 
     pub(crate) fn content_scope_facts(
@@ -2162,7 +2220,8 @@ impl RealmAuthorizationCut {
         facts.write_fields = None;
         facts.target_owner = None;
         facts.target_created_at = None;
-        facts.read_fields = None;
+        facts.read_fields = Some(arkret_policy::grant_evaluation::ReadFieldSet::Unknown);
+        facts.message_encrypted = Self::original_message_encryption(event);
         facts.applet_id = None;
         facts.executed_by = None;
         facts.registration_epoch = None;
@@ -2551,7 +2610,14 @@ impl RealmAuthorizationCut {
     ) -> PersistenceResult<()> {
         // The caller proves accepted_realm_reader on the same held cut.
         let target = WireResourceSelector::realm(self.realm_id.clone());
-        let facts = OperationFacts::default();
+        let facts = OperationFacts {
+            realm_controller: self
+                .root
+                .as_ref()
+                .map(|root| (root.realm_id.clone(), root.controller_actor_id.clone())),
+            read_fields: Some(arkret_policy::grant_evaluation::ReadFieldSet::Unknown),
+            ..Default::default()
+        };
         let operation = AuthorizationOperation {
             actor: &self.actor,
             actions: &[CapabilityActionId::EventRead.as_str()],
@@ -3874,6 +3940,15 @@ impl RealmAuthorizationCut {
         facts.session_budget =
             coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
                 .and_then(|binding| binding.observation);
+        if event.kind == EventKind::StrandUpdate
+            && self.grants.values().any(|grant| grant.constraints.iter().any(|rule|
+                rule.condition.as_ref().is_some_and(|condition| condition.kind
+                    == arkret_models_collaboration::governance::grant_constraint::GrantConstraintConditionKind::ActorIsAssignee)))
+            && let Some(strand) = facts.strand_id.as_deref().and_then(|id| StrandId::new(id.to_owned()).ok())
+        {
+            let assignees = crate::notifications::active_strand_assignees(conn, &event.realm_id, &strand).await?;
+            facts.strand_assignees = Some((event.realm_id.clone(), strand, std::sync::Arc::new(assignees)));
+        }
         if matches!(
             event.kind,
             EventKind::ReactionAdd | EventKind::ReactionRemove

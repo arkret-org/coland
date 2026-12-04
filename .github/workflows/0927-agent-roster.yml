@@ -1,0 +1,132 @@
+name: 0927 replacement Agent remote Realm roster
+on:
+  push:
+    branches: [acceptance/0927-candidate-image-builds]
+    paths:
+      - .github/0927-agent-roster-sources.json
+      - .github/workflows/0927-agent-roster.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Run replacement Agent remote Realm roster with native services
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: cotest_test_coauth_evidence
+          POSTGRES_USER: cotest
+          POSTGRES_PASSWORD: cotest-ci
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U cotest -d cotest_test_coauth_evidence" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://cotest:cotest-ci@127.0.0.1:5432/cotest_test_coauth_evidence
+      COLAND_TEST_DATABASE_URL: postgresql://cotest:cotest-ci@127.0.0.1:5432/cotest_test_coauth_evidence
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-agent-roster-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Prepare hosted runner and Linux development libraries
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          rustup toolchain install 1.99.0 --profile minimal
+          df -h .
+      - name: Build the pinned Station and issuer and run the original remote roster case
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          cd "$JOINT/cotest"
+          out="$RUNNER_TEMP/0927-receipt"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
+          export COTEST_SPEC_ROOT="$JOINT/arkret-spec"
+          export COTEST_SPEC_ARTIFACTS_ROOT="$COTEST_SPEC_ROOT/spec/v1/artifacts"
+          sha256sum Cargo.lock Cargo.toml > "$out/manifests.sha256"
+          cargo +1.99.0 --version --verbose > "$out/toolchain.txt"
+          db() { docker exec "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U cotest -d cotest_test_coauth_evidence -Atc "$1"; }
+          docker inspect --format '{{.Image}}' "$PG_CONTAINER" > "$out/postgres-image.txt"
+          db 'select version()' > "$out/postgres-version.txt"
+          test "$(( $(db 'show server_version_num') / 10000 ))" = 18
+          db 'select datname from pg_database order by datname' > "$out/databases-before.txt"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
+          db 'CREATE DATABASE cotest_test_roster_station'
+          export COTEST_COLAND_DATABASE_URL="${DATABASE_URL%/*}/cotest_test_roster_station"
+          export COTEST_COAUTH_DATABASE_URL="$DATABASE_URL"
+          export COTEST_REQUIRE_LIVE_SERVICES=1
+          export COTEST_SUT_MANIFEST="$JOINT/coland/Cargo.toml" COTEST_SUT_MODE=process RUST_MIN_STACK=33554432
+          export ARKRET_SPEC_DIR="$JOINT/arkret-spec" ARKRET_SPEC_ARTIFACTS="$COTEST_SPEC_ARTIFACTS_ROOT"
+          python3 -m venv "$RUNNER_TEMP/roster-venv"
+          "$RUNNER_TEMP/roster-venv/bin/pip" -q install -r scripts/requirements-isolation.txt
+          export COTEST_PYTHON_BIN="$RUNNER_TEMP/roster-venv/bin/python"
+          export PATH="$RUNNER_TEMP/roster-venv/bin:$PATH"
+          export COTEST_SERVICE_LOG_DIR="$RUNNER_TEMP/roster-service-logs"
+          mkdir -p "$COTEST_SERVICE_LOG_DIR"
+          (cd "$JOINT/coland" && cargo +1.99.0 build --locked -j2 --features conformance-harness --bin coland --bin coland-keystore-snapshot) > "$out/station-build.log" 2>&1 || { tail -60 "$out/station-build.log"; exit 1; }
+          export COLAND_BIN="$CARGO_TARGET_DIR/debug/coland"
+          export COLAND_KEYSTORE_SNAPSHOT_BIN="$CARGO_TARGET_DIR/debug/coland-keystore-snapshot"
+          (cd "$JOINT/coauth" && cargo +1.99.0 build --locked -j2 --bin coauth) > "$out/coauth-build.log" 2>&1 || { tail -60 "$out/coauth-build.log"; exit 1; }
+          export COAUTH_BIN="$CARGO_TARGET_DIR/debug/coauth"
+          sha256sum "$JOINT/coauth/Cargo.lock" "$JOINT/coland/Cargo.lock" "$JOINT/arkret-rust-sdk/Cargo.lock" > "$out/product-locks.sha256"
+          sha256sum "$COAUTH_BIN" "$COLAND_BIN" "$COLAND_KEYSTORE_SNAPSHOT_BIN" > "$out/products.sha256"
+          db "alter system set log_statement = 'ddl'"
+          db 'select pg_reload_conf()'
+          result=0
+          while read -r target selector; do
+            args=(cargo +1.99.0 test --locked -j2 -p cotest --test "$target" "$selector" -- --exact --nocapture --test-threads=1)
+            echo "${args[*]}" > "$out/$target.command"
+            set +e
+            "$COTEST_PYTHON_BIN" scripts/run-native-rust-tests.py --libtest-report "$out/libtest.json" "${args[@]}" > "$out/$target.log" 2>&1
+            code=$?
+            set -e
+            echo "$code" > "$out/$target.exit-code"
+            tail -40 "$out/$target.log"
+            if (( code )) || ! grep -Fq "test $selector ... " "$out/$target.log" || ! grep -Fq "test result: ok. 1 passed; 0 failed;" "$out/$target.log"; then result=1; fi
+          done <<'CASES'
+          agent_pcr_profile_live replacement_runtime_recovers_its_remote_realm_roster
+          CASES
+          db 'select datname from pg_database order by datname' > "$out/databases-after.txt"
+          docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"
+          if [[ $(wc -l < "$out/created-databases.txt") -lt 2 ]]; then result=1; fi
+          if ! jq -e '.cargo_exit_code == 0 and ([.invocations[].tests[]] == [{"name":"replacement_runtime_recovers_its_remote_realm_roster","status":"passed"}])' "$out/libtest.json"; then result=1; fi
+          echo "$result" > "$out/exit-code.txt"
+          exit "$result"
+      - name: Retain native results and Station logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agent-roster
+          path: ${{ runner.temp }}/0927-receipt/
+          if-no-files-found: warn
+          retention-days: 14

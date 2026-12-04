@@ -850,14 +850,27 @@ fn commit_prepared_self_event_unit<'a>(
     };
     Box::pin(async move {
         let event = &submission.event;
-        let committed = committed.await;
-        if let Err(error) = committed {
-            // A concurrent exact replay may have won the same Event identity; it
-            // answers with the stored outcome instead of the losing rollback.
-            if let Some(outcome) = crate::boxed_future(|| exact_replay(state, event)).await? {
-                return Ok(outcome);
+        match committed.await {
+            Ok(result) if result.event_inserted => {}
+            Ok(_) => {
+                // This unit submitted one Event. A storage no-op means another
+                // request won; only that winner may publish the projection.
+                return crate::boxed_future(|| exact_replay(state, event))
+                    .await?
+                    .ok_or_else(|| {
+                        ServiceError::Internal(
+                            "duplicate Event has no durable acceptance outcome".into(),
+                        )
+                    });
             }
-            return super::authority_direct_conversation::relay_direct_conversation_refusal(error);
+            Err(error) => {
+                if let Some(outcome) = crate::boxed_future(|| exact_replay(state, event)).await? {
+                    return Ok(outcome);
+                }
+                return super::authority_direct_conversation::relay_direct_conversation_refusal(
+                    error,
+                );
+            }
         }
         Box::pin(finish_self_event_unit(state, submission, projection)).await
     })

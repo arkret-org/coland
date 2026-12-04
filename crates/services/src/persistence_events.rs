@@ -1152,6 +1152,7 @@ impl crate::events::EventCommitPort for PersistenceEventCommitter {
             .commit_event(persistence_event_commit_request(command))
             .await?;
         Ok(crate::events::CommitAcceptedEventResult {
+            event_inserted: outcome.event_inserted,
             audit_outcome: outcome.audit_outcome,
             projections_inserted: outcome.projections_inserted,
             deliveries_inserted: outcome.outbox_inserted,
@@ -1178,6 +1179,7 @@ impl crate::events::EventCommitPort for PersistenceEventCommitter {
             })
             .await?;
         Ok(crate::events::CommitAcceptedEventResult {
+            event_inserted: outcome.event_inserted,
             audit_outcome: outcome.audit_outcome,
             projections_inserted: outcome.projections_inserted,
             deliveries_inserted: outcome.outbox_inserted,

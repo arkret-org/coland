@@ -575,6 +575,8 @@ pub struct CommitAcceptedEventBatchCommand {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommitAcceptedEventResult {
+    /// Whether this transaction committed at least one new Event.
+    pub event_inserted: bool,
     pub audit_outcome: Option<coland_storage::RegisteredAuditOutcome>,
     pub projections_inserted: usize,
     pub deliveries_inserted: usize,
@@ -1842,6 +1844,7 @@ mod tests {
             assert_eq!(command.projections.len(), 1);
             assert_eq!(command.deliveries.len(), 1);
             Ok(CommitAcceptedEventResult {
+                event_inserted: true,
                 audit_outcome: None,
                 projections_inserted: 1,
                 deliveries_inserted: 1,
@@ -1854,6 +1857,7 @@ mod tests {
         ) -> ServiceResult<CommitAcceptedEventResult> {
             assert_eq!(command.events.len(), 2);
             Ok(CommitAcceptedEventResult {
+                event_inserted: true,
                 audit_outcome: None,
                 projections_inserted: 2,
                 deliveries_inserted: 0,

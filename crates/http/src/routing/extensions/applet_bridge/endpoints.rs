@@ -339,7 +339,7 @@ pub(super) fn bot_preview_subject_key(
     }))
 }
 
-fn applet_authoring_preview_basis_digest(
+pub(super) fn applet_authoring_preview_basis_digest(
     request: &AppletManagedActorAuthoringRequest,
 ) -> Result<String, AppError> {
     crate::util::canonical_digest(&json!({

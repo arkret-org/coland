@@ -316,7 +316,7 @@ pub(super) async fn submit_self_pair(
     let mut producers = Vec::with_capacity(2);
     for slot in &request.events {
         if let Some((producer, _)) =
-            super::authority_forward::resolve_service_producer(state, &slot.event)?
+            super::authority_forward::resolve_service_producer(state, &slot.event).await?
         {
             producers.push(producer);
             continue;
@@ -387,7 +387,8 @@ pub(super) async fn submit_peer_pair(
             evidence.agent(),
             &digest,
             chrono::Utc::now(),
-        )?;
+        )
+        .await?;
         producers.push(producer);
     }
     match commit(
@@ -746,7 +747,8 @@ pub(crate) async fn submit_peer_read(
         request.producer_agent_evidence.as_ref(),
         &digest,
         chrono::Utc::now(),
-    )?;
+    )
+    .await?;
     match commit(
         state,
         std::slice::from_ref(&request.audit_submission),

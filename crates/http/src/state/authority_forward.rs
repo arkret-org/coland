@@ -1066,11 +1066,77 @@ async fn require_live_forward(
     Ok(())
 }
 
+/// The authenticated Account may obtain a fresh complete Realm snapshot from G.
+/// A missing cached selector alone cannot distinguish an inactive group from lag.
+async fn group_from_member_snapshot(
+    state: &AppState,
+    destination: &DidCoreId,
+    event: &Event,
+    account: &arkret_wire::AccountId,
+) -> ServiceResult<arkret_wire::MlsGroupValue> {
+    let unavailable =
+        || temporarily_unavailable("no current governing Realm snapshot for the content source");
+    let arkret_wire::ScopeRef::Realm { realm_id } = &event.scope_ref else {
+        return Err(unavailable());
+    };
+    if realm_id != &event.realm_id || &account.station_id != &state.service_core_id() {
+        return Err(unavailable());
+    }
+    let snapshot =
+        crate::boxed_future(|| super::refresh_account_snapshot(state, realm_id, account))
+            .await
+            .map_err(temporarily_unavailable)?;
+    snapshot
+        .require_full_recovery()
+        .map_err(|_| unavailable())?;
+    let authority = state
+        .authority_commits()
+        .current_authority(realm_id)
+        .await?
+        .ok_or_else(unavailable)?;
+    let stream = arkret_wire::CommitStreamRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    if snapshot.realm_id != *realm_id
+        || authority.service_id != *destination
+        || authority.generation != snapshot.governance_generation
+        || !snapshot
+            .visible_stream_heads
+            .iter()
+            .any(|head| head.stream_ref == stream)
+    {
+        return Err(unavailable());
+    }
+    let selector = arkret_wire::CurrentSelector::MlsGroup {
+        scope_ref: event.scope_ref.clone(),
+    };
+    for arkret_wire::CurrentState::Value {
+        selector: found,
+        source_stream_ref,
+        value,
+        ..
+    } in &snapshot.current_state_entries
+    {
+        if found == &selector {
+            let group: arkret_wire::MlsGroupValue =
+                serde_json::from_value(value.clone()).map_err(|_| unavailable())?;
+            if source_stream_ref != &stream || group.effective_scope != event.scope_ref {
+                return Err(unavailable());
+            }
+            return Ok(group);
+        }
+    }
+    Err(coland_storage::MlsSendGateRefusal::NotActivated
+        .into_conflict()
+        .into())
+}
+
 /// Freeze root custody sources before computing any producer body evidence.
 async fn content_backup_public_evidence(
     state: &AppState,
     destination: &DidCoreId,
     event: &Event,
+    reader: Option<&arkret_wire::AccountId>,
 ) -> ServiceResult<Option<coland_storage::ContentBackupSourcePublicEvidence>> {
     use arkret_models_collaboration::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
     if state
@@ -1082,11 +1148,17 @@ async fn content_backup_public_evidence(
         return Ok(None);
     }
     let missing = || temporarily_unavailable("content source public MLS evidence is unavailable");
-    let group = state
+    let group = match state
         .mls_groups()
         .held_current_value(&event.scope_ref)
         .await?
-        .ok_or_else(missing)?;
+    {
+        Some(group) => group,
+        None => {
+            let account = reader.ok_or_else(missing)?;
+            group_from_member_snapshot(state, destination, event, account).await?
+        }
+    };
     let original = state
         .event_queries()
         .canonical_event(group.current_mls_commit_event_ref.as_str())
@@ -1151,6 +1223,15 @@ pub(crate) async fn content_backup_sources(
     destination: &DidCoreId,
     events: &[&Event],
 ) -> ServiceResult<Option<Vec<arkret_models_collaboration::content_history::ContentBackupSource>>> {
+    content_backup_sources_for_reader(state, destination, events, None).await
+}
+
+async fn content_backup_sources_for_reader(
+    state: &AppState,
+    destination: &DidCoreId,
+    events: &[&Event],
+    reader: Option<&arkret_wire::AccountId>,
+) -> ServiceResult<Option<Vec<arkret_models_collaboration::content_history::ContentBackupSource>>> {
     use arkret_event_draft::EventContentEnvelopesExt as _;
     use ed25519_dalek::Signer as _;
     if events.is_empty() || events.len() > 2 {
@@ -1170,7 +1251,8 @@ pub(crate) async fn content_backup_sources(
         let method = state
             .service_verification_method("notary-key")
             .map_err(ServiceError::internal)?;
-        let public_evidence = content_backup_public_evidence(state, destination, event).await?;
+        let public_evidence =
+            content_backup_public_evidence(state, destination, event, reader).await?;
         let draft = state
             .authority_commits()
             .prepare_content_backup_source(
@@ -1224,13 +1306,27 @@ async fn forward_self_event_inner(
     // particular, a revoked/pending/fenced producer must leave no queued
     // Event behind at the forwarding Station.
     let material = forwarded_mls_public_material(state, &submission.event).await?;
+    let snapshot_reader = session.and_then(|session| {
+        let event = &submission.event;
+        let grant = session.session_grant.as_ref()?;
+        let producer = event.account_device_producer().ok()??;
+        (event.kind == arkret_wire::EventKind::MessageCreate
+            && session.human_device_id()? == producer.device_id.as_str()
+            && grant.account_id == producer.account_id)
+            .then_some(&grant.account_id)
+    });
     let mut request = PeerAuthorityForwardEventRequestBody {
         branch:
             arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: submission.clone(),
         mls_group_state_material: material,
-        content_backup_sources: content_backup_sources(state, governance, &[&submission.event])
-            .await?,
+        content_backup_sources: content_backup_sources_for_reader(
+            state,
+            governance,
+            &[&submission.event],
+            snapshot_reader,
+        )
+        .await?,
         producer_device_evidence: None,
         producer_agent_evidence: None,
         successor_device_evidence: if submission.event.kind

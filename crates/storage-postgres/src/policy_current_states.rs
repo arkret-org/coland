@@ -275,6 +275,10 @@ async fn require_complete_policy_stream(
     .bind::<diesel::sql_types::Nullable<Text>,_>(head.map(|h| h.commit_id.as_str()))
     .get_result::<Present>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if !complete {
+        tracing::warn!(
+            disclosure_check = "incomplete_management_history",
+            "member disclosure check unavailable"
+        );
         return Err(refused(
             "complete Agent management governance history is unavailable",
         ));

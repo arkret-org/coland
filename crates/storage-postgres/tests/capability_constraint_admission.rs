@@ -1403,7 +1403,11 @@ async fn committed_plain_message_proves_the_encryption_condition_on_its_own_sele
     let read = || async {
         let MemberCommittedEventRead::Read(view) = store
             .committed_event_for_member(event_id, &reader, &ordinary_realm::station())
-            .await.unwrap() else { panic!("a readable Commit must survive withholding") };
+            .await
+            .unwrap()
+        else {
+            panic!("a readable Commit must survive withholding")
+        };
         assert_eq!(view.commit().event_ref, *event_id);
         matches!(*view, CommittedEventView::Full(_))
     };

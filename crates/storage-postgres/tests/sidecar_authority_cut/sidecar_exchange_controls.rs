@@ -476,7 +476,7 @@ async fn assert_archived_fact(
 
 #[tokio::test]
 async fn owner_private_business_rows_retain_their_distinct_signed_facts() {
-    super::fixture_step(super::fixture_future(|| positive_business_case())).await;
+    super::fixture_step(super::fixture_future(positive_business_case)).await;
 }
 
 async fn positive_business_case() {

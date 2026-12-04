@@ -235,5 +235,5 @@ async fn initial_schema_rejects_every_other_backup_class() {
         .await
         .unwrap()
         .unwrap();
-    assert_closed_absent_state(&state, &account, &head);
+    assert_closed_absent_state(&state, &account, head);
 }

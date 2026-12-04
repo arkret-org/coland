@@ -151,12 +151,14 @@ jobs:
           import sys
           out=Path(sys.argv[1])
           contents=(out/'agent_pcr_profile_live.log').read_text(errors='replace')
-          stages = ('original_welcome_consumed','replacement_inventory','external_commit','remove_old_leaf','both_verified_rosters')
+          stages = ('original_welcome_opened','founder_roster_received','joining_agent_roster_received','original_welcome_consumed','replacement_inventory','external_commit','remove_old_leaf','both_verified_rosters')
           reached = [s for s in stages if 'authorized_roster_stage='+s in contents]
           contexts = {'governor adds the original runtime with H': 'initial_add_or_consume',
                       'private runtime KeyPackage upload': 'keypackage_upload',
-                      'read the Sidecar roster at the accepted Add': 'initial_roster_read',
-                      'read the Sidecar genesis material for the accepted roster': 'initial_roster_material',
+                      'read the founder roster at the accepted Add': 'founder_roster_read',
+                      'read the joining_agent roster at the accepted Add': 'joining_agent_roster_read',
+                      'read the founder genesis material for the accepted roster': 'founder_roster_material',
+                      'read the joining_agent genesis material for the accepted roster': 'joining_agent_roster_material',
                       'consume the private Welcome after durable MLS restore': 'welcome_consume',
                       'home member verifies the governing MLS Genesis': 'genesis_anchor',
                       'issued replacement runtime reads its own native recovery cut': 'replacement_cut',
@@ -176,6 +178,19 @@ jobs:
           test -s "$out/positions.json" || result=1
           echo "$result" > "$out/exit-code.txt"
           exit "$result"
+      - name: Retain the native case as soon as it completes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: roster-native-position-evidence
+          path: |
+            ${{ runner.temp }}/0927-receipt/authorized-flow.json
+            ${{ runner.temp }}/0927-receipt/positions.json
+            ${{ runner.temp }}/0927-receipt/disclosure-checks.txt
+            ${{ runner.temp }}/0927-receipt/libtest.json
+            ${{ runner.temp }}/0927-receipt/sources.json
+            ${{ runner.temp }}/0927-receipt/products.sha256
+            ${{ runner.temp }}/0927-receipt/exit-code.txt
       - name: Run the coverage regression and strict Clippy against the pinned products
         if: always()
         shell: bash

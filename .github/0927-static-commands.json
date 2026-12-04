@@ -1,0 +1,54 @@
+{
+  "commands_sha256": "f160a14bf9c4ea01508387c06a5244bcfb4272e97fe918261fce93aec3ccaf62",
+  "rust": "1.100.0",
+  "rustc_commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "tasks": {
+    "119-0": {
+      "repo": "inkson",
+      "cargo": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--keep-going",
+        "-j1",
+        "--features",
+        "spec-conformance",
+        "--",
+        "-D",
+        "warnings"
+      ]
+    },
+    "119-3": {
+      "repo": "inkson",
+      "cargo": [
+        "cargo",
+        "check",
+        "--locked",
+        "--target",
+        "wasm32-unknown-unknown",
+        "--no-default-features",
+        "--features",
+        "web",
+        "--lib",
+        "-j1"
+      ]
+    },
+    "119-6": {
+      "repo": "garth",
+      "cargo": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--keep-going",
+        "-j1",
+        "--",
+        "-D",
+        "warnings"
+      ]
+    }
+  }
+}

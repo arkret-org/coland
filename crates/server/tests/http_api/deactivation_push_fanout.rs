@@ -116,7 +116,12 @@ fn no_gateway_configured_completes_locally_without_partial() {
     run_on_test_runtime(
         "no_gateway_configured_completes_locally_without_partial",
         || async {
-            let state = coland_test_support::app_state(test_config());
+            let state = coland_test_support::app_state(
+                coland_test_support::with_account_projection_channel(
+                    test_config(),
+                    ACCOUNT_REGISTER_BEARER,
+                ),
+            );
             let admin = dev_token(state.clone()).await;
             let _token = register_account(
                 state.clone(),

@@ -2896,7 +2896,7 @@ async fn revalidate_content_inputs_in_connection(
         .ok_or_else(|| unavailable("future material has no accepted producer"))?;
         if full.event.realm_id != welcome.realm_id
             || full.event.scope_ref != welcome.effective_scope
-            || !crate::committed_disclosure::full_event_for_member_in_connection(
+            || !crate::committed_disclosure::full_welcome_event_for_member_in_connection(
                 &mut *conn, &full, &actor, at,
             )
             .await
@@ -2930,17 +2930,24 @@ async fn revalidate_content_inputs_in_connection(
             .ok_or_else(|| unavailable("controller is not an Account"))?;
         let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
 
-        Box::pin(require_delivery_policy_in_connection(
-            &mut *conn,
-            &welcome.realm_id,
-            owner,
-            account,
-            AgentPolicyOperation::Deliver,
-            CapabilityActionId::EventRead,
-            &resources,
-            at,
-        ))
-        .await?;
+        if !direct_delivery_in_connection(conn, &welcome.realm_id).await? {
+            let policies = crate::policy_current_states::read_welcome_management_policies(
+                conn,
+                &welcome.realm_id,
+                owner,
+            )
+            .await?;
+            crate::agent_management_admission::require_content_policy(
+                &policies,
+                &welcome.realm_id,
+                owner,
+                account,
+                AgentPolicyOperation::Deliver,
+                CapabilityActionId::EventRead,
+                &resources,
+                at,
+            )?;
+        }
     }
     Box::pin(revalidate_committed_events_in_connection(
         &mut *conn,

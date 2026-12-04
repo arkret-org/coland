@@ -406,8 +406,10 @@ async fn read_with_authority(
         event: target_event,
     };
     if authority == ScopeReadAuthority::Member {
-        let visible = if source_peer.is_none() && tenure.service_id != issuer.as_str() {
-            crate::committed_disclosure::replicated_mls_target_visible(conn, &target_full, caller)
+        let visible = if tenure.service_id != issuer.as_str()
+            || (source_peer.is_some() && caller.as_account_id().is_some())
+        {
+            crate::committed_disclosure::mls_target_visible(conn, &target_full, caller, source_peer)
                 .await?
         } else {
             matches!(

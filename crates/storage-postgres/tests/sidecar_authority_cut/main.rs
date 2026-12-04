@@ -13826,7 +13826,23 @@ async fn private_agent_enrollment_after(
         realm_id: prior.event.realm_id.clone(),
         sidecar_id: sidecar.clone(),
     };
-    let at = prior.commit.committed_at.max(accepted_at) + chrono::Duration::milliseconds(1);
+    let home_head = PgAuthorityCommitStore { pool: pool.clone() }
+        .held_stream_head_commit(&arkret_wire::CommitStreamRef::Realm {
+            realm_id: prior.event.realm_id.clone(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let at = prior
+        .commit
+        .committed_at
+        .max(home_head.committed_at)
+        .max(accepted_at)
+        + chrono::Duration::milliseconds(1);
+    // Admission checks accepted Agent ownership against the hosting Station's clock.
+    if let Ok(delay) = (at - chrono::Utc::now()).to_std() {
+        tokio::time::sleep(delay).await;
+    }
     let event = ordinary_realm::event_for_actor(
         EventKind::SidecarMemberState,
         scope.clone(),

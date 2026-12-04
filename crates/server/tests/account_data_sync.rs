@@ -372,7 +372,7 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
             Some(json!({"set_event":arkret_wire::EventAdmissionSubmission::new(event.clone())})),
         )
         .await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::OK);
     let position = persistence
         .account_data()
         .latest_change_position(&holder)
@@ -510,7 +510,7 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
             Some(body.clone()),
         )
         .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(status, StatusCode::OK, "{created}");
     assert_eq!(created["revision"], 1, "{created}");
     assert_eq!(created["content"], set.payload["body"], "{created}");
 

@@ -16,7 +16,6 @@ use arkret_models_identity::account::{
 };
 use coland_http::error::AppError;
 use coland_services::identity::{AccountDataState, FindAgentControllerQuery, IdentityService};
-use salvo::http::StatusCode;
 use salvo::oapi::endpoint;
 use salvo::oapi::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
@@ -420,7 +419,6 @@ async fn put_account_data(
     aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
-    res: &mut Response,
     account_data_key: PathParam<String>,
     body: JsonBody<AccountDataReplaceRequestBody>,
 ) -> JsonResult<AccountDataEntry> {
@@ -479,13 +477,6 @@ async fn put_account_data(
         ));
     }
 
-    let existed = state
-        .account_data()
-        .entry(&account_key, &account_data_key)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .is_some_and(|record| !record.tombstone);
-
     // The accepted row is the signed write itself, so an exact retry answers
     // with the value it wrote even after a later revision replaced it.
     let updated_at = body
@@ -525,9 +516,6 @@ async fn put_account_data(
         "accepted",
     )
     .await;
-    if !existed {
-        res.status_code(StatusCode::CREATED);
-    }
     json_ok(entry_from(record))
 }
 

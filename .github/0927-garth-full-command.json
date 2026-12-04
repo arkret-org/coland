@@ -1,0 +1,11 @@
+{
+  "repo": "garth",
+  "cargo": [
+    "cargo",
+    "test",
+    "--workspace",
+    "--locked",
+    "-j1",
+    "--no-fail-fast"
+  ]
+}

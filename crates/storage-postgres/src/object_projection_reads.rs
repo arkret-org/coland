@@ -1027,7 +1027,9 @@ mod tests {
     async fn projection_delivery_rechecks_output_absence_fields_and_owner_membership() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
-        let realm = RealmId::new("ak:realm:ARQRpvtCGBgQfVQzTK4_Hgbg0D0HSnc3gPCvXOQUICir").unwrap();
+        let genesis =
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [24; 32]);
+        let realm = RealmId::from_event_id(&genesis);
         let station = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let owner = arkret_wire::AccountId::new(
             arkret_wire::DidCoreId::new("ak:did_core:web:owner.example").unwrap(),
@@ -1053,6 +1055,17 @@ mod tests {
             .bind::<Text,_>(&key).bind::<Jsonb,_>(&source_json)
             .bind::<Jsonb,_>(serde_json::json!({"stream_ref":source_json}))
             .bind::<Timestamptz,_>(now).execute(&mut *conn).await.unwrap();
+        // This is a native Realm cut. Keep the controller independent of both
+        // members so projection access continues to depend on their membership.
+        diesel::sql_query("INSERT INTO realm_authority_root_current_states(realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref,current_commit_id,current_stream_position,updated_at) VALUES($1,$2,0,0,$3,$4,0,$5)")
+            .bind::<Text, _>(realm.as_str())
+            .bind::<Jsonb, _>(serde_json::to_value(ActorId::service(owner.station_id.clone())).unwrap())
+            .bind::<Text, _>(genesis.as_str())
+            .bind::<Text, _>(commit.as_str())
+            .bind::<Timestamptz, _>(now)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
         for member in [&actor, &owner_actor] {
             diesel::sql_query("INSERT INTO member_state_current_states(realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,'join',$3,0,$4,$5)")
                 .bind::<Text,_>(realm.as_str()).bind::<Text,_>(member.to_string())

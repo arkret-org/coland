@@ -84,7 +84,12 @@ jobs:
           export COTEST_COLAND_DATABASE_URL="$DATABASE_URL"
           export COTEST_SERVICE_LOG_DIR="$out/services"
           mkdir -p "$COTEST_SERVICE_LOG_DIR"
-          (cd "$JOINT/coland" && cargo +1.99.0 build --locked -j2 --bin coland --bin coland-keystore-snapshot) > "$out/station-build.log" 2>&1 || { tail -60 "$out/station-build.log"; exit 1; }
+          export COTEST_SUT_MODE=process
+          export COTEST_SUT_MANIFEST="$JOINT/coland/Cargo.toml"
+          export COTEST_ARTIFACT_DIR="$out"
+          station_build=(cargo +1.99.0 build --locked -j2 --features conformance-harness --bin coland --bin coland-keystore-snapshot)
+          echo "${station_build[*]}" > "$out/station-build.command"
+          (cd "$JOINT/coland" && "${station_build[@]}") > "$out/station-build.log" 2>&1 || { tail -60 "$out/station-build.log"; exit 1; }
           export COLAND_BIN="$CARGO_TARGET_DIR/debug/coland"
           export COLAND_KEYSTORE_SNAPSHOT_BIN="$CARGO_TARGET_DIR/debug/coland-keystore-snapshot"
           sha256sum "$COLAND_BIN" "$COLAND_KEYSTORE_SNAPSHOT_BIN" > "$out/products.sha256"

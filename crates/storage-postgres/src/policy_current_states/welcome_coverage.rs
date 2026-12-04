@@ -132,6 +132,7 @@ pub(super) async fn covers_policy_history(
     let originals=sql_query(
         "SELECT c.stream_position AS pos,c.commit_id AS id,c.previous_commit_ref AS prev,e.kind,
          COALESCE(c.commit_json->>'realm_id'=$1 AND c.commit_json->'stream_ref'=$2
+         AND c.governance_generation=$3 AND c.commit_json->>'governance_generation'=c.governance_generation::text
          AND c.commit_json->>'stream_position'=c.stream_position::text
          AND c.commit_json->>'commit_id'=c.commit_id AND c.commit_json->>'previous_commit_ref' IS NOT DISTINCT FROM c.previous_commit_ref
          AND e.state='committed' AND e.realm_id=$1 AND e.envelope->>'event_id'=c.commit_json->>'event_ref'
@@ -140,7 +141,9 @@ pub(super) async fn covers_policy_history(
          OR (c.stream_position>0 AND e.envelope->>'realm_id'=$1 AND e.envelope->'scope_ref'=$2)),false) AS valid
          FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 ORDER BY c.stream_position DESC",
-    ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&source_json).load::<Original>(&mut *conn)
+    ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&source_json)
+    .bind::<BigInt,_>(i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?)
+    .load::<Original>(&mut *conn)
     .await.map_err(PersistenceError::database)?;
     // Gaps break predecessor evidence. A lower original must then have its
     // own signed revision, or descend from another independently signed node.

@@ -72,7 +72,7 @@ jobs:
           echo "$code" > "$out/build-exit-code.txt"
           tail -60 "$out/build.log"
           if (( code )); then exit "$code"; fi
-          binary=$(jq -sre '[.[]|select(.reason=="compiler-artifact" and .target.name=="conformance_vectors" and .target.kind==["test"] and .profile.test==true)|.executable]|if length==1 then .[0] else error("expected a single conformance fixture binary") end' "$out/build.jsonl")
+          binary=$(jq -sre --arg manifest "$JOINT/cotest/Cargo.toml" '[.[]|select(.manifest_path==$manifest and .reason=="compiler-artifact" and .target.name=="conformance_vectors" and .target.kind==["test"] and .profile.test==true)|.executable]|if length==1 then .[0] else error("expected a single conformance fixture binary") end' "$out/build.jsonl")
           sha256sum "$binary" > "$out/binary.sha256"
           code=0
           while read -r testname scenario; do

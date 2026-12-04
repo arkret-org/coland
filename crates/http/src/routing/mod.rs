@@ -14,10 +14,9 @@ pub(crate) mod events;
 pub mod extensions;
 pub mod federation;
 pub(crate) mod identity;
-pub(crate) mod session_budget;
-pub use session_budget::confirm_budget_operation;
 pub(crate) mod interop;
 pub(crate) mod invites;
+pub(crate) mod session_budget;
 // G3.S1: MLS lifecycle (KeyPackage claim, Welcome to-device, commit_epoch).
 pub(crate) mod mls;
 pub(crate) mod organizations;

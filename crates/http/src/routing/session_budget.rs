@@ -10,7 +10,6 @@ use crate::state::AppState;
 async fn call(
     state: &AppState,
     operation: &SessionBudgetOperation,
-    path: &str,
 ) -> Result<SessionBudgetCheck, ()> {
     let Some(channel) = state.config().internal_authority_channel.as_ref() else {
         return Err(());
@@ -26,7 +25,7 @@ async fn call(
     // Derive only a fixed product path from this registered authority origin.
     let url = reqwest::Url::parse(channel.controller_gate_url())
         .map_err(|_| ())?
-        .join(path)
+        .join(SessionBudgetOperation::CHECK_PATH)
         .map_err(|_| ())?;
     let (url, client) = super::identity::auth_grant_dpop::introspection_http_client(
         url.as_str(),
@@ -48,14 +47,10 @@ async fn call(
     if let SessionBudgetCheck::Current {
         operation: returned,
         started_at,
-        activity_at,
         checked_at,
         expires_at,
     } = &response
-        && (returned != operation
-            || started_at > activity_at
-            || activity_at > checked_at
-            || checked_at >= expires_at)
+        && (returned != operation || started_at > checked_at || checked_at >= expires_at)
     {
         return Err(());
     }
@@ -83,7 +78,7 @@ pub(crate) async fn prepare(
         event_id: event.event_id.clone(),
         event_kind: event.kind.clone(),
     };
-    let observation = match call(state, &operation, SessionBudgetOperation::CHECK_PATH).await {
+    let observation = match call(state, &operation).await {
         Ok(SessionBudgetCheck::Inactive) => {
             return Err(ServiceError::Conflict(
                 "capability_denied: presenting issuer session is inactive".into(),
@@ -96,15 +91,4 @@ pub(crate) async fn prepare(
         operation,
         observation,
     }))
-}
-
-/// A terminal issuer decision disposes of the pending notification without advancing activity.
-pub async fn confirm_budget_operation(
-    state: &AppState,
-    operation: &SessionBudgetOperation,
-) -> bool {
-    matches!(
-        call(state, operation, SessionBudgetOperation::CONFIRM_PATH).await,
-        Ok(SessionBudgetCheck::Current { .. } | SessionBudgetCheck::Inactive)
-    )
 }

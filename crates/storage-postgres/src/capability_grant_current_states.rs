@@ -52,6 +52,14 @@ pub(crate) struct CapabilityGrantCurrentStateReadRow {
     pub(crate) value: serde_json::Value,
 }
 
+impl CapabilityGrantCurrentStateReadRow {
+    pub(crate) fn retired(&self) -> bool {
+        arkret_models_collaboration::governance::grant_constraint::has_retired_session_constraint(
+            &self.value,
+        )
+    }
+}
+
 #[derive(QueryableByName)]
 pub(crate) struct RealmAuthorityRootReadRow {
     #[diesel(sql_type = Text)]
@@ -1280,6 +1288,7 @@ async fn materialize_capability_grant_inner(
             conn, event, &body, commit.committed_at,
         )).await?;
         let context = arkret_policy::grant_authority::GrantAdmissionContext {
+            session_budget: None,
             accepting_commit: commit,
             current_root: &owned_root,
             max_lifetime_ms: max_authority_lifetime_in_connection(conn, &event.realm_id).await?,
@@ -1316,6 +1325,9 @@ async fn materialize_capability_grant_inner(
     .map_err(PersistenceError::database)?;
     let mut rows = BTreeMap::new();
     for row in locked_rows {
+        if row.retired() {
+            continue;
+        }
         let record = decode_row(row)?;
         if rows.insert(record.grant_id, record.value).is_some() {
             return Err(corrupt("duplicate Capability Grant current row"));
@@ -1356,7 +1368,9 @@ async fn materialize_capability_grant_inner(
     // No narrower pair policy is registered by this implementation. Native
     // temporal parent bounds remain exact per action/resource in the SDK;
     // unsupported critical temporal semantics are refused, never ignored.
+    let session = coland_storage::session_budget::SessionBudgetAdmission::for_event(event);
     let context = arkret_policy::grant_authority::GrantAdmissionContext {
+        session_budget: session.as_ref().and_then(|s| s.observation.as_deref()),
         accepting_commit: commit,
         current_root: &current_root,
         max_lifetime_ms,
@@ -1736,6 +1750,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
         .await
         .map_err(PersistenceError::database)?
         .into_iter()
+        .filter(|row| !row.retired())
         .map(decode_row)
         .collect()
     }
@@ -1750,6 +1765,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
         .await
         .map_err(PersistenceError::database)?
         .into_iter()
+        .filter(|row| !row.retired())
         .map(decode_row)
         .collect()
     }
@@ -1770,6 +1786,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
         .await
         .map_err(PersistenceError::database)?
         .into_iter()
+        .filter(|row| !row.retired())
         .map(decode_row)
         .collect()
     }

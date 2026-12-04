@@ -335,6 +335,9 @@ pub(crate) async fn require_installation_source(
         .bind::<Text,_>(event.realm_id.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut grants = std::collections::BTreeMap::new();
     for row in rows {
+        if row.retired() {
+            continue;
+        }
         let row = decode_row(row)?;
         grants.insert(row.grant_id, row.value);
     }
@@ -501,6 +504,9 @@ async fn business_basis_source(
         .bind::<Text,_>(event.realm_id.as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut grants = std::collections::BTreeMap::new();
     for row in rows {
+        if row.retired() {
+            continue;
+        }
         let row = decode_row(row)?;
         grants.insert(row.grant_id, row.value);
     }

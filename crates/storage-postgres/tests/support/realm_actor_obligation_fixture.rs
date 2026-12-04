@@ -48,6 +48,15 @@ async fn obligation_terminal_child(
             constraint.allowed_managed_actor_roles.clear();
         }
     }
+    // This terminal is exercised by a verified RealmDevice, with no Account
+    // session. Even a zero session duration cannot close that business path.
+    child.constraints.push(
+        serde_json::from_value(json!({
+            "constraint_kind":"temporal", "effect":"allow",
+            "max_session_duration":"PT0S", "evaluation_class":"external"
+        }))
+        .unwrap(),
+    );
     let signer = Ed25519PayloadSigner::new(
         applet_service_signing_key(&package.webhook_signature_policy.key_ref),
         applet_service_did(package),
@@ -619,10 +628,7 @@ where
         (initial, before.clone()),
         (other_initial, other_before.clone()),
     ] {
-        for table in [
-            "mls_roster_add_claims",
-            "mls_recipient_claim_winners",
-        ] {
+        for table in ["mls_roster_add_claims", "mls_recipient_claim_winners"] {
             initial.as_object_mut().unwrap().remove(table);
             prepared.as_object_mut().unwrap().remove(table);
         }
@@ -634,7 +640,11 @@ where
     assert!(
         observed,
         "native operation missed its writer before expiry: {:?}",
-        response.as_ref().ok().map(|(status, body)| (status.as_u16(), body.get("type"), body.get("detail")))
+        response.as_ref().ok().map(|(status, body)| (
+            status.as_u16(),
+            body.get("type"),
+            body.get("detail")
+        ))
     );
     assert!(
         authenticated_before_wait.unwrap_or(true),

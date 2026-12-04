@@ -491,6 +491,9 @@ async fn current_binding(
         .bind::<Text,_>(scope.realm_id().as_str()).load::<CapabilityGrantCurrentStateReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut grants = std::collections::BTreeMap::new();
     for row in rows {
+        if row.retired() {
+            continue;
+        }
         let row = decode_row(row)?;
         grants.insert(row.grant_id, row.value);
     }

@@ -1,0 +1,96 @@
+name: 0927 operation registry gate
+on:
+  push:
+    branches: [acceptance/0927-candidate-image-builds]
+    paths:
+      - .github/0927-operation-registry-sources.json
+      - .github/workflows/0927-operation-registry.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Verify the real operation registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-operation-registry-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Prepare hosted runner and Linux development libraries
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          rustup toolchain install 1.99.0 --profile minimal
+          df -h .
+      - name: Run and verify each registered KAT
+        run: |
+          set -euo pipefail
+          cd "$JOINT/cotest"
+          out="$RUNNER_TEMP/0927-receipt"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
+          export COTEST_SPEC_ROOT="$JOINT/arkret-spec"
+          export COTEST_SPEC_ARTIFACTS_ROOT="$COTEST_SPEC_ROOT/spec/v1/artifacts"
+          sha256sum Cargo.lock Cargo.toml > "$out/manifests.sha256"
+          cargo +1.99.0 --version --verbose > "$out/toolchain.txt"
+          args=(test --workspace --locked -j2 --test operation_registry_gate --no-run --message-format=json-render-diagnostics)
+          printf 'cargo +1.99.0 %s\n' "${args[*]}" > "$out/command.txt"
+          set +e
+          cargo +1.99.0 "${args[@]}" > "$out/build.jsonl" 2> "$out/build.log"
+          code=$?
+          set -e
+          echo "$code" > "$out/build-exit-code.txt"
+          tail -60 "$out/build.log"
+          if (( code )); then exit "$code"; fi
+          binary=$(jq -sre --arg manifest "$JOINT/cotest/Cargo.toml" '[.[]|select(.manifest_path==$manifest and .reason=="compiler-artifact" and .target.name=="operation_registry_gate" and .target.kind==["test"] and .profile.test==true)|.executable]|if length==1 then .[0] else error("expected a single conformance fixture binary") end' "$out/build.jsonl")
+          sha256sum "$binary" > "$out/binary.sha256"
+          set +e
+          "$binary" current_workspace_operation_registry_gate_passes --exact --nocapture --test-threads=1 > "$out/exact.log" 2>&1
+          exact=$?
+          "$binary" --nocapture --test-threads=1 > "$out/all.log" 2>&1
+          all=$?
+          set -e
+          echo "$exact" > "$out/exact.exit-code"
+          echo "$all" > "$out/all.exit-code"
+          cat "$out/exact.log" "$out/all.log"
+          test "$exact" = 0 && test "$all" = 0 || exit 1
+          grep -Fxq "test current_workspace_operation_registry_gate_passes ... ok" "$out/exact.log"
+          grep -Fq "test result: ok. 1 passed; 0 failed;" "$out/exact.log"
+          grep -Fxq "test request_line_prefixes_keep_their_registered_method_and_resource ... ok" "$out/all.log"
+          grep -Fq "test result: ok. 12 passed; 0 failed;" "$out/all.log"
+      - name: Retain KAT evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: operation-registry-gate
+          path: ${{ runner.temp }}/0927-receipt/
+          if-no-files-found: warn
+          retention-days: 14

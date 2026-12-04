@@ -165,17 +165,19 @@ async fn full_event_for_member(
             PersistenceError::Conflict("failed_precondition: controller account unavailable".into())
         })?;
         let resources = crate::agent_management_admission::event_content_resources(&row.event)?;
-        let policies = if welcome {
+        let policy_snapshot = if welcome {
             crate::policy_current_states::read_welcome_management_policies(
                 conn,
                 &row.event.realm_id,
                 owner,
             )
-            .await?
+            .await
         } else {
-            crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(conn, &row.event.realm_id).await?
+            crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(conn, &row.event.realm_id).await
         };
-        crate::agent_management_admission::require_content_policy(
+        policy_snapshot
+            .and_then(|policies| {
+                crate::agent_management_admission::require_content_policy(
             &policies,
             &row.event.realm_id,
             owner,
@@ -185,12 +187,13 @@ async fn full_event_for_member(
             &resources,
             at,
         )
-        .inspect_err(|_| {
-            tracing::warn!(
-                disclosure_check = "content_policy",
-                "member disclosure check unavailable"
-            )
-        })?;
+            })
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "content_policy",
+                    "member disclosure check unavailable"
+                )
+            })?;
         if matches!(
             row.commit.stream_ref,
             arkret_wire::CommitStreamRef::Realm { .. }

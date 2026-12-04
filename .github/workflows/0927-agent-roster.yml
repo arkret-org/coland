@@ -62,7 +62,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler postgresql-client
           rustup toolchain install 1.99.0 --profile minimal
           df -h .
-      - name: Build the pinned Station and issuer and run the original remote roster case
+      - name: Build the pinned Station and issuer and run the current-endpoint remote roster case
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
@@ -116,12 +116,12 @@ jobs:
             if [[ ! -s "$out/positions.json" ]]; then echo "Position receipt unavailable"; fi
             if (( code )) || ! grep -Fq "test $selector ... " "$out/$target.log" || ! grep -Fq "test result: ok. 1 passed; 0 failed;" "$out/$target.log"; then result=1; fi
           done <<'CASES'
-          agent_pcr_profile_live replacement_runtime_recovers_its_remote_realm_roster
+          agent_pcr_profile_live current_agent_endpoints_complete_remote_recovery_roster
           CASES
           db 'select datname from pg_database order by datname' > "$out/databases-after.txt"
           docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"
           if [[ $(wc -l < "$out/created-databases.txt") -lt 2 ]]; then result=1; fi
-          if ! jq -e '.cargo_exit_code == 0 and ([.invocations[].tests[]] == [{"name":"replacement_runtime_recovers_its_remote_realm_roster","status":"passed"}])' "$out/libtest.json"; then result=1; fi
+          if ! jq -e '.cargo_exit_code == 0 and ([.invocations[].tests[]] == [{"name":"current_agent_endpoints_complete_remote_recovery_roster","status":"passed"}])' "$out/libtest.json"; then result=1; fi
           python3 - "$COTEST_SERVICE_LOG_DIR" "$out/disclosure-checks.txt" <<'PYTHON'
           from pathlib import Path
           import collections, json, sys
@@ -142,9 +142,30 @@ jobs:
                   key = messages.get(fields.get("message"))
                   label = fields.get(key) if key else None
                   if isinstance(label, str) and label.replace("_", "").isalpha():
-                      role = {"sidecar-owning-h": "home", "sidecar-governing-g": "governor"}.get(path.stem, "other")
+                      role = {"sidecar-owning-h": "home", "sidecar-governor-g": "governor"}.get(path.stem, "other")
                       counts[f"{role} {key}={label}"] += 1
           Path(sys.argv[2]).write_text("".join(f"{k} {v}\n" for k, v in sorted(counts.items())))
+          PYTHON
+          python3 - "$out" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          out=Path(sys.argv[1])
+          contents=(out/'agent_pcr_profile_live.log').read_text(errors='replace')
+          stages = ('original_welcome_consumed','replacement_inventory','external_commit','remove_old_leaf','both_verified_rosters')
+          reached = [s for s in stages if 'authorized_roster_stage='+s in contents]
+          contexts = {'governor adds the original runtime with H': 'initial_add_or_consume',
+                      'private runtime KeyPackage upload': 'keypackage_upload',
+                      'read the Sidecar roster at the accepted Add': 'initial_roster_read',
+                      'read the Sidecar genesis material for the accepted roster': 'initial_roster_material',
+                      'consume the private Welcome after durable MLS restore': 'welcome_consume',
+                      'home member verifies the governing MLS Genesis': 'genesis_anchor',
+                      'issued replacement runtime reads its own native recovery cut': 'replacement_cut',
+                      'native Agent preparation remained pending': 'replacement_preparation',
+                      'remote Agent inventory item': 'inventory_entry',
+                      'runtime recovery Commit was not accepted': 'recovery_commit',
+                      'runtime recovery roster omitted its native signer evidence': 'roster_signer'}
+          failures=[label for marker,label in contexts.items() if marker in contents]
+          (out/'authorized-flow.json').write_text(__import__('json').dumps({'stages':reached,'failure_contexts':failures},indent=2)+'\n')
           PYTHON
           test -s "$out/positions.json" || result=1
           echo "$result" > "$out/exit-code.txt"
@@ -167,6 +188,7 @@ jobs:
         with:
           name: roster-position-evidence
           path: |
+            ${{ runner.temp }}/0927-receipt/authorized-flow.json
             ${{ runner.temp }}/0927-receipt/welcome-clippy.log
             ${{ runner.temp }}/0927-receipt/welcome-coverage-test.log
             ${{ runner.temp }}/0927-receipt/positions.json

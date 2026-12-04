@@ -2357,12 +2357,27 @@ async fn require_forward_visibility(
         )),
         limit: 1,
     };
-    match state
-        .authority_commits()
+    let commits = state.authority_commits();
+    let view = commits
         .scan_stream_for_account(&request, account, &state.service_core_id())
-        .await
-        .map_err(temporary)?
-    {
+        .await;
+    // A forwarded MLS Commit can advance the held prefix before the reader's
+    // authorization snapshot reaches it. Re-establish the hosted reader's
+    // verified cut before repeating the same visibility check.
+    let view = match view {
+        Err(error)
+            if event.kind == arkret_wire::EventKind::MlsCommit
+                && error.conflict_code()
+                    == Some(coland_storage::ConflictCode::TemporarilyUnavailable) =>
+        {
+            crate::boxed_future(|| refresh_current_baseline(state, commit, Some(account))).await?;
+            commits
+                .scan_stream_for_account(&request, account, &state.service_core_id())
+                .await
+        }
+        other => other,
+    };
+    match view.map_err(temporary)? {
         coland_storage::AccountStreamScan::Page(page) if page.committed_events.len() == 1 => {
             match &page.committed_events[0] {
                 CommittedEventView::Full(full)

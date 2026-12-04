@@ -233,7 +233,7 @@ pub(super) async fn retained(
         .history_basis
         .as_ref()
         .ok_or_else(|| undisclosable("missing private history basis"))?;
-    if &basis.account_id != &reader.device.account_id {
+    if basis.account_id != reader.device.account_id {
         return Err(undisclosable("owner history belongs to another Account"));
     }
     let checked = crate::snapshot_disclosure_gate::owner_history_material(
@@ -429,7 +429,7 @@ pub(crate) async fn guard_frame(
                 serde_json::from_value(row.snapshot_json).map_err(PersistenceError::database)?;
             retained(held.connection(), reader, &old, issuer).await?;
             let signed = old.history_basis.as_ref().ok_or_else(rejected)?;
-            if &signed.stream_ref != &window.stream_ref
+            if signed.stream_ref != window.stream_ref
                 || signed.anchor_position != basis.anchor_position
                 || signed.anchor_commit_ref != basis.anchor_commit_ref
                 || basis.governance_generation != old.governance_generation
@@ -447,14 +447,13 @@ pub(crate) async fn guard_frame(
     {
         return Err(rejected());
     }
-    if let Some(base) = &detail.baseline {
-        if base.complete
+    if let Some(base) = &detail.baseline
+        && (base.complete
             || base.coverage.complete_for_authorized_streams
             || base.coverage.realm_id != *realm
-            || base.coverage.stream_heads != current.stream_heads
-        {
-            return Err(rejected());
-        }
+            || base.coverage.stream_heads != current.stream_heads)
+    {
+        return Err(rejected());
     }
     let delivered = detail.committed_events.as_deref().ok_or_else(rejected)?;
     let mut remaining = delivered;

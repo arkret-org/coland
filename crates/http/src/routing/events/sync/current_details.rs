@@ -476,12 +476,14 @@ fn round_robin(mut realms: Vec<RealmId>, last: Option<&str>) -> Vec<RealmId> {
     realms
 }
 
+struct FrozenWindow {
+    entry: RealmSyncEntry,
+    progress: AccountDetailProgress,
+    publication: Option<coland_storage::OwnerSidecarWindowPublication>,
+}
+
 enum Freeze {
-    Window(
-        Box<RealmSyncEntry>,
-        AccountDetailProgress,
-        Option<coland_storage::OwnerSidecarWindowPublication>,
-    ),
+    Window(Box<FrozenWindow>),
     Unavailable(RealmDetailErrorCode),
 }
 
@@ -617,7 +619,11 @@ async fn freeze(
                 entry.baseline = None;
                 entry.current = None;
             }
-            Ok(Freeze::Window(Box::new(entry), progress, publication))
+            Ok(Freeze::Window(Box::new(FrozenWindow {
+                entry,
+                progress,
+                publication,
+            })))
         }
         Ok(None) => Ok(Freeze::Unavailable(RealmDetailErrorCode::NotFound)),
         Err(coland_services::ServiceError::SchemaViolation(reason)) => {
@@ -881,14 +887,19 @@ pub(super) async fn frame(
                 )
                 .await
                 {
-                    Ok(Freeze::Window(mut entry, mut progress, publication)) => {
+                    Ok(Freeze::Window(window)) => {
+                        let FrozenWindow {
+                            mut entry,
+                            mut progress,
+                            publication,
+                        } = *window;
                         *owner_publication = publication;
                         if private.is_some() && streams_limited {
                             entry.streams_limited = Some(true);
                             progress.streams_limited = true;
                         }
                         positions.insert(realm.to_string(), progress);
-                        entries.insert(realm.to_string(), *entry);
+                        entries.insert(realm.to_string(), entry);
                         last_realm = Some(realm.to_string());
                         delivered_window = true;
                         // One atomic window per frame keeps every window

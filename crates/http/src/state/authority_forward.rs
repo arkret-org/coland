@@ -1079,7 +1079,7 @@ async fn group_from_member_snapshot(
     let arkret_wire::ScopeRef::Realm { realm_id } = &event.scope_ref else {
         return Err(unavailable());
     };
-    if realm_id != &event.realm_id || &account.station_id != &state.service_core_id() {
+    if realm_id != &event.realm_id || account.station_id != state.service_core_id() {
         return Err(unavailable());
     }
     let snapshot =

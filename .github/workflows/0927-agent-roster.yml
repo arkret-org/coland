@@ -1,7 +1,7 @@
-name: 0927 replacement Agent remote Realm roster
+name: 0927 remote roster accepted position audit
 on:
   push:
-    branches: [acceptance/0927-candidate-image-builds]
+    branches: [acceptance/0927-roster-position-audit]
     paths:
       - .github/0927-agent-roster-sources.json
       - .github/workflows/0927-agent-roster.yml
@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler postgresql-client
           rustup toolchain install 1.99.0 --profile minimal
           df -h .
       - name: Build the pinned Station and issuer and run the original remote roster case
@@ -91,6 +91,7 @@ jobs:
           "$RUNNER_TEMP/roster-venv/bin/pip" -q install -r scripts/requirements-isolation.txt
           export COTEST_PYTHON_BIN="$RUNNER_TEMP/roster-venv/bin/python"
           export PATH="$RUNNER_TEMP/roster-venv/bin:$PATH"
+          export COTEST_ROSTER_POSITION_RECEIPT="$out/positions.json"
           export COLAND_LOG_FORMAT=json
           export COTEST_SERVICE_LOG_DIR="$RUNNER_TEMP/roster-service-logs"
           mkdir -p "$COTEST_SERVICE_LOG_DIR"
@@ -112,7 +113,7 @@ jobs:
             code=$?
             set -e
             echo "$code" > "$out/$target.exit-code"
-            tail -40 "$out/$target.log"
+            if [[ ! -s "$out/positions.json" ]]; then echo "Position receipt unavailable"; fi
             if (( code )) || ! grep -Fq "test $selector ... " "$out/$target.log" || ! grep -Fq "test result: ok. 1 passed; 0 failed;" "$out/$target.log"; then result=1; fi
           done <<'CASES'
           agent_pcr_profile_live replacement_runtime_recovers_its_remote_realm_roster
@@ -145,13 +146,24 @@ jobs:
                       counts[f"{role} {key}={label}"] += 1
           Path(sys.argv[2]).write_text("".join(f"{k} {v}\n" for k, v in sorted(counts.items())))
           PYTHON
+          test -s "$out/positions.json" || result=1
           echo "$result" > "$out/exit-code.txt"
           exit "$result"
       - name: Retain native results and Station logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: agent-roster
-          path: ${{ runner.temp }}/0927-receipt/
+          name: roster-position-evidence
+          path: |
+            ${{ runner.temp }}/0927-receipt/positions.json
+            ${{ runner.temp }}/0927-receipt/disclosure-checks.txt
+            ${{ runner.temp }}/0927-receipt/sources.json
+            ${{ runner.temp }}/0927-receipt/libtest.json
+            ${{ runner.temp }}/0927-receipt/products.sha256
+            ${{ runner.temp }}/0927-receipt/toolchain.txt
+            ${{ runner.temp }}/0927-receipt/postgres-version.txt
+            ${{ runner.temp }}/0927-receipt/agent_pcr_profile_live.command
+            ${{ runner.temp }}/0927-receipt/agent_pcr_profile_live.exit-code
+            ${{ runner.temp }}/0927-receipt/exit-code.txt
           if-no-files-found: warn
           retention-days: 14

@@ -128,7 +128,13 @@ pub(crate) async fn full_event_for_member_in_connection(
                 caller,
                 at,
             )
-            .await?
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "owned_controller",
+                    "member disclosure check unavailable"
+                )
+            })??
     {
         let agent = caller.as_account_id().ok_or_else(|| {
             PersistenceError::Conflict("failed_precondition: Agent account unavailable".into())
@@ -147,7 +153,13 @@ pub(crate) async fn full_event_for_member_in_connection(
             &resources,
             at,
         )
-        .await?;
+        .await
+        .inspect_err(|_| {
+            tracing::warn!(
+                disclosure_check = "content_policy",
+                "member disclosure check unavailable"
+            )
+        })??;
         if matches!(
             row.commit.stream_ref,
             arkret_wire::CommitStreamRef::Realm { .. }
@@ -157,7 +169,13 @@ pub(crate) async fn full_event_for_member_in_connection(
                 &row.event.realm_id,
                 &controller,
             )
-            .await?
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "controller_history_floor",
+                    "member disclosure check unavailable"
+                )
+            })??
             else {
                 return Ok(false);
             };
@@ -171,14 +189,32 @@ pub(crate) async fn full_event_for_member_in_connection(
                 &row.event.realm_id,
                 recipient,
             )
-            .await?
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "membership_cut",
+                    "member disclosure check unavailable"
+                )
+            })??
             .require_membership_read_constraints_in_connection(conn, &row.event, at)
-            .await?;
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "membership_constraints",
+                    "member disclosure check unavailable"
+                )
+            })??;
         }
         // Membership-derived visibility is intersected on the same bytes,
         // not replaced with an explicit event.read capability requirement.
         if !crate::boxed_future(|| member_event_visible_in_connection(conn, row, &controller, at))
-            .await?
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "controller_visibility",
+                    "member disclosure check unavailable"
+                )
+            })??
         {
             return Ok(false);
         }
@@ -198,7 +234,14 @@ pub(crate) async fn full_event_for_member_in_connection(
             return Err(error);
         }
     }
-    crate::boxed_future(|| member_event_visible_in_connection(conn, row, caller, at)).await
+    crate::boxed_future(|| member_event_visible_in_connection(conn, row, caller, at))
+        .await
+        .inspect_err(|_| {
+            tracing::warn!(
+                disclosure_check = "member_visibility",
+                "member disclosure check unavailable"
+            )
+        })
 }
 
 pub(crate) fn ordinary_agent_read_ceiling(

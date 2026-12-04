@@ -3594,11 +3594,13 @@ async fn acquire_owned_delivery_guard(
             (actor.clone(), Some(source)),
             (ActorId::account(controller_account_id.clone()), None),
         ] {
-            let cut = Box::pin(crate::realm_authorization_cut::RealmAuthorizationCut::read(
-                guard.connection(),
-                realm,
-                &recipient,
-            ))
+            let cut = Box::pin(
+                crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
+                    guard.connection(),
+                    realm,
+                    &recipient,
+                ),
+            )
             .await?;
             if recipient == actor {
                 if input

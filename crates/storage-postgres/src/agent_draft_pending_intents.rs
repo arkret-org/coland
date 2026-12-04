@@ -425,6 +425,17 @@ pub(crate) async fn commit_agent_draft_pending_intent_in_connection(
 
 #[async_trait::async_trait]
 impl AgentDraftPendingIntentStore for PgAgentDraftPendingIntentStore {
+    async fn expire_for_controller(
+        &self,
+        controller_account_id: &arkret_wire::AccountId,
+        protocol_time: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        expire_available(&mut conn, &controller_account_id.to_string(), protocol_time).await
+    }
+
     async fn get_by_source_event(
         &self,
         controller_account_id: &arkret_wire::AccountId,

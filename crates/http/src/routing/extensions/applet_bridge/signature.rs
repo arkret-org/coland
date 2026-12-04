@@ -539,7 +539,6 @@ async fn verify_inbound_applet_service_signature(
 
     let native_only = !transaction.events.is_empty()
         && transaction.signals.is_empty()
-        && transaction.committed_events.is_empty()
         && transaction
             .events
             .iter()

@@ -355,7 +355,6 @@ async fn pending_agent_handshake_reads(
     principal: &std::sync::Arc<pcr_genesis::PcrGenesisFixture>,
     head: &coland_storage::AuthorityCommitTransaction,
     project_parent: &coland_storage::AuthorityCommitTransaction,
-    sidecar: &SidecarId,
     sidecar_genesis: &arkret_wire::EventId,
     agent: &AccountId,
     checks: PendingHandshakeChecks,
@@ -368,7 +367,7 @@ async fn pending_agent_handshake_reads(
     let principal = principal.clone();
     let head = head.clone();
     let project_parent = project_parent.clone();
-    let sidecar = sidecar.clone();
+    let sidecar = SidecarId::from_event_id(sidecar_genesis);
     let sidecar_genesis = sidecar_genesis.clone();
     let agent = agent.clone();
     // Await the independent fixture task so its poll frame is not nested in its caller.
@@ -1336,7 +1335,6 @@ async fn pending_sidecar_handshake_scenario(checks: PendingHandshakeChecks) {
         &principal,
         &join.authority_commit,
         parent,
-        &sidecar,
         &create.authority_commit.event.event_id,
         &agent,
         checks,
@@ -1968,7 +1966,6 @@ async fn consumed_sidecar_agent_scenario(
             &principal,
             &join.authority_commit,
             &project_parent,
-            &sidecar,
             &create.authority_commit.event.event_id,
             &agent,
             PendingHandshakeChecks::Full,

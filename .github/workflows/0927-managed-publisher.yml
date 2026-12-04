@@ -113,6 +113,8 @@ jobs:
           output.mkdir()
           runner["build_managed_applet_host"](output, os.environ.copy())
           PYTHON
+          export COTEST_NATIVE_OPERATION_EVIDENCE_DIR="$RUNNER_TEMP/private-observations"
+          mkdir -m 700 "$COTEST_NATIVE_OPERATION_EVIDENCE_DIR"
           result=0
           while read -r target selector; do
             args=(cargo +1.99.0 test --locked -j2 -p cotest --test "$target" "$selector" -- --exact --nocapture --test-threads=1)
@@ -127,6 +129,34 @@ jobs:
           done <<'CASES'
           native_operation_contracts applet_managed_service_verifies_installed_sources_and_signed_previews
           CASES
+          if (( result )); then
+            "$COTEST_PYTHON_BIN" - "$out/schema-diagnostics.json" <<'PYTHON'
+          import json, os, re, sys
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          from referencing import Registry
+          from referencing.jsonschema import DRAFT202012
+          root = Path(os.environ["COTEST_SPEC_ARTIFACTS_ROOT"])
+          docs = [json.loads(p.read_text()) for p in (root/"schemas").glob("*.json")]
+          registry = Registry().with_resources((d["$id"], DRAFT202012.create_resource(d)) for d in docs if "$id" in d)
+          ops = {r["operation_id"]:r for r in json.loads((root/"reports/operation-schema-index.json").read_text())["operations"]}
+          required = {r["operation_id"] for r in json.loads(Path("tests/fixtures/native-operation-contracts.json").read_text())["operations"]}
+          diagnostics = []
+          for p in Path(os.environ["COTEST_NATIVE_OPERATION_EVIDENCE_DIR"]).glob("attempt-applet-managed-signed-previews-*.json"):
+            for row in json.loads(p.read_text())["observations"]["exchanges"]:
+              op = row["operation_id"]
+              if op not in required: continue
+              for kind in ("request","response"):
+                descriptor = ops[op].get(kind) or {}
+                ref = descriptor.get("schema_ref")
+                if not ref: continue
+                doc, _, fragment = ref.partition("#")
+                uri = json.loads((root/doc).read_text())["$id"] + ("#"+fragment if fragment else "")
+                for e in Draft202012Validator({"$ref":uri}, registry=registry).iter_errors(row[kind+"_body"]):
+                  diagnostics.append({"operation":op,"side":kind,"keyword":e.validator,"schema":"/".join(str(k) for k in e.absolute_schema_path),"path":"/".join(str(k) if re.fullmatch(r"[a-z_]{1,60}|[0-9]{1,4}",str(k)) else "*" for k in e.absolute_path)})
+          Path(sys.argv[1]).write_text(json.dumps(diagnostics,indent=2)+"\n")
+          PYTHON
+          fi
           db 'select datname from pg_database order by datname' > "$out/databases-after.txt"
           docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"
           if [[ $(wc -l < "$out/created-databases.txt") -lt 2 ]]; then result=1; fi
@@ -148,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        repo: [bridges, coland]
+        repo: [bridges, coland, arkret-rust-sdk]
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: '0'
@@ -197,15 +227,18 @@ jobs:
           mkdir "$out"
           cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
           if [[ "$REPO" == bridges ]]; then
-            flags=(-p arkret-bridge-runtime --features managed-authoring)
+            flags=(-p arkret-bridge-runtime --features managed-authoring --lib)
             cases=(applet_configuration::tests::configuration_result_survives_reopen_without_resigning_or_disclosing_plaintext applet_configuration::tests::cancellation_fences_a_concurrent_execution_and_opaque_id_binds_the_full_intent)
+          elif [[ "$REPO" == arkret-rust-sdk ]]; then
+            flags=(-p arkret-models-integration --test applet_registration)
+            cases=(install_preview_has_only_package_and_authoring_basis)
           else
-            flags=(-p coland-http --features conformance-harness)
+            flags=(-p coland-http --features conformance-harness --lib)
             cases=(routing::extensions::applet_bridge::bot::tests::historical_bot_preview_reads_the_exact_signed_original)
           fi
           for name in "${cases[@]}"; do
             log="$out/${name##*::}.log"
-            args=(cargo +1.99.0 test --locked -j2 "${flags[@]}" --lib "$name" -- --exact --test-threads=1)
+            args=(cargo +1.99.0 test --locked -j2 "${flags[@]}" "$name" -- --exact --test-threads=1)
             printf '%q ' "${args[@]}" > "$log.command"
             if ! "${args[@]}" > "$log" 2>&1; then tail -60 "$log"; exit 1; fi
             grep -Fx "test $name ... ok" "$log"

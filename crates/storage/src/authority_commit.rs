@@ -1702,6 +1702,8 @@ pub struct AccountContentDeliveryInput {
     pub realm_link_reads: Vec<(arkret_models_collaboration::governance::realm_governance::RealmLinkList, Option<Vec<String>>)>,
     pub realm_exports: Vec<arkret_models_collaboration::governance::realm_governance::RealmExport>,
     pub snapshots: Vec<arkret_wire::RealmStateSnapshot>,
+    /// Set only for an Agent recipient queue page consisting entirely of MLS Welcomes.
+    pub agent_welcome_queue_page: bool,
     pub future_materials: Vec<arkret_wire::MlsWelcomeDelivery>,
     pub notifications:
         Vec<arkret_models_collaboration::sync_frames::account_subscribe::NotificationDelta>,

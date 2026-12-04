@@ -1693,11 +1693,9 @@ async fn transaction_endpoint(
             "managed Actor authoring completion is allowed only from Station to Applet",
         ));
     };
-    if transaction.events.is_empty() {
-        return Err(AppError::param_invalid(
-            "events must contain at least one event",
-        ));
-    }
+    transaction
+        .validate()
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
     // The route hoop verifies the per-delivery RFC 9421 source signature
     // against the raw canonical body before this typed extractor or any event
     // processing runs. A successful verification is consumed exactly once.

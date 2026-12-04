@@ -375,7 +375,7 @@ pub(super) async fn service_epoch_revoke_and_original_recovery(pool: PgPool) {
         applet_id: applet.clone(),
         source_id: native.package.service_id.clone(),
         events: vec![event_a.clone()],
-        committed_events: vec![],
+
         signals: vec![]
     });
     let a_identity = format!("epoch-original-A-{}", uuid::Uuid::now_v7());
@@ -615,7 +615,7 @@ pub(super) async fn service_epoch_revoke_and_original_recovery(pool: PgPool) {
         applet_id: applet,
         source_id: package_b.service_id.clone(),
         events: vec![revoke.clone()],
-        committed_events: vec![],
+
         signals: vec![]
     });
     let (status, value) = boxed_step(|| {

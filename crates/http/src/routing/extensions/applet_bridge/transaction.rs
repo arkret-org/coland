@@ -53,7 +53,7 @@ pub(super) async fn process_verified_transaction(
         }
     }
 
-    let event_count = transaction.events.len();
+    let item_count = transaction.events.len() + transaction.signals.len();
     let mut committed_event_refs = Vec::new();
     let mut rejected = Vec::new();
     for event in transaction.events {
@@ -102,13 +102,40 @@ pub(super) async fn process_verified_transaction(
         }
     }
 
+    for signal in &transaction.signals {
+        let result = async {
+            require_signal_installation(
+                state,
+                &transaction.applet_id,
+                &transaction.source_id,
+                &signal.scope_ref,
+            )
+            .await?;
+            crate::routing::events::sync::signal::submit_applet_signal(state, signal).await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, applet_id = %applet_id, "applet transaction Signal rejected");
+            rejected.push(AppletEventRejection {
+                event_id: None,
+                reason_code: arkret_wire::ReasonCode::from_wire(
+                    error
+                        .reason_code
+                        .as_deref()
+                        .unwrap_or_else(|| error.wire_code()),
+                ),
+                retry_after_ms: None,
+            });
+        }
+    }
+
     let outcome = if rejected.is_empty() {
         AppletTransactionResponseBody::Accepted {
             committed_event_refs,
             rejections: rejected,
             retry_after_ms: None,
         }
-    } else if rejected.len() == event_count {
+    } else if rejected.len() == item_count {
         AppletTransactionResponseBody::Rejected {
             rejections: rejected,
             retry_after_ms: None,
@@ -137,6 +164,55 @@ pub(super) async fn process_verified_transaction(
             AppError::internal("applet transaction replay store unavailable")
         })?;
     Ok(outcome)
+}
+
+pub(super) async fn require_signal_installation(
+    state: &AppState,
+    applet: &arkret_wire::AppletId,
+    service: &arkret_wire::DidCoreId,
+    scope: &arkret_wire::ScopeRef,
+) -> Result<(), AppError> {
+    use arkret_models_collaboration::applet_installation_authority::{
+        AppletAuthorityMaterialRequestBody, AppletInstallationCurrentBinding,
+    };
+    let record = super::record::applet_record(state, applet.as_str(), service.as_str(), scope)
+        .await?
+        .ok_or_else(|| {
+            AppError::capability_denied("Applet is not installed on this exact scope")
+                .with_wire_code("applet_registration_unauthorized")
+        })?;
+    super::record::ensure_not_revoked(&record)?;
+    // The internal, same-cut reader proves current instance/epoch, issuer and
+    // parent grant continuity. A stored install response alone is not authority.
+    let material = state
+        .persistence()
+        .applet_authority_material(
+            applet,
+            service,
+            &state.service_core_id(),
+            &AppletAuthorityMaterialRequestBody {
+                effective_scope: scope.clone(),
+                grant_ids: record
+                    .install_response
+                    .capability_grant_refs
+                    .iter()
+                    .take(64)
+                    .cloned()
+                    .collect(),
+            },
+        )
+        .await
+        .map_err(|error| AppError::capability_denied(error.to_string()))?;
+    if !matches!(
+        material.current_binding,
+        AppletInstallationCurrentBinding::Active { .. }
+    ) {
+        return Err(
+            AppError::capability_denied("Applet installation is not currently effective")
+                .with_wire_code("applet_revoked"),
+        );
+    }
+    Ok(())
 }
 
 async fn durable_transaction_event_ref(
@@ -233,6 +309,13 @@ fn queue_full_outcome(
                 ),
                 retry_after_ms: Some(QUEUE_FULL_RETRY_AFTER_MS),
             })
+            .chain(transaction.signals.iter().map(|_| AppletEventRejection {
+                event_id: None,
+                reason_code: arkret_wire::ReasonCode::from_wire(
+                    arkret_wire::ReasonCode::QUEUE_FULL,
+                ),
+                retry_after_ms: Some(QUEUE_FULL_RETRY_AFTER_MS),
+            }))
             .collect(),
         retry_after_ms: Some(QUEUE_FULL_RETRY_AFTER_MS),
     }
@@ -318,7 +401,7 @@ mod backpressure_tests {
                     event
                 })
                 .collect(),
-            committed_events: Vec::new(),
+
             signals: Vec::new(),
         };
 

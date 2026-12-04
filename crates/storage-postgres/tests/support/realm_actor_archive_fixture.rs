@@ -590,7 +590,7 @@ pub(super) async fn fixture_select_native_series(
                 applet_id: service.package.applet_id.clone(),
                 source_id: service.package.service_id.clone(),
                 events: vec![event.clone()],
-                committed_events: vec![],
+
                 signals: vec![],
             },
         ),

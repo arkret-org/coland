@@ -277,7 +277,7 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
         applet_id: applet.clone(),
         source_id: native.package.service_id.clone(),
         events: vec![event_a.clone()],
-        committed_events: vec![],
+
         signals: vec![],
     });
     let body_bytes = arkret_canonical::canonical_json_bytes(&wire_body).unwrap();

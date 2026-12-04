@@ -334,7 +334,7 @@ async fn business_terminal_child(
                 applet_id: package.applet_id.clone(),
                 source_id: package.service_id.clone(),
                 events: vec![event],
-                committed_events: vec![],
+
                 signals: vec![],
             }),
             &format!("realm-mls-business-child-{child_id}"),

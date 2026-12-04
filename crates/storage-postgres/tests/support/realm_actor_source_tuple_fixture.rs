@@ -339,7 +339,7 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         applet_id: applet.clone(),
         source_id: package.service_id.clone(),
         events: vec![e1, e2],
-        committed_events: vec![],
+
         signals: vec![],
     };
     let body = json!(transaction);

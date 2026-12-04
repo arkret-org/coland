@@ -44,6 +44,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 use super::ordinary_realm;
+mod delivery_observation;
 
 /// A product consumer supplies its own reply and restart assertions.
 #[async_trait::async_trait(?Send)]
@@ -2220,6 +2221,7 @@ mod realm_native_fixture {
         unavailable_principals: Arc<Mutex<std::collections::BTreeSet<String>>>,
         configuration_response_fault: Arc<Mutex<Option<ConfigurationResponseFault>>>,
         completion_handler: Arc<Mutex<Option<CompletionHandler>>>,
+        transaction_observations: Arc<Mutex<Vec<Value>>>,
         stop: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
@@ -2291,6 +2293,8 @@ mod realm_native_fixture {
             let response_fault = configuration_response_fault.clone();
             let completion_handler = Arc::new(Mutex::new(None::<CompletionHandler>));
             let served_completion = completion_handler.clone();
+            let transaction_observations = Arc::new(Mutex::new(Vec::<Value>::new()));
+            let received_transactions = transaction_observations.clone();
             let service_resolution = Arc::new(Mutex::new(fixture_applet_service_history(&package)));
             let served_service_resolution = service_resolution.clone();
             let resolution_path =
@@ -2315,6 +2319,7 @@ mod realm_native_fixture {
                     let unavailable_resources = unavailable_resources.clone();
                     let response_fault = response_fault.clone();
                     let served_completion = served_completion.clone();
+                    let received_transactions = received_transactions.clone();
                     let service_resolution = served_service_resolution.clone();
                     let resolution_path = resolution_path.clone();
                     let runtime = runtime.clone();
@@ -2387,6 +2392,9 @@ mod realm_native_fixture {
                                     .map(|value|value.to_str().unwrap().to_owned()).unwrap_or_else(||"application/json".into());
                                 (response.status_code.unwrap_or(StatusCode::OK), response.take_bytes(None).await.unwrap(),content_type)
                             });
+                            if path == "/_arkret/edge/applet/transactions" {
+                                received_transactions.lock().unwrap().push(super::delivery_observation::received(&bytes[..header_end+length], status.as_u16(), &endpoint));
+                            }
                             if path == "/_arkret/edge/applet/configuration" && status.is_success() {
                                 let fault = response_fault.lock().unwrap().take();
                                 if let Some(fault) = fault {
@@ -2446,6 +2454,7 @@ mod realm_native_fixture {
                 unavailable_principals,
                 configuration_response_fault,
                 completion_handler,
+                transaction_observations,
                 stop,
                 thread: Some(thread),
             }
@@ -9039,6 +9048,63 @@ mod realm_native_fixture {
                 .unwrap()
         );
         assert_eq!(sink.attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let signal_observation = boxed_step(|| {
+            super::delivery_observation::send_human_signal(
+                &factory.fixture,
+                &mut human_group,
+                &content_scope,
+                &plaintext.strand_id,
+            )
+        })
+        .await;
+        boxed_step(|| {
+            coland_http::state::deliver_pending_applet_completions(&factory.fixture.state)
+        })
+        .await
+        .unwrap();
+        let transaction_observations = native.transaction_observations.lock().unwrap().clone();
+        assert!(
+            transaction_observations
+                .iter()
+                .any(|row| row["authoring_context"] == true
+                    && row["status"]
+                        .as_u64()
+                        .is_some_and(|status| (200..300).contains(&status))),
+            "actual Bridge HTTP management receiver must accept a real authoring_context"
+        );
+        assert!(
+            transaction_observations.iter().all(|row| row["events"] == 0
+                && row["committed_events"] == 0
+                && row["signals"] == 0),
+            "group content must never reach the management destination"
+        );
+        assert!(
+            boxed_step(|| device.client().signal_subscribe_frames())
+                .await
+                .is_err(),
+            "unregistered managed Device Signal subscription must fail closed"
+        );
+        let accepted_content = factory
+            .fixture
+            .state
+            .test_persistence()
+            .authority_commits()
+            .committed_event(&sink.event.event_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let observation = json!({
+            "applet_id": id, "service_id": package.service_id, "effective_scope": content_scope,
+            "actor_id": actor, "actor_role": candidate.actor_role, "device_id": device.device_id,
+            "device_event_id": sink.event.event_id, "device_commit_id": accepted_content.commit.commit_id,
+            "device_content_delivery_attempts": sink.attempts.load(std::sync::atomic::Ordering::SeqCst),
+            "device_content_successes": 1, "device_station": factory.fixture.state.config().public_base_url,
+            "management_exchanges": transaction_observations, "signal_observation": signal_observation,
+            "management_event_count": 0, "management_commit_count": 0, "management_signal_count": 0,
+            "unregistered_device_signal_subscription": "rejected"
+        });
+        super::delivery_observation::publish(&observation, if bot { "bot" } else { "ghost" });
+
         let mut outbound = plaintext;
         outbound.content.as_mut().unwrap().body = "Native Ghost to human".into();
         let external =
@@ -9784,6 +9850,10 @@ native_boundary_entry!(realm_native_exact_current_floor, ExactCurrentFloor);
 
 pub async fn realm_bridge_runtime(pool: PgPool) {
     realm_native_fixture::run_bridge(pool, false, false, false, None).await;
+}
+
+pub async fn realm_bot_delivery_audit(pool: PgPool) {
+    realm_native_fixture::run_bridge(pool, false, true, false, None).await;
 }
 
 pub async fn realm_native_backup_custody(pool: PgPool) {

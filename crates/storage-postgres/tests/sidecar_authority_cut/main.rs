@@ -1322,13 +1322,14 @@ async fn pending_sidecar_handshake_scenario(checks: PendingHandshakeChecks) {
     );
     let join = ordinary_realm::source_request(&pool, join).await;
     uow.commit_event(join.clone()).await.unwrap();
-    let enrollment = Box::pin(private_agent_enrollment(
+    let enrollment = Box::pin(private_agent_enrollment_after(
         &pool,
         &create,
         &sidecar,
         &agent,
         arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join,
         None,
+        join.authority_commit.commit.committed_at,
     ))
     .await;
     let owner_cut = read(&pool, realm_id, &sidecar, controller)
@@ -1990,13 +1991,14 @@ async fn consumed_sidecar_agent_scenario(future_case: Option<OwnedWelcomeCase>) 
     let controller = &principal.history.account;
     let realm_id = &create.authority_commit.event.realm_id;
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
-    let enrollment = Box::pin(private_agent_enrollment(
+    let enrollment = Box::pin(private_agent_enrollment_after(
         &pool,
         &create,
         &sidecar,
         &agent,
         arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join,
         None,
+        join.authority_commit.commit.committed_at,
     ))
     .await;
     let (head, mut group, mut tracker) = fixture_future(|| {
@@ -13797,13 +13799,34 @@ async fn private_agent_enrollment(
     membership: arkret_models_collaboration::events_payloads::sidecar::SidecarMembership,
     prior_enrollment: Option<arkret_wire::EventId>,
 ) -> coland_storage::EventCommitRequest {
+    Box::pin(private_agent_enrollment_after(
+        pool,
+        previous,
+        sidecar,
+        agent,
+        membership,
+        prior_enrollment,
+        previous.authority_commit.commit.committed_at,
+    ))
+    .await
+}
+
+async fn private_agent_enrollment_after(
+    pool: &coland_storage_postgres::PgPool,
+    previous: &coland_storage::EventCommitRequest,
+    sidecar: &SidecarId,
+    agent: &AccountId,
+    membership: arkret_models_collaboration::events_payloads::sidecar::SidecarMembership,
+    prior_enrollment: Option<arkret_wire::EventId>,
+    accepted_at: chrono::DateTime<chrono::Utc>,
+) -> coland_storage::EventCommitRequest {
     use arkret_models_collaboration::events_payloads::sidecar::SidecarMemberStatePayload;
     let prior = &previous.authority_commit;
     let scope = arkret_wire::ScopeRef::Sidecar {
         realm_id: prior.event.realm_id.clone(),
         sidecar_id: sidecar.clone(),
     };
-    let at = prior.commit.committed_at + chrono::Duration::milliseconds(1);
+    let at = prior.commit.committed_at.max(accepted_at) + chrono::Duration::milliseconds(1);
     let event = ordinary_realm::event_for_actor(
         EventKind::SidecarMemberState,
         scope.clone(),

@@ -1632,7 +1632,7 @@ pub struct OwnerSidecarHistoryReader {
 
 #[derive(Clone, Debug)]
 pub enum SidecarHistoryHolder {
-    Controller(HumanPcrHistoryReader),
+    Controller(Box<HumanPcrHistoryReader>),
     Agent {
         account: arkret_wire::AccountId,
         controller: arkret_wire::AccountId,

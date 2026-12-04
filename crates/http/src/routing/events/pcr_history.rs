@@ -150,7 +150,7 @@ pub(crate) async fn owner_reader(
         if &device.account_id != account {
             return Err(unavailable());
         }
-        coland_storage::SidecarHistoryHolder::Controller(device)
+        coland_storage::SidecarHistoryHolder::Controller(Box::new(device))
     } else {
         return Ok(None);
     };

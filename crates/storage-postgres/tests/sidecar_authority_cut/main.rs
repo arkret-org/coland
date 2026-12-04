@@ -3063,7 +3063,8 @@ async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_coordinates()
                 ),
                 credential_expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
                 account_status_observation: native_status.observations.into_iter().next(),
-            },
+            }
+            .into(),
         ),
         station_history: historical_station.history.clone(),
     };

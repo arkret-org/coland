@@ -1220,7 +1220,7 @@ async fn disclosure_facts_in_connection(
         };
         message_streams.insert(
             message_id.clone(),
-            message_creation_stream(conn, realm_id, message_id).await?,
+            message_scope_stream(conn, realm_id, message_id).await?,
         );
     }
     // A reaction set shares its target Message's exact scope
@@ -1238,7 +1238,7 @@ async fn disclosure_facts_in_connection(
             .map_err(|_| rejected("a non-Message reaction target has no disclosure rule"))?;
         if let std::collections::btree_map::Entry::Vacant(entry) = message_streams.entry(message_id)
         {
-            let stream = message_creation_stream(conn, realm_id, entry.key()).await?;
+            let stream = message_scope_stream(conn, realm_id, entry.key()).await?;
             entry.insert(stream);
         }
     }
@@ -1366,14 +1366,14 @@ async fn disclosure_facts_in_connection(
 }
 
 #[derive(QueryableByName)]
-struct MessageCreationScopeRow {
+struct MessageScopeRow {
     #[diesel(sql_type = diesel::sql_types::Jsonb)]
     envelope: serde_json::Value,
     #[diesel(sql_type = diesel::sql_types::Jsonb)]
     stream_ref: serde_json::Value,
 }
 
-async fn message_creation_stream(
+async fn message_scope_stream(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     message_id: &arkret_wire::MessageId,
@@ -1388,22 +1388,60 @@ async fn message_creation_stream(
     )
     .bind::<diesel::sql_types::Binary, _>(token.to_vec())
     .bind::<Text, _>(realm_id.as_str())
-    .get_result::<MessageCreationScopeRow>(&mut *conn)
+    .get_result::<MessageScopeRow>(&mut *conn)
     .await
     .optional()
-    .map_err(PersistenceError::database)?
-    .ok_or_else(|| rejected("Message current has no accepted creation"))?;
+    .map_err(PersistenceError::database)?;
+    let (row, expected_kind) = match row {
+        Some(row) => (row, arkret_wire::EventKind::MessageCreate),
+        None => {
+            // A SinceJoin replica may hold a full accepted revision while the
+            // creation original is below its floor. A Message's revision chain
+            // has one immutable authority stream (strand-and-message §9.5.1).
+            // Only use the exact local current carrier from this verified
+            // replica and governing tenure. The governing Station still
+            // supplies the signed reader-specific Snapshot and history floor.
+            let revision = sql_query(
+                "SELECT e.envelope,c.stream_ref FROM message_revision_current_states r \
+                 JOIN realm_commits c ON c.realm_id=r.realm_id AND c.commit_id=r.current_commit_id \
+                    AND c.stream_position=r.current_stream_position \
+                 JOIN canonical_events e ON e.pk=c.event_pk AND e.realm_id=c.realm_id \
+                 JOIN realm_authorities g ON g.realm_id=c.realm_id AND g.generation=c.governance_generation \
+                    AND g.authority_ref=c.commit_json->'authority_ref' \
+                 JOIN replica_authorization_cuts cut ON cut.realm_id=c.realm_id AND cut.source_stream_ref=c.stream_ref \
+                    AND cut.snapshot_stream_position IS NOT NULL \
+                    AND (cut.head_stream_position>c.stream_position OR (cut.head_stream_position=c.stream_position \
+                         AND cut.head_commit_id=c.commit_id)) \
+                 WHERE r.realm_id=$1 AND r.message_id=$2 AND e.state='committed' AND e.kind='ak.message.revise' \
+                    AND e.envelope->'payload'=r.value AND e.envelope #>> '{payload,message_id}'=$2 \
+                    AND c.commit_json->>'event_ref'=e.envelope->>'event_id' AND c.commit_json->'stream_ref'=c.stream_ref \
+                    AND EXISTS (SELECT 1 FROM replica_stream_anchors a WHERE a.realm_id=c.realm_id \
+                         AND a.anchor_commit_id IS NOT NULL AND a.member_account_id->>'station_id'<>g.service_id)",
+            )
+            .bind::<Text, _>(realm_id.as_str())
+            .bind::<Text, _>(message_id.as_str())
+            .get_result::<MessageScopeRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?
+            .ok_or_else(|| rejected("Message current has no accepted creation or verified current revision"))?;
+            (revision, arkret_wire::EventKind::MessageRevise)
+        }
+    };
     let event: arkret_wire::Event =
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let stream: CommitStreamRef =
         serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
-    if event.event_id != event_id
+    if event.kind != expected_kind
+        || (expected_kind == arkret_wire::EventKind::MessageCreate && event.event_id != event_id)
         || event.realm_id != *realm_id
         || CommitStreamRef::from_scope(&event.scope_ref, None)
             .map_err(PersistenceError::database)?
             != stream
     {
-        return Err(rejected("Message creation is bound to a different stream"));
+        return Err(rejected(
+            "Message scope evidence is bound to a different stream",
+        ));
     }
     Ok(stream)
 }
@@ -1438,7 +1476,7 @@ async fn call_creation_fact(
     )
     .bind::<diesel::sql_types::Binary, _>(token.to_vec())
     .bind::<Text, _>(realm_id.as_str())
-    .get_result::<MessageCreationScopeRow>(&mut *conn)
+    .get_result::<MessageScopeRow>(&mut *conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?

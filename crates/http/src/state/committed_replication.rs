@@ -195,6 +195,34 @@ async fn verified_replicated_welcomes(
     Ok(verified)
 }
 
+/// A group change invalidates incrementally projected authorization. Install
+/// the governing full-recovery snapshot for the existing hosted reader before
+/// publishing newly received private material.
+async fn prepare_welcome_baseline(
+    state: &AppState,
+    commit: &arkret_wire::RealmCommit,
+    welcomes: &[VerifiedMlsWelcome],
+) -> ServiceResult<()> {
+    if welcomes.is_empty() {
+        return Ok(());
+    }
+    if state
+        .authority_commits()
+        .replica_authorization_head(&commit.stream_ref)
+        .await?
+        .is_some_and(|head| {
+            head.stream_position > commit.stream_position
+                || (head.stream_position == commit.stream_position
+                    && head.commit_id == commit.commit_id)
+        })
+    {
+        return Ok(());
+    }
+    crate::boxed_future(|| super::replica_anchor::refresh_current_baseline(state, commit, None))
+        .await
+        .map_err(temporarily_unavailable)
+}
+
 async fn prepare_or_replicate_one(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
@@ -293,6 +321,7 @@ async fn prepare_or_replicate_one(
             // A replay may retain exact Genesis provenance or queue outstanding
             // Welcomes only after re-proving this authenticated peer's origin.
             if receipt.is_none() && item.join_admission_receipt_digest.is_none() {
+                prepare_welcome_baseline(state, commit, &welcomes).await?;
                 return state
                     .authority_commits()
                     .queue_replicated_welcomes(
@@ -375,6 +404,7 @@ async fn prepare_or_replicate_one(
     } else {
         CommittedReplicaRole::HeldStream
     };
+    prepare_welcome_baseline(state, commit, &welcomes).await?;
     let replica = CommittedReplica {
         join_admission_receipt_digest: item.join_admission_receipt_digest.clone(),
         local_service_id: state.service_core_id(),

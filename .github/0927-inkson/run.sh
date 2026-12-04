@@ -3,8 +3,7 @@ stage=$1
 cd "$JOINT/inkson"
 out="$RUNNER_TEMP/0927-receipt"
 mapfile -t args < <(jq -er --arg k "$stage" '.[$k].cargo[]' "$out/commands.json")
-runner=()
-if [[ "$stage" == 119-4 || "$stage" == 119-4a ]]; then runner=(python3 "$JOINT/cotest/scripts/run-native-rust-tests.py"); fi
+runner=(python3 "$JOINT/cotest/scripts/run-native-rust-tests.py")
 echo "${runner[*]} ${args[*]}" > "$out/$stage.command"
 set +e
 "${runner[@]}" "${args[@]}" > "$out/$stage.log" 2>&1

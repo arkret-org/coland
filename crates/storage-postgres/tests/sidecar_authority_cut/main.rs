@@ -349,6 +349,7 @@ async fn pending_agent_handshake_reads(
     sidecar: &SidecarId,
     sidecar_genesis: &arkret_wire::EventId,
     agent: &AccountId,
+    checks: PendingHandshakeChecks,
 ) -> (
     coland_storage::AuthorityCommitTransaction,
     arkret_mls::ArkretMlsGroup,
@@ -608,6 +609,20 @@ async fn pending_agent_handshake_reads(
                 realm_id: realm.clone(), stream_ref: stream.clone(),
                 direction: arkret_wire::StreamScanDirection::After(None), limit: 10,
             };
+            // The owner's existing personal stream remains readable while
+            // the independently desired Agent is still pending its first Add.
+            let owner_history = arkret_wire::StreamScanRequestBody {
+                direction: arkret_wire::StreamScanDirection::After(Some(head.commit.stream_position)),
+                ..request.clone()
+            };
+            assert!(matches!(
+                store.scan_stream_for_account(&owner_history, controller, &controller.station_id)
+                    .await.unwrap(),
+                AccountStreamScan::Page(page) if page.committed_events.len() == 3
+                    && matches!(&page.committed_events[2], CommittedEventView::Full(row)
+                        if row.event == context.authority_commit.event)
+            ));
+            if matches!(checks, PendingHandshakeChecks::OwnerHistory) { return; }
             // Desired alone does not authorize an endpoint which has no exact
             // accepted Add/Welcome/claim lineage in this singleton group.
             assert!(matches!(
@@ -654,15 +669,6 @@ async fn pending_agent_handshake_reads(
                 arkret_wire::CurrentState::Value { source_stream_ref, .. }
                     if source_stream_ref == &stream
             )));
-            // The owner's existing personal stream remains readable while
-            // the independently desired Agent is still pending its first Add.
-            assert!(matches!(
-                store.scan_stream_for_account(&arkret_wire::StreamScanRequestBody { direction: arkret_wire::StreamScanDirection::After(Some(head.commit.stream_position)), ..request.clone() }, controller, &controller.station_id)
-                    .await.unwrap(),
-                AccountStreamScan::Page(page) if page.committed_events.len() == 3
-                    && matches!(&page.committed_events[2], CommittedEventView::Full(row)
-                        if row.event == context.authority_commit.event)
-            ));
             let foreign = AccountId::new(agent.principal_id.clone(),
                 arkret_wire::DidCoreId::new("ak:did_core:web:wrong-sidecar-station.example").unwrap());
             assert!(matches!(
@@ -1188,15 +1194,33 @@ async fn case_pending_sidecar_handshake_reads_keep_content_private_and_reject_st
 
 // Construct the large scenario outside the harness Future's poll frame.
 fn boxed_pending_sidecar_handshake() -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    fixture_future(|| pending_sidecar_handshake_scenario(false))
+    fixture_future(|| pending_sidecar_handshake_scenario(PendingHandshakeChecks::Full))
 }
 
 #[tokio::test]
 async fn controller_reads_its_pending_private_sidecar_enrollment() {
-    fixture_step(fixture_future(|| pending_sidecar_handshake_scenario(true))).await;
+    fixture_step(fixture_future(|| {
+        pending_sidecar_handshake_scenario(PendingHandshakeChecks::Enrollment)
+    }))
+    .await;
 }
 
-async fn pending_sidecar_handshake_scenario(owner_enrollment_only: bool) {
+#[derive(Clone, Copy)]
+enum PendingHandshakeChecks {
+    Enrollment,
+    OwnerHistory,
+    Full,
+}
+
+#[tokio::test]
+async fn controller_reads_its_private_sidecar_handshake_history() {
+    fixture_step(fixture_future(|| {
+        pending_sidecar_handshake_scenario(PendingHandshakeChecks::OwnerHistory)
+    }))
+    .await;
+}
+
+async fn pending_sidecar_handshake_scenario(checks: PendingHandshakeChecks) {
     use coland_storage::AgentControlAdmissionWrite;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -1326,7 +1350,7 @@ async fn pending_sidecar_handshake_scenario(owner_enrollment_only: bool) {
         coland_storage::MemberCommittedEventRead::Read(view)
           if matches!(view.as_ref(), arkret_wire::CommittedEventView::Full(row) if &row.event == enrolled)
     ));
-    if owner_enrollment_only {
+    if matches!(checks, PendingHandshakeChecks::Enrollment) {
         return;
     }
     Box::pin(pending_agent_handshake_reads(
@@ -1337,8 +1361,12 @@ async fn pending_sidecar_handshake_scenario(owner_enrollment_only: bool) {
         &sidecar,
         &create.authority_commit.event.event_id,
         &agent,
+        checks,
     ))
     .await;
+    if matches!(checks, PendingHandshakeChecks::OwnerHistory) {
+        return;
+    }
     let renewed_at = key_commit.committed_at + chrono::TimeDelta::seconds(2);
     let mut renewed_authorization =
         sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, renewed_at);
@@ -1980,6 +2008,7 @@ async fn consumed_sidecar_agent_scenario(future_case: Option<OwnedWelcomeCase>) 
             &sidecar,
             &create.authority_commit.event.event_id,
             &agent,
+            PendingHandshakeChecks::Full,
         )
     })
     .await;

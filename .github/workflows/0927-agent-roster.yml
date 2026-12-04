@@ -141,7 +141,8 @@ jobs:
                   key = messages.get(fields.get("message"))
                   label = fields.get(key) if key else None
                   if isinstance(label, str) and label.replace("_", "").isalpha():
-                      counts[f"{key}={label}"] += 1
+                      role = {"sidecar-owning-h": "home", "sidecar-governing-g": "governor"}.get(path.stem, "other")
+                      counts[f"{role} {key}={label}"] += 1
           Path(sys.argv[2]).write_text("".join(f"{k} {v}\n" for k, v in sorted(counts.items())))
           PYTHON
           echo "$result" > "$out/exit-code.txt"

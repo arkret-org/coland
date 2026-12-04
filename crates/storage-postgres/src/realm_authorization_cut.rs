@@ -2505,13 +2505,15 @@ impl RealmAuthorizationCut {
             .effective_grants_with_owned_source(at, owned_source.clone())?
             .map(|(id, _)| id.clone())
             .collect();
-        ActorRealmAuthorization::from_source_cut(
+        let mut authorization = ActorRealmAuthorization::from_source_cut(
             self.actor.clone(),
             at,
             source_cut,
             ids,
             owned_source,
-        )
+        )?;
+        authorization.joined_member = self.actor_is_joined();
+        Ok(authorization)
     }
 
     /// Read-only consumers need the same dynamic ceiling as Event admission.

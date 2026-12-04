@@ -1,0 +1,88 @@
+name: 0927 integrated candidate compile
+on:
+  push:
+    branches: [acceptance/0927-candidate-image-builds]
+    paths:
+      - .github/0927-compile-sources.json
+      - .github/workflows/0927-candidate-check.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Check ${{ matrix.repo }} on native Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [cotest, coland]
+    env:
+      REPO: ${{ matrix.repo }}
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' .github/0927-compile-sources.json)
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Prepare hosted runner and Linux development libraries
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          rustup toolchain install 1.99.0 --profile minimal
+          df -h .
+      - name: Compile locked targets
+        run: |
+          set -euo pipefail
+          cd "$JOINT/$REPO"
+          mkdir -p "$RUNNER_TEMP/0927-receipt"
+          out="$RUNNER_TEMP/0927-receipt"
+          cp "$GITHUB_WORKSPACE/.github/0927-compile-sources.json" "$out/sources.json"
+          sha256sum Cargo.lock Cargo.toml > "$out/manifests.sha256"
+          cargo +1.99.0 --version --verbose > "$out/toolchain.txt"
+          if [[ "$REPO" == cotest ]]; then
+            args=(-p cotest --lib --tests)
+          else
+            args=(-p coland --bin coland --features conformance-harness)
+          fi
+          printf 'cargo +1.99.0 check --locked -j2 %s\n' "${args[*]}" > "$out/command.txt"
+          cat "$out/command.txt"
+          set +e
+          cargo +1.99.0 check --locked -j2 "${args[@]}" > "$out/check.log" 2>&1
+          code=$?
+          set -e
+          tail -n 120 "$out/check.log"
+          echo "$code" > "$out/exit-code.txt"
+          test -z "$(git diff --name-only HEAD)"
+          exit "$code"
+      - name: Retain compiler evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: compile-${{ matrix.repo }}
+          path: ${{ runner.temp }}/0927-receipt/
+          if-no-files-found: warn
+          retention-days: 14

@@ -88,7 +88,7 @@ jobs:
           export COTEST_SUT_MANIFEST="$JOINT/coland/Cargo.toml" COTEST_SUT_MODE=process RUST_MIN_STACK=33554432
           export ARKRET_SPEC_DIR="$JOINT/arkret-spec" ARKRET_SPEC_ARTIFACTS="$COTEST_SPEC_ARTIFACTS_ROOT"
           python3 -m venv "$RUNNER_TEMP/recording-venv"
-          "$RUNNER_TEMP/recording-venv/bin/pip" -q install -r scripts/requirements-isolation.txt
+          "$RUNNER_TEMP/recording-venv/bin/pip" -q install -r scripts/requirements-isolation.txt 'jsonschema>=4.18,<5'
           export COTEST_PYTHON_BIN="$RUNNER_TEMP/recording-venv/bin/python"
           export PATH="$RUNNER_TEMP/recording-venv/bin:$PATH"
           export COTEST_SERVICE_LOG_DIR="$RUNNER_TEMP/recording-service-logs"

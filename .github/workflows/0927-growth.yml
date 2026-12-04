@@ -1,0 +1,90 @@
+name: 0927 Bridges indexed journal growth
+on:
+  push:
+    branches: [acceptance/0927-candidate-image-builds]
+    paths:
+      - .github/0927-growth-sources.json
+      - .github/0927-growth-command.json
+      - .github/workflows/0927-growth.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Execute registered Linux KATs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-growth-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Prepare hosted runner and Linux development libraries
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          rustup toolchain install 1.100.0 --profile minimal
+          df -h .
+      - name: Run original growth test and verify all journal sizes
+        run: |
+          set -euo pipefail
+          cd "$JOINT/bridges"
+          out="$RUNNER_TEMP/0927-receipt"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
+          export COTEST_SPEC_ROOT="$JOINT/arkret-spec"
+          export COTEST_SPEC_ARTIFACTS_ROOT="$COTEST_SPEC_ROOT/spec/v1/artifacts"
+          sha256sum Cargo.lock Cargo.toml > "$out/manifests.sha256"
+          cargo +1.100.0 --version --verbose > "$out/toolchain.txt"
+          rustc --version --verbose > "$out/rustc.txt"
+          cp "$GITHUB_WORKSPACE/.github/0927-growth-command.json" "$out/command.json"
+          mapfile -t args < <(jq -er '.cargo[]' "$out/command.json")
+          name=file_authoring_store::tests::indexed_journal_growth_1000_10000_100000
+          command=(python3 -B "$JOINT/cotest/scripts/run-native-rust-tests.py" --libtest-report "$out/libtest.json" "${args[@]}")
+          echo "${command[*]}" > "$out/command.txt"
+          set +e
+          "${command[@]}" > "$out/check.log" 2>&1
+          code=$?
+          set -e
+          echo "$code" > "$out/exit-code.txt"
+          tail -35 "$out/check.log"
+          if (( code )); then exit "$code"; fi
+          jq -e --arg name "$name" '.cargo_exit_code==0 and (.invocations|length)==1 and .invocations[0].exit_code==0 and .invocations[0].tests==[{"name":$name,"status":"passed"}]' "$out/libtest.json"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$out/check.log"
+          test "$(grep -Eo 'records=(1000|10000|100000)\b' "$out/check.log" | xargs)" = 'records=1000 records=10000 records=100000'
+          sha256sum -c "$out/manifests.sha256"
+      - name: Retain KAT evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bridges-growth
+          path: ${{ runner.temp }}/0927-receipt/
+          if-no-files-found: warn
+          retention-days: 14

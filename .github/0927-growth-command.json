@@ -1,0 +1,17 @@
+{
+  "repo": "bridges",
+  "cargo": [
+    "cargo",
+    "test",
+    "--locked",
+    "-j1",
+    "-p",
+    "arkret-bridge-runtime",
+    "--lib",
+    "file_authoring_store::tests::indexed_journal_growth_1000_10000_100000",
+    "--",
+    "--exact",
+    "--ignored",
+    "--nocapture"
+  ]
+}

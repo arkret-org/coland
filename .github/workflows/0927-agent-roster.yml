@@ -149,12 +149,26 @@ jobs:
           test -s "$out/positions.json" || result=1
           echo "$result" > "$out/exit-code.txt"
           exit "$result"
+      - name: Run the coverage regression and strict Clippy against the pinned products
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
+          cd "$JOINT/coland"
+          out="$RUNNER_TEMP/0927-receipt"
+          rustup component add clippy --toolchain 1.99.0
+          cargo +1.99.0 clippy --locked -j2 -p coland-storage-postgres -p coland-http --lib -- -D warnings > "$out/welcome-clippy.log" 2>&1 || { tail -80 "$out/welcome-clippy.log"; exit 1; }
+          cargo +1.99.0 test --locked -j2 -p coland-storage-postgres --lib policy_current_states::welcome_coverage::tests::signed_hidden_prefix_and_connected_accepted_suffix_cover_every_position -- --exact > "$out/welcome-coverage-test.log" 2>&1 || { tail -80 "$out/welcome-coverage-test.log"; exit 1; }
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$out/welcome-coverage-test.log"
       - name: Retain native results and Station logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: roster-position-evidence
           path: |
+            ${{ runner.temp }}/0927-receipt/welcome-clippy.log
+            ${{ runner.temp }}/0927-receipt/welcome-coverage-test.log
             ${{ runner.temp }}/0927-receipt/positions.json
             ${{ runner.temp }}/0927-receipt/disclosure-checks.txt
             ${{ runner.temp }}/0927-receipt/sources.json

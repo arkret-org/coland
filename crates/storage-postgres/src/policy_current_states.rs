@@ -414,12 +414,9 @@ async fn read_management_policy_domains_at_cut(
     let realm_source = CommitStreamRef::Realm {
         realm_id: realm.clone(),
     };
-    let covered = if let Some(controller) = welcome_controller {
-        welcome_coverage::covers_policy_history(conn, realm, controller, &realm_source).await?
+    if let Some(controller) = welcome_controller {
+        welcome_coverage::require_policy_history(conn, realm, controller, &realm_source).await?;
     } else {
-        false
-    };
-    if !covered {
         require_complete_policy_stream(conn, realm, &realm_source, None).await?;
     }
     let history = sql_query(format!(

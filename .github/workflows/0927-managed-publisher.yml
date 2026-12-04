@@ -68,6 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$JOINT/cotest"
+          grep -Fq "async fn applet_managed_service_verifies_installed_sources_and_signed_previews(" tests/native_operation_contracts.rs
           out="$RUNNER_TEMP/0927-receipt"
           mkdir -p "$out"
           cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"

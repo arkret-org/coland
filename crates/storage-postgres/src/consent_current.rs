@@ -535,9 +535,9 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
             let evaluated_at =
                 arkret_canonical::canonical::normalize_timestamp_canonical(chrono::Utc::now());
             let device_admitted = if let Some(device) = &device {
-                crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
+                crate::pcr_device_status_reader::confirmed_pcr_device_status_at_private_authority(
                     conn,
-                    &holder,
+                    &authority,
                     device,
                     evaluated_at,
                 )

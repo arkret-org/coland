@@ -127,15 +127,17 @@ pub(crate) async fn execute(
     let cut =
         crate::pcr_private_authority::lock_holder(conn, &request.holder_account_id, Some(acceptor))
             .await?;
-    crate::pcr_private_authority::require_transferable(conn, &cut.realm_id).await?;
+    cut.governance_for(&request.holder_account_id, &cut.realm_id)?
+        .require_transferable()
+        .map_err(crate::pcr_private_authority::refused)?;
     if cut.realm_id != request.realm_id || cut.generation != request.governance_generation {
         return Err(unavailable("request names an obsolete authority cut").into());
     }
     if let ConsentPrivateContext::HolderSession(context) = &request.context {
         let status =
-            crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
+            crate::pcr_device_status_reader::confirmed_pcr_device_status_at_private_authority(
                 conn,
-                &request.holder_account_id,
+                &cut,
                 &context.device_id,
                 now,
             )
@@ -171,7 +173,7 @@ pub(crate) async fn execute(
     let outcome = apply_command(
         conn,
         &request.holder_account_id,
-        &cut.realm_id,
+        &cut,
         &request.command,
         acceptor,
         quota,
@@ -204,13 +206,15 @@ pub(crate) async fn execute(
 async fn apply_command(
     conn: &mut AsyncPgConnection,
     holder: &AccountId,
-    realm: &arkret_wire::RealmId,
+    authority: &crate::pcr_private_authority::PrivateAuthorityCut,
     command: &ConsentPrivateCommand,
     acceptor: &DidCoreId,
     quota: &NewSourceQuotaConstraints,
     prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<ConsentPrivateCommandResponseBody, PgTransactionError> {
+    authority.require_acceptor(holder, acceptor)?;
+    let realm = &authority.realm_id;
     Ok(match command {
         ConsentPrivateCommand::List(_) => {
             let records =
@@ -288,7 +292,7 @@ async fn apply_command(
                 .requester_actor_id
                 .as_account_id()
                 .ok_or_else(|| invalid("requester must be an Account"))?;
-            crate::consent_request_quarantine::admit_in_connection(
+            crate::consent_request_quarantine::admit_at_authority(
                 conn,
                 &coland_storage::ConsentRequestQuarantineInput {
                     holder: holder.clone(),
@@ -298,6 +302,7 @@ async fn apply_command(
                     received_at: now,
                     quota_constraints: quota.clone(),
                 },
+                authority,
             )
             .await?;
             ConsentPrivateCommandResponseBody::Request(ConsentPrivateRequestResponseBody {
@@ -344,20 +349,16 @@ pub(crate) async fn execute_native(
         .validate_context(holder, context, acceptor)
         .map_err(invalid)?;
     let cut = crate::pcr_private_authority::lock_holder(conn, holder, Some(acceptor)).await?;
-    if !crate::pcr_private_authority::accepted_governance(conn, &cut.realm_id)
-        .await?
-        .is_human()
-        || holder.station_id != *acceptor
-    {
+    if !cut.governance_for(holder, &cut.realm_id)?.is_human() || holder.station_id != *acceptor {
         return Err(invalid("native Human command requires its account Station").into());
     }
     crate::pcr_private_authority::require_active_human_account(conn, holder).await?;
     let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     if let ConsentPrivateContext::HolderSession(context) = context {
         let status =
-            crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
+            crate::pcr_device_status_reader::confirmed_pcr_device_status_at_private_authority(
                 conn,
-                holder,
+                &cut,
                 &context.device_id,
                 now,
             )
@@ -369,15 +370,5 @@ pub(crate) async fn execute_native(
         }
     }
     let prepared = prepared.filter(|material| material.matches_native(holder, command));
-    apply_command(
-        conn,
-        holder,
-        &cut.realm_id,
-        command,
-        acceptor,
-        quota,
-        prepared,
-        now,
-    )
-    .await
+    apply_command(conn, holder, &cut, command, acceptor, quota, prepared, now).await
 }

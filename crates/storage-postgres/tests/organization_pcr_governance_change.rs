@@ -494,3 +494,95 @@ async fn one_complete_change_source_owns_all_original_nonces_and_missing_any_vot
         assert_eq!(sql_fault_matrix::snapshot(&pool).await, corrupted);
     }
 }
+
+#[tokio::test]
+async fn private_command_replay_revalidates_accepted_origin_and_approval_consumption() {
+    use arkret_models_collaboration::consent_private::ConsentPrivateProxyRequestBody;
+    use coland_storage::{AccountPk, AccountRecord, AccountStore, ConsentCurrentStore};
+    use coland_storage_postgres::{PgAccountStore, PgConsentCurrentStore};
+    let lease = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    let pool = lease.pool();
+    let fixture = OrganizationFixture::new(false, true);
+    native_create(&pool, &fixture).await;
+    let holder = fixture
+        .write
+        .transaction
+        .event
+        .actor_id
+        .as_account_id()
+        .unwrap();
+    PgAccountStore { pool: pool.clone() }
+        .put(&AccountRecord {
+            pk: AccountPk(0),
+            principal_id: holder.principal_id.clone(),
+            station_id: holder.station_id.clone(),
+            localpart: String::new(),
+            display_name: None,
+            biography: None,
+            avatar_blob_ref: None,
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let request:ConsentPrivateProxyRequestBody=serde_json::from_value(json!({"holder_account_id":holder,"realm_id":fixture.write.transaction.event.realm_id,"governance_generation":"0","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expires_at":arkret_canonical::format_timestamp_canonical(now+Duration::seconds(25)),"context":{"kind":"station","actor_id":ActorId::service(holder.station_id.clone())},"command":{"kind":"request","body":{"requester_actor_id":fixture.write.transaction.event.actor_id,"request":{"holder_account_id":holder,"consent_scope":"voice_call"}}}})).unwrap();
+    let store = PgConsentCurrentStore { pool: pool.clone() };
+    let quota = Default::default();
+    let mut stale = request.clone();
+    stale.governance_generation = 1;
+    assert!(
+        store
+            .private_command(&stale, &holder.station_id, &holder.station_id, &quota)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("obsolete authority cut")
+    );
+    let mut expired = request.clone();
+    expired.expires_at = now;
+    assert!(
+        store
+            .private_command(&expired, &holder.station_id, &holder.station_id, &quota)
+            .await
+            .is_err()
+    );
+    let first = store
+        .private_command(&request, &holder.station_id, &holder.station_id, &quota)
+        .await
+        .unwrap();
+    let reopened = coland_storage_postgres::Db::connect(Some(lease.url()), Default::default())
+        .await
+        .unwrap()
+        .pool
+        .unwrap();
+    let second = PgConsentCurrentStore { pool: reopened }
+        .private_command(&request, &holder.station_id, &holder.station_id, &quota)
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.governance_generation, 0);
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query("DELETE FROM event_approval_private_audit WHERE event_id=$1")
+        .bind::<diesel::sql_types::Text, _>(fixture.write.transaction.event.event_id.as_str())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+    let before = sql_fault_matrix::snapshot(&pool).await;
+    assert!(
+        store
+            .private_command(&request, &holder.station_id, &holder.station_id, &quota)
+            .await
+            .is_err()
+    );
+    assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
+    let mut fresh = request.clone();
+    fresh.nonce = arkret_canonical::base64url_encode([2; 32]);
+    assert!(
+        store
+            .private_command(&fresh, &holder.station_id, &holder.station_id, &quota)
+            .await
+            .is_err()
+    );
+    assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
+}

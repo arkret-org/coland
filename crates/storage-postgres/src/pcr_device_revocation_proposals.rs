@@ -201,7 +201,37 @@ pub(crate) async fn confirmed_pcr_device_cut_in_connection(
     account: &AccountId,
     device_id: &DeviceId,
 ) -> PersistenceResult<Option<ConfirmedPcrDeviceCut>> {
-    let row = sql_query(
+    let Some(row) = device_snapshot(conn, account, device_id).await? else {
+        return Ok(None);
+    };
+    let realm =
+        arkret_wire::RealmId::new(row.pcr_realm_id.clone()).map_err(|e| invalid(e.to_string()))?;
+    let governance = crate::pcr_private_authority::accepted_governance(conn, &realm).await?;
+    validate_device_cut(conn, account, device_id, row, realm, &governance).await
+}
+
+/// Reuse only the immutable origin verified under this transaction's holder lock.
+pub(crate) async fn confirmed_pcr_device_cut_at_private_authority(
+    conn: &mut AsyncPgConnection,
+    authority: &crate::pcr_private_authority::PrivateAuthorityCut,
+    device_id: &DeviceId,
+) -> PersistenceResult<Option<ConfirmedPcrDeviceCut>> {
+    let account = authority.holder();
+    let Some(row) = device_snapshot(conn, account, device_id).await? else {
+        return Ok(None);
+    };
+    let realm =
+        arkret_wire::RealmId::new(row.pcr_realm_id.clone()).map_err(|e| invalid(e.to_string()))?;
+    let governance = authority.governance_for(account, &realm)?;
+    validate_device_cut(conn, account, device_id, row, realm, governance).await
+}
+
+async fn device_snapshot(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    device_id: &DeviceId,
+) -> PersistenceResult<Option<SnapshotRow>> {
+    sql_query(
         "SELECT p.realm_id AS pcr_realm_id, h.commit_id AS head_commit_id, \
            g.current_commit_id AS generation_commit_id, \
                g.current_stream_position AS generation_stream_position, g.value AS generation_value, \
@@ -262,14 +292,19 @@ pub(crate) async fn confirmed_pcr_device_cut_in_connection(
     .get_result::<SnapshotRow>(&mut *conn)
     .await
     .optional()
-    .map_err(PersistenceError::database)?;
-    let Some(row) = row else { return Ok(None) };
-    let realm =
-        arkret_wire::RealmId::new(row.pcr_realm_id.clone()).map_err(|e| invalid(e.to_string()))?;
-    if let arkret_wire::GenesisGovernance::Human(holder) =
-        crate::pcr_private_authority::accepted_governance(conn, &realm).await?
-    {
-        if holder != *account {
+    .map_err(PersistenceError::database)
+}
+
+async fn validate_device_cut(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    device_id: &DeviceId,
+    row: SnapshotRow,
+    realm: arkret_wire::RealmId,
+    governance: &arkret_wire::GenesisGovernance,
+) -> PersistenceResult<Option<ConfirmedPcrDeviceCut>> {
+    if let arkret_wire::GenesisGovernance::Human(holder) = governance {
+        if holder != account {
             return Err(invalid("Human device cut belongs to another full Account"));
         }
         #[derive(diesel::QueryableByName)]
@@ -285,7 +320,7 @@ pub(crate) async fn confirmed_pcr_device_cut_in_connection(
                 .get_result::<Governor>(&mut *conn)
                 .await
                 .map_err(PersistenceError::database)?;
-        arkret_wire::GenesisGovernance::Human(holder)
+        governance
             .validate_current(
                 &arkret_wire::DidCoreId::new(current.service_id)
                     .map_err(|e| invalid(e.to_string()))?,

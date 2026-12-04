@@ -1439,7 +1439,9 @@ async fn message_scope_stream(
             .map_err(PersistenceError::database)?
             != stream
     {
-        return Err(rejected("Message scope evidence is bound to a different stream"));
+        return Err(rejected(
+            "Message scope evidence is bound to a different stream",
+        ));
     }
     Ok(stream)
 }

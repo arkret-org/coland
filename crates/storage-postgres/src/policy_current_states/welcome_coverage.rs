@@ -1,6 +1,6 @@
 //! The hosted controller's accepted bootstrap can identify the writer family
 //! at a hidden position. Its omission of a Policy selector proves nothing.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_wire::{
     AccountId, CommitStreamRef, CurrentSelector, CurrentState, RealmId, RealmStateSnapshot,
@@ -35,6 +35,12 @@ struct Original {
     kind: Option<String>,
     #[diesel(sql_type = Bool)]
     valid: bool,
+}
+
+struct RevisionWitness<'a> {
+    id: &'a str,
+    excludes_policy: bool,
+    policy: bool,
 }
 
 /// Only these state families have registered writers disjoint from
@@ -90,7 +96,7 @@ pub(super) async fn covers_policy_history(
     };
     let snapshot: RealmStateSnapshot =
         serde_json::from_value(selected.doc).map_err(PersistenceError::database)?;
-    let head = selected.head_pos as u64;
+    let head = u64::try_from(selected.head_pos).map_err(PersistenceError::database)?;
     if snapshot.require_full_recovery().is_err()
         || snapshot.realm_id != *realm
         || snapshot.snapshot_id.as_str() != selected.snapshot_id
@@ -115,17 +121,19 @@ pub(super) async fn covers_policy_history(
         if source_stream_ref != source {
             continue;
         }
-        let evidence = signed.entry(revision.stream_position).or_insert((
-            revision.commit_id.as_str(),
-            false,
-            false,
-        ));
-        if revision.stream_position > head || evidence.0 != revision.commit_id.as_str() {
+        let evidence = signed
+            .entry(revision.stream_position)
+            .or_insert(RevisionWitness {
+                id: revision.commit_id.as_str(),
+                excludes_policy: false,
+                policy: false,
+            });
+        if revision.stream_position > head || evidence.id != revision.commit_id.as_str() {
             return Ok(false);
         }
-        evidence.1 |= excludes_policy(selector);
-        evidence.2 |= matches!(selector, CurrentSelector::Policy { .. });
-        if evidence.1 && evidence.2 {
+        evidence.excludes_policy |= excludes_policy(selector);
+        evidence.policy |= matches!(selector, CurrentSelector::Policy { .. });
+        if evidence.excludes_policy && evidence.policy {
             return Ok(false);
         }
     }
@@ -138,50 +146,129 @@ pub(super) async fn covers_policy_history(
          AND e.state='committed' AND e.realm_id=$1 AND e.envelope->>'event_id'=c.commit_json->>'event_ref'
          AND e.envelope->>'kind'=e.kind AND ((c.stream_position=0 AND c.previous_commit_ref IS NULL
          AND e.kind='ak.realm.create' AND NOT(e.envelope ? 'realm_id') AND e.envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis'))
-         OR (c.stream_position>0 AND e.envelope->>'realm_id'=$1 AND e.envelope->'scope_ref'=$2)),false) AS valid
+         OR (c.stream_position>0 AND c.previous_commit_ref IS NOT NULL AND e.envelope->>'realm_id'=$1 AND e.envelope->'scope_ref'=$2)),false) AS valid
          FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 ORDER BY c.stream_position DESC",
     ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&source_json)
     .bind::<BigInt,_>(i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?)
     .load::<Original>(&mut *conn)
     .await.map_err(PersistenceError::database)?;
+    Ok(positions_covered(
+        head,
+        &selected.head_id,
+        &signed,
+        &originals,
+    ))
+}
+
+fn positions_covered(
+    head: u64,
+    head_id: &str,
+    signed: &BTreeMap<u64, RevisionWitness<'_>>,
+    originals: &[Original],
+) -> bool {
+    if signed.values().map(|w| w.id).collect::<BTreeSet<_>>().len() != signed.len() {
+        return false;
+    }
     // Gaps break predecessor evidence. A lower original must then have its
     // own signed revision, or descend from another independently signed node.
-    let mut expected = Some((head, selected.head_id));
-    let mut covered = std::collections::BTreeSet::new();
+    let mut expected = Some((head, head_id));
+    let mut covered = BTreeSet::new();
     for row in originals {
-        let pos = row.pos as u64;
+        let Ok(pos) = u64::try_from(row.pos) else {
+            return false;
+        };
         let witness = signed.get(&pos);
-        if witness.is_some_and(|w| w.0 != row.id) {
-            return Ok(false);
+        if pos > head || witness.is_some_and(|w| w.id != row.id) {
+            return false;
         }
-        let linked = expected
-            .as_ref()
-            .is_some_and(|(p, id)| *p == pos && id == &row.id);
-        if expected
-            .as_ref()
-            .is_some_and(|(p, id)| *p == pos && id != &row.id)
+        let linked = expected.is_some_and(|(p, id)| p == pos && id == row.id);
+        if expected.is_some_and(|(p, id)| p == pos && id != row.id)
+            || (row.kind.is_some() && !row.valid)
         {
-            return Ok(false);
-        }
-        if row.kind.is_some() && !row.valid {
-            return Ok(false);
+            return false;
         }
         if row.valid && (linked || witness.is_some()) {
             let policy = row.kind.as_deref() == Some("ak.policy.set");
-            if witness.is_some_and(|w| (w.1 && policy) || (w.2 && !policy)) {
-                return Ok(false);
+            if witness.is_some_and(|w| (w.excludes_policy && policy) || (w.policy && !policy)) {
+                return false;
+            }
+            expected = pos.checked_sub(1).zip(row.prev.as_deref());
+            if expected.is_some_and(|(p, id)| signed.get(&p).is_some_and(|w| w.id != id)) {
+                return false;
             }
             covered.insert(pos);
-            expected = pos.checked_sub(1).zip(row.prev);
         } else {
             expected = None;
         }
     }
-    for (pos, (_, non_policy, _)) in signed {
-        if non_policy {
-            covered.insert(pos);
+    covered.extend(
+        signed
+            .iter()
+            .filter(|(_, w)| w.excludes_policy)
+            .map(|(pos, _)| *pos),
+    );
+    u64::try_from(covered.len()).ok() == head.checked_add(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn original(pos: i64, id: &str, prev: Option<&str>, kind: &str) -> Original {
+        Original {
+            pos,
+            id: id.to_owned(),
+            prev: prev.map(str::to_owned),
+            kind: Some(kind.to_owned()),
+            valid: true,
         }
     }
-    Ok(covered.len() as u64 == head + 1)
+
+    #[test]
+    fn signed_hidden_prefix_and_connected_accepted_suffix_cover_every_position() {
+        let mut signed = BTreeMap::from([
+            (
+                0,
+                RevisionWitness {
+                    id: "genesis",
+                    excludes_policy: true,
+                    policy: false,
+                },
+            ),
+            (
+                1,
+                RevisionWitness {
+                    id: "profile",
+                    excludes_policy: true,
+                    policy: false,
+                },
+            ),
+        ]);
+        let mut originals = [
+            original(3, "add", Some("policy"), "ak.mls.commit"),
+            original(2, "policy", Some("profile"), "ak.policy.set"),
+        ];
+        assert!(positions_covered(3, "add", &signed, &originals));
+        originals[1].valid = false; // Includes canonical realm, stream, generation and Event checks.
+        assert!(!positions_covered(3, "add", &signed, &originals));
+        originals[1].valid = true;
+        originals[1].prev = Some("different profile".into());
+        assert!(!positions_covered(3, "add", &signed, &originals));
+        originals[1].prev = Some("profile".into());
+        originals[0].prev = Some("different policy".into());
+        assert!(!positions_covered(3, "add", &signed, &originals));
+        originals[0].prev = Some("policy".into());
+        signed.remove(&1);
+        assert!(!positions_covered(3, "add", &signed, &originals));
+        signed.insert(
+            1,
+            RevisionWitness {
+                id: "profile",
+                excludes_policy: false,
+                policy: true,
+            },
+        );
+        assert!(!positions_covered(3, "add", &signed, &originals));
+    }
 }

@@ -202,8 +202,18 @@ async fn prepare_welcome_baseline(
     state: &AppState,
     commit: &arkret_wire::RealmCommit,
     welcomes: &[VerifiedMlsWelcome],
+    authority: &LocatedRealmAuthority,
 ) -> ServiceResult<()> {
-    if welcomes.is_empty() {
+    if !welcomes.iter().any(|welcome| {
+        matches!(
+            welcome.delivery.recipient_endpoint,
+            arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+        )
+    }) || !matches!(
+        arkret_wire::GenesisGovernance::from_genesis(&authority.bundle.genesis_event)
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,
+        arkret_wire::GenesisGovernance::Collaboration
+    ) {
         return Ok(());
     }
     if state
@@ -321,7 +331,7 @@ async fn prepare_or_replicate_one(
             // A replay may retain exact Genesis provenance or queue outstanding
             // Welcomes only after re-proving this authenticated peer's origin.
             if receipt.is_none() && item.join_admission_receipt_digest.is_none() {
-                prepare_welcome_baseline(state, commit, &welcomes).await?;
+                prepare_welcome_baseline(state, commit, &welcomes, located).await?;
                 return state
                     .authority_commits()
                     .queue_replicated_welcomes(
@@ -404,7 +414,7 @@ async fn prepare_or_replicate_one(
     } else {
         CommittedReplicaRole::HeldStream
     };
-    prepare_welcome_baseline(state, commit, &welcomes).await?;
+    prepare_welcome_baseline(state, commit, &welcomes, located).await?;
     let replica = CommittedReplica {
         join_admission_receipt_digest: item.join_admission_receipt_digest.clone(),
         local_service_id: state.service_core_id(),

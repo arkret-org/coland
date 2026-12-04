@@ -174,7 +174,7 @@ async fn install_preview_endpoint(
         validate_admin_install_events(&preview.applet_package, basis, &session_actor)?;
     let registration_epoch_evidence =
         registration_epoch_evidence_from_event(&basis.registration_event)?;
-    validate_applet_package(state, &preview.applet_package, &registration_epoch_evidence)?;
+    validate_applet_package(state, &preview.applet_package, &registration_epoch_evidence).await?;
     let approved_scopes = validated_admin.approved_scopes;
     let plan = build_install_plan(
         state,
@@ -233,11 +233,13 @@ async fn install_endpoint(
     require_current_install_purpose(basis)?;
     let registration_epoch_evidence =
         registration_epoch_evidence_from_event(&basis.registration_event)?;
-    validate_applet_package(state, &commit.applet_package, &registration_epoch_evidence)?;
-    super::install::registration_epoch_producer_signing_key(
-        state,
+    let service_document =
+        validate_applet_package(state, &commit.applet_package, &registration_epoch_evidence)
+            .await?;
+    super::install::registration_epoch_signing_key_from_document(
         &commit.applet_package,
         &registration_epoch_evidence,
+        &service_document,
     )?;
     let session_actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;

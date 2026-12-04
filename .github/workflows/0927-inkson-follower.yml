@@ -84,6 +84,11 @@ jobs:
           export COTEST_COLAND_DATABASE_URL="$DATABASE_URL"
           export COTEST_SERVICE_LOG_DIR="$out/services"
           mkdir -p "$COTEST_SERVICE_LOG_DIR"
+          export RUST_MIN_STACK=33554432
+          export RUST_TEST_THREADS=1
+          export COTEST_REQUIRE_LIVE_SERVICES=1
+          export ARKRET_SPEC_DIR="$COTEST_SPEC_ROOT"
+          export ARKRET_SPEC_ARTIFACTS="$COTEST_SPEC_ARTIFACTS_ROOT"
           export COTEST_SUT_MODE=process
           export COTEST_SUT_MANIFEST="$JOINT/coland/Cargo.toml"
           export COTEST_ARTIFACT_DIR="$out"

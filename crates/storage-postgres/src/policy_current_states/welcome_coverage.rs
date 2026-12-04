@@ -18,6 +18,10 @@ struct Installed {
     #[diesel(sql_type = Text)]
     snapshot_id: String,
     #[diesel(sql_type = Text)]
+    snapshot_head_id: String,
+    #[diesel(sql_type = BigInt)]
+    snapshot_pos: i64,
+    #[diesel(sql_type = Text)]
     head_id: String,
     #[diesel(sql_type = BigInt)]
     head_pos: i64,
@@ -105,7 +109,8 @@ async fn covers_policy_history(
     let source_json = serde_json::to_value(source).map_err(PersistenceError::database)?;
     let selected = sql_query(
         "SELECT s.snapshot_json AS doc,s.snapshot_id,cut.head_commit_id AS head_id,
-         cut.head_stream_position AS head_pos FROM replica_authorization_cuts cut
+         cut.head_stream_position AS head_pos,a.anchor_commit_id AS snapshot_head_id,
+         a.anchor_stream_position AS snapshot_pos FROM replica_authorization_cuts cut
          JOIN realm_authorities g ON g.realm_id=cut.realm_id
          JOIN replica_stream_anchors a ON a.stream_key=$3 AND a.realm_id=g.realm_id
          JOIN realm_state_snapshots s ON s.snapshot_id=a.pin_snapshot_disclosure->>'snapshot_id'
@@ -116,8 +121,9 @@ async fn covers_policy_history(
          AND a.pin_snapshot_disclosure->'reader'=$4 AND a.pin_snapshot_disclosure->>'realm'=$1
          AND a.pin_snapshot_disclosure->>'generation'=g.generation::text
          AND s.snapshot_json->>'governance_generation'=g.generation::text
-         AND cut.snapshot_stream_position=cut.head_stream_position
-         AND a.anchor_commit_id=cut.head_commit_id AND a.anchor_stream_position=cut.head_stream_position
+         AND a.anchor_stream_position=cut.snapshot_stream_position AND a.anchor_commit_id IS NOT NULL
+         AND (cut.snapshot_stream_position<cut.head_stream_position OR
+             (cut.snapshot_stream_position=cut.head_stream_position AND a.anchor_commit_id=cut.head_commit_id))
          AND (SELECT c.commit_id FROM realm_commits c WHERE c.realm_id=$1 AND c.stream_ref=$2
               ORDER BY c.stream_position DESC LIMIT 1)=cut.head_commit_id",
     )
@@ -132,6 +138,7 @@ async fn covers_policy_history(
     let snapshot: RealmStateSnapshot =
         serde_json::from_value(selected.doc).map_err(PersistenceError::database)?;
     let head = u64::try_from(selected.head_pos).map_err(PersistenceError::database)?;
+    let snapshot_pos = u64::try_from(selected.snapshot_pos).map_err(PersistenceError::database)?;
     if snapshot.require_full_recovery().is_err()
         || snapshot.realm_id != *realm
         || snapshot.snapshot_id.as_str() != selected.snapshot_id
@@ -139,13 +146,22 @@ async fn covers_policy_history(
         || snapshot.signature.context != arkret_wire::DetachedSignatureContext::RealmSnapshot
         || !snapshot.visible_stream_heads.iter().any(|h| {
             &h.stream_ref == source
-                && h.stream_position == head
-                && h.commit_id.as_str() == selected.head_id
+                && h.stream_position == snapshot_pos
+                && h.commit_id.as_str() == selected.snapshot_head_id
         })
     {
         return Ok(false);
     }
-    let mut signed = BTreeMap::new();
+    // The signed endpoint also binds the first post-snapshot predecessor,
+    // even when the endpoint has no disclosed typed current of its own.
+    let mut signed = BTreeMap::from([(
+        snapshot_pos,
+        RevisionWitness {
+            id: selected.snapshot_head_id.as_str(),
+            excludes_policy: false,
+            policy: false,
+        },
+    )]);
     for CurrentState::Value {
         selector,
         source_stream_ref,
@@ -163,7 +179,7 @@ async fn covers_policy_history(
                 excludes_policy: false,
                 policy: false,
             });
-        if revision.stream_position > head || evidence.id != revision.commit_id.as_str() {
+        if revision.stream_position > snapshot_pos || evidence.id != revision.commit_id.as_str() {
             return Ok(false);
         }
         evidence.excludes_policy |= excludes_policy(selector);
@@ -267,6 +283,8 @@ mod tests {
 
     #[test]
     fn signed_hidden_prefix_and_connected_accepted_suffix_cover_every_position() {
+        // Snapshot head is position one. The two later positions are accepted
+        // originals reaching the current verified head.
         let mut signed = BTreeMap::from([
             (
                 0,

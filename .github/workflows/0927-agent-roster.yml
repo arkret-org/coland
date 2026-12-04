@@ -128,6 +128,7 @@ jobs:
               "current content delivery guard refused": "diagnostic",
               "owned future material delivery is unavailable": "stage",
               "owned content delivery refused": "stage",
+              "owned content handoff clock refused": "diagnostic",
               "member disclosure check unavailable": "disclosure_check",
           }
           counts = collections.Counter()

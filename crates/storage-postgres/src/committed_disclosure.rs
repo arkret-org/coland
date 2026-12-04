@@ -134,7 +134,7 @@ pub(crate) async fn full_event_for_member_in_connection(
                     disclosure_check = "owned_controller",
                     "member disclosure check unavailable"
                 )
-            })??
+            })?
     {
         let agent = caller.as_account_id().ok_or_else(|| {
             PersistenceError::Conflict("failed_precondition: Agent account unavailable".into())
@@ -159,7 +159,7 @@ pub(crate) async fn full_event_for_member_in_connection(
                 disclosure_check = "content_policy",
                 "member disclosure check unavailable"
             )
-        })??;
+        })?;
         if matches!(
             row.commit.stream_ref,
             arkret_wire::CommitStreamRef::Realm { .. }
@@ -175,7 +175,7 @@ pub(crate) async fn full_event_for_member_in_connection(
                     disclosure_check = "controller_history_floor",
                     "member disclosure check unavailable"
                 )
-            })??
+            })?
             else {
                 return Ok(false);
             };
@@ -195,7 +195,7 @@ pub(crate) async fn full_event_for_member_in_connection(
                     disclosure_check = "membership_cut",
                     "member disclosure check unavailable"
                 )
-            })??
+            })?
             .require_membership_read_constraints_in_connection(conn, &row.event, at)
             .await
             .inspect_err(|_| {
@@ -203,7 +203,7 @@ pub(crate) async fn full_event_for_member_in_connection(
                     disclosure_check = "membership_constraints",
                     "member disclosure check unavailable"
                 )
-            })??;
+            })?;
         }
         // Membership-derived visibility is intersected on the same bytes,
         // not replaced with an explicit event.read capability requirement.
@@ -214,7 +214,7 @@ pub(crate) async fn full_event_for_member_in_connection(
                     disclosure_check = "controller_visibility",
                     "member disclosure check unavailable"
                 )
-            })??
+            })?
         {
             return Ok(false);
         }

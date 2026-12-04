@@ -194,9 +194,10 @@ fn verify_bot_original_signature(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use arkret::{AppletDidMethodVersionEvidence, AppletRegistrationEpochEvidence, DidDocument};
     use arkret_wire::{Did, DidUrl, EventId, RealmId, ScopeRef, project_did_to_core_id};
+
+    use super::*;
 
     #[test]
     fn historical_bot_preview_reads_the_exact_signed_original() {

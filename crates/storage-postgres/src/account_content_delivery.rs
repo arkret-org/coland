@@ -3072,6 +3072,96 @@ async fn acquire_with_native_reply(
     .await
 }
 
+/// A member Station may output the exact Agent Welcome installed by committed
+/// replication. All other project reads retain the governing handoff barrier.
+async fn require_replicated_welcome_cut(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    station: &DidCoreId,
+    realm: &arkret_wire::RealmId,
+    input: &coland_storage::AccountContentDeliveryInput,
+) -> PersistenceResult<()> {
+    use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+    use arkret_wire::{CommitStreamRef, MlsWelcomeRecipientEndpoint, ScopeRef};
+    let denied = || unavailable("no authenticated current governing delivery barrier");
+    if !input.agent_welcome_queue_page
+        || &account.station_id != station
+        || crate::account_stream_scan::realm_purpose(conn, realm).await?
+            != Some(RealmPurpose::Collaboration)
+    {
+        return Err(denied());
+    }
+    let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
+    let physical = MlsWelcomeRecipientEndpoint::AgentRuntime {
+        verification_method: endpoint.verification_method.clone(),
+    };
+    let actor = ActorId::account(account.clone());
+    let stream = CommitStreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let head = crate::replica_authorization::verified_head(conn, &stream)
+        .await?
+        .ok_or_else(denied)?;
+    let controller = delivery_reader_in_connection(conn, realm, &actor, chrono::Utc::now())
+        .await?
+        .ok_or_else(denied)?;
+    let mut membership_floor = 0;
+    for member in [&actor, &controller] {
+        let join = crate::replica_authorization::current_actor_join_commit(conn, realm, member)
+            .await?
+            .ok_or_else(denied)?;
+        membership_floor = membership_floor.max(join.stream_position);
+    }
+    let scope = ScopeRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let mut matching = input
+        .future_materials
+        .iter()
+        .filter(|item| &item.realm_id == realm)
+        .peekable();
+    if matching.peek().is_none() {
+        return Err(denied());
+    }
+    for welcome in matching {
+        if welcome.recipient_actor_id != actor
+            || welcome.recipient_endpoint != physical
+            || welcome.effective_scope != scope
+        {
+            return Err(denied());
+        }
+        let queued = sql_query(
+            "SELECT EXISTS(SELECT 1 FROM mls_welcome_deliveries WHERE welcome_id=$1 \
+             AND state='queued' AND delivery_json=$2 AND recipient_endpoint_kind='agent_runtime' \
+             AND recipient_verification_method=$3 AND recipient_authorization_event_ref=$4) AS present",
+        )
+        .bind::<Text, _>(welcome.welcome_id.as_str())
+        .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(welcome))
+        .bind::<Text, _>(endpoint.verification_method.as_str())
+        .bind::<Text, _>(endpoint.authorization_ref.event_id.as_str())
+        .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?.present;
+        if !queued {
+            return Err(denied());
+        }
+        let full = crate::committed_disclosure::accepted_full_event_in_connection(
+            conn,
+            &welcome.commit_event_ref,
+        )
+        .await?
+        .ok_or_else(denied)?;
+        if full.commit.stream_ref != stream
+            || full.event.scope_ref != scope
+            || full.event.kind != arkret_wire::EventKind::MlsCommit
+            || !(membership_floor..=head.stream_position).contains(&full.commit.stream_position)
+        {
+            return Err(denied());
+        }
+    }
+    Ok(())
+}
+
 async fn acquire_owned_delivery_guard(
     mut guard: Box<DeliveryGuard>,
     account: &AccountId,
@@ -3107,9 +3197,19 @@ async fn acquire_owned_delivery_guard(
             .await
             .map_err(PersistenceError::database)?;
         if governor.service_id != station.as_str() {
-            return Err(unavailable(
-                "no authenticated current governing delivery barrier",
-            ));
+            if reply.is_some() {
+                return Err(unavailable(
+                    "no authenticated current governing delivery barrier",
+                ));
+            }
+            Box::pin(require_replicated_welcome_cut(
+                guard.connection(),
+                account,
+                station,
+                realm,
+                &input,
+            ))
+            .await?;
         }
     }
     let actor = ActorId::account(account.clone());

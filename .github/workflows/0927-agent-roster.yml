@@ -161,11 +161,17 @@ jobs:
                       'home member verifies the governing MLS Genesis': 'genesis_anchor',
                       'issued replacement runtime reads its own native recovery cut': 'replacement_cut',
                       'native Agent preparation remained pending': 'replacement_preparation',
-                      'remote Agent inventory item': 'inventory_entry',
+                       'remote Agent inventory item': 'inventory_entry',
+                      'governing member reads the current group before replacement': 'governor_base',
+                      'current replacement reads the accepted public group material': 'replacement_base_material',
+                      'current replacement publishes the recovery external Commit': 'replacement_publish',
+                      'current replacement publishes the old leaf removal': 'old_leaf_removal',
+                      'current member reads the replacement roster': 'final_roster_read',
                       'runtime recovery Commit was not accepted': 'recovery_commit',
                       'runtime recovery roster omitted its native signer evidence': 'roster_signer'}
           failures=[label for marker,label in contexts.items() if marker in contents]
-          (out/'authorized-flow.json').write_text(__import__('json').dumps({'stages':reached,'failure_contexts':failures},indent=2)+'\n')
+          codes=('capability_denied','dependency_missing','temporarily_unavailable','failed_precondition','schema_violation','not_found','invalid_signature','fork_quarantine')
+          (out/'authorized-flow.json').write_text(__import__('json').dumps({'stages':reached,'failure_contexts':failures,'reported_codes':[x for x in codes if x in contents]},indent=2)+'\n')
           PYTHON
           test -s "$out/positions.json" || result=1
           echo "$result" > "$out/exit-code.txt"

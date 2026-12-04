@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        repo: [cotest, coland]
+        repo: [cotest, coland, coland-baseline]
     env:
       REPO: ${{ matrix.repo }}
       CARGO_TERM_COLOR: never
@@ -33,6 +33,10 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-compile-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          if [[ "$REPO" == coland-baseline ]]; then
+            jq '.coland="c904e30eb4f9183564a32fa897dc3c3d2266b5a0"' .github/0927-compile-sources.json > "$RUNNER_TEMP/compile-inputs.json"
+          fi
           while read -r repo sha; do
             owner=arkret-org
             if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
@@ -44,7 +48,7 @@ jobs:
             git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
             test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
             echo "$owner/$repo $sha"
-          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' .github/0927-compile-sources.json)
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
           echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
       - name: Prepare hosted runner and Linux development libraries
         run: |
@@ -57,10 +61,10 @@ jobs:
       - name: Compile locked targets
         run: |
           set -euo pipefail
-          cd "$JOINT/$REPO"
+          cd "$JOINT/${REPO%-baseline}"
           mkdir -p "$RUNNER_TEMP/0927-receipt"
           out="$RUNNER_TEMP/0927-receipt"
-          cp "$GITHUB_WORKSPACE/.github/0927-compile-sources.json" "$out/sources.json"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
           sha256sum Cargo.lock Cargo.toml > "$out/manifests.sha256"
           cargo +1.99.0 --version --verbose > "$out/toolchain.txt"
           if [[ "$REPO" == cotest ]]; then

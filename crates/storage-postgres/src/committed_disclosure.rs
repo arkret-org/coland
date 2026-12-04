@@ -184,7 +184,7 @@ pub(crate) async fn full_event_for_member_in_connection(
             }
         }
         for recipient in [caller, &controller] {
-            crate::realm_authorization_cut::RealmAuthorizationCut::read(
+            crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
                 conn,
                 &row.event.realm_id,
                 recipient,

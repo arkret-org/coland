@@ -1850,7 +1850,7 @@ pub(super) async fn install_replica_anchor_in_connection(
         install.genesis_original.1.as_ref(),
     )
     .await?;
-    crate::issued_realm_snapshots::issue_head_in_connection(
+    let retained_snapshot = crate::issued_realm_snapshots::issue_head_in_connection(
         conn,
         member_account_id,
         &coland_storage::RealmStateSnapshotMaterial {
@@ -1867,7 +1867,7 @@ pub(super) async fn install_replica_anchor_in_connection(
     .await?;
     let pin_cut = crate::replica_current::pin_disclosure::DisclosureCut::from_snapshot(
         member_account_id,
-        snapshot,
+        &retained_snapshot,
     );
     crate::replica_current::install_snapshot_at_heads_in_connection(
         conn,

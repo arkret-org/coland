@@ -113,6 +113,28 @@ pub(crate) async fn full_event_for_member_in_connection(
     caller: &arkret_wire::ActorId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<bool> {
+    full_event_for_member(conn, row, caller, at, false).await
+}
+
+pub(crate) async fn full_welcome_event_for_member_in_connection(
+    conn: &mut AsyncPgConnection,
+    row: &CommittedEventFullView,
+    caller: &arkret_wire::ActorId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<bool> {
+    if row.event.kind != arkret_wire::EventKind::MlsCommit {
+        return Ok(false);
+    }
+    full_event_for_member(conn, row, caller, at, true).await
+}
+
+async fn full_event_for_member(
+    conn: &mut AsyncPgConnection,
+    row: &CommittedEventFullView,
+    caller: &arkret_wire::ActorId,
+    at: chrono::DateTime<chrono::Utc>,
+    welcome: bool,
+) -> PersistenceResult<bool> {
     if matches!(
         row.commit.stream_ref,
         arkret_wire::CommitStreamRef::RealmControl { .. }
@@ -143,8 +165,18 @@ pub(crate) async fn full_event_for_member_in_connection(
             PersistenceError::Conflict("failed_precondition: controller account unavailable".into())
         })?;
         let resources = crate::agent_management_admission::event_content_resources(&row.event)?;
-        crate::agent_management_admission::require_content_snapshot_in_connection(
-            conn,
+        let policies = if welcome {
+            crate::policy_current_states::read_welcome_management_policies(
+                conn,
+                &row.event.realm_id,
+                owner,
+            )
+            .await?
+        } else {
+            crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(conn, &row.event.realm_id).await?
+        };
+        crate::agent_management_admission::require_content_policy(
+            &policies,
             &row.event.realm_id,
             owner,
             agent,
@@ -153,7 +185,6 @@ pub(crate) async fn full_event_for_member_in_connection(
             &resources,
             at,
         )
-        .await
         .inspect_err(|_| {
             tracing::warn!(
                 disclosure_check = "content_policy",

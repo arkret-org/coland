@@ -558,7 +558,7 @@ async fn issue_bound_head(
     Ok(issued)
 }
 
-fn derived_snapshot_id(
+pub(crate) fn derived_snapshot_id(
     snapshot: &arkret_wire::RealmStateSnapshot,
 ) -> PersistenceResult<arkret_wire::RealmSnapshotId> {
     let mut identity = serde_json::to_value(snapshot).map_err(PersistenceError::database)?;

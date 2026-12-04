@@ -1,0 +1,78 @@
+name: 0927 lightweight naming contract
+on:
+  push:
+    branches: [acceptance/0927-light-naming-contract]
+    paths:
+      - .github/0927-light-naming-sources.json
+      - .github/workflows/0927-light-naming.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Verify the exact lightweight naming selector
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-light-naming-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Run the light package's registered naming contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal
+          cd "$JOINT/cotest"
+          out="$RUNNER_TEMP/0927-receipt"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
+          sha256sum Cargo.lock Cargo.toml crates/test-support/Cargo.toml crates/test-support/tests/naming_contract_sync.rs tests/naming_contract_sync.rs > "$out/manifests.sha256"
+          export COTEST_SPEC_ROOT="$JOINT/arkret-spec"
+          export COTEST_SPEC_ARTIFACTS_ROOT="$COTEST_SPEC_ROOT/spec/v1/artifacts"
+          export ARKRET_SPEC_ARTIFACTS="$COTEST_SPEC_ARTIFACTS_ROOT"
+          rustc +1.99.0 -vV > "$out/toolchain.txt"
+          selector=naming_contract_sync::every_scoped_identifier_carrier_preserves_literals_and_code_point_bounds
+          args=(cargo +1.99.0 test --locked -j2 -p cotest-test-support --test naming_contract_sync "$selector" -- --exact --nocapture --test-threads=1)
+          echo "${args[*]}" > "$out/naming_contract_sync.command"
+          set +e
+          python3 scripts/run-native-rust-tests.py --libtest-report "$out/libtest.json" "${args[@]}" > "$out/naming_contract_sync.log" 2>&1
+          code=$?
+          set -e
+          echo "$code" > "$out/naming_contract_sync.exit-code"
+          tail -20 "$out/naming_contract_sync.log"
+          test "$code" = 0
+          grep -Fq "test $selector ... ok" "$out/naming_contract_sync.log"
+          grep -Fq "test result: ok. 1 passed; 0 failed; 0 ignored;" "$out/naming_contract_sync.log"
+      - name: Retain native evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: light-naming
+          path: ${{ runner.temp }}/0927-receipt/
+          if-no-files-found: error
+          retention-days: 14

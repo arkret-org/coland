@@ -128,12 +128,32 @@ pub(crate) async fn full_welcome_event_for_member_in_connection(
     full_event_for_member(conn, row, caller, at, true).await
 }
 
+/// The Account Station authorizes public material for the exact accepted MLS
+/// target before forwarding the member request to current governance. Both
+/// Stations independently enforce target disclosure, retention and redaction.
+pub(crate) async fn replicated_mls_target_visible(
+    conn: &mut AsyncPgConnection,
+    row: &CommittedEventFullView,
+    caller: &arkret_wire::ActorId,
+) -> PersistenceResult<bool> {
+    if !matches!(
+        row.event.kind,
+        arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
+    ) || !withheld_commit_ids_in_connection(conn, &[row.commit.commit_id.to_string()])
+        .await?
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    full_event_for_member(conn, row, caller, chrono::Utc::now(), true).await
+}
+
 async fn full_event_for_member(
     conn: &mut AsyncPgConnection,
     row: &CommittedEventFullView,
     caller: &arkret_wire::ActorId,
     at: chrono::DateTime<chrono::Utc>,
-    welcome: bool,
+    use_replicated_mls_policy: bool,
 ) -> PersistenceResult<bool> {
     if matches!(
         row.commit.stream_ref,
@@ -165,8 +185,8 @@ async fn full_event_for_member(
             PersistenceError::Conflict("failed_precondition: controller account unavailable".into())
         })?;
         let resources = crate::agent_management_admission::event_content_resources(&row.event)?;
-        let policy_snapshot = if welcome {
-            crate::policy_current_states::read_welcome_management_policies(
+        let policy_snapshot = if use_replicated_mls_policy {
+            crate::policy_current_states::read_replicated_mls_management_policies(
                 conn,
                 &row.event.realm_id,
                 owner,

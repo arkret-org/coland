@@ -367,7 +367,7 @@ async fn read_scoped_applet_management_policies_at_cut(
     )
 }
 
-pub(crate) async fn read_welcome_management_policies(
+pub(crate) async fn read_replicated_mls_management_policies(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     controller: &arkret_wire::AccountId,
@@ -390,7 +390,7 @@ async fn read_management_policy_domains_at_cut(
     realm: &arkret_wire::RealmId,
     lock: bool,
     kind: &PolicyKind,
-    welcome_controller: Option<&arkret_wire::AccountId>,
+    replica_policy_reader: Option<&arkret_wire::AccountId>,
 ) -> PersistenceResult<
     Vec<(
         arkret_models_collaboration::governance::operation_wire::Policy,
@@ -414,7 +414,7 @@ async fn read_management_policy_domains_at_cut(
     let realm_source = CommitStreamRef::Realm {
         realm_id: realm.clone(),
     };
-    if let Some(controller) = welcome_controller {
+    if let Some(controller) = replica_policy_reader {
         welcome_coverage::require_policy_history(conn, realm, controller, &realm_source).await?;
     } else {
         require_complete_policy_stream(conn, realm, &realm_source, None).await?;

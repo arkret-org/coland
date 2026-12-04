@@ -2931,7 +2931,7 @@ async fn revalidate_content_inputs_in_connection(
         let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
 
         if !direct_delivery_in_connection(conn, &welcome.realm_id).await? {
-            let policies = crate::policy_current_states::read_welcome_management_policies(
+            let policies = crate::policy_current_states::read_replicated_mls_management_policies(
                 conn,
                 &welcome.realm_id,
                 owner,

@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        product: [coland, coauth, inkson]
+        product: [coland]
         arch: [amd64, arm64]
         include:
           - arch: amd64

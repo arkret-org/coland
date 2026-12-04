@@ -1,0 +1,15 @@
+{
+  "arkret-rust-sdk": "d24f792219e53a29b6e62389b65c0a194d34e5dd",
+  "arkret-spec": "729fce1ed59599dadda368fa4ed752c590fc0f23",
+  "bridges": "9a6070ac617444ee97ab46e90bc8c8db2a1ae4d7",
+  "chime": "5296e2c3ba6fd0d483e121aa8467f2a62fead222",
+  "coauth": "db67fdfb38ec81ec8d59ed191610bc6b1a370449",
+  "codmin": "63ef0a7f4447cfd629bf1fd35d7136bbdc5afe39",
+  "coland": "8d6454fa119daf756cbe80cd950d1e94dae8c6de",
+  "cotest": "adb5edf258fe372891fe339af938efa4aeedf966",
+  "flagon": "d2e58d259342f1ec9b72e048ea71cd8e407a4070",
+  "floria": "64909f3560e65d3f08f8d2d673e98efc8153a0b7",
+  "garth": "f2c2409731fe25529372c10223e850e68b57a127",
+  "inkson": "3fb4d47dd1e9c7303fd5b011923b606c97978439",
+  "savfox": "bdb5e45fefd01b537a91355ab5fbccf0f9f032a0"
+}

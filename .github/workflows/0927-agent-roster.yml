@@ -137,6 +137,7 @@ jobs:
               "owned content delivery refused": "stage",
               "owned content handoff clock refused": "diagnostic",
               "member disclosure check unavailable": "disclosure_check",
+              "MLS recovery forward stage": "stage",
           }
           counts = collections.Counter()
           for path in Path(sys.argv[1]).glob("*.log"):
@@ -145,6 +146,12 @@ jobs:
                       fields = json.loads(line).get("fields", {})
                   except (ValueError, AttributeError):
                       continue
+                  if fields.get("message") == "self submission refusal boundary" and fields.get("kind_class") == "mls" and fields.get("actor_class") == "agent":
+                      role = {"sidecar-owning-h": "home", "sidecar-governor-g": "governor"}.get(path.stem, "other")
+                      for field in ("stage", "wire_code", "reason_code"):
+                          label = fields.get(field)
+                          if isinstance(label, str) and label.replace("_", "").isalpha():
+                              counts[f"{role} mls_{field}={label}"] += 1
                   key = messages.get(fields.get("message"))
                   label = fields.get(key) if key else None
                   if isinstance(label, str) and label.replace("_", "").isalpha():
@@ -175,6 +182,10 @@ jobs:
                       'governing member reads the current group before replacement': 'governor_base',
                       'current replacement reads the accepted public group material': 'replacement_base_material',
                       'current replacement publishes the recovery external Commit': 'replacement_publish',
+                      'upload the signed recovery GroupInfo': 'group_info_upload',
+                      'upload the signed recovery RatchetTree': 'ratchet_tree_upload',
+                      'submit the complete recovery MLS unit at its Account Station': 'home_external_submit',
+                      'read the accepted recovery Commit original': 'accepted_original_read',
                       'current replacement publishes the old leaf removal': 'old_leaf_removal',
                       'current member reads the replacement roster': 'final_roster_read',
                       'runtime recovery Commit was not accepted': 'recovery_commit',

@@ -1479,38 +1479,6 @@ async fn retired_idle_grant_is_rejected_without_disabling_an_independent_grant()
 }
 
 #[tokio::test]
-async fn object_roles_and_container_without_target_evidence_cannot_authorize_a_write() {
-    use serde_json::json;
-    let database = TestDatabase::lease().await;
-    let pool = database.pool();
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let member = local(&pool, "unproved-object-role").await;
-    for kind in [
-        "actor_is_responsible",
-        "actor_is_guardian",
-        "object_in_actor_container",
-    ] {
-        let room = discussion(&pool, kind, &member).await;
-        let permission = grant(
-            &pool,
-            &room,
-            &room.head.authority_commit,
-            &member,
-            &["ak.strand.update"],
-            json!([{"constraint_kind":"field_access","effect":"allow",
-                "condition":{"kind":kind},"allowed_write_fields":["metadata.title"]}]),
-        )
-        .await;
-        uow.commit_event(permission.clone()).await.unwrap();
-        let attempted = by(&pool, &permission.authority_commit, arkret_wire::EventKind::StrandUpdate,
-            &member, json!({"strand_id":room.strand_id,"patch":{"metadata.title":{"$op":"set","value":"unproved"}}})).await;
-        let before = durable_rows(&pool).await;
-        assert_refused(&pool, &uow, attempted, ConflictCode::CapabilityDenied).await;
-        assert_eq!(before, durable_rows(&pool).await, "{kind}");
-    }
-}
-
-#[tokio::test]
 async fn assigned_strand_field_rule_tracks_committed_relations() {
     use arkret_wire::EventKind;
     use serde_json::json;

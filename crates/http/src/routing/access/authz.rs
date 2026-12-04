@@ -74,12 +74,18 @@ async fn authz_check(
                 let authorization =
                     crate::authz::actor_realm_authorization(state, realm_id, &body.actor_id, now)
                         .await?;
-                Some(coland_services::authorization::evaluate(
-                    &authorization,
-                    &[body.action.as_str()],
-                    target,
-                    &coland_storage::OperationFacts::default(),
-                ))
+                if body.action == arkret_wire::CapabilityActionId::MessageCreate.as_str()
+                    && !authorization.joined_member
+                {
+                    Some(CapabilityVerdict::Denied)
+                } else {
+                    Some(coland_services::authorization::evaluate(
+                        &authorization,
+                        &[body.action.as_str()],
+                        target,
+                        &coland_storage::OperationFacts::default(),
+                    ))
+                }
             }
             None => None,
         },

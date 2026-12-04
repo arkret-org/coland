@@ -252,6 +252,8 @@ pub struct ActorRealmAuthorization {
     terminal_ids: std::collections::BTreeSet<arkret_wire::GrantId>,
     /// Verifier-private same-cut backing, never an authority or wire carrier.
     pub agent_ceiling: Option<AgentControllerCeiling>,
+    /// Confirmed current member on the same accepted cut as these grants.
+    pub joined_member: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -317,6 +319,7 @@ impl ActorRealmAuthorization {
             owned_source,
             terminal_ids,
             agent_ceiling: None,
+            joined_member: false,
         })
     }
 

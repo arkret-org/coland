@@ -168,6 +168,8 @@ jobs:
                       'consume the private Welcome after durable MLS restore': 'welcome_consume',
                       'home member verifies the governing MLS Genesis': 'genesis_anchor',
                       'issued replacement runtime reads its own native recovery cut': 'replacement_cut',
+                      'issue replacement session for its own recovery episode': 'issue_private_replacement',
+                      'issue replacement session for the joined project Realm': 'issue_project_replacement',
                       'native Agent preparation remained pending': 'replacement_preparation',
                        'remote Agent inventory item': 'inventory_entry',
                       'governing member reads the current group before replacement': 'governor_base',
@@ -179,9 +181,11 @@ jobs:
                       'runtime recovery roster omitted its native signer evidence': 'roster_signer'}
           import re
           problems=[{'role':role,'status':int(status),'code':code,'reason':reason} for role,status,code,reason in re.findall(r'authorized_roster_problem=(founder|joining_agent) ([1-5][0-9]{2}) ([a-z0-9_]+) ([a-z0-9_]+)', contents)]
+          pairing=re.search(r'replacement source: pairing=Some\("(active|pending)"\) episode=Some\("(prepared|pending|preparing|unavailable)"\) inventories=(\d+)',contents)
+          episode={'pairing':pairing[1], 'state':pairing[2], 'inventories':int(pairing[3])} if pairing else None
           failures=[label for marker,label in contexts.items() if marker in contents]
           codes=('capability_denied','dependency_missing','temporarily_unavailable','failed_precondition','schema_violation','not_found','invalid_signature','fork_quarantine')
-          (out/'authorized-flow.json').write_text(__import__('json').dumps({'stages':reached,'failure_contexts':failures,'roster_problems':problems,'reported_codes':[x for x in codes if x in contents]},indent=2)+'\n')
+          (out/'authorized-flow.json').write_text(__import__('json').dumps({'stages':reached,'failure_contexts':failures,'roster_problems':problems,'replacement_episode':episode,'reported_codes':[x for x in codes if x in contents]},indent=2)+'\n')
           PYTHON
           test -s "$out/positions.json" || result=1
           echo "$result" > "$out/exit-code.txt"

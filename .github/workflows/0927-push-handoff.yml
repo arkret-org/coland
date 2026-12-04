@@ -1,0 +1,104 @@
+name: 0927 Push handoff library tests
+on:
+  push:
+    branches: [acceptance/0927-candidate-image-builds]
+    paths:
+      - .github/0927-push-handoff-sources.json
+      - .github/workflows/0927-push-handoff.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Run all push handoff library cases with PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: cotest_test_coauth_evidence
+          POSTGRES_USER: cotest
+          POSTGRES_PASSWORD: cotest-ci
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U cotest -d cotest_test_coauth_evidence" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://cotest:cotest-ci@127.0.0.1:5432/cotest_test_coauth_evidence
+      COLAND_TEST_DATABASE_URL: postgresql://cotest:cotest-ci@127.0.0.1:5432/cotest_test_coauth_evidence
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-push-handoff-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Prepare hosted runner and Linux development libraries
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          rustup toolchain install 1.99.0 --profile minimal
+          df -h .
+      - name: Execute complete library tests including the database case
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          cd "$JOINT/cotest"
+          out="$RUNNER_TEMP/0927-receipt"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
+          export COTEST_SPEC_ROOT="$JOINT/arkret-spec"
+          export COTEST_SPEC_ARTIFACTS_ROOT="$COTEST_SPEC_ROOT/spec/v1/artifacts"
+          sha256sum Cargo.lock Cargo.toml > "$out/manifests.sha256"
+          cargo +1.99.0 --version --verbose > "$out/toolchain.txt"
+          db() { docker exec "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U cotest -d cotest_test_coauth_evidence -Atc "$1"; }
+          docker inspect --format '{{.Image}}' "$PG_CONTAINER" > "$out/postgres-image.txt"
+          db 'select version()' > "$out/postgres-version.txt"
+          test "$(( $(db 'show server_version_num') / 10000 ))" = 18
+          export COTEST_FLORIA_HANDOFF_DATABASE_URL="$DATABASE_URL"
+          args=(cargo +1.99.0 test --locked -j2 -p cotest-push-registration-handoff-runner --lib -- --include-ignored --test-threads=1)
+          echo "${args[*]}" > "$out/command.txt"
+          set +e
+          "${args[@]}" > "$out/check.log" 2>&1
+          code=$?
+          set -e
+          echo "$code" > "$out/exit-code.txt"
+          tail -60 "$out/check.log"
+          if (( code )); then exit "$code"; fi
+          for name in executes_real_lifecycle fixture_mapping_is_closed notify_unknown_target_expands_formal_fixture_across_all_devices; do
+            grep -Fx "test tests::$name ... ok" "$out/check.log"
+          done
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$out/check.log"
+          sha256sum -c "$out/manifests.sha256"
+      - name: Retain KAT evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: push-handoff
+          path: ${{ runner.temp }}/0927-receipt/
+          if-no-files-found: warn
+          retention-days: 14

@@ -120,7 +120,7 @@ jobs:
           CASES
           db 'select datname from pg_database order by datname' > "$out/databases-after.txt"
           docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"
-          if [[ $(wc -l < "$out/created-databases.txt") -lt 5 ]]; then result=1; fi
+          if [[ $(wc -l < "$out/created-databases.txt") -lt 8 ]]; then result=1; fi
           echo "$result" > "$out/exit-code.txt"
           exit "$result"
       - name: Retain native results and Station logs

@@ -91,6 +91,7 @@ jobs:
           "$RUNNER_TEMP/roster-venv/bin/pip" -q install -r scripts/requirements-isolation.txt
           export COTEST_PYTHON_BIN="$RUNNER_TEMP/roster-venv/bin/python"
           export PATH="$RUNNER_TEMP/roster-venv/bin:$PATH"
+          export COLAND_LOG_FORMAT=json
           export COTEST_SERVICE_LOG_DIR="$RUNNER_TEMP/roster-service-logs"
           mkdir -p "$COTEST_SERVICE_LOG_DIR"
           (cd "$JOINT/coland" && cargo +1.99.0 build --locked -j2 --features conformance-harness --bin coland --bin coland-keystore-snapshot) > "$out/station-build.log" 2>&1 || { tail -60 "$out/station-build.log"; exit 1; }
@@ -120,7 +121,28 @@ jobs:
           docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"
           if [[ $(wc -l < "$out/created-databases.txt") -lt 2 ]]; then result=1; fi
           if ! jq -e '.cargo_exit_code == 0 and ([.invocations[].tests[]] == [{"name":"replacement_runtime_recovers_its_remote_realm_roster","status":"passed"}])' "$out/libtest.json"; then result=1; fi
-          grep -rhoE 'disclosure_check="?([a-z_]+)"?' "$COTEST_SERVICE_LOG_DIR" | sort -u > "$out/disclosure-checks.txt" || true
+          python3 - "$COTEST_SERVICE_LOG_DIR" "$out/disclosure-checks.txt" <<'PYTHON'
+          from pathlib import Path
+          import collections, json, sys
+          messages = {
+              "current content delivery guard refused": "diagnostic",
+              "owned future material delivery is unavailable": "stage",
+              "owned content delivery refused": "stage",
+              "member disclosure check unavailable": "disclosure_check",
+          }
+          counts = collections.Counter()
+          for path in Path(sys.argv[1]).glob("*.log"):
+              for line in path.open(errors="replace"):
+                  try:
+                      fields = json.loads(line).get("fields", {})
+                  except (ValueError, AttributeError):
+                      continue
+                  key = messages.get(fields.get("message"))
+                  label = fields.get(key) if key else None
+                  if isinstance(label, str) and label.replace("_", "").isalpha():
+                      counts[f"{key}={label}"] += 1
+          Path(sys.argv[2]).write_text("".join(f"{k} {v}\n" for k, v in sorted(counts.items())))
+          PYTHON
           echo "$result" > "$out/exit-code.txt"
           exit "$result"
       - name: Retain native results and Station logs

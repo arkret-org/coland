@@ -48,7 +48,13 @@ jobs:
             mkdir -p "$dir"
             git -C "$dir" init --quiet
             git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
-            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            bundle="$GITHUB_WORKSPACE/.github/0927-roster-main/$repo.bundle"
+            if [[ -f "$bundle" ]]; then
+              git -C "$dir" fetch --quiet --depth=1 origin "$(cat "${bundle%.bundle}.base")"
+              git -C "$dir" fetch --quiet "$bundle" HEAD
+            else
+              git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            fi
             git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
             test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
             echo "$owner/$repo $sha"

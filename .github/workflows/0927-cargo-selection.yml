@@ -1,0 +1,92 @@
+name: 0927 child Cargo target selection
+on:
+  push:
+    branches: [acceptance/0927-candidate-image-builds]
+    paths:
+      - .github/0927-cargo-selection-sources.json
+      - .github/workflows/0927-cargo-selection.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Verify explicit Cargo and PATH fallback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-cargo-selection-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Prepare hosted runner and Linux development libraries
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          rustup toolchain install 1.99.0 --profile minimal
+          df -h .
+      - name: Verify both target layouts with the original native selector
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$JOINT/cotest"
+          out="$RUNNER_TEMP/0927-receipt"
+          mkdir -p "$out" "$RUNNER_TEMP/child-tools"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
+          export RUSTUP_TOOLCHAIN=1.99.0
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/primary-target"
+          export ACTUAL_CARGO="$(rustup which cargo)"
+          selector=scenarios::_helpers::external_binary::tests::checked_out_service_uses_its_configured_target_before_packaged_binaries
+          cargo test --locked -j2 --lib -p cotest --no-run --message-format=json > "$out/compiler.jsonl"
+          binary=$(jq -rs '[.[]|select(.reason=="compiler-artifact" and .target.name=="cotest" and .profile.test==true and .executable!=null)|.executable]|unique|select(length==1)|.[0]' "$out/compiler.jsonl")
+          test -x "$binary"
+          sha256sum "$binary" > "$out/test-binary.sha256"
+          cat > "$RUNNER_TEMP/child-tools/cargo" <<'SH'
+          #!/bin/sh
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/child-target"
+          exec "$ACTUAL_CARGO" "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/child-tools/cargo"
+          export PATH="$RUNNER_TEMP/child-tools:$PATH"
+          for mode in explicit fallback; do
+            if [[ "$mode" == explicit ]]; then export CARGO="$ACTUAL_CARGO"; else unset CARGO; fi
+            (
+              cd "$JOINT/coland"
+              "${CARGO:-cargo}" metadata --locked --no-deps --format-version 1 | jq -er '.target_directory' > "$out/$mode-target.txt"
+            )
+            python3 scripts/run-native-rust-tests.py --libtest-report "$out/$mode-libtest.json" -- "$binary" "$selector" --exact --test-threads=1 > "$out/$mode.log" 2>&1
+            jq -e --arg name "$selector" '.cargo_exit_code==0 and ([.invocations[].tests[]]==[{name:$name,status:"passed"}])' "$out/$mode-libtest.json"
+          done
+          grep -Fx "$RUNNER_TEMP/primary-target" "$out/explicit-target.txt"
+          grep -Fx "$RUNNER_TEMP/child-target" "$out/fallback-target.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cargo-selection
+          path: ${{ runner.temp }}/0927-receipt/
+          retention-days: 14

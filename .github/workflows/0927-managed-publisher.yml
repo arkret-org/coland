@@ -141,3 +141,80 @@ jobs:
           path: ${{ runner.temp }}/0927-receipt/
           if-no-files-found: warn
           retention-days: 14
+  request-id:
+    name: Verify ${{ matrix.repo }} Bot request recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [bridges, coland]
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check out the exact joint workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/0927-source"
+          cp .github/0927-managed-publisher-sources.json "$RUNNER_TEMP/compile-inputs.json"
+          while read -r repo sha; do
+            owner=arkret-org
+            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
+            dir="$root/$owner/$repo"
+            mkdir -p "$dir"
+            git -C "$dir" init --quiet
+            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
+            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
+            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            echo "$owner/$repo $sha"
+          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
+          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
+      - name: Prepare hosted runner and Linux development libraries
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
+          rustup toolchain install 1.99.0 --profile minimal
+          df -h .
+      - name: Exercise the registered journal and signed original cases
+        env:
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          cd "$JOINT/$REPO"
+          out="$RUNNER_TEMP/request-id"
+          mkdir "$out"
+          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
+          if [[ "$REPO" == bridges ]]; then
+            flags=(-p arkret-bridge-runtime --features managed-authoring)
+            cases=(applet_configuration::tests::configuration_result_survives_reopen_without_resigning_or_disclosing_plaintext applet_configuration::tests::cancellation_fences_a_concurrent_execution_and_opaque_id_binds_the_full_intent)
+          else
+            flags=(-p coland-http --features conformance-harness)
+            cases=(routing::extensions::applet_bridge::bot::tests::historical_bot_preview_reads_the_exact_signed_original)
+          fi
+          for name in "${cases[@]}"; do
+            log="$out/${name##*::}.log"
+            args=(cargo +1.99.0 test --locked -j2 "${flags[@]}" --lib "$name" -- --exact --test-threads=1)
+            printf '%q ' "${args[@]}" > "$log.command"
+            if ! "${args[@]}" > "$log" 2>&1; then tail -60 "$log"; exit 1; fi
+            grep -Fx "test $name ... ok" "$log"
+            grep -F 'test result: ok. 1 passed; 0 failed;' "$log"
+          done
+      - name: Archive exact unit case logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bot-request-id-${{ matrix.repo }}
+          path: ${{ runner.temp }}/request-id/
+          retention-days: 14

@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   check:
-    name: Exercise local deactivation with a registered account and no push gateway
+    name: Verify the owner reads its signed private Sidecar enrollment
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     services:

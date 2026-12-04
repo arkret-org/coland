@@ -262,6 +262,7 @@ mod tests {
             stream_position: prior.stream_position,
         };
         let cut = DisclosureCut {
+            snapshot_id: None,
             reader: reader.clone(),
             realm: realm.clone(),
             generation: 0,

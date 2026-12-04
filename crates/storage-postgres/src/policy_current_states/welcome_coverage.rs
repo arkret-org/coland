@@ -87,7 +87,7 @@ pub(super) async fn require_policy_history(
     }
     let (head, _) = crate::replica_authorization::exact_current_evidence(conn, source, &[])
         .await?
-        .ok_or_else(|| super::refused("the hosted Welcome has no current accepted Realm cut"))?;
+        .ok_or_else(|| super::refused("the hosted MLS read has no current accepted Realm cut"))?;
     if covers_policy_history(conn, realm, reader, source).await? {
         return Ok(());
     }

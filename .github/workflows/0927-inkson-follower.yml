@@ -1,7 +1,7 @@
-name: 0927 Inkson HTTP and WebSocket follower
+name: 0927 main Inkson HTTP and WebSocket follower
 on:
   push:
-    branches: [acceptance/0927-inkson-follower]
+    branches: [acceptance/0927-main-inkson-follower]
     paths:
       - .github/0927-inkson-follower-sources.json
       - .github/workflows/0927-inkson-follower.yml

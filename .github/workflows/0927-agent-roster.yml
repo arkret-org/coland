@@ -177,9 +177,11 @@ jobs:
                       'current member reads the replacement roster': 'final_roster_read',
                       'runtime recovery Commit was not accepted': 'recovery_commit',
                       'runtime recovery roster omitted its native signer evidence': 'roster_signer'}
+          import re
+          problems=[{'role':role,'status':int(status),'code':code,'reason':reason} for role,status,code,reason in re.findall(r'authorized_roster_problem=(founder|joining_agent) ([1-5][0-9]{2}) ([a-z0-9_]+) ([a-z0-9_]+)', contents)]
           failures=[label for marker,label in contexts.items() if marker in contents]
           codes=('capability_denied','dependency_missing','temporarily_unavailable','failed_precondition','schema_violation','not_found','invalid_signature','fork_quarantine')
-          (out/'authorized-flow.json').write_text(__import__('json').dumps({'stages':reached,'failure_contexts':failures,'reported_codes':[x for x in codes if x in contents]},indent=2)+'\n')
+          (out/'authorized-flow.json').write_text(__import__('json').dumps({'stages':reached,'failure_contexts':failures,'roster_problems':problems,'reported_codes':[x for x in codes if x in contents]},indent=2)+'\n')
           PYTHON
           test -s "$out/positions.json" || result=1
           echo "$result" > "$out/exit-code.txt"
@@ -209,6 +211,8 @@ jobs:
           cargo +1.99.0 clippy --locked -j2 -p coland-storage-postgres -p coland-http --lib -- -D warnings > "$out/welcome-clippy.log" 2>&1 || { tail -80 "$out/welcome-clippy.log"; exit 1; }
           cargo +1.99.0 test --locked -j2 -p coland-storage-postgres --lib policy_current_states::welcome_coverage::tests::signed_hidden_prefix_and_connected_accepted_suffix_cover_every_position -- --exact > "$out/welcome-coverage-test.log" 2>&1 || { tail -80 "$out/welcome-coverage-test.log"; exit 1; }
           grep -F 'test result: ok. 1 passed; 0 failed;' "$out/welcome-coverage-test.log"
+          cargo +1.99.0 test --locked -j2 -p coland-storage-postgres --lib committed_disclosure::tests::governing_peer_mls_requires_both_current_joins_on_the_target_cut -- --exact > "$out/governing-peer-test.log" 2>&1 || { tail -80 "$out/governing-peer-test.log"; exit 1; }
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$out/governing-peer-test.log"
       - name: Retain native results and Station logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -218,6 +222,7 @@ jobs:
             ${{ runner.temp }}/0927-receipt/authorized-flow.json
             ${{ runner.temp }}/0927-receipt/welcome-clippy.log
             ${{ runner.temp }}/0927-receipt/welcome-coverage-test.log
+            ${{ runner.temp }}/0927-receipt/governing-peer-test.log
             ${{ runner.temp }}/0927-receipt/positions.json
             ${{ runner.temp }}/0927-receipt/disclosure-checks.txt
             ${{ runner.temp }}/0927-receipt/sources.json

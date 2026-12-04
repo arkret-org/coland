@@ -102,6 +102,17 @@ jobs:
           sha256sum "$COAUTH_BIN" "$COLAND_BIN" "$COLAND_KEYSTORE_SNAPSHOT_BIN" > "$out/products.sha256"
           db "alter system set log_statement = 'ddl'"
           db 'select pg_reload_conf()'
+          export RUSTUP_TOOLCHAIN=1.99.0 CARGO_BUILD_JOBS=2
+          export COTEST_NATIVE_APPLET_HOST_PRODUCT="$out/managed-applet-host/native_applet_host_worker-product.json"
+          "$COTEST_PYTHON_BIN" - "$out/managed-applet-host" <<'PYTHON'
+          import os, runpy, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          runner = runpy.run_path("scripts/run-native-operation-contracts.py")
+          output = Path(sys.argv[1])
+          output.mkdir()
+          runner["build_managed_applet_host"](output, os.environ.copy())
+          PYTHON
           result=0
           while read -r target selector; do
             args=(cargo +1.99.0 test --locked -j2 -p cotest --test "$target" "$selector" -- --exact --nocapture --test-threads=1)

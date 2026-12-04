@@ -1464,6 +1464,37 @@ pub(crate) async fn advance_in_connection(
             let body: arkret_models_collaboration::events_payloads::RealmMediaServicePayload =
                 serde_json::from_value(payload()?).map_err(malformed)?;
             body.value.validate().map_err(malformed)?;
+            if event.realm_id != commit.realm_id
+                || event.event_id != commit.event_ref
+                || commit.stream_ref
+                    != (arkret_wire::CommitStreamRef::Realm {
+                        realm_id: event.realm_id.clone(),
+                    })
+                || event.scope_ref
+                    != (arkret_wire::ScopeRef::Realm {
+                        realm_id: event.realm_id.clone(),
+                    })
+            {
+                return Err(malformed(
+                    "media service assignment differs from its accepted Realm source",
+                ));
+            }
+            let entry = arkret_wire::CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::RealmMediaService,
+                source_stream_ref: commit.stream_ref.clone(),
+                revision: arkret_wire::CurrentRevision {
+                    commit_id: commit.commit_id.clone(),
+                    stream_position: commit.stream_position,
+                },
+                value: serde_json::to_value(&body.value).map_err(malformed)?,
+            };
+            crate::replica_authorization::save_row(
+                conn,
+                &event.realm_id,
+                &entry,
+                commit.committed_at,
+            )
+            .await?;
             diesel::sql_query("INSERT INTO realm_media_service_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at WHERE realm_media_service_current_states.source_stream_ref=EXCLUDED.source_stream_ref AND (realm_media_service_current_states.current_stream_position<EXCLUDED.current_stream_position OR (realm_media_service_current_states.current_stream_position=EXCLUDED.current_stream_position AND realm_media_service_current_states.current_commit_id=EXCLUDED.current_commit_id AND realm_media_service_current_states.value=EXCLUDED.value))")
             .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(malformed)?).bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position(commit.stream_position)?).bind::<Jsonb,_>(serde_json::to_value(body.value).map_err(malformed)?).bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         }

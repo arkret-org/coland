@@ -79,8 +79,9 @@ jobs:
               cd "$JOINT/coland"
               "${CARGO:-cargo}" metadata --locked --no-deps --format-version 1 | jq -er '.target_directory' > "$out/$mode-target.txt"
             )
-            python3 scripts/run-native-rust-tests.py --libtest-report "$out/$mode-libtest.json" -- "$binary" "$selector" --exact --test-threads=1 > "$out/$mode.log" 2>&1
-            jq -e --arg name "$selector" '.cargo_exit_code==0 and ([.invocations[].tests[]]==[{name:$name,status:"passed"}])' "$out/$mode-libtest.json"
+            "$binary" "$selector" --exact --test-threads=1 --logfile "$out/$mode.libtest" > "$out/$mode.log" 2>&1
+            test "$(cat "$out/$mode.libtest")" = "ok $selector"
+            grep -F "test result: ok. 1 passed; 0 failed;" "$out/$mode.log"
           done
           grep -Fx "$RUNNER_TEMP/primary-target" "$out/explicit-target.txt"
           grep -Fx "$RUNNER_TEMP/child-target" "$out/fallback-target.txt"

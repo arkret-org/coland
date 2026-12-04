@@ -96,7 +96,7 @@ fn verify_forwarded_producer(
     )?))
 }
 
-pub(super) fn resolve_forwarded_producer(
+pub(super) async fn resolve_forwarded_producer(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
     event: &Event,
@@ -144,7 +144,7 @@ pub(super) fn resolve_forwarded_producer(
             key,
         ));
     }
-    if let Some(service) = resolve_service_producer(state, event)? {
+    if let Some(service) = resolve_service_producer(state, event).await? {
         return Ok(service);
     }
     Err(ServiceError::protocol(
@@ -153,7 +153,7 @@ pub(super) fn resolve_forwarded_producer(
     ))
 }
 
-pub(super) fn resolve_service_producer(
+pub(super) async fn resolve_service_producer(
     state: &AppState,
     event: &Event,
 ) -> ServiceResult<
@@ -186,7 +186,8 @@ pub(super) fn resolve_service_producer(
             })?;
         let did = arkret_wire::Did::new(controller.to_owned())
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let document = crate::jws_verify::resolve_did_document(state, &did)
+        let document = Box::pin(crate::jws_verify::resolve_did_document_async(state, &did))
+            .await
             .map_err(temporarily_unavailable)?;
         let key = arkret_identity::public_key_material_from_document(
             &document,
@@ -336,7 +337,8 @@ pub(crate) async fn admit_forwarded_event(
         &arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
         now,
-    )?;
+    )
+    .await?;
 
     if let Some(outcome) = super::authority_port::refuse_unrouted_event(state, event).await? {
         return Ok(outcome);
@@ -463,7 +465,8 @@ pub(crate) async fn admit_forwarded_mls(
         &arkret_models_collaboration::authority_commit::authority_forward_body_digest(&request)
             .map_err(wire_refusal)?,
         now,
-    )?;
+    )
+    .await?;
 
     super::authority_mls_unit::admit_native_mls_event(
         state,

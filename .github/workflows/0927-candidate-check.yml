@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        repo: [cotest, coland, coland-baseline]
+        repo: [cotest, coland]
     env:
       REPO: ${{ matrix.repo }}
       CARGO_TERM_COLOR: never
@@ -34,9 +34,6 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/0927-source"
           cp .github/0927-compile-sources.json "$RUNNER_TEMP/compile-inputs.json"
-          if [[ "$REPO" == coland-baseline ]]; then
-            jq '.coland="c904e30eb4f9183564a32fa897dc3c3d2266b5a0"' .github/0927-compile-sources.json > "$RUNNER_TEMP/compile-inputs.json"
-          fi
           while read -r repo sha; do
             owner=arkret-org
             if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
@@ -61,7 +58,7 @@ jobs:
       - name: Compile locked targets
         run: |
           set -euo pipefail
-          cd "$JOINT/${REPO%-baseline}"
+          cd "$JOINT/$REPO"
           mkdir -p "$RUNNER_TEMP/0927-receipt"
           out="$RUNNER_TEMP/0927-receipt"
           cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
@@ -70,7 +67,7 @@ jobs:
           if [[ "$REPO" == cotest ]]; then
             args=(-p cotest --lib --tests)
           else
-            args=(-p coland --bin coland --features conformance-harness)
+            args=(-p coland --bin coland --tests --features conformance-harness)
           fi
           printf 'cargo +1.99.0 check --locked -j2 %s\n' "${args[*]}" > "$out/command.txt"
           cat "$out/command.txt"

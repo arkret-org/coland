@@ -63,7 +63,40 @@ fn excludes_policy(selector: &CurrentSelector) -> bool {
     )
 }
 
-pub(super) async fn covers_policy_history(
+pub(super) async fn require_policy_history(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    reader: &AccountId,
+    source: &CommitStreamRef,
+) -> PersistenceResult<()> {
+    let governing = sql_query(
+        "SELECT EXISTS(SELECT 1 FROM realm_authorities WHERE realm_id=$1
+        AND service_id=current_device_inventory_station() AND service_id=$2) AS present",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .bind::<Text, _>(reader.station_id.as_str())
+    .get_result::<super::Present>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if governing.present {
+        return super::require_complete_policy_stream(conn, realm, source, None).await;
+    }
+    let (head, _) = crate::replica_authorization::exact_current_evidence(conn, source, &[])
+        .await?
+        .ok_or_else(|| super::refused("the hosted Welcome has no current accepted Realm cut"))?;
+    if covers_policy_history(conn, realm, reader, source).await? {
+        return Ok(());
+    }
+    let required = arkret_wire::CurrentRevision {
+        commit_id: head.commit_id,
+        stream_position: head.stream_position,
+    };
+    // A complete local prefix must reach the same verified head as the
+    // snapshot and held stream. All policy rows still need their CAS history.
+    super::require_complete_policy_stream(conn, realm, source, Some(&required)).await
+}
+
+async fn covers_policy_history(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     reader: &AccountId,

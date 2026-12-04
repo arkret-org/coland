@@ -114,7 +114,7 @@ jobs:
             tail -40 "$out/$target.log"
             if (( code )) || ! grep -Fq "test $selector ... " "$out/$target.log" || ! grep -Fq "test result: ok. 1 passed; 0 failed;" "$out/$target.log"; then result=1; fi
           done <<'CASES'
-          websocket_live actual_inkson_http_and_websocket_idle_tail_and_reload
+          websocket_live actual_inkson_http_and_websocket_normal_idle_tail_and_reload
           CASES
           db 'select datname from pg_database order by datname' > "$out/databases-after.txt"
           docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"

@@ -365,7 +365,7 @@ enum Freeze {
     Window(
         Box<RealmSyncEntry>,
         AccountDetailProgress,
-        Option<coland_storage::OwnerSidecarWindowPublication>,
+        Option<Box<coland_storage::OwnerSidecarWindowPublication>>,
     ),
     Unavailable(RealmDetailErrorCode),
 }
@@ -488,7 +488,7 @@ async fn freeze(
                     owner.is_none(),
                 )),
                 progress,
-                publication,
+                publication.map(Box::new),
             ))
         }
         Ok(None) => Ok(Freeze::Unavailable(RealmDetailErrorCode::NotFound)),
@@ -723,7 +723,7 @@ pub(super) async fn frame(
                             entry.current = None;
                             entry.baseline = None;
                         }
-                        *owner_publication = publication;
+                        *owner_publication = publication.map(|value| *value);
                         if owner.is_some() && streams_limited {
                             entry.streams_limited = Some(true);
                             progress.streams_limited = true;

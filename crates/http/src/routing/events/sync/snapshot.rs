@@ -40,13 +40,12 @@ pub(crate) async fn build_publishable_sync_snapshot(
                 "Agent account subscription is unavailable",
             ))
         })?;
-        if current_details::agent_sidecar_selection(body) {
-            if let Some(frame) =
+        if current_details::agent_sidecar_selection(body)
+            && let Some(frame) =
                 current_details::frame(state, Some(session), body, after_cursor, owner_publication)
                     .await?
-            {
-                return Ok(frame);
-            }
+        {
+            return Ok(frame);
         }
         let delta = match demand_list::read(state, session, body, after_cursor).await {
             Ok(delta) => delta,

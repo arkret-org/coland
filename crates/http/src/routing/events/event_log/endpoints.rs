@@ -48,8 +48,7 @@ async fn get_committed_event(
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
         && raw.event.kind == arkret_wire::EventKind::SidecarCreate
-    {
-        if let Some(reader) = super::super::pcr_history::owner_reader(
+        && let Some(reader) = super::super::pcr_history::owner_reader(
             state,
             &session,
             caller
@@ -58,29 +57,28 @@ async fn get_committed_event(
             &raw.event.realm_id,
         )
         .await?
-        {
-            super::super::require_agent_session_scope(
-                &session,
-                arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
-            )?;
-            let hidden = || AppError::not_found("committed event not found");
-            let (mut originals, guard) = state
-                .authority_commits()
-                .private_sidecar_originals(
-                    &reader,
-                    &raw.event.realm_id,
-                    std::slice::from_ref(&event_id),
-                    &[],
-                    &state.service_core_id(),
-                )
-                .await
-                .map_err(|_| hidden())?
-                .ok_or_else(hidden)?;
-            return coland_http::result::guarded_json_ok(
-                CommittedEventView::Full(originals.pop().ok_or_else(hidden)?.0),
-                Some(guard),
-            );
-        }
+    {
+        super::super::require_agent_session_scope(
+            &session,
+            arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
+        )?;
+        let hidden = || AppError::not_found("committed event not found");
+        let (mut originals, guard) = state
+            .authority_commits()
+            .private_sidecar_originals(
+                &reader,
+                &raw.event.realm_id,
+                std::slice::from_ref(&event_id),
+                &[],
+                &state.service_core_id(),
+            )
+            .await
+            .map_err(|_| hidden())?
+            .ok_or_else(hidden)?;
+        return coland_http::result::guarded_json_ok(
+            CommittedEventView::Full(originals.pop().ok_or_else(hidden)?.0),
+            Some(guard),
+        );
     }
     // An ordinary Realm's Realm stream is read from this Station's typed
     // current, governing or held as an anchored replica (`federation.md`

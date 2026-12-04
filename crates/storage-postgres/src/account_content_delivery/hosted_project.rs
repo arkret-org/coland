@@ -107,9 +107,11 @@ pub(crate) async fn prepare(
         account,
         station,
         input,
-        arkret_wire::WireResourceSelector::realm(realm.clone()),
-        Default::default(),
-        CapabilityActionId::EventRead,
+        PrivateDeliveryOperation {
+            target: arkret_wire::WireResourceSelector::realm(realm.clone()),
+            facts: Default::default(),
+            action: CapabilityActionId::EventRead,
+        },
         expiry,
     )
     .await?;

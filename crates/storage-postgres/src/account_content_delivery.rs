@@ -1366,9 +1366,11 @@ async fn acquire_realm_actor_material(
         account,
         station,
         input,
-        target.clone(),
-        coland_storage::OperationFacts::default(),
-        CapabilityActionId::RealmActorAudit,
+        PrivateDeliveryOperation {
+            target: target.clone(),
+            facts: coland_storage::OperationFacts::default(),
+            action: CapabilityActionId::RealmActorAudit,
+        },
         credential_expiry,
     )
     .await?;
@@ -1469,16 +1471,25 @@ pub(crate) async fn private_agent_clock(
     })
 }
 
+pub(crate) struct PrivateDeliveryOperation {
+    target: arkret_wire::WireResourceSelector,
+    facts: coland_storage::OperationFacts,
+    action: CapabilityActionId,
+}
+
 pub(crate) async fn validate_private_delivery_credentials(
     held: &mut DeliveryGuard,
     account: &AccountId,
     station: &DidCoreId,
     input: &coland_storage::AccountContentDeliveryInput,
-    target: arkret_wire::WireResourceSelector,
-    facts: coland_storage::OperationFacts,
-    action: CapabilityActionId,
+    operation: PrivateDeliveryOperation,
     expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    let PrivateDeliveryOperation {
+        target,
+        facts,
+        action,
+    } = operation;
     use diesel::sql_types::BigInt;
     if let Some(endpoint) = &input.agent_endpoint {
         held.clock = Some(
@@ -1743,15 +1754,17 @@ async fn acquire_remote_watch_delivery(
         account,
         station,
         input,
-        arkret_wire::WireResourceSelector::strand(
-            request.realm_id.clone(),
-            request.strand_id.clone(),
-        ),
-        facts,
-        if audited.is_some() {
-            CapabilityActionId::RealmNotificationAudit
-        } else {
-            CapabilityActionId::ObjectRead
+        PrivateDeliveryOperation {
+            target: arkret_wire::WireResourceSelector::strand(
+                request.realm_id.clone(),
+                request.strand_id.clone(),
+            ),
+            facts,
+            action: if audited.is_some() {
+                CapabilityActionId::RealmNotificationAudit
+            } else {
+                CapabilityActionId::ObjectRead
+            },
         },
         expires_at,
     )

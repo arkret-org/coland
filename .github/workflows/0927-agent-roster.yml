@@ -120,6 +120,7 @@ jobs:
           docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"
           if [[ $(wc -l < "$out/created-databases.txt") -lt 2 ]]; then result=1; fi
           if ! jq -e '.cargo_exit_code == 0 and ([.invocations[].tests[]] == [{"name":"replacement_runtime_recovers_its_remote_realm_roster","status":"passed"}])' "$out/libtest.json"; then result=1; fi
+          grep -rhoE 'disclosure_check="?([a-z_]+)"?' "$COTEST_SERVICE_LOG_DIR" | sort -u > "$out/disclosure-checks.txt" || true
           echo "$result" > "$out/exit-code.txt"
           exit "$result"
       - name: Retain native results and Station logs

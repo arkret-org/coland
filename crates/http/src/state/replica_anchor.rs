@@ -2361,16 +2361,33 @@ async fn require_forward_visibility(
     let view = commits
         .scan_stream_for_account(&request, account, &state.service_core_id())
         .await;
-    // A forwarded MLS Commit can advance the held prefix before the reader's
-    // authorization snapshot reaches it. Re-establish the hosted reader's
-    // verified cut before repeating the same visibility check.
+    // A held original can retire the reader's authorization cut. Inspect the
+    // actual cut before reacquiring signed current; a receipt is no read grant.
     let view = match view {
         Err(error)
-            if event.kind == arkret_wire::EventKind::MlsCommit
-                && error.conflict_code()
-                    == Some(coland_storage::ConflictCode::TemporarilyUnavailable) =>
+            if error.conflict_code()
+                == Some(coland_storage::ConflictCode::TemporarilyUnavailable) =>
         {
-            crate::boxed_future(|| refresh_current_baseline(state, commit, Some(account))).await?;
+            let unavailable = temporary(error);
+            let held = commits
+                .held_stream_head_commit(&commit.stream_ref)
+                .await
+                .map_err(temporary)?
+                .ok_or(unavailable)?;
+            let cut = commits
+                .replica_authorization_head(&commit.stream_ref)
+                .await
+                .map_err(temporary)?;
+            if !cut.is_some_and(|cut| {
+                cut.stream_ref == held.stream_ref
+                    && cut.stream_position == held.stream_position
+                    && cut.commit_id == held.commit_id
+            }) {
+                crate::boxed_future(|| refresh_current_baseline(state, commit, Some(account)))
+                    .await?;
+            }
+            // A concurrent installer may already have completed the cut after
+            // the first read. Recheck exactly once even when no fetch was needed.
             commits
                 .scan_stream_for_account(&request, account, &state.service_core_id())
                 .await

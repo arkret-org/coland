@@ -25,17 +25,25 @@ pub(super) async fn acquire(
     station: &DidCoreId,
     input: &AccountContentDeliveryInput,
 ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
-    let denied = || unavailable("current private Sidecar delivery authority is unavailable");
-    let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
+    let denied = |stage: &'static str| {
+        tracing::warn!(stage, "personal Sidecar content handoff refused");
+        unavailable("current private Sidecar delivery authority is unavailable")
+    };
+    let endpoint = input
+        .agent_endpoint
+        .as_ref()
+        .ok_or_else(|| denied("endpoint"))?;
     let owner = &input
         .qualified_agent_scope_evidence
         .as_ref()
-        .ok_or_else(denied)?
+        .ok_or_else(|| denied("scope_evidence"))?
         .accepted_binding()
         .controller_account;
-    let expiry = input.credential_expires_at.ok_or_else(denied)?;
+    let expiry = input
+        .credential_expires_at
+        .ok_or_else(|| denied("credential_expiry"))?;
     if &account.station_id != station || &owner.station_id != station || account == owner {
-        return Err(denied());
+        return Err(denied("station_recipient"));
     }
     if input.agent_membership_list.is_some()
         || input.native_blob_upload.is_some()
@@ -59,12 +67,12 @@ pub(super) async fn acquire(
         || input.applet_endpoint.is_some()
         || !input.unresolved_content_realms.is_empty()
     {
-        return Err(denied());
+        return Err(denied("mixed_inputs"));
     }
     let home =
         crate::human_account_identity::human_realm_in_connection(guard.connection(), owner).await?;
     if input.realms.iter().any(|realm| realm != &home) {
-        return Err(denied());
+        return Err(denied("home_realm"));
     }
     let actor = ActorId::account(account.clone());
     let mut scopes = std::collections::BTreeSet::new();
@@ -90,10 +98,10 @@ pub(super) async fn acquire(
             sidecar_id,
         } = scope
         else {
-            return Err(denied());
+            return Err(denied("scope_kind"));
         };
         if realm_id != home {
-            return Err(denied());
+            return Err(denied("scope_realm"));
         }
         scopes.insert(sidecar_id);
     }
@@ -107,9 +115,9 @@ pub(super) async fn acquire(
             owner,
         )
         .await?
-        .ok_or_else(denied)?;
+        .ok_or_else(|| denied("sidecar_cut"))?;
         if !crate::sidecar_access::desired_participant(&cut, &actor) {
-            return Err(denied());
+            return Err(denied("desired_recipient"));
         }
         if crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
             guard.connection(),
@@ -151,7 +159,7 @@ pub(super) async fn acquire(
         .map_err(crate::PgTransactionError::into_persistence)?;
         if !matches!(live, coland_storage::AccountStreamScan::Page(ref current) if current == page)
         {
-            return Err(denied());
+            return Err(denied("scan_page"));
         }
     }
     for row in input.committed_events.iter().chain(
@@ -161,7 +169,7 @@ pub(super) async fn acquire(
             .flat_map(|(_, page)| page.committed_events.iter()),
     ) {
         let CommitStreamRef::Sidecar { sidecar_id, .. } = &row.commit().stream_ref else {
-            return Err(denied());
+            return Err(denied("stream_kind"));
         };
         let live = crate::account_stream_scan::committed_event_for_member_in_connection(
             guard.connection(),
@@ -173,7 +181,7 @@ pub(super) async fn acquire(
         .map_err(crate::PgTransactionError::into_persistence)?;
         if !matches!(live, coland_storage::MemberCommittedEventRead::Read(ref current) if current.as_ref() == row)
         {
-            return Err(denied());
+            return Err(denied("original_view"));
         }
         if !ready.contains(sidecar_id)
             && let Some(event) = row.reducer_input()
@@ -184,19 +192,19 @@ pub(super) async fn acquire(
             )
             .await?
         {
-            return Err(denied());
+            return Err(denied("pending_handshake"));
         }
     }
     for welcome in &input.future_materials {
         if welcome.recipient_actor_id != actor || welcome.recipient_endpoint != physical {
-            return Err(denied());
+            return Err(denied("welcome_recipient"));
         }
         let full = crate::committed_disclosure::accepted_full_event_in_connection(
             guard.connection(),
             &welcome.commit_event_ref,
         )
         .await?
-        .ok_or_else(denied)?;
+        .ok_or_else(|| denied("welcome_producer"))?;
         if full.event.scope_ref != welcome.effective_scope
             || !crate::sidecar_access::handshake_event_in_connection(
                 guard.connection(),
@@ -205,17 +213,17 @@ pub(super) async fn acquire(
             )
             .await?
         {
-            return Err(denied());
+            return Err(denied("welcome_handshake"));
         }
         let queued = sql_query("SELECT EXISTS(SELECT 1 FROM mls_welcome_deliveries WHERE welcome_id=$1 AND state='queued' AND delivery_json=$2) AS present")
             .bind::<Text,_>(welcome.welcome_id.as_str()).bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(welcome))
             .get_result::<crate::query_rows::ExistsRow>(guard.connection()).await.map_err(PersistenceError::database)?.present;
         if !queued {
-            return Err(denied());
+            return Err(denied("welcome_queue"));
         }
     }
     if !guard.permits_handoff() {
-        return Err(denied());
+        return Err(denied("handoff_clock"));
     }
     Ok(Some(guard))
 }

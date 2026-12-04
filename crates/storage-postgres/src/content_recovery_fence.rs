@@ -23,7 +23,7 @@ pub(crate) async fn require_unfenced(
 ) -> PersistenceResult<()> {
     if locked_active(conn, actor).await? {
         return Err(PersistenceError::Conflict(
-            "failed_precondition: native content recovery membership fence is active".into(),
+            "temporarily_unavailable: native content recovery membership fence is active".into(),
         ));
     }
     Ok(())

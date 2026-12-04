@@ -1,0 +1,60 @@
+{
+  "119-0": {
+    "repo": "inkson",
+    "cargo": [
+      "cargo",
+      "clippy",
+      "--workspace",
+      "--all-targets",
+      "--locked",
+      "--keep-going",
+      "-j1",
+      "--features",
+      "spec-conformance",
+      "--",
+      "-D",
+      "warnings"
+    ]
+  },
+  "119-3": {
+    "repo": "inkson",
+    "cargo": [
+      "cargo",
+      "check",
+      "--locked",
+      "--target",
+      "wasm32-unknown-unknown",
+      "--no-default-features",
+      "--features",
+      "web",
+      "--lib",
+      "-j1"
+    ]
+  },
+  "119-4": {
+    "repo": "inkson",
+    "cargo": [
+      "cargo",
+      "test",
+      "--workspace",
+      "--locked",
+      "-j1",
+      "--no-fail-fast"
+    ]
+  },
+  "119-4a": {
+    "repo": "inkson",
+    "cargo": [
+      "cargo",
+      "test",
+      "--locked",
+      "-j1",
+      "--lib",
+      "state::current_index::tests::current_index_capacity_for_one_hundred_and_thousand_realms",
+      "--",
+      "--exact",
+      "--ignored",
+      "--nocapture"
+    ]
+  }
+}

@@ -882,15 +882,49 @@ pub(crate) fn require_observed_cut(
         }
     }
     for (key, row) in &signed_rows {
-        let Value { selector, .. } = *row;
-        // A member replica can lack a Pin baseline. The original goes through
-        // current target and note disclosure again before it can be archived.
-        if !current_rows.contains_key(key)
-            && !(full_recovery && matches!(selector, arkret_wire::CurrentSelector::Pin { .. }))
-        {
-            return Err(undisclosable(&format!(
-                "a signed subject is not currently disclosed: {key}"
-            )));
+        let Value {
+            selector,
+            source_stream_ref,
+            revision,
+            ..
+        } = *row;
+        if !current_rows.contains_key(key) {
+            let recovered = match selector {
+                arkret_wire::CurrentSelector::Pin { .. } => full_recovery,
+                arkret_wire::CurrentSelector::MessageReactions { target_ref } if full_recovery => {
+                    // A join can hide the original ADD. A later visible Message revision
+                    // makes only the signed active metadata readable at the same head.
+                    let message = arkret_wire::CurrentSelector::MessageRevision {
+                        message_id: arkret_wire::MessageId::new(target_ref.as_str())
+                            .map_err(PersistenceError::database)?,
+                    };
+                    let target_key =
+                        arkret_canonical::canonical_json_string(&(&message, source_stream_ref))
+                            .map_err(PersistenceError::database)?;
+                    !known_rows.contains_key(key)
+                        && current_rows
+                            .get(&target_key)
+                            .is_some_and(|target| signed_rows.get(&target_key) == Some(target))
+                        && snapshot.visible_stream_heads.iter().any(|head| {
+                            &head.stream_ref == source_stream_ref
+                                && current.visible_stream_heads.contains(head)
+                        })
+                        && current
+                            .retention_and_history_floor
+                            .stream_floors
+                            .iter()
+                            .any(|floor| {
+                                &floor.stream_ref == source_stream_ref
+                                    && revision.stream_position < floor.oldest_position
+                            })
+                }
+                _ => false,
+            };
+            if !recovered {
+                return Err(undisclosable(&format!(
+                    "a signed subject is not currently disclosed: {key}"
+                )));
+            }
         }
         let Value {
             revision, value, ..

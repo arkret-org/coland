@@ -3,8 +3,8 @@
   "rust": "1.100.0",
   "rustc_commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
   "tasks": {
-    "119-0": {
-      "repo": "inkson",
+    "119-1": {
+      "repo": "cotest",
       "cargo": [
         "cargo",
         "clippy",
@@ -13,30 +13,13 @@
         "--locked",
         "--keep-going",
         "-j1",
-        "--features",
-        "spec-conformance",
         "--",
         "-D",
         "warnings"
       ]
     },
-    "119-3": {
-      "repo": "inkson",
-      "cargo": [
-        "cargo",
-        "check",
-        "--locked",
-        "--target",
-        "wasm32-unknown-unknown",
-        "--no-default-features",
-        "--features",
-        "web",
-        "--lib",
-        "-j1"
-      ]
-    },
-    "119-6": {
-      "repo": "garth",
+    "119-2": {
+      "repo": "coland",
       "cargo": [
         "cargo",
         "clippy",

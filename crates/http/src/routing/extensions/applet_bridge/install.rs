@@ -204,11 +204,16 @@ pub(super) fn validate_admin_install_events(
     })
 }
 
+pub(super) struct VerifiedInstallPlan {
+    pub plan: AppletInstallPlan,
+    pub service_document: DidDocument,
+}
+
 pub(super) async fn register_package_install(
     state: &AppState,
     session: &SessionRecord,
     commit: AppletInstallRequestBody,
-    recomputed_install_plan: AppletInstallPlan,
+    verified: VerifiedInstallPlan,
     idempotency_key: String,
     body_digest: String,
     res: &mut Response,
@@ -234,9 +239,6 @@ pub(super) async fn register_package_install(
                 .map_err(|error| AppError::capability_denied(error.to_string()))?,
         );
     }
-    let epoch = registration_epoch_evidence_from_event(&registration_event)?;
-    let service_did_document = crate::jws_verify::resolve_did_document(state, &epoch.did)
-        .map_err(AppError::param_invalid)?;
     let submitted_plan_digest = commit.plan_digest.to_string();
     let effective_scope = basis.effective_scope.clone();
     let actor_policy = basis.actor_policy.clone();
@@ -324,9 +326,9 @@ pub(super) async fn register_package_install(
         candidate: coland_storage::AppletAuthoringCandidate {
             request: committed_request,
             package: package.clone(),
-            recomputed_install_plan: Some(recomputed_install_plan),
-            service_did_document,
-            controller_did_document: package_controller_document(state, &package)?,
+            recomputed_install_plan: Some(verified.plan),
+            service_did_document: verified.service_document,
+            controller_did_document: package_controller_document(state, &package).await?,
             station_verification_method,
             station_public_key: *state.notary_verifying_key().as_bytes(),
             admin_actor_id: owner_actor.clone(),
@@ -746,7 +748,7 @@ fn validate_requested_capability_actions(package: &AppletPackage) -> Result<(), 
 /// MUST be a DID URL under `controller_principal_id`, and the resolved public key MUST
 /// come from `controller_principal_id`'s DID document. A proof signed by any
 /// other key — even with a correctly recomputed `payload_digest` — fails here.
-pub(super) fn package_controller_document(
+pub(super) async fn package_controller_document(
     state: &AppState,
     package: &AppletPackage,
 ) -> Result<DidDocument, AppError> {
@@ -763,7 +765,9 @@ pub(super) fn package_controller_document(
         })?;
     let controller = arkret_wire::Did::new(controller)
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    crate::jws_verify::resolve_did_document(state, &controller).map_err(AppError::param_invalid)
+    crate::jws_verify::resolve_did_document_async(state, &controller)
+        .await
+        .map_err(AppError::param_invalid)
 }
 
 fn validate_controller_proof(

@@ -273,7 +273,10 @@ async fn install_endpoint(
         state,
         &session,
         commit,
-        recomputed_plan,
+        super::install::VerifiedInstallPlan {
+            plan: recomputed_plan,
+            service_document,
+        },
         idempotency_key,
         body_digest,
         res,

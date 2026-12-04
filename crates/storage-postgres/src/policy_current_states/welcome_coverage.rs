@@ -26,6 +26,8 @@ struct Installed {
 #[derive(QueryableByName)]
 struct Original {
     #[diesel(sql_type = BigInt)]
+    generation: i64,
+    #[diesel(sql_type = BigInt)]
     pos: i64,
     #[diesel(sql_type = Text)]
     id: String,
@@ -138,9 +140,9 @@ pub(super) async fn covers_policy_history(
         }
     }
     let originals=sql_query(
-        "SELECT c.stream_position AS pos,c.commit_id AS id,c.previous_commit_ref AS prev,e.kind,
+        "SELECT c.governance_generation AS generation,c.stream_position AS pos,c.commit_id AS id,c.previous_commit_ref AS prev,e.kind,
          COALESCE(c.commit_json->>'realm_id'=$1 AND c.commit_json->'stream_ref'=$2
-         AND c.governance_generation=$3 AND c.commit_json->>'governance_generation'=c.governance_generation::text
+         AND c.commit_json->>'governance_generation'=c.governance_generation::text
          AND c.commit_json->>'stream_position'=c.stream_position::text
          AND c.commit_json->>'commit_id'=c.commit_id AND c.commit_json->>'previous_commit_ref' IS NOT DISTINCT FROM c.previous_commit_ref
          AND e.state='committed' AND e.realm_id=$1 AND e.envelope->>'event_id'=c.commit_json->>'event_ref'
@@ -150,10 +152,10 @@ pub(super) async fn covers_policy_history(
          FROM realm_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 ORDER BY c.stream_position DESC",
     ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&source_json)
-    .bind::<BigInt,_>(i64::try_from(snapshot.governance_generation).map_err(PersistenceError::database)?)
     .load::<Original>(&mut *conn)
     .await.map_err(PersistenceError::database)?;
     Ok(positions_covered(
+        snapshot.governance_generation,
         head,
         &selected.head_id,
         &signed,
@@ -162,6 +164,7 @@ pub(super) async fn covers_policy_history(
 }
 
 fn positions_covered(
+    generation: u64,
     head: u64,
     head_id: &str,
     signed: &BTreeMap<u64, RevisionWitness<'_>>,
@@ -179,7 +182,10 @@ fn positions_covered(
             return false;
         };
         let witness = signed.get(&pos);
-        if pos > head || witness.is_some_and(|w| w.id != row.id) {
+        if pos > head
+            || u64::try_from(row.generation).ok() != Some(generation)
+            || witness.is_some_and(|w| w.id != row.id)
+        {
             return false;
         }
         let linked = expected.is_some_and(|(p, id)| p == pos && id == row.id);
@@ -217,6 +223,7 @@ mod tests {
 
     fn original(pos: i64, id: &str, prev: Option<&str>, kind: &str) -> Original {
         Original {
+            generation: 0,
             pos,
             id: id.to_owned(),
             prev: prev.map(str::to_owned),
@@ -249,18 +256,21 @@ mod tests {
             original(3, "add", Some("policy"), "ak.mls.commit"),
             original(2, "policy", Some("profile"), "ak.policy.set"),
         ];
-        assert!(positions_covered(3, "add", &signed, &originals));
+        assert!(positions_covered(0, 3, "add", &signed, &originals));
+        originals[1].generation = 1;
+        assert!(!positions_covered(0, 3, "add", &signed, &originals));
+        originals[1].generation = 0;
         originals[1].valid = false; // Includes canonical realm, stream, generation and Event checks.
-        assert!(!positions_covered(3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals));
         originals[1].valid = true;
         originals[1].prev = Some("different profile".into());
-        assert!(!positions_covered(3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals));
         originals[1].prev = Some("profile".into());
         originals[0].prev = Some("different policy".into());
-        assert!(!positions_covered(3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals));
         originals[0].prev = Some("policy".into());
         signed.remove(&1);
-        assert!(!positions_covered(3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals));
         signed.insert(
             1,
             RevisionWitness {
@@ -269,6 +279,6 @@ mod tests {
                 policy: true,
             },
         );
-        assert!(!positions_covered(3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals));
     }
 }

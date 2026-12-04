@@ -76,8 +76,10 @@ async fn queued(pool: &PgPool, event: &arkret_wire::Event) -> Option<Value> {
         .get_result::<BindingRow>(&mut *conn).await.optional().unwrap().map(|row| row.payload)
 }
 
-#[tokio::test]
-async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
+async fn registered_request(
+    database: &TestDatabase,
+    label: &str,
+) -> PeerAuthorityForwardEventRequestBody {
     use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
     use arkret_signatures::webvh::{
         ServiceRegistrationInceptionInput, prepare_service_registration_inception,
@@ -100,21 +102,50 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
     .unwrap();
     let did = Did::new(inception.did.clone()).unwrap();
     let station = arkret_wire::project_did_to_core_id(&did).unwrap();
+    database.bind_device_inventory_station(station.as_str());
+    let pool = database.pool();
+    let discussion = Box::pin(ordinary_realm::open_discussion_for_station(
+        &pool, label, &station, &did,
+    ))
+    .await;
+    let prepared = Box::pin(prepared_group_from_discussion(&pool, discussion, false)).await;
+    Box::pin(source(&pool, &prepared, &inception)).await
+}
+
+#[tokio::test]
+async fn registered_account_publishes_its_original_forward_intent() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
+    let request = Box::pin(registered_request(&database, "registered-forward-intent")).await;
+    let event = request.event_submission.event.clone();
+    let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(request);
+    assert_eq!(queued(&pool, &event).await, None);
+    let reference = archive.retain_forward_request(&request).await.unwrap();
+    let original = queued(&pool, &event).await.unwrap();
+    assert_eq!(original["original"], serde_json::to_value(&event).unwrap());
+    assert_eq!(original["state"], "queued");
+    assert_eq!(original["source_count"], 1);
+    assert_eq!(original["attempt_count"], 0);
+    assert_eq!(
+        archive.retain_forward_request(&request).await.unwrap(),
+        reference
+    );
+    assert_eq!(queued(&pool, &event).await.unwrap(), original);
+}
+
+#[tokio::test]
+async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
     for full_request in [false, true] {
         let database = TestDatabase::lease().await;
-        database.bind_device_inventory_station(station.as_str());
         let pool = database.pool();
         let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
-        let discussion = Box::pin(ordinary_realm::open_discussion_for_station(
-            &pool,
+        let request = Box::pin(registered_request(
+            &database,
             &format!("source-intent-{full_request}"),
-            &station,
-            &did,
         ))
         .await;
-        let prepared = Box::pin(prepared_group_from_discussion(&pool, discussion, false)).await;
-        let event = &prepared.request.authority_commit.event;
-        let request = Box::pin(source(&pool, &prepared, &inception)).await;
+        let event = &request.event_submission.event;
         let evidence = request.producer_device_evidence.as_ref().unwrap();
         assert_eq!(queued(&pool, event).await, None);
 
@@ -131,27 +162,28 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
             "invalid source leaves no intent"
         );
 
-        let mut writer = pool.get().await.unwrap();
-        // The fixture admits the PCR and Profile separately from registration.
-        // Publishing a complete forward request also needs the local Account row.
         if full_request {
+            // The ordinary Realm founder already has a registered local Account.
+            // Present the same signed request to a separate, unprovisioned store
+            // to verify the missing-owner boundary without disturbing that founder.
+            let unregistered = TestDatabase::lease().await;
+            let empty = unregistered.pool();
+            let unregistered_archive = PgAccountDeviceSignerEvidenceArchive::new(empty.clone());
             let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(request.clone());
-            let denied = archive.retain_forward_request(&request).await.unwrap_err();
+            let denied = unregistered_archive
+                .retain_forward_request(&request)
+                .await
+                .unwrap_err();
             assert!(
                 denied
                     .to_string()
                     .contains("private owner Account is unavailable"),
                 "{denied}"
             );
+            assert_eq!(queued(&empty, event).await, None);
             assert_eq!(queued(&pool, event).await, None);
-            let owner = event.actual_signer().as_account_id().unwrap();
-            diesel::sql_query("INSERT INTO accounts(principal_id,station_id) VALUES($1,$2)")
-                .bind::<Text, _>(owner.principal_id.as_str())
-                .bind::<Text, _>(owner.station_id.as_str())
-                .execute(&mut *writer)
-                .await
-                .unwrap();
         }
+        let mut writer = pool.get().await.unwrap();
         writer.batch_execute("CREATE FUNCTION test_forward_source_writer_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT EXISTS(SELECT 1 FROM canonical_events e WHERE (e.envelope->>'event_id')=(NEW.evidence_json #>> '{device_projection_attestation,attestation,event_authorization,event_id}') AND e.state='queued') THEN RAISE EXCEPTION 'test source lacks queued original'; END IF; RAISE EXCEPTION 'test injected source writer failure'; END $$; CREATE TRIGGER test_forward_source_writer_abort BEFORE INSERT ON account_device_signer_evidence FOR EACH ROW EXECUTE FUNCTION test_forward_source_writer_abort();")
             .await.unwrap();
         let failed = if full_request {

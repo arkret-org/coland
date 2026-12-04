@@ -3,8 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::{
-    ContentCleanupInventory, ContentCoveragePage, ContentRecoveryCheckpoint,
-    ContentRecoveryInventory, ContentScopeCleanup,
+    ContentCleanupInventory, ContentCoveragePage, ContentRecoveryInventory, ContentScopeCleanup,
 };
 use arkret_wire::{ActorId, BackupId, BlobRef, EventId, Hash, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -165,16 +164,15 @@ async fn roots(
 pub(super) async fn confirm(
     conn: &mut AsyncPgConnection,
     inv: &ContentRecoveryInventory,
-    checkpoint: &ContentRecoveryCheckpoint,
+    cleanup_reference: Option<&BlobRef>,
+    cleanup_digest: Option<&Hash>,
     pages: &[ContentCoveragePage],
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     let Some((cleanup, reference, digest)) = publish(conn, inv).await? else {
         return Err(invalid("unsettled inventory"));
     };
-    if checkpoint.cleanup_blob_ref.as_ref() != Some(&reference)
-        || checkpoint.cleanup_inventory_digest.as_ref() != Some(&digest)
-    {
+    if cleanup_reference != Some(&reference) || cleanup_digest != Some(&digest) {
         return Err(invalid("signed checkpoint identifies a different cleanup"));
     }
     for page in pages {

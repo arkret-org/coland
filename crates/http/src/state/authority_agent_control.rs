@@ -26,6 +26,7 @@ pub(super) async fn submit_self_agent_controller_event(
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
             | arkret_wire::EventKind::KeyBackupActiveSeries
+            | arkret_wire::EventKind::MlsHistoryRecovery
     ) {
         return Err(ServiceError::Internal(
             "Agent controller admission received another Event kind".to_owned(),
@@ -44,15 +45,16 @@ pub(super) async fn submit_self_agent_controller_event(
             .map_err(|error| {
                 ServiceError::Conflict(format!("authenticated Account unavailable: {error}"))
             })?;
-    if event.kind == arkret_wire::EventKind::KeyBackupActiveSeries
-        && session.human_device_id().is_none_or(|device| {
-            event
-                .producer_proof
-                .as_ref()
-                .and_then(|proof| proof.verification_method.as_str().rsplit_once('#'))
-                .is_none_or(|(_, fragment)| fragment != device)
-        })
-    {
+    if matches!(
+        event.kind,
+        arkret_wire::EventKind::KeyBackupActiveSeries | arkret_wire::EventKind::MlsHistoryRecovery
+    ) && session.human_device_id().is_none_or(|device| {
+        event
+            .producer_proof
+            .as_ref()
+            .and_then(|proof| proof.verification_method.as_str().rsplit_once('#'))
+            .is_none_or(|(_, fragment)| fragment != device)
+    }) {
         return Err(ServiceError::Conflict(
             "Agent series selection requires the signing controller Device".into(),
         ));

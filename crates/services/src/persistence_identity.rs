@@ -1525,6 +1525,18 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .await?)
     }
 
+    async fn stage_agent_recovery_manifest(
+        &self,
+        reader: &coland_storage::HumanPcrHistoryReader,
+        authorization: &arkret_wire::EventId,
+        sealed_bytes: &[u8],
+    ) -> crate::ServiceResult<Option<arkret_wire::BlobRef>> {
+        Ok(self
+            .0
+            .security_transactions()
+            .stage_agent_recovery_manifest(reader, authorization, sealed_bytes)
+            .await?)
+    }
     async fn human_content_recovery_preparation(
         &self,
         reader: &coland_storage::HumanPcrHistoryReader,

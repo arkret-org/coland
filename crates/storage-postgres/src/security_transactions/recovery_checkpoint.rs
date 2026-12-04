@@ -64,12 +64,144 @@ async fn coverage(
     Ok(pages)
 }
 
+async fn accept_custody(
+    conn: &mut AsyncPgConnection,
+    tx: &AuthorityCommitTransaction,
+    record: &arkret_models_crypto::AgentCustodianRecovery,
+) -> PersistenceResult<()> {
+    use arkret_models_crypto::{ContentRecoveryPreparation, ContentRecoveryPreparationState};
+    let endpoint = &record.replacement;
+    let auth = &endpoint.authorization_event_ref;
+    if endpoint.actor_id != tx.event.actor_id
+        || record.pcr_cut.stream_ref != tx.commit.stream_ref
+        || super::agent_recovery_episode::current(conn, auth, &record.pcr_cut, endpoint)
+            .await?
+            .is_none()
+    {
+        return Err(invalid("custody source differs from the active pairing"));
+    }
+    let retained = sql_query(
+        "SELECT to_jsonb(inventory_blob_ref) AS payload FROM content_recovery_episodes
+        WHERE authorization_event_ref=$1 AND state='prepared' FOR SHARE",
+    )
+    .bind::<Text, _>(auth.as_str())
+    .get_result::<JsonPayloadRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .ok_or_else(|| invalid("missing prepared episode"))?;
+    let inventory_ref: arkret_wire::BlobRef =
+        serde_json::from_value(retained.payload).map_err(invalid)?;
+    let prep = ContentRecoveryPreparation {
+        replacement: endpoint.clone(),
+        pcr_cut: record.pcr_cut.clone(),
+        state: ContentRecoveryPreparationState::Prepared,
+        inventory_blob_ref: Some(inventory_ref.clone()),
+        agent_delivery: None,
+    };
+    let (inventory, _) = super::recovery_inventory::prepared_document(conn, &prep, &inventory_ref)
+        .await?
+        .ok_or_else(|| invalid("missing private inventory"))?;
+    let pages = coverage(conn, &inventory).await?;
+    if pages
+        .last()
+        .is_none_or(|p| p.page_digest != record.coverage_head_digest)
+        || record.pcr_cut.stream_position.checked_add(1) != Some(record.verified_event_count)
+    {
+        return Err(invalid("custodian did not bind the fixed coverage"));
+    }
+    let reference = record.sealed_manifest_ref.as_str();
+    let sha = reference
+        .strip_prefix("ak:blob:sha256:")
+        .ok_or_else(|| invalid("invalid sealed manifest address"))?;
+    let published = sql_query(
+        "UPDATE agent_recovery_staged_manifests SET custodian_commit_id=$3
+        WHERE authorization_event_ref=$1 AND blob_ref=$2 AND custodian_commit_id IS NULL",
+    )
+    .bind::<Text, _>(auth.as_str())
+    .bind::<Text, _>(reference)
+    .bind::<Text, _>(tx.commit.commit_id.as_str())
+    .execute(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if published != 1 {
+        return Err(invalid(
+            "custodian must identify its privately staged bytes",
+        ));
+    }
+    let reserved = sql_query("INSERT INTO blobs(id,sha256,media_type,uploaded_by,size_bytes,storage_backend,storage_key,visibility)
+        SELECT blob_ref,$3,'application/octet-stream',$4,octet_length(sealed_bytes),'recovery_inventory',$1,'device_bound'
+        FROM agent_recovery_staged_manifests WHERE authorization_event_ref=$1 AND blob_ref=$2 ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(auth.as_str()).bind::<Text,_>(reference).bind::<Text,_>(sha)
+        .bind::<Text,_>(tx.event.actual_signer().to_string()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    if reserved != 1 {
+        return Err(invalid("private manifest address already reserved"));
+    }
+    Ok(())
+}
+
+#[derive(PartialEq)]
+enum RecoveryEvidence {
+    DeviceCoverage(arkret_wire::Hash),
+    AgentDelivery(arkret_wire::CommittedEventRef),
+}
+
+struct NativeProgress {
+    replacement: arkret_models_crypto::ContentEndpoint,
+    pcr_cut: arkret_wire::CommittedEventRef,
+    inventory_blob_ref: arkret_wire::BlobRef,
+    state: ContentRecoveryState,
+    restored_event_count: u64,
+    cleanup_blob_ref: Option<arkret_wire::BlobRef>,
+    cleanup_inventory_digest: Option<arkret_wire::Hash>,
+    evidence: RecoveryEvidence,
+}
+
+impl NativeProgress {
+    fn from_event(event: &arkret_wire::Event) -> PersistenceResult<Self> {
+        use arkret_models_crypto::HistoryRecoveryProgress;
+        match event.as_mls_history_progress().map_err(invalid)? {
+            HistoryRecoveryProgress::Endpoint(r) => Ok(Self {
+                evidence: RecoveryEvidence::DeviceCoverage(r.coverage_head_digest),
+                replacement: r.replacement,
+                pcr_cut: r.pcr_cut,
+                inventory_blob_ref: r.inventory_blob_ref,
+                state: r.state,
+                restored_event_count: r.restored_event_count,
+                cleanup_blob_ref: r.cleanup_blob_ref,
+                cleanup_inventory_digest: r.cleanup_inventory_digest,
+            }),
+            HistoryRecoveryProgress::AgentRuntime(r) => Ok(Self {
+                evidence: RecoveryEvidence::AgentDelivery(r.custodian_commit),
+                replacement: r.replacement,
+                pcr_cut: r.pcr_cut,
+                inventory_blob_ref: r.inventory_blob_ref,
+                state: r.state,
+                restored_event_count: r.restored_event_count,
+                cleanup_blob_ref: r.cleanup_blob_ref,
+                cleanup_inventory_digest: r.cleanup_inventory_digest,
+            }),
+            HistoryRecoveryProgress::Custodian(_) => {
+                Err(invalid("native runtime cannot sign for its custodian"))
+            }
+        }
+    }
+}
+
 pub(crate) async fn accept(
     conn: &mut AsyncPgConnection,
     tx: &AuthorityCommitTransaction,
 ) -> PersistenceResult<()> {
     let event = &tx.event;
-    let checkpoint = event.as_mls_history_recovery().map_err(invalid)?;
+    if event.executed_by.is_some() {
+        let arkret_models_crypto::HistoryRecoveryProgress::Custodian(record) =
+            event.as_mls_history_progress().map_err(invalid)?
+        else {
+            return Err(invalid("controller may only attest its own custody"));
+        };
+        return accept_custody(conn, tx, &record).await;
+    }
+    let checkpoint = NativeProgress::from_event(event)?;
     let endpoint = &checkpoint.replacement;
     let auth = &endpoint.authorization_event_ref;
     let (inventory, realm, _) =
@@ -127,44 +259,84 @@ pub(crate) async fn accept(
         .stream_position
         .checked_add(1)
         .ok_or_else(|| invalid("invalid event count"))?;
-    if checkpoint.restored_event_count > total
-        || pages
-            .last()
-            .is_none_or(|p| p.page_digest != checkpoint.coverage_head_digest)
-    {
-        return Err(invalid(
-            "does not match the original coverage head or count",
-        ));
+    if checkpoint.restored_event_count > total {
+        return Err(invalid("restored original count exceeds the fixed cut"));
+    }
+    match &checkpoint.evidence {
+        RecoveryEvidence::DeviceCoverage(head) => {
+            if !matches!(
+                endpoint.endpoint,
+                arkret_wire::MlsWelcomeRecipientEndpoint::Device { .. }
+            ) || pages.last().is_none_or(|p| &p.page_digest != head)
+            {
+                return Err(invalid("native device coverage does not match"));
+            }
+        }
+        RecoveryEvidence::AgentDelivery(reference) => {
+            let accepted = sql_query(
+                "SELECT c.commit_json AS payload FROM agent_recovery_staged_manifests m
+                JOIN realm_commits c ON c.commit_id=m.custodian_commit_id
+                WHERE m.authorization_event_ref=$1 AND m.custodian_commit_id=$2 FOR SHARE OF m,c",
+            )
+            .bind::<Text, _>(auth.as_str())
+            .bind::<Text, _>(reference.commit_id.as_str())
+            .get_result::<JsonPayloadRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?
+            .ok_or_else(|| invalid("runtime requires the accepted custodian delivery"))?;
+            let commit: arkret_wire::RealmCommit =
+                serde_json::from_value(accepted.payload).map_err(invalid)?;
+            if commit.event_ref != reference.event_id
+                || commit.stream_ref != reference.stream_ref
+                || commit.stream_position != reference.stream_position
+            {
+                return Err(invalid("runtime identifies another custody commit"));
+            }
+        }
     }
     let previous = sql_query(
         "SELECT e.envelope AS payload FROM canonical_events e JOIN realm_commits c ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$3 AND e.state='committed'
-           AND e.kind='ak.mls.history_recovery' AND e.envelope->'payload'->'replacement'->>'authorization_event_ref'=$4
+           AND e.kind='ak.mls.history_recovery' AND e.envelope->>'executed_by' IS NULL AND e.envelope->'payload'->'replacement'->>'authorization_event_ref'=$4
          ORDER BY c.stream_position DESC LIMIT 1",
     ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::json!(inventory.pcr_cut.stream_ref))
       .bind::<BigInt,_>(i64::try_from(inventory.pcr_cut.stream_position).map_err(invalid)?).bind::<Text,_>(auth.as_str())
       .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(row) = previous {
         let original: arkret_wire::Event = serde_json::from_value(row.payload).map_err(invalid)?;
-        let prior = original.as_mls_history_recovery().map_err(invalid)?;
+        let prior = NativeProgress::from_event(&original)?;
+        // An older Agent pending record counted private PCR originals. Its count
+        // is incomparable to the new recipient-delivery count on the same cut.
+        let legacy_agent_pending = matches!(
+            (&prior.evidence, &checkpoint.evidence),
+            (
+                RecoveryEvidence::DeviceCoverage(_),
+                RecoveryEvidence::AgentDelivery(_)
+            )
+        );
         if prior.state == ContentRecoveryState::Ready
-            || prior.restored_event_count > checkpoint.restored_event_count
+            || (!legacy_agent_pending
+                && prior.restored_event_count > checkpoint.restored_event_count)
             || prior.replacement != *endpoint
             || prior.inventory_blob_ref != checkpoint.inventory_blob_ref
             || prior.pcr_cut != checkpoint.pcr_cut
-            || prior.coverage_head_digest != checkpoint.coverage_head_digest
+            || (!legacy_agent_pending && prior.evidence != checkpoint.evidence)
         {
             return Err(invalid("conflicts with the previous accepted progress"));
         }
     }
     if checkpoint.state == ContentRecoveryState::Ready {
-        if checkpoint.restored_event_count != total {
+        if matches!(checkpoint.evidence, RecoveryEvidence::DeviceCoverage(_))
+            && checkpoint.restored_event_count != total
+        {
             return Err(invalid("ready requires every original"));
         }
         super::recovery_cleanup::confirm(
             conn,
             &inventory,
-            &checkpoint,
+            checkpoint.cleanup_blob_ref.as_ref(),
+            checkpoint.cleanup_inventory_digest.as_ref(),
             &pages,
             tx.commit.committed_at,
         )

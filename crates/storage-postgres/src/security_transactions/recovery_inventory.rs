@@ -140,6 +140,30 @@ pub(super) async fn read_qualified(
     };
     let bytes = if reference == inventory_ref {
         canonical_bytes
+    } else if value
+        .agent_delivery
+        .as_ref()
+        .is_some_and(|delivery| &delivery.sealed_manifest_ref == reference)
+    {
+        #[derive(diesel::QueryableByName)]
+        struct ManifestBytes {
+            #[diesel(sql_type=Binary)]
+            sealed_bytes: Vec<u8>,
+        }
+        let bytes = sql_query("SELECT m.sealed_bytes FROM agent_recovery_staged_manifests m
+            JOIN blobs b ON b.id=m.blob_ref WHERE m.authorization_event_ref=$1 AND m.blob_ref=$2
+            AND m.custodian_commit_id IS NOT NULL AND b.storage_backend='recovery_inventory'
+            AND b.storage_key=$1 AND b.visibility='device_bound' AND NOT b.redacted AND NOT b.legal_hold
+            FOR SHARE OF m,b")
+            .bind::<Text,_>(inv.authorization_event_ref.as_str()).bind::<Text,_>(reference.as_str())
+            .get_result::<ManifestBytes>(episode.held.connection()).await.map_err(PersistenceError::database)?.sealed_bytes;
+        if format!("ak:blob:sha256:{}", arkret_canonical::sha256_hex(&bytes)) != reference.as_str()
+        {
+            return Err(invalid(
+                "private manifest bytes differ from their content address",
+            ));
+        }
+        bytes
     } else if let Some(bytes) =
         super::recovery_cleanup::read(episode.held.connection(), &inv, reference).await?
     {

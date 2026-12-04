@@ -2066,7 +2066,12 @@ async fn commit_transaction_with_device_guard_inner(
         .into());
     }
     if (transaction.event.kind == arkret_wire::EventKind::MlsHistoryRecovery
-        && verified_unit != VerifiedPcrUnit::ContentHistoryRecovery)
+        && verified_unit
+            != if transaction.event.executed_by.is_some() {
+                VerifiedPcrUnit::AgentControl
+            } else {
+                VerifiedPcrUnit::ContentHistoryRecovery
+            })
         || (transaction.event.kind == arkret_wire::EventKind::MlsHistoryGrant
             && verified_unit != VerifiedPcrUnit::ContentHistoryGrant)
         || (transaction.event.kind == arkret_wire::EventKind::MlsHistoryRequest

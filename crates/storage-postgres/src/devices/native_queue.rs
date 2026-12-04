@@ -403,7 +403,7 @@ async fn material_deadline(
         || full.event.scope_ref != endpoint.effective_scope
         || full.event.realm_id != welcome.realm_id
         || !crate::boxed_future(|| {
-            crate::committed_disclosure::full_welcome_event_for_member_in_connection(
+            crate::committed_disclosure::full_event_for_member_in_connection(
                 conn,
                 &full,
                 &welcome.recipient_actor_id,

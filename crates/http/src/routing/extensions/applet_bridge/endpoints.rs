@@ -148,6 +148,7 @@ async fn install_preview_endpoint(
     let session_actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
     let basis = &preview.authoring_request_basis;
+    require_current_install_purpose(basis)?;
     if basis.target_station_id.as_str() != state.service_id()
         || basis.install_actor_id != session_actor
         || basis.applet_id != preview.applet_package.applet_id
@@ -229,6 +230,7 @@ async fn install_endpoint(
         res.status_code(StatusCode::OK);
         return json_ok(existing.install_response);
     }
+    require_current_install_purpose(basis)?;
     let registration_epoch_evidence =
         registration_epoch_evidence_from_event(&basis.registration_event)?;
     validate_applet_package(state, &commit.applet_package, &registration_epoch_evidence)?;
@@ -278,6 +280,17 @@ async fn install_endpoint(
     )
     .await?;
     json_ok(response)
+}
+
+fn require_current_install_purpose(
+    basis: &arkret_models_integration::AppletInstallAuthoringRequestBasis,
+) -> Result<(), AppError> {
+    if basis.purpose != arkret_models_integration::AppletManagedActorPurpose::InstallService {
+        return Err(AppError::param_invalid(
+            "a new Applet install requires purpose install_applet",
+        ));
+    }
+    Ok(())
 }
 
 fn require_exact_successful_install_replay(

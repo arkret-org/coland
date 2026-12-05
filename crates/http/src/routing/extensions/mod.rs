@@ -5,8 +5,8 @@
 //! administration is intentionally not implemented as a parallel protocol.
 //!
 //! Spec seals:
-//!   - `arkret/spec/v1/zh/extensions/applet-integration.md` (formal install, Applet-managed
-//!     actor authority and accountability)
+//!   - `arkret/spec/v1/zh/extensions/applet-integration.md` (formal install, Applet-managed actor
+//!     authority and accountability)
 //!   - `arkret/spec/v1/zh/extensions/applet-schema.md` (Applet package schema)
 use salvo::prelude::*;
 

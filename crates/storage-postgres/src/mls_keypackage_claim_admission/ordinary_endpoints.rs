@@ -146,7 +146,8 @@ mod tests {
     async fn ordinary_membership_cannot_replace_private_allocation_authority() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../../arkret/spec/v1/artifacts/fixtures/keypackage-lifecycle-fixture.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let request = vectors["schema_validation_cases"]
             .as_array()
             .unwrap()

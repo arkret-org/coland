@@ -1994,7 +1994,10 @@ async fn policy_revocation_boundaries_roll_back_and_response_loss_replays_withou
         .unwrap(),
         issued_at: now - chrono::Duration::seconds(1),
         expires_at: now + chrono::Duration::seconds(100),
-        verification_method: DidUrl::new(format!("{station}#account-authority")).unwrap(),
+        verification_method: DidUrl::new(format!(
+            "{}#account-authority",
+            fixture.state.service_did()
+        )).unwrap(),
     };
     let verified = |core| coland_storage::VerifiedRecoveryPolicyApproval {
         approval: arkret_signatures::recovery_policy_approval::sign_recovery_policy_approval(

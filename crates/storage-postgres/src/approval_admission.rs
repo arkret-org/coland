@@ -47,7 +47,7 @@ impl BootstrapApprovalConsumption {
             let vote = &method.signature;
             if matches!(
                 vote.input.approval_target,
-                arkret_wire::ApprovalTarget::Operation
+                arkret_wire::ApprovalTarget::Operation {}
             ) {
                 let context = arkret_canonical::canonical_json_string(&vote.input.approval_context)
                     .map_err(|e| error("schema_violation", e))?;
@@ -217,7 +217,7 @@ fn validate_candidate_with_operation_digest<'a>(
                     .map_err(|e| error(crypt_code, e))?;
                 }
             }
-            arkret_wire::ApprovalTarget::Operation => {
+            arkret_wire::ApprovalTarget::Operation {} => {
                 signature
                     .input
                     .validate_approved_at(commit.committed_at)

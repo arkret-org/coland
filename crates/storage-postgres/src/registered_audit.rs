@@ -699,7 +699,7 @@ async fn consume_registered_actions(
                 || (entry.0 != index
                     && !matches!(
                         signature.input.approval_target,
-                        arkret_wire::ApprovalTarget::Operation
+                        arkret_wire::ApprovalTarget::Operation {}
                     ))
             {
                 return Err(conflict(

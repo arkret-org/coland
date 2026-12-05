@@ -265,7 +265,7 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
             input: arkret_wire::ApprovalSignatureInput {
                 approval_context: arkret_wire::ApprovalContext::RealmGovernance {},
                 approval_target: if operation_target {
-                    arkret_wire::ApprovalTarget::Operation
+                    arkret_wire::ApprovalTarget::Operation {}
                 } else {
                     arkret_wire::ApprovalTarget::Event {
                         event_id: event.event_id.clone(),
@@ -357,7 +357,7 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
                         grant_id: arkret_wire::GrantId::from_event_id(&human.unit.submission.events[0].event.event_id),
                     },
                     _ => {
-                        vote.input.approval_target = arkret_wire::ApprovalTarget::Operation;
+                        vote.input.approval_target = arkret_wire::ApprovalTarget::Operation {};
                         vote.input.request_canonical_digest = arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&EventAdmissionSubmission::new(human.unit.submission.events[1].event.clone())).unwrap()).unwrap();
                     }
                 }

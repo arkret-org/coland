@@ -2553,7 +2553,9 @@ impl AuthorityCommitApplication {
     pub async fn mimi_mapping_receipt(
         &self,
         id: &arkret_wire::EventId,
-    ) -> ServiceResult<Option<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>> {
+    ) -> ServiceResult<
+        Option<arkret_models_collaboration::mimi_operations::MimiContentMappingReceipt>,
+    > {
         Ok(self.store().mimi_mapping_receipt(id).await?)
     }
 

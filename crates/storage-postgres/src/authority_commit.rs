@@ -5981,7 +5981,9 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     async fn mimi_mapping_receipt(
         &self,
         id: &arkret_wire::EventId,
-    ) -> PersistenceResult<Option<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>> {
+    ) -> PersistenceResult<
+        Option<arkret_models_collaboration::mimi_operations::MimiContentMappingReceipt>,
+    > {
         let mut conn = pg_conn(&self.pool).await?;
         crate::mimi_admission::mapping_receipt(&mut conn, id).await
     }

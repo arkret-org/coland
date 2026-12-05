@@ -6,11 +6,11 @@
 use arkret_identifiers::{EventId, Hash};
 use arkret_models_collaboration::events_payloads::consent::ConsentPeer;
 use arkret_models_collaboration::mimi_operations::{
-    MimiIdentifierQueryRequestBody, MimiIdentifierQueryResponseBody, MimiNotifyRequestBody,
-    MimiNotifyResponseBody, MimiProxyDownloadRequestBody, MimiProxyDownloadResponseBody,
-    MimiRequestConsentRequestBody, MimiRequestConsentResponseBody, MimiRoomUpdateRequestBody,
-    MimiRoomUpdateResponseBody, MimiSubmitMessageRequestBody, MimiSubmitMessageResponseBody,
-    MimiUpdateConsentRequestBody, MimiUpdateConsentResponseBody,
+    MimiContentMappingReceipt, MimiIdentifierQueryRequestBody, MimiIdentifierQueryResponseBody,
+    MimiNotifyRequestBody, MimiNotifyResponseBody, MimiProxyDownloadRequestBody,
+    MimiProxyDownloadResponseBody, MimiRequestConsentRequestBody, MimiRequestConsentResponseBody,
+    MimiRoomUpdateRequestBody, MimiRoomUpdateResponseBody, MimiSubmitMessageRequestBody,
+    MimiSubmitMessageResponseBody, MimiUpdateConsentRequestBody, MimiUpdateConsentResponseBody,
 };
 use arkret_models_collaboration::objects::mimi::{
     MimiConsentPurpose, MimiDelivery, MimiDeliveryStatus, MimiIdentifierMatch, MimiOpaquePayload,

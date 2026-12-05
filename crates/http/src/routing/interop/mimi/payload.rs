@@ -13,22 +13,25 @@ pub(super) async fn mimi_mapped_original(
     event_id: &EventId,
     room: &MimiRoomUri,
     hash: &str,
-) -> Result<bool, AppError> {
-    let Some((receipt_room, receipt_digest)) = state
+) -> Result<Option<MimiContentMappingReceipt>, AppError> {
+    let Some(receipt) = state
         .authority_commits()
         .mimi_mapping_receipt(event_id)
         .await
         .map_err(mimi_admission_error)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    if &receipt_room != room || receipt_digest.as_str() != hash {
+    if &receipt.mimi_room_uri != room
+        || receipt.original_envelope_digest.as_str() != hash
+        || &receipt.arkret_event_id != event_id
+    {
         return Err(AppError::from_rejection(
             arkret_wire::ErrorCode::DuplicateConflict,
             "MIMI Event already maps a different request",
         ));
     }
-    Ok(true)
+    Ok(Some(receipt))
 }
 
 pub(super) fn mimi_admission_error(error: coland_services::ServiceError) -> AppError {

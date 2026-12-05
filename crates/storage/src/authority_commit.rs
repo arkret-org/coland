@@ -3099,7 +3099,9 @@ pub trait AuthorityCommitStore: Send + Sync {
     async fn mimi_mapping_receipt(
         &self,
         id: &arkret_wire::EventId,
-    ) -> PersistenceResult<Option<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>>;
+    ) -> PersistenceResult<
+        Option<arkret_models_collaboration::mimi_operations::MimiContentMappingReceipt>,
+    >;
 
     async fn current_mimi_room_binding(
         &self,

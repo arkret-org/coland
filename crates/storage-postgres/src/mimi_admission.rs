@@ -20,19 +20,13 @@ fn refused(detail: &str) -> PersistenceError {
 pub(crate) async fn mapping_receipt(
     conn: &mut AsyncPgConnection,
     id: &arkret_wire::EventId,
-) -> PersistenceResult<Option<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>> {
+) -> PersistenceResult<
+    Option<arkret_models_collaboration::mimi_operations::MimiContentMappingReceipt>,
+> {
     let row = diesel::sql_query("SELECT payload AS value FROM audit_logs WHERE action='mimi.content_mapping' AND payload->>'arkret_event_id'=$1")
         .bind::<Text,_>(id.as_str()).get_result::<JsonRow>(conn).await.optional().map_err(PersistenceError::database)?;
-    row.map(|r| {
-        serde_json::from_value::<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>(serde_json::json!(
-            [
-                r.value["mimi_room_uri"],
-                r.value["original_envelope_digest"]
-            ]
-        ))
-        .map_err(PersistenceError::database)
-    })
-    .transpose()
+    row.map(|r| serde_json::from_value(r.value).map_err(PersistenceError::database))
+        .transpose()
 }
 
 async fn verify_target(
@@ -205,7 +199,10 @@ pub(crate) async fn admit_mapping(
         "arkret_event_id": event.event_id
     });
     let bytes =
-        arkret_canonical::canonical_json_bytes(&receipt).map_err(PersistenceError::database)?;
+        arkret_models_collaboration::mimi_operations::mimi_content_mapping_receipt_signature_bytes(
+            &receipt,
+        )
+        .map_err(PersistenceError::database)?;
     let row =
         diesel::sql_query("SELECT identity AS value FROM service_identity WHERE id=$1 FOR SHARE")
             .bind::<Text, _>(crate::SINGLETON_ID)

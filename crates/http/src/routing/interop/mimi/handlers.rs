@@ -251,7 +251,11 @@ pub(super) async fn mimi_room_message(
     .map_err(|e| AppError::json_invalid(e.to_string()))?;
     let hash = arkret_canonical::canonical_sha256(&original_request)
         .map_err(|e| AppError::internal(e.to_string()))?;
-    if !mimi_mapped_original(state, &event.event_id, &room_uri, &hash).await? {
+    let receipt = if let Some(receipt) =
+        mimi_mapped_original(state, &event.event_id, &room_uri, &hash).await?
+    {
+        receipt
+    } else {
         let governance_binding = enforce_mimi_submit_binding(state, &room_binding, &body).await?;
         let source_format = body
             .ciphertext
@@ -283,15 +287,19 @@ pub(super) async fn mimi_room_message(
             request_hash: arkret_wire::Hash::new(hash.clone())
                 .map_err(|e| AppError::internal(e.to_string()))?,
         };
-        let result = crate::state::commit_mimi_event(state, &body, &source, mapping).await;
-        if !mimi_mapped_original(state, &event.event_id, &room_uri, &hash).await? {
+        let result =
+            crate::state::commit_mimi_event(state, &body, &source, &original_request, mapping)
+                .await;
+        let Some(receipt) = mimi_mapped_original(state, &event.event_id, &room_uri, &hash).await?
+        else {
             result.map_err(mimi_admission_error)?;
             return Err(AppError::from_rejection(
                 arkret_wire::ErrorCode::DuplicateConflict,
                 "Event already belongs to another admission",
             ));
-        }
-    }
+        };
+        receipt
+    };
     json_ok(MimiSubmitMessageResponseBody {
         event_ref: Some(event.event_id.clone()),
         delivery: MimiDelivery {
@@ -299,6 +307,7 @@ pub(super) async fn mimi_room_message(
             delivered_to_ids: Vec::new(),
         },
         rejections: Vec::new(),
+        content_mapping_receipt: Some(receipt),
     })
 }
 

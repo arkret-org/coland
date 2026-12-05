@@ -55,9 +55,9 @@ pub(super) fn wire_refusal(error: arkret_wire::WireError) -> ServiceError {
 ///
 /// `evidence` has already passed the Event-decided presence rule, so `None`
 /// means the producer is not an Account Device producer.
-fn verify_forwarded_producer(
+pub(super) fn verify_forwarded_producer(
     state: &AppState,
-    peer: &AuthenticatedPeerContext,
+    source: &DidCoreId,
     event: &Event,
     evidence: Option<&ForwardAccountDeviceSignerEvidence>,
     body_digest: &arkret_wire::Hash,
@@ -78,7 +78,7 @@ fn verify_forwarded_producer(
         arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
             evidence,
             event,
-            &peer.source_service_id,
+            source,
             &state.service_core_id(),
             body_digest,
             digest_suite,
@@ -117,7 +117,14 @@ pub(super) async fn resolve_forwarded_producer(
         event, device,
     )
     .map_err(wire_refusal)?;
-    if let Some(device) = verify_forwarded_producer(state, peer, event, device, body_digest, now)? {
+    if let Some(device) = verify_forwarded_producer(
+        state,
+        &peer.source_service_id,
+        event,
+        device,
+        body_digest,
+        now,
+    )? {
         let key = forwarded_producer_key(Some(&device.evidence))?;
         return Ok((
             super::authority_self_event_unit::AdmittedProducer::Forwarded(Box::new(device)),

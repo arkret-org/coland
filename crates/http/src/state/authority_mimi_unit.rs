@@ -1,5 +1,7 @@
 //! Producer authority for a MIMI message submitted without a local client session.
-use arkret_models_collaboration::mimi_operations::MimiSubmitMessageRequestBody;
+use arkret_models_collaboration::mimi_operations::{
+    MimiSubmitMessageRequestBody, mimi_forward_body_digest,
+};
 use arkret_signatures::PublicKeyMaterial;
 use arkret_wire::{DidCoreId, ErrorCode, MlsWelcomeRecipientEndpoint};
 use coland_services::{ServiceError, ServiceResult};
@@ -16,17 +18,25 @@ pub(crate) async fn commit_mimi_event(
     state: &AppState,
     request: &MimiSubmitMessageRequestBody,
     source: &DidCoreId,
+    original_request: &serde_json::Value,
     mapping: MimiMappingCommit,
 ) -> ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
     let event = &request.event_submission.event;
     super::authority_port::require_guarded_unit_event(&request.event_submission)?;
-    let producer = if source != &state.service_core_id() {
-        if request.producer_device_evidence.is_some() {
-            return Err(ServiceError::protocol(
-                ErrorCode::DependencyMissing,
-                "registered Device evidence has no digest projection for a MIMI submission",
-            ));
-        }
+    let producer = if let Some(evidence) = &request.producer_device_evidence {
+        let digest = mimi_forward_body_digest(original_request)
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+        let verified = super::authority_forward::verify_forwarded_producer(
+            state,
+            source,
+            event,
+            Some(evidence),
+            &digest,
+            chrono::Utc::now(),
+        )?
+        .ok_or_else(|| denied("missing remote Account Device producer authority"))?;
+        AdmittedProducer::Forwarded(Box::new(verified))
+    } else if source != &state.service_core_id() {
         if request.content_backup_source.is_some() {
             return Err(ServiceError::protocol(
                 ErrorCode::DependencyMissing,

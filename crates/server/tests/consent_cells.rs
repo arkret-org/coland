@@ -91,7 +91,6 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
     let alice_fixture =
         coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
     let bob_fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
-    let alice_did = alice_fixture.history.did.as_str();
     let bob_did = bob_fixture.history.did.as_str();
     let alice_token = dev_token(&state, &app, &alice_fixture).await;
     let bob_token = dev_token(&state, &app, &bob_fixture).await;
@@ -101,6 +100,11 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
         .add_header(
             "Arkret-Operation",
             arkret_wire::ServiceOperationId::SELF_CONSENT_COMMAND_REQUEST_V1,
+            true,
+        )
+        .add_header(
+            "Idempotency-Key",
+            format!("ak:idempotency:{}", uuid::Uuid::now_v7()),
             true,
         )
         .json(&serde_json::json!({
@@ -119,24 +123,20 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
         })
     );
 
-    let peer = serde_json::json!({
-        "kind": "actor",
-        "actor_id": fixture_account_actor(&state, alice_did),
-    });
-    let mut cell_url = url::Url::parse("http://server/_arkret/self/consent/result").unwrap();
-    cell_url
-        .query_pairs_mut()
-        .append_pair("peer", &serde_json::to_string(&peer).unwrap());
-    let response = TestClient::get(cell_url.as_str())
+    let mut response = TestClient::get("http://server/_arkret/self/consent/results")
         .add_header("Authorization", format!("Bearer {bob_token}"), true)
         .add_header(
             "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_CONSENT_RESOURCE_GET_V1,
+            arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
             true,
         )
         .send(&app)
         .await;
-    assert_eq!(response.status_code.unwrap(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
+    assert_eq!(
+        response.take_json::<Value>().await.unwrap()["consents"],
+        serde_json::json!([])
+    );
 }
 
 fn signed_consent_event(
@@ -168,21 +168,17 @@ async fn consent_command(
     token: &str,
     event: arkret_wire::Event,
 ) -> (StatusCode, Value) {
-    use arkret_models_collaboration::consent_operations::ConsentReplaceRequestBody;
-    let path = "replace";
-    let operation = "ak.self.consent.command.replace.v1";
-    let body = arkret_canonical::canonical_json_bytes(&ConsentReplaceRequestBody {
-        consent_event: arkret_wire::EventAdmissionSubmission::new(event),
-    })
-    .unwrap();
-    let mut response =
-        TestClient::post(format!("http://server/_arkret/self/consent/results/{path}"))
-            .add_header("Authorization", format!("Bearer {token}"), true)
-            .add_header("Arkret-Operation", operation, true)
-            .add_header("Content-Type", "application/json", true)
-            .body(body)
-            .send(app)
-            .await;
+    let operation = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
+    let body =
+        arkret_canonical::canonical_json_bytes(&arkret_wire::EventAdmissionSubmission::new(event))
+            .unwrap();
+    let mut response = TestClient::post("http://server/_arkret/self/events")
+        .add_header("Authorization", format!("Bearer {token}"), true)
+        .add_header("Arkret-Operation", operation, true)
+        .add_header("Content-Type", "application/json", true)
+        .body(body)
+        .send(app)
+        .await;
     let status = response.status_code.unwrap();
     (status, response.take_json().await.unwrap())
 }
@@ -387,21 +383,20 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     assert_eq!(admit_consent_fixture(&state, initial.clone()).await, first);
     let (status, _) = consent_command(&app, &other_token, initial.clone()).await;
     assert_ne!(status, StatusCode::OK);
-    let mut query = url::Url::parse("http://server/_arkret/self/consent/result").unwrap();
-    query
-        .query_pairs_mut()
-        .append_pair("peer", &serde_json::to_string(&peer).unwrap());
-    let mut get = TestClient::get(query.as_str())
+    let mut get = TestClient::get("http://server/_arkret/self/consent/results")
         .add_header("Authorization", format!("Bearer {token}"), true)
         .add_header(
             "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_CONSENT_RESOURCE_GET_V1,
+            arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
             true,
         )
         .send(&app)
         .await;
     assert_eq!(get.status_code.unwrap(), StatusCode::OK);
-    assert_eq!(get.take_json::<Value>().await.unwrap(), first);
+    assert_eq!(
+        get.take_json::<Value>().await.unwrap()["consents"],
+        serde_json::json!([first.clone()])
+    );
     let replacement = signed_consent_event(
         &holder,
         arkret_wire::EventKind::ConsentReplace,

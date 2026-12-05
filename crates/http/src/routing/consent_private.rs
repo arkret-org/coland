@@ -1,13 +1,13 @@
 //! Hosting-side private PCR proxy. No credential crosses the Station boundary.
 
-use arkret_models_collaboration::consent_private::*;
 use arkret_models_collaboration::consent_operations::{
     ConsentRequestResponseBody, PeerConsentRequestBody,
 };
+use arkret_models_collaboration::consent_private::*;
 use arkret_wire::{AccountId, ActorId, ServiceOperationId};
-use coland_storage::IdempotencyRecord;
 use coland_http::error::AppError;
 use coland_services::identity::SessionIdentityState;
+use coland_storage::IdempotencyRecord;
 use salvo::prelude::*;
 
 use crate::state::AppState;
@@ -33,13 +33,18 @@ pub(in crate::routing) fn request_key(req: &Request) -> Result<String, AppError>
         Some(key) if !key.is_empty() && key.len() <= 128 && headers.next().is_none() => {
             Ok(key.to_owned())
         }
-        _ => Err(invalid("exactly one Consent request Idempotency-Key is required")),
+        _ => Err(invalid(
+            "exactly one Consent request Idempotency-Key is required",
+        )),
     }
 }
 
 #[salvo::handler]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.consent.command.request.v1"))]
-async fn peer_request(depot: &mut Depot, req: &mut Request) -> JsonResult<ConsentRequestResponseBody> {
+async fn peer_request(
+    depot: &mut Depot,
+    req: &mut Request,
+) -> JsonResult<ConsentRequestResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let peer = super::events::peer::authenticated_peer_context(state, req, true).await?;
     let key = request_key(req)?;
@@ -53,9 +58,17 @@ async fn peer_request(depot: &mut Depot, req: &mut Request) -> JsonResult<Consen
     if requester.is_none_or(|source| source.station_id != peer.source_service_id)
         || body.holder_account_id.station_id != state.service_core_id()
     {
-        return Err(AppError::capability_denied("Consent peer source or destination does not match"));
+        return Err(AppError::capability_denied(
+            "Consent peer source or destination does not match",
+        ));
     }
-    request(state, ServiceOperationId::PeerConsentCommandRequestV1, body, key).await
+    request(
+        state,
+        ServiceOperationId::PeerConsentCommandRequestV1,
+        body,
+        key,
+    )
+    .await
 }
 
 /// The exact sender's key is recorded before any side effects. A pending
@@ -73,7 +86,8 @@ pub(in crate::routing) async fn request(
     // requester. The remote Account has no local private projection to lock.
     let source_station;
     let ledger_actor = if operation_id == ServiceOperationId::PeerConsentCommandRequestV1 {
-        let source = actor.as_account_id()
+        let source = actor
+            .as_account_id()
             .ok_or_else(|| invalid("Consent requester must be an Account Actor"))?;
         source_station = ActorId::service(source.station_id.clone());
         &source_station
@@ -83,8 +97,10 @@ pub(in crate::routing) async fn request(
     let operation = operation_id.as_str();
     let store = state.persistence();
     let accepted = ConsentRequestResponseBody::accepted();
-    let existing = store.scoped_idempotency_record(ledger_actor, operation, &idempotency_key)
-        .await.map_err(unavailable)?;
+    let existing = store
+        .scoped_idempotency_record(ledger_actor, operation, &idempotency_key)
+        .await
+        .map_err(unavailable)?;
     let pending = match existing {
         Some(record) => record,
         None => {
@@ -96,33 +112,44 @@ pub(in crate::routing) async fn request(
                 return json_ok(accepted);
             }
             let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-            store.record_idempotency(&IdempotencyRecord {
-                authenticated_actor: ledger_actor.clone(),
-                operation_id: operation.to_owned(),
-                idempotency_key: idempotency_key.clone(),
-                request_hash: request_hash.clone(),
-                response_status: 202,
-                response_body: serde_json::to_value(accepted).map_err(invalid)?,
-                created_at: now,
-                expires_at: now + chrono::Duration::days(1),
-            }).await.map_err(unavailable)?;
-            store.scoped_idempotency_record(ledger_actor, operation, &idempotency_key)
-                .await.map_err(unavailable)?
+            store
+                .record_idempotency(&IdempotencyRecord {
+                    authenticated_actor: ledger_actor.clone(),
+                    operation_id: operation.to_owned(),
+                    idempotency_key: idempotency_key.clone(),
+                    request_hash: request_hash.clone(),
+                    response_status: 202,
+                    response_body: serde_json::to_value(accepted).map_err(invalid)?,
+                    created_at: now,
+                    expires_at: now + chrono::Duration::days(1),
+                })
+                .await
+                .map_err(unavailable)?;
+            store
+                .scoped_idempotency_record(ledger_actor, operation, &idempotency_key)
+                .await
+                .map_err(unavailable)?
                 .ok_or_else(|| unavailable("Consent retry record unavailable"))?
         }
     };
     if pending.request_hash != request_hash {
-        return Err(AppError::conflict("Consent request key has another canonical intent")
-            .with_wire_code("duplicate_conflict"));
+        return Err(
+            AppError::conflict("Consent request key has another canonical intent")
+                .with_wire_code("duplicate_conflict"),
+        );
     }
     if pending.response_status == 200 {
         return json_ok(accepted);
     }
-    let completed = IdempotencyRecord { response_status: 200, ..pending.clone() };
+    let completed = IdempotencyRecord {
+        response_status: 200,
+        ..pending.clone()
+    };
     let result = if body.holder_account_id.station_id == state.service_core_id() {
         admit_local_request(state, body, &pending, &completed).await
     } else {
-        let hop_key = arkret_canonical::canonical_sha256(&(actor, &idempotency_key)).map_err(invalid)?;
+        let hop_key =
+            arkret_canonical::canonical_sha256(&(actor, &idempotency_key)).map_err(invalid)?;
         super::federation::outbox::enqueue_outbound_with_lane(
             state,
             None,
@@ -131,10 +158,16 @@ pub(in crate::routing) async fn request(
             &hop_key,
             std::str::from_utf8(&request_bytes).map_err(invalid)?,
             None,
-        ).await.map(|_| ()).map_err(unavailable)
+        )
+        .await
+        .map(|_| ())
+        .map_err(unavailable)
     };
     if result.is_ok() {
-        store.complete_idempotency_reservation(&pending, &completed).await.map_err(unavailable)?;
+        store
+            .complete_idempotency_reservation(&pending, &completed)
+            .await
+            .map_err(unavailable)?;
     } else {
         tracing::debug!("Consent request admission deferred without disclosure");
     }
@@ -148,9 +181,11 @@ async fn admit_local_request(
     completed: &IdempotencyRecord,
 ) -> Result<(), AppError> {
     let request = body.request();
-    let origin = state.persistence()
+    let origin = state
+        .persistence()
         .principal_resolution_by_account_id(&request.holder_account_id)
-        .await.map_err(unavailable)?;
+        .await
+        .map_err(unavailable)?;
     if origin.is_none() {
         return Ok(());
     }
@@ -412,54 +447,6 @@ pub(crate) async fn list(
     {
         ConsentPrivateCommandResponseBody::List(outcome) => Ok(outcome.body),
         _ => Err(unavailable("private authority returned another command")),
-    }
-}
-
-pub(crate) async fn submit_consent(
-    state: &AppState,
-    session: &SessionIdentityState,
-    submission: &arkret_wire::EventAdmissionSubmission,
-) -> Result<arkret_models_collaboration::consent_operations::ConsentView, AppError> {
-    let actor = super::identity::session_actor::validated_session_actor(state, session).await?;
-    if submission.event.actor_id != actor {
-        return Err(AppError::capability_denied(
-            "Consent Event does not belong to the authenticated holder",
-        ));
-    }
-    let outcome = crate::state::authority_pcr::submit_self(state, session, submission)
-        .await
-        .map_err(super::identity::consent::consent_error)?
-        .ok_or_else(|| invalid("Consent Event is outside the accepted inception PCR"))?;
-    let arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. } = outcome else {
-        return Err(unavailable("Consent original was not accepted"));
-    };
-    let payload: arkret_models_collaboration::events_payloads::consent::ConsentReplacePayload =
-        serde_json::from_value(serde_json::to_value(&submission.event.payload).map_err(invalid)?)
-            .map_err(invalid)?;
-    let arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
-        actor_id: peer_id,
-    } = payload.peer;
-    let body = ConsentPrivateVersionBody {
-        peer: arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
-            actor_id: peer_id,
-        },
-        event_id: submission.event.event_id.clone(),
-        commit_id: commit.commit_id,
-    };
-    match holder_command(
-        state,
-        session,
-        ConsentPrivateCommand::Version(ConsentPrivateVersionCommand {
-            kind: ConsentPrivateVersionCommandKind::Version,
-            body,
-        }),
-    )
-    .await?
-    {
-        ConsentPrivateCommandResponseBody::Version(outcome) => Ok(outcome.body),
-        _ => Err(unavailable(
-            "private authority did not return the accepted original version",
-        )),
     }
 }
 

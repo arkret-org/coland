@@ -135,6 +135,19 @@ pub(crate) async fn submit_self(
     else {
         return Ok(None);
     };
+    if matches!(
+        event.kind,
+        EventKind::ProfileCreate | EventKind::ProfileUpdate
+    ) && arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event)
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
+        .is_human()
+    {
+        return crate::boxed_future(|| {
+            submit_account_profile(state, session, request, &origin.account_id)
+        })
+        .await
+        .map(Some);
+    }
     if !matches!(
         event.kind,
         EventKind::ConsentReplace
@@ -182,6 +195,140 @@ pub(crate) async fn submit_self(
         ));
     }
     submit_from_host(state, request).await.map(Some)
+}
+
+async fn submit_account_profile(
+    state: &AppState,
+    session: &SessionIdentityState,
+    request: &EventAdmissionSubmission,
+    holder: &arkret_wire::AccountId,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    use arkret_models_collaboration::account_operations::validate_account_profile_submission;
+    use arkret_models_collaboration::events_payloads::{
+        ActorProfileCreatePayload, ActorProfileUpdatePayload,
+    };
+    use arkret_wire::ErrorCode;
+
+    let event = &request.event;
+    let actor = crate::routing::identity::session_actor::validated_session_actor(state, session)
+        .await
+        .map_err(|error| ServiceError::protocol(ErrorCode::CapabilityDenied, error.message))?;
+    let producer = event
+        .account_device_producer()
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    if actor.as_account_id() != Some(holder)
+        || event.actor_id != actor
+        || holder.station_id != state.service_core_id()
+        || producer
+            .as_ref()
+            .map(|producer| producer.device_id.as_str())
+            != session.human_device_id().map(String::as_str)
+        || producer.is_none()
+    {
+        return Err(ServiceError::protocol(
+            ErrorCode::CapabilityDenied,
+            "Profile Event requires its exact local Human Account and signing Device",
+        ));
+    }
+    let payload = serde_json::to_value(&event.payload)
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let avatar = match event.kind {
+        EventKind::ProfileCreate => {
+            let create: ActorProfileCreatePayload = serde_json::from_value(payload)
+                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+            if create.object.handle.is_some()
+                || create.object.agent_slug.is_some()
+                || create.object.accountable_principal_ids.is_some()
+            {
+                return Err(ServiceError::protocol(
+                    ErrorCode::UnsupportedProfilePatchPath,
+                    "Profile creation includes a reserved account field",
+                ));
+            }
+            create.object.avatar_blob_ref
+        }
+        EventKind::ProfileUpdate => {
+            let update: ActorProfileUpdatePayload = serde_json::from_value(payload)
+                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+            update
+                .validate_for_account_self_service()
+                .map_err(|error| {
+                    ServiceError::protocol(ErrorCode::UnsupportedProfilePatchPath, error)
+                })?;
+            update
+                .patch
+                .iter()
+                .find_map(|(path, operation)| {
+                    (path.as_str() == "avatar_blob_ref")
+                        .then(|| operation.value())
+                        .flatten()
+                })
+                .map(|value| serde_json::from_value::<arkret_wire::BlobRef>(value.clone()))
+                .transpose()
+                .map_err(|error| ServiceError::protocol(ErrorCode::AvatarBlobRefInvalid, error))?
+        }
+        _ => unreachable!("Profile dispatcher only admits create and update"),
+    };
+    validate_account_profile_submission(request)
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    if let Some(outcome) = super::authority_self_event_unit::exact_replay(state, event).await? {
+        return Ok(outcome);
+    }
+    if let Some(avatar) = avatar
+        && !state
+            .deliveries()
+            .blob(avatar.as_str())
+            .await?
+            .is_some_and(|blob| {
+                blob.realm_id.is_none()
+                    && blob.encryption.is_none()
+                    && !blob.redacted
+                    && blob.visibility
+                        == arkret_models_collaboration::objects::blob::BlobVisibility::Public
+                    && blob.media_type.starts_with("image/")
+            })
+    {
+        return Err(ServiceError::protocol(
+            ErrorCode::AvatarBlobRefInvalid,
+            "Profile avatar must reference an existing public unencrypted image",
+        ));
+    }
+    let now = chrono::Utc::now();
+    let method = arkret_wire::DidUrl::new(
+        crate::routing::federation::federation_service_signature_key_id(
+            state.service_did().as_str(),
+        ),
+    )
+    .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let transaction = state
+        .authority_commits()
+        .prepare_self_event_transaction(
+            event,
+            &state.service_core_id(),
+            method,
+            state.notary_signing_key().as_ref(),
+            now,
+        )
+        .await?;
+    let (status, record) = match state
+        .persistence()
+        .admit_actor_profile(coland_storage::ActorProfileAdmissionWrite {
+            commit: transaction,
+            queued_at: now,
+        })
+        .await?
+    {
+        coland_storage::ActorProfileAdmissionOutcome::Committed(record) => {
+            (AuthorityCommitStatus::Committed, record)
+        }
+        coland_storage::ActorProfileAdmissionOutcome::Duplicate(record) => {
+            (AuthorityCommitStatus::Duplicate, record)
+        }
+    };
+    Ok(AuthoritySubmitResponseBody::Accepted {
+        status,
+        commit: record.commit,
+    })
 }
 
 /// Caller authentication was checked by the registered self or MIMI ingress.

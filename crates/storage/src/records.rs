@@ -82,8 +82,7 @@ pub struct AccountRecord {
     pub localpart: String,
     pub display_name: Option<String>,
     /// Free-form short description for directory rendering. Updated via
-    /// `POST /_arkret/self/account/profile` (operationId
-    /// `ak.self.account.command.update_profile.v1`).
+    /// a Profile Event submitted to `POST /_arkret/self/events`.
     pub biography: Option<String>,
     /// Canonical content-addressed avatar Blob reference.
     pub avatar_blob_ref: Option<BlobRef>,

@@ -4,8 +4,7 @@
 //! and introduction evidence use that same durable current, without caches.
 
 use arkret_models_collaboration::consent_operations::{
-    ConsentList, ConsentReplaceRequestBody, ConsentRequestRequestBody, ConsentRequestResponseBody,
-    ConsentView,
+    ConsentList, ConsentRequestRequestBody, ConsentRequestResponseBody,
 };
 use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
@@ -18,8 +17,6 @@ use crate::{JsonResult, json_ok};
 pub(super) fn router() -> Router {
     Router::with_path("consent")
         .push(Router::with_path("results").get(list_consents))
-        .push(Router::with_path("result").get(get_consent))
-        .push(Router::with_path("results/replace").post(replace_consent))
         .push(Router::with_path("request").post(request_consent))
 }
 
@@ -34,57 +31,6 @@ async fn list_consents(
     let session = aa.authenticated_session(state, req).await?;
     super::auth_grant_dpop::authenticated_session_account_id(state, &session).await?;
     json_ok(crate::routing::consent_private::list(state, &session).await?)
-}
-
-#[salvo::handler]
-#[tracing::instrument(skip_all, fields(op = "ak.self.consent.resource.get.v1"))]
-async fn get_consent(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<ConsentView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    super::auth_grant_dpop::authenticated_session_account_id(state, &session).await?;
-    let peer_raw = req
-        .query::<String>("peer")
-        .ok_or_else(|| AppError::param_invalid("peer is required"))?;
-    let peer: arkret_models_collaboration::events_payloads::consent::ConsentPeer =
-        serde_json::from_str(&peer_raw).map_err(|e| AppError::param_invalid(e.to_string()))?;
-    let mut records = crate::routing::consent_private::list(state, &session)
-        .await?
-        .consents
-        .into_iter()
-        .filter(|record| record.peer == peer);
-    let record = records
-        .next()
-        .ok_or_else(|| crate::app_error!(NotFound, "Consent does not exist"))?;
-    if records.next().is_some() {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "Consent peer has multiple current values"
-        ));
-    }
-    json_ok(record)
-}
-
-#[salvo::handler]
-#[tracing::instrument(skip_all, fields(op = "ak.self.consent.command.replace.v1"))]
-async fn replace_consent(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    body: JsonBody<ConsentReplaceRequestBody>,
-) -> JsonResult<ConsentView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let body = body.into_inner();
-    body.validate()
-        .map_err(|error| AppError::param_invalid(format!("consent_event: {error}")))?;
-    json_ok(
-        crate::routing::consent_private::submit_consent(state, &session, &body.consent_event)
-            .await?,
-    )
 }
 
 #[salvo::handler]
@@ -109,7 +55,9 @@ async fn request_consent(
         ));
     }
     if requester.station_id != state.service_core_id() {
-        return Err(AppError::unauthenticated("Consent requester is not hosted here"));
+        return Err(AppError::unauthenticated(
+            "Consent requester is not hosted here",
+        ));
     }
     let idempotency_key = crate::routing::consent_private::request_key(req)?;
     crate::routing::consent_private::request(

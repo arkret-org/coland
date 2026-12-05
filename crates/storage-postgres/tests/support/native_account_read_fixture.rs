@@ -34,9 +34,7 @@ async fn account_read(
 }
 
 pub(super) async fn account_reads(fixture: &Fixture) {
-    use arkret_models_collaboration::consent_operations::{
-        ConsentList, ConsentReplaceRequestBody, ConsentView,
-    };
+    use arkret_models_collaboration::consent_operations::ConsentList;
     use arkret_models_identity::actor_profile_operations::{
         ActorProfileResolveRequestBody, ActorProfileResolveResponseBody,
     };
@@ -217,15 +215,13 @@ pub(super) async fn account_reads(fixture: &Fixture) {
             .into(),
     );
     event = fixture.sign_admin(event);
-    let request = ConsentReplaceRequestBody {
-        consent_event: arkret_wire::EventAdmissionSubmission::new(event.clone()),
-    };
+    let request = arkret_wire::EventAdmissionSubmission::new(event.clone());
     request.validate().unwrap();
     let written = account_read(
         fixture,
         reqwest::Method::POST,
-        "/_arkret/self/consent/results/replace",
-        Op::SelfConsentCommandReplaceV1,
+        "/_arkret/self/events",
+        Op::SelfEventsCommandSubmitV1,
         Some(json!(request)),
     )
     .await;
@@ -238,34 +234,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         .unwrap()
         .unwrap();
     assert_eq!(accepted.event, event);
-    let mut url = Url::parse(&format!("{base}/_arkret/self/consent/result")).unwrap();
-    url.query_pairs_mut().append_pair(
-        "peer",
-        &arkret_canonical::canonical_json_string(&payload.peer).unwrap(),
-    );
-    let path = &url[url::Position::BeforePath..];
-    let value = account_read(
-        fixture,
-        reqwest::Method::GET,
-        path,
-        Op::SelfConsentResourceGetV1,
-        None,
-    )
-    .await;
-    let consent: ConsentView = serde_json::from_value(value.clone()).unwrap();
-    consent.validate().unwrap();
-    assert_eq!(value, written);
-    assert_eq!(consent.peer, payload.peer);
-    assert_eq!(consent.permission_scopes.len(), 1);
-    assert_eq!(consent.revision.commit_id, accepted.commit.commit_id);
-    capture(
-        Op::SelfConsentResourceGetV1,
-        "GET",
-        path,
-        None,
-        value,
-        json!({"consent":accepted_original(&accepted),"holder_genesis":pcr_originals(&fixture.pcr),"peer_genesis":pcr_originals(&peer)}),
-    );
+    assert_eq!(written["commit"], json!(accepted.commit));
     let path = "/_arkret/self/consent/results";
     let value = account_read(
         fixture,
@@ -277,7 +246,12 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     .await;
     let list: ConsentList = serde_json::from_value(value.clone()).unwrap();
     list.validate().unwrap();
-    assert!(list.consents.contains(&consent));
+    let [consent] = list.consents.as_slice() else {
+        panic!("expected one Consent summary")
+    };
+    assert_eq!(consent.peer, payload.peer);
+    assert_eq!(consent.permission_scopes.len(), 1);
+    assert_eq!(consent.revision.commit_id, accepted.commit.commit_id);
     capture(
         Op::SelfConsentReadListV1,
         "GET",

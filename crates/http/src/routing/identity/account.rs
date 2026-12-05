@@ -17,9 +17,7 @@ use arkret_deployment_contracts::admin::{
     AccountLocalpartsView,
 };
 use arkret_identifiers::{BlobRef, DeviceId, DidCoreId, EventId, Hash, RealmId, StrandId};
-use arkret_models_collaboration::account_operations::{
-    AccountUpdateProfileRequestBody, AccountView,
-};
+use arkret_models_collaboration::account_operations::AccountView;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 // `arkret_models_collaboration::governance::invite_addressing::InviteReceivePolicy` also
 // resolves at the crate root, but the invite-addressing strong type lives under `model`;
@@ -43,7 +41,6 @@ use arkret_models_identity::account::{
     AccountDeviceSummary, AccountRegistrationAudit, AccountRegistrationAuditOutcome,
     AccountRegistrationEvidenceSummary, AccountRegistrationPolicy,
     AccountRegistrationPolicyEvidence, AccountRegistrationRateLimitPolicy,
-    AccountUpdateProfileResponseBody,
 };
 use arkret_models_identity::actor_profile::{AccountMaterializedProfile, ActorProfile};
 use arkret_models_identity::actor_profile_operations::{
@@ -169,12 +166,7 @@ pub(super) fn protocol_router() -> Router {
         .push(
             Router::with_path("account")
                 .push(Router::with_path("viewer").get(account_viewer))
-                .push(Router::with_path("current-principal").post(current_principal::resolve))
-                // spec `events_sync` surface group (core tier) binds
-                // `ak.self.account.command.update_profile.v1` to POST
-                // /_arkret/self/account/profile; describe advertises it, so it MUST
-                // resolve on the protocol surface.
-                .push(Router::with_path("profile").post(update_profile)),
+                .push(Router::with_path("current-principal").post(current_principal::resolve)),
         )
         .push(contact_routes())
         .push(direct_conversation_routes())
@@ -1075,92 +1067,6 @@ async fn project_account(
     })
 }
 
-#[salvo::handler]
-#[tracing::instrument(skip_all, fields(op = "ak.self.account.command.update_profile.v1"))]
-async fn update_profile(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    body: JsonBody<AccountUpdateProfileRequestBody>,
-) -> JsonResult<AccountUpdateProfileResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let body = body.into_inner();
-    validate_profile_request(&body)?;
-    let session_actor =
-        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
-    let event = &body.profile_event.event;
-    if event.actor_id != session_actor {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "profile Event actor is not the authenticated account",
-        ));
-    }
-    let committed_at = chrono::Utc::now();
-    let method = arkret_wire::DidUrl::new(
-        crate::routing::federation::federation_service_signature_key_id(
-            state.service_did().as_str(),
-        ),
-    )
-    .map_err(|error| AppError::internal(error.to_string()))?;
-    // Signer device, PCR lineage, create/update presence, target, patch,
-    // expected_state_digest and accountability are decided by the PCR unit
-    // at the locked cut.
-    let transaction = state
-        .authority_commits()
-        .prepare_self_event_transaction(
-            event,
-            &state.service_core_id(),
-            method,
-            state.notary_signing_key().as_ref(),
-            committed_at,
-        )
-        .await
-        .map_err(|error| profile_admission_error(error.conflict_code(), error.detail()))?;
-    let outcome = state
-        .persistence()
-        .admit_actor_profile(coland_storage::ActorProfileAdmissionWrite {
-            commit: transaction,
-            queued_at: committed_at,
-        })
-        .await
-        .map_err(|error| profile_admission_error(error.conflict_code(), &error.to_string()))?;
-    let record = match outcome {
-        coland_storage::ActorProfileAdmissionOutcome::Committed(record)
-        | coland_storage::ActorProfileAdmissionOutcome::Duplicate(record) => record,
-    };
-    json_ok(AccountUpdateProfileResponseBody {
-        profile: AccountMaterializedProfile::new(record.profile)
-            .map_err(|error| AppError::internal(error.to_string()))?,
-        commit: record.commit,
-    })
-}
-
-/// `account_profile_event_submission`: a patch path outside the self-service
-/// surface is `unsupported_profile_patch_path`; every other shape failure is
-/// a schema violation.
-fn validate_profile_request(body: &AccountUpdateProfileRequestBody) -> Result<(), AppError> {
-    let event = &body.profile_event.event;
-    if event.kind == arkret_wire::EventKind::ProfileUpdate
-        && let Ok(update) = serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::ActorProfileUpdatePayload,
-        >(Value::Object(event.payload.clone().into_iter().collect()))
-        && let Err(error) = update.validate_for_account_self_service()
-    {
-        return Err(crate::app_error!(
-            UnsupportedProfilePatchPath,
-            error.to_string(),
-        ));
-    }
-    body.validate()
-        .map_err(|error| AppError::schema_violation(format!("profile_event: {error}")))
-}
-
-/// The registered `ak.self.account.command.update_profile.v1` mapping:
-/// deterministic admission guards are `failed_precondition` (with the
-/// `accountability_grant_missing` reason), a head that moved before commit is
-/// retry-safe `revision_unavailable`, and signer-device refusals keep their
-/// device codes (device-lifecycle §8.2.2).
 pub(crate) fn profile_admission_error(
     code: Option<coland_storage::ConflictCode>,
     detail: &str,

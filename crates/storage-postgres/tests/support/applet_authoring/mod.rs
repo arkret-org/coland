@@ -216,7 +216,7 @@ impl Fixture {
             audience_id: state.service_core_id(),
             scopes: vec![
                 arkret_wire::ServiceOperationId::ROOT_IDENTITY_RECOVERY_POLICY_COMMAND_PUBLISH_V1,
-                arkret_wire::ServiceOperationId::SELF_ACCOUNT_COMMAND_UPDATE_PROFILE_V1,
+                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREVIEW_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_INSTALL_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_COMMAND_PREVIEW_V1,
@@ -226,9 +226,7 @@ impl Fixture {
                 arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
                 arkret_wire::ServiceOperationId::SELF_ACTOR_PROFILE_READ_RESOLVE_V1,
                 arkret_wire::ServiceOperationId::SELF_IDENTITY_READ_RESOLUTION_AUDIT_V1,
-                arkret_wire::ServiceOperationId::SELF_CONSENT_COMMAND_REPLACE_V1,
                 arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
-                arkret_wire::ServiceOperationId::SELF_CONSENT_RESOURCE_GET_V1,
                 arkret_wire::ServiceOperationId::SELF_MEDIA_SERVICE_BINDING_READ_RESOLVE_V1,
             ]
             .into_iter()
@@ -288,9 +286,9 @@ impl Fixture {
             json!({"object":{"principal_id":fixture.pcr.history.account.principal_id,"actor_kind":"user","display_name":"Applet admin"}}));
         let (status, body) = fixture
             .admin_post(
-                "/_arkret/self/account/profile",
-                arkret_wire::ServiceOperationId::SELF_ACCOUNT_COMMAND_UPDATE_PROFILE_V1,
-                &json!({"profile_event":{"event":profile}}),
+                "/_arkret/self/events",
+                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
+                &json!({"event":profile}),
                 None,
             )
             .await;

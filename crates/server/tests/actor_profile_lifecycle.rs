@@ -121,14 +121,15 @@ async fn post_profile_event(
     token: &str,
     event: &arkret_wire::Event,
 ) -> (StatusCode, Value) {
-    let mut response = TestClient::post("http://server/_arkret/self/account/profile")
+    let mut response = TestClient::post("http://server/_arkret/self/events")
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header(
             "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_COMMAND_UPDATE_PROFILE_V1,
+            arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
             true,
         )
-        .json(&json!({"profile_event": {"event": event}}))
+        .add_header("content-type", "application/json", true)
+        .body(arkret_canonical::canonical_json_bytes(&json!({"event": event})).unwrap())
         .send(&service(state.clone()))
         .await;
     let status = response.status_code.expect("profile POST status");
@@ -161,16 +162,16 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
     let (status, created) = post_profile_event(&state, &token, &create).await;
     assert_eq!(status, StatusCode::OK, "profile create: {created}");
     let profile_id = ActorProfileId::from_event_id(&create.event_id);
+    let (status, view) = viewer(&state, &token).await;
+    assert_eq!(status, StatusCode::OK, "viewer: {view}");
     assert_eq!(
-        created["profile"]["id"],
+        view["profile"]["id"],
         json!(profile_id),
         "the materialized id is the retyped create Event id"
     );
-    assert_eq!(created["profile"]["realm_id"], json!(pcr_of(&fixture)));
+    assert_eq!(view["profile"]["realm_id"], json!(pcr_of(&fixture)));
     assert_eq!(created["commit"]["event_ref"], json!(create.event_id));
 
-    let (status, view) = viewer(&state, &token).await;
-    assert_eq!(status, StatusCode::OK, "viewer: {view}");
     assert_eq!(view["profile"]["display_name"], "Alice");
 
     let update = profile_event(
@@ -181,13 +182,15 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
     );
     let (status, updated) = post_profile_event(&state, &token, &update).await;
     assert_eq!(status, StatusCode::OK, "profile update: {updated}");
-    assert_eq!(updated["profile"]["id"], json!(profile_id));
-    assert_eq!(updated["profile"]["display_name"], "Alice C.");
+    let (status, view) = viewer(&state, &token).await;
+    assert_eq!(status, StatusCode::OK, "viewer: {view}");
+    assert_eq!(view["profile"]["id"], json!(profile_id));
+    assert_eq!(view["profile"]["display_name"], "Alice C.");
     assert_eq!(
-        updated["profile"]["profile_fields"]["biography"], "ships the reducer",
+        view["profile"]["profile_fields"]["biography"], "ships the reducer",
         "a patch is a delta: untouched members survive"
     );
-    assert_eq!(updated["profile"]["updated_by"], json!(update.actor_id));
+    assert_eq!(view["profile"]["updated_by"], json!(update.actor_id));
     assert_eq!(updated["commit"]["event_ref"], json!(update.event_id));
 
     for payload in [
@@ -208,7 +211,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
     let (status, replayed) = post_profile_event(&state, &token, &create).await;
     assert_eq!(status, StatusCode::OK, "exact replay: {replayed}");
     assert_eq!(replayed["commit"], created["commit"]);
-    assert_eq!(replayed["profile"], created["profile"]);
+    assert_eq!(replayed["status"], "duplicate");
 
     // A second create against the accepted lineage is refused.
     let second = create_event(&state, &fixture, "Alice again");
@@ -247,8 +250,10 @@ async fn a_stale_expected_state_digest_refuses_the_profile_update() {
     let create = create_event(&state, &fixture, "Bob");
     let (status, created) = post_profile_event(&state, &token, &create).await;
     assert_eq!(status, StatusCode::OK, "profile create: {created}");
+    let (status, view) = viewer(&state, &token).await;
+    assert_eq!(status, StatusCode::OK, "viewer: {view}");
     let current: ActorProfile =
-        serde_json::from_value(created["profile"].clone()).expect("materialized profile");
+        serde_json::from_value(view["profile"].clone()).expect("materialized profile");
     let profile_id = current.id.clone().expect("profile id");
 
     let stale = profile_event(
@@ -282,7 +287,9 @@ async fn a_stale_expected_state_digest_refuses_the_profile_update() {
     );
     let (status, body) = post_profile_event(&state, &token, &guarded).await;
     assert_eq!(status, StatusCode::OK, "guarded update: {body}");
-    assert_eq!(body["profile"]["display_name"], "Bob B.");
+    assert_eq!(body["commit"]["event_ref"], json!(guarded.event_id));
+    let (_, view) = viewer(&state, &token).await;
+    assert_eq!(view["profile"]["display_name"], "Bob B.");
 }
 
 #[tokio::test]

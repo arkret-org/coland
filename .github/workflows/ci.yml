@@ -188,7 +188,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/cotest
-          ref: 6014fd04077aeca6a5f5f5e0dc5e7f84c9a07ec0
+          ref: abe53457bd18f4efdf7d0cacb74cae31bc18986d
           path: arkret-org/cotest
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -342,7 +342,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/cotest
-          ref: 6014fd04077aeca6a5f5f5e0dc5e7f84c9a07ec0
+          ref: abe53457bd18f4efdf7d0cacb74cae31bc18986d
           path: arkret-org/cotest
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -406,7 +406,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/cotest
-          ref: 6014fd04077aeca6a5f5f5e0dc5e7f84c9a07ec0
+          ref: abe53457bd18f4efdf7d0cacb74cae31bc18986d
           path: arkret-org/cotest
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 

@@ -264,7 +264,7 @@ mod tests {
         assert!(matches!(
             evaluate(
                 &root,
-                &[CapabilityActionId::SELF_AGENT_SIDECAR_COMMAND_ENSURE_V1],
+                &[CapabilityActionId::AGENT_ENSURE_SIDECAR],
                 &realm(),
                 &OperationFacts::default()
             ),

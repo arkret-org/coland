@@ -80,7 +80,7 @@ async fn authorize_sidecar_ensure(
         state,
         realm_id,
         &controller_actor,
-        &[arkret_wire::CapabilityActionId::SELF_AGENT_SIDECAR_COMMAND_ENSURE_V1],
+        &[arkret_wire::CapabilityActionId::AGENT_ENSURE_SIDECAR],
         realm_id,
         chrono::Utc::now(),
     )

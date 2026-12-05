@@ -45,8 +45,8 @@ Operator-visible highlights:
 - **`trust_domain` is now immutable on a Realm** — captured by
   `ak.realm.create` and locked thereafter. Cross-domain replays reject
   with `cross_domain_replay_rejected`.
-- **`ServiceDescribe` v2** — `ak.server.read.describe.v1` / `ak.self.account.read.describe.v1` /
-  `ak.edge.applet.read.describe.v1` returns the 17-field
+- **`ServiceDescribe` v2** — Station discovery uses `ak.server.read.describe.v1`.
+  The Station and `ak.edge.applet.read.describe.v1` return the 17-field
   canonical envelope, including `trust_domain` / `plaintext_visibility` /
   `verified_profiles` / `development_mode` and a `rate_limit` oneOf.
 - **`/events/frontier` split by role** — `peer_role` query param routes

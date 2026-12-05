@@ -1152,11 +1152,7 @@ mod tests {
         );
         assert_eq!(
             value["limits"]["authz_policy"]["operations"],
-            json!([
-                "ak.self.authz.read.check.v1",
-                "ak.self.authz.grants.read.effective.v1",
-                "ak.self.authz.invites.read.list.v1"
-            ])
+            json!([arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1])
         );
         assert_eq!(
             value["limits"]["authz_policy"]["effective_grants"]["path"],

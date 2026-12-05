@@ -137,6 +137,20 @@ fn main() -> anyhow::Result<()> {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("a different rustls CryptoProvider was already installed"))?;
+
+    if raw_args.get(1).is_some_and(|command| command == "organization-pcr") {
+        // Loading the accepted runtime and its proof graph can exceed a platform's main-thread stack.
+        return std::thread::Builder::new()
+            .name("organization-pcr".to_owned())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || run_with_runtime(raw_args))?
+            .join()
+            .map_err(|_| anyhow::anyhow!("Organization PCR command panicked"))?;
+    }
+    run_with_runtime(raw_args)
+}
+
+fn run_with_runtime(raw_args: Vec<String>) -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?

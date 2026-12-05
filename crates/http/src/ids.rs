@@ -5,7 +5,7 @@
 //! the complete 264-bit, 44-character Event token and must never pass through
 //! the UUID persistence helpers in this module.
 //!
-//! See `arkret-spec/spec/v1/zh/conformance/encoding.md` §4.
+//! See `arkret/spec/v1/zh/conformance/encoding.md` §4.
 
 /// Typed wire identifiers are owned by the SDK `arkret` (identifiers) crate.
 /// coland re-exports them so the whole server shares one validated newtype per

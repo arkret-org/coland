@@ -1,7 +1,7 @@
 # Coland contracts 类型所有权登记
 
 本表记录阶段 0 及后续新增公共 DTO 的逐项审计。审计范围包括
-`arkret-spec/spec/v1/artifacts`、`arkret-rust-sdk` 的公开 wire 类型以及真实跨仓消费者。
+`arkret/spec/v1/artifacts`、`arkret-rust-sdk` 的公开 wire 类型以及真实跨仓消费者。
 结论是：这些类型均未命中 Arkret spec wire 定义，属于部署本地的管理面或集成契约，
 管理面独占类型继续保留在 `coland-contracts`。跨Coland／Coauth的Account投影、localpart载体与Agent会话源投影已迁至SDK的独立 `arkret-deployment-contracts`，只含纯传输类型及辅助函数，双方不链接对方实现。它们仍是私有HTTP契约，不登记为规范wire类型或原生权威证据。
 

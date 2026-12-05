@@ -94,7 +94,7 @@ fn private_packet(fixture: &OriginFixture) -> KeyBackup {
 }
 
 fn root_packet(fixture: &OriginFixture) -> KeyBackup {
-    let sample:Value=serde_json::from_str(include_str!("../../../../../arkret-spec/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json")).unwrap();
+    let sample:Value=serde_json::from_str(include_str!("../../../../../arkret/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json")).unwrap();
     let context: arkret_models_crypto::ContentRootContext =
         serde_json::from_value(sample["native_packet"]["contents"][0]["root_context"].clone())
             .unwrap();

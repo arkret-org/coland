@@ -328,7 +328,7 @@ peer-merge graph.
   it is built on, `crate::notary` and `crate::control_proposal`, **no longer
   exist as files**: `find src -path '*notary*' -o -path '*control_proposal*'`
   returns nothing. "Notary" also has **zero hits in the whole of
-  `arkret-spec/spec/v1/zh`**, and `authz/cbs-profiles.md`, cited by name in
+  `arkret/spec/v1/zh`**, and `authz/cbs-profiles.md`, cited by name in
   `submit/control_ack.rs`, is not in the tree either. So every `crate::notary::`
   and `crate::control_proposal::` path in this crate resolves to nothing; these
   are not calls that need porting, they are calls into a deleted mechanism.
@@ -657,11 +657,11 @@ Reference implementation: `e309b047^:crates/signatures/src/agent_evidence.rs`
 Also stale and misleading:
 `arkret-rust-sdk/crates/models-identity/src/agent_signer_evidence.rs:130-141`
 hardcodes a schema id string and comments that the registry row has not landed.
-It has — `arkret-spec/spec/v1/artifacts/registry/contract-registry.json:3537`.
+It has — `arkret/spec/v1/artifacts/registry/contract-registry.json:3537`.
 
 ### BackupSeriesErase worker carrier
 
-The public BackupSeriesErase operation was retired by `arkret-spec ddcfd6ec`.
+The public BackupSeriesErase operation was retired by `arkret ddcfd6ec`.
 SecurityRotation still erases the old backup series as an internal worker
 action. Its durable request, progress row, status and outcome types live in
 `crates/storage/src/backup_series_erase.rs`; they are not exported by the SDK

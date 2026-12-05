@@ -207,7 +207,7 @@ pub struct LocalAccountView {
 // `{ok: true, status}`) has no struct mirror in the SDK and is emitted as a
 // spec-exact JSON object by the agents handler. `AgentProvisionRequestBody` /
 // `AgentProvisionResponseBody` were already SDK-backed.
-// ── AKP-0010 (R3 spec-sync 2026-05-27, arkret-spec b47ff6ec) — media
+// ── AKP-0010 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — media
 // token exchange wire shapes. Both the request body and the response types
 // come straight from the SDK (`CallMediaTokenExchangeRequestBody` carries
 // typed ids `realm_id`/`call_id`/`actor_id`/`device_id` plus the optional
@@ -593,7 +593,7 @@ pub fn describe(
                 arkret_wire::ProfileId::WEBRTC_MEDIA_V1.to_owned(),
                 ProfileId::DIRECT_CONVERSATION_REALM_V1.to_owned(),
             ];
-            // PROF-1 (R3 spec-sync 2026-05-27, arkret-spec b47ff6ec) —
+            // PROF-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) —
             // advertise `ak.profile.media_service_binding.v1` whenever the
             // server exposes the `ak.self.call.media.exchange.issue_token.v1`
             // handler. coland mounts the handler unconditionally, and also
@@ -735,8 +735,8 @@ pub fn describe(
                 "surface": "authz_policy",
                 "tier": "extension",
                 "self_surface_status": "standard_self_supported",
-                "operation_registry_source": "arkret-spec/spec/v1/artifacts/registry/operation-registry.json",
-                "error_mapping_source": "arkret-spec/spec/v1/artifacts/registry/operations-error-mapping.json",
+                "operation_registry_source": "arkret/spec/v1/artifacts/registry/operation-registry.json",
+                "error_mapping_source": "arkret/spec/v1/artifacts/registry/operations-error-mapping.json",
                 "universal_error_codes_inherited": true,
                 "operations": [
                     arkret_wire::ServiceOperationId::SELF_AUTHZ_READ_CHECK_V1,
@@ -843,7 +843,7 @@ pub fn describe(
                 }
             },
             "scalability_constraints": {
-                "source": "arkret-spec/spec/v1/zh/conformance/scalability-constraints.md",
+                "source": "arkret/spec/v1/zh/conformance/scalability-constraints.md",
                 "max_event_bytes": MAX_EVENT_ENVELOPE_BYTES,
                 "max_events_batch_submit": MAX_EVENT_SUBMIT_BATCH,
                 "max_page_items": 100,

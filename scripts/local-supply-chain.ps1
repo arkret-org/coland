@@ -24,7 +24,7 @@ docker buildx build `
     --tag $ImageTag `
     --metadata-file $metadataPath `
     --build-context arkret-rust-sdk=../arkret-rust-sdk `
-    --build-context arkret-spec=../arkret-spec `
+    --build-context arkret-spec=../arkret `
     --build-context floria=../floria `
     --build-context garth=../garth `
     --build-context bridges=../bridges `

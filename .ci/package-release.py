@@ -102,7 +102,7 @@ def main():
         repositories = {}
         # Include only this repository and its declared sibling dependencies.
         directories = [root, *(root.parent / name for name in
-                       ('arkret-rust-sdk', 'arkret-spec', 'floria', 'garth', 'bridges'))]
+                       ('arkret-rust-sdk', 'arkret', 'floria', 'garth', 'bridges'))]
         for directory in directories:
             if (directory / '.git').exists():
                 repositories[directory.name] = run('git', '-C', str(directory), 'rev-parse', 'HEAD')

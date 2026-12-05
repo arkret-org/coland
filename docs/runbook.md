@@ -188,7 +188,7 @@ cargo run --bin coland-federation-outbox -- requeue <dead-letter-id> \
 ```
 
 There is no HTTP admin surface for this. Adding one would require a canonical
-operation and an `/_arkret/...` binding in `arkret-spec` first; a private
+operation and an `/_arkret/...` binding in `arkret` first; a private
 `/_coland/...` route is not permitted.
 
 ## Restart strategy
@@ -265,7 +265,7 @@ GRANT INSERT ON projection_audit TO coland;
 ## R3 operational additions
 
 The sections below cover the R3 sync and later v1 updates
-(`arkret-spec @ e3f6832d`). They are
+(`arkret @ e3f6832d`). They are
 intentionally separable from the earlier runbook above so that you can
 on-call a fresh ops engineer who has not seen pre-R3 coland.
 

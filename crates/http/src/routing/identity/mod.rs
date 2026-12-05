@@ -27,7 +27,7 @@ pub(crate) mod keys;
 pub(crate) use keys::{device_signature_kid_points_to_device_key, peer_router as peer_keys_router};
 pub(crate) mod agent_pcr;
 mod organization_registration;
-// R3 spec-sync (arkret-spec b47ff6ec) — recovery policy / receipt
+// R3 spec-sync (arkret b47ff6ec) — recovery policy / receipt
 // endpoints (HTTP-4 / REC-1).
 pub(crate) mod recovery;
 mod service_registration;

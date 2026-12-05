@@ -20,7 +20,7 @@
 //! `completed_at` and let it be picked up again.
 //!
 //! No HTTP surface is exposed. Adding one would require a canonical operation
-//! and an `/_arkret/...` binding in `arkret-spec` first; a private
+//! and an `/_arkret/...` binding in `arkret` first; a private
 //! `/_coland/...` admin route is not permitted.
 
 use coland_services::federation::{

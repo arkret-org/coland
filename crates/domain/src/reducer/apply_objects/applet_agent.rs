@@ -124,7 +124,7 @@ impl ProjectionState {
         ProjectionEffect::AppletProjectionUpdated { applet_id }
     }
 
-    /// REDU-1 (R3 spec-sync 2026-05-27, arkret-spec b47ff6ec) — apply
+    /// REDU-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — apply
     /// an `ak.agent.{pause,resume,deactivate}` transition transition. The
     /// state model is `transition` with `bottom=reject`; allowed transitions are:
     ///   - Active → Paused                 via `ak.self.agent.pause`

@@ -1,7 +1,7 @@
 # coland
 
 Reference Arkret v1 Station, built with Salvo, Diesel, and
-PostgreSQL. The HTTP surface mirrors `arkret-spec/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml`;
+PostgreSQL. The HTTP surface mirrors `arkret/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml`;
 in-memory mode keeps the same API for fast local iteration.
 
 Agent product runtimes execute outside the Station. Coland owns protocol
@@ -37,7 +37,7 @@ security-boundary lifecycle and policy events use `ak.realm.*`.
 
 ## Round R4 (protocol review closures)
 
-Spec round 4 (`arkret-spec` range `2a4d39b..a77b995`, 8 commits) lands
+Spec round 4 (`arkret` range `2a4d39b..a77b995`, 8 commits) lands
 on top of R2/R3. See [`CHANGELOG.md`](CHANGELOG.md) `[Unreleased]` for
 the canonical wire-breaking list.
 Operator-visible highlights:
@@ -67,7 +67,7 @@ Operator-visible highlights:
 
 Spec rounds 2+3 (2026-05-20) introduced wire-breaking changes that the
 operator must address at boot — see
-[`CHANGELOG.md`](CHANGELOG.md) `[Unreleased]` and the `arkret-spec`
+[`CHANGELOG.md`](CHANGELOG.md) `[Unreleased]` and the `arkret`
 `spec/v1/zh/` normative source. The key operational hooks:
 
 - **`COLAND_TRUST_DOMAIN`** — required `ak:trust_domain:<scope>` value

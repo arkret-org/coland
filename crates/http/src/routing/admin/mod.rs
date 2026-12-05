@@ -174,7 +174,7 @@ pub(super) fn require_admin_principal(
 }
 
 /// Deployment-local admin branch served at the bare `/admin/*`
-/// namespace (collection snapshot and retention), per arkret-spec `service-http-binding.md`
+/// namespace (collection snapshot and retention), per arkret `service-http-binding.md`
 /// §2.1: `/admin/*` is deployment-local and MUST NOT carry the
 /// `/_arkret/...` protocol prefix. Gated by the shared `RequireAdmin` hoop.
 ///
@@ -202,7 +202,7 @@ pub fn admin_router() -> Router {
     // Deployment-local operator surface served at the bare `/admin/*`
     // namespace (Realm and account administration, moderation). Realm-scoped
     // operations use `/admin/realms/{realm_id}`; Space containers are
-    // reserved for `/admin/spaces/*`. Per arkret-spec
+    // reserved for `/admin/spaces/*`. Per arkret
     // `service-http-binding.md` §2.1 the `/admin/*` namespace is
     // deployment-local and MUST NOT carry the `/_arkret/...` protocol prefix.
     // Registered ahead of `router()` (the `{resource}` collection

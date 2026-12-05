@@ -14,7 +14,7 @@ pub struct ArkretOpenApiDoc(pub Value);
 /// `/_coland/*` operator + product namespace, which carries its own
 /// catch-all and must answer errors identically).
 ///
-/// Per `arkret-spec/spec/v1/zh/sync/api-conventions.md` §10:
+/// Per `arkret/spec/v1/zh/sync/api-conventions.md` §10:
 /// * Unknown path -> `404 Not Found` with the `unrecognized_endpoint` Problem.
 /// * Known path, wrong method -> `405 Method Not Allowed` with the `method_not_allowed` Problem and
 ///   an `Allow` header listing supported methods.

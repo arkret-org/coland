@@ -62,7 +62,7 @@ jobs:
           file: arkret-org/coland/Dockerfile
           build-contexts: |
             arkret-rust-sdk=arkret-org/arkret-rust-sdk
-            arkret-spec=arkret-org/arkret-spec
+            arkret-spec=arkret-org/arkret
             floria=arkret-org/floria
             garth=arkret-org/garth
             bridges=arkret-org/bridges

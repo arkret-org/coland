@@ -163,7 +163,7 @@ pub enum ProjectionEffect {
         relationship: String,
         status: String,
     },
-    /// REDU-1 (R3 spec-sync 2026-05-27, arkret-spec b47ff6ec) — agent
+    /// REDU-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — agent
     /// lifecycle transition transition projected. `agent_id` is the DID
     /// from the payload; `new_state` is the post-transition
     /// AgentLifecycleState. Bottom = `Reject`;
@@ -198,7 +198,7 @@ pub enum ProjectionEffect {
         event_id: String,
         new_governance_station_id: DidCoreId,
     },
-    /// MID-1..6 (R3.1/R3.2, arkret-spec @ b56cab1) —
+    /// MID-1..6 (R3.1/R3.2, arkret @ b56cab1) —
     /// `ak.member.identity.update` accepted into the ordered-log
     /// `ak.component.member.identity.v1` cell. The actual replacement-edge
     /// filter + per-actor effective-set / `member_display_state_digest`

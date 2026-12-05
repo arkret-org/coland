@@ -104,7 +104,7 @@ mod possession_tests {
     fn submitted_proofs_reproduce_the_four_registered_transcripts() {
         let fixture: Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../arkret-spec/spec/v1/artifacts/fixtures/recovery-transcript-fixture.json"
+            "/../../../arkret/spec/v1/artifacts/fixtures/recovery-transcript-fixture.json"
         )))
         .unwrap();
         let cases = fixture["cases"].as_array().unwrap();

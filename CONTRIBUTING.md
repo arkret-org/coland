@@ -2,7 +2,7 @@
 
 Thanks for considering a contribution! coland is a reference Arkret v1
 Station; the protocol contract lives in
-[`arkret-spec`](https://github.com/arkret-org/arkret-spec) and the Rust SDK
+[`arkret`](https://github.com/arkret-org/arkret) and the Rust SDK
 in [`arkret-rust-sdk`](https://github.com/arkret-org/arkret-rust-sdk).
 
 ## Pre-commit hook setup

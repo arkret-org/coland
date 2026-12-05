@@ -28,7 +28,7 @@ fn founder() -> arkret_wire::DidCoreId {
 
 pub async fn run_pin_admission_fixture() -> Vec<(&'static str, usize)> {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../arkret-spec/spec/v1/artifacts/fixtures/shared-pin-admission-fixture.json"
+        "../../../../arkret/spec/v1/artifacts/fixtures/shared-pin-admission-fixture.json"
     ))
     .unwrap();
     assert_eq!(

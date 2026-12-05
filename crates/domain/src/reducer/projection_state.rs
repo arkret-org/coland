@@ -113,7 +113,7 @@ pub struct ProjectionState {
     /// Server-side Space-container projection —
     /// `container_space_id -> SpaceContainerProjection`.
     /// Maintains the canonical state-machine described in
-    /// `arkret-spec/v1/zh/models/common-fields.md §5.1` for `ak.space.*`
+    /// `arkret/v1/zh/models/common-fields.md §5.1` for `ak.space.*`
     /// lifecycle events. Used by `event_log::submit_event` to reject
     /// invalid transitions with HTTP 412 before persisting. Reducer applies
     /// `ak.space.create` / update / parent / archive / restore / tombstone;
@@ -139,7 +139,7 @@ pub struct ProjectionState {
     /// `GET /_coland/admin/applets` admin snapshot. Runtime-private applet
     /// session progress is not a durable Arkret event and is not mirrored here.
     pub applets: BTreeMap<AppletId, AppletProjection>,
-    /// R3 spec-sync (2026-05-27, arkret-spec b47ff6ec) — transition lifecycle
+    /// R3 spec-sync (2026-05-27, arkret b47ff6ec) — transition lifecycle
     /// state for each complete canonical Agent Account ActorId. Driven by
     /// `ak.agent.{pause,resume,deactivate}` (REDU-1). Default `Active`
     /// for any Agent Account we've seen; `Deactivated` is terminal

@@ -150,7 +150,7 @@ identity bootstrap for them.
 
 `ak.profile.organization.v1` and every higher profile MUST NOT bootstrap the
 service identity from the embedded (local) provider. The spec witness
-baseline (arkret-spec `spec/v1/zh/identity/identity-did.md` §3.4.2) requires
+baseline (arkret `spec/v1/zh/identity/identity-did.md` §3.4.2) requires
 at least 2 valid witness proofs from at least 2 distinct controlling
 organizations for those profiles, and forbids host self-witnessing as the
 sole basis for high-risk control decisions. coland's local/embedded provider
@@ -553,7 +553,7 @@ guard, but it is not a distributed budget.
 ## 8. Local supply-chain artifacts
 
 The CI, release and local image builds use the same dependency layout:
-`arkret-org/{coland,arkret-rust-sdk,arkret-spec,floria,garth,bridges}`.
+`arkret-org/{coland,arkret-rust-sdk,arkret,floria,garth,bridges}`.
 Cargo paths are checked out in that layout; image builds provide the five
 dependency repositories as named BuildKit contexts.
 

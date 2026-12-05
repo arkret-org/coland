@@ -235,7 +235,7 @@ pub struct AppState {
     /// is unset / file missing / file malformed — that's the dev-mode
     /// invariant in service-surface.md §3.0.
     verified_profiles: Arc<Vec<VerifiedProfileArtifactEntry>>,
-    /// MID-1..6 (R3.1 spec-sync 2026-05-27, arkret-spec @ 7157ee8) — in-
+    /// MID-1..6 (R3.1 spec-sync 2026-05-27, arkret @ 7157ee8) — in-
     /// memory registry of `ak.member.identity.update` events. Reducer
     /// dispatch (`apply_member_identity_update`) and the sync roster
     /// projection (`SYNC-MEM-1..3`) both go through this. See
@@ -302,7 +302,7 @@ pub fn realm_genesis_payload(
 ///
 /// Every input except the deployment identity is a development constant, so the
 /// Event — and therefore the Realm id it derives — is fully determined by this
-/// deployment's own service identity and the current `arkret-spec` artifacts.
+/// deployment's own service identity and the current `arkret` artifacts.
 /// There is no parameterless variant: a demo Realm id
 /// derived from a copied service DID is a Realm no running deployment can
 /// re-derive.

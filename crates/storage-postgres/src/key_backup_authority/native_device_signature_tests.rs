@@ -18,7 +18,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use super::verify_realm_device_backup_signature;
 
 fn fixture() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../../../arkret-spec/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json")).unwrap()
+    serde_json::from_str(include_str!("../../../../../arkret/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json")).unwrap()
 }
 
 fn packet_and_qualified_cut() -> (KeyBackup, AppletManagedDeviceAuthority) {

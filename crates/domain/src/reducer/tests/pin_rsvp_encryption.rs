@@ -7,7 +7,7 @@ fn encrypted_payload() -> Value {
     // Projection-only envelope shape. Original Event/AEAD binding belongs
     // to admission and end-to-end verification, not this discardable cache.
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../../../arkret-spec/spec/v1/artifacts/fixtures/content-history-fixture.json"
+        "../../../../../../arkret/spec/v1/artifacts/fixtures/content-history-fixture.json"
     ))
     .unwrap();
     fixture["kat"]["envelope"].clone()

@@ -7,7 +7,7 @@ use super::*;
 fn original_transaction() -> AuthorityCommitTransaction {
     let fixture: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../arkret-spec/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json"
+        "/../../../arkret/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json"
     )))
     .unwrap();
     let manifest: arkret_models_integration::RealmActorArchiveInventoryManifest =

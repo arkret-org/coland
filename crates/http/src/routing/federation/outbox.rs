@@ -2571,7 +2571,7 @@ mod tests {
 
     fn replication_item() -> serde_json::Value {
         let fixture_path = arkret_schema_conformance::default_spec_artifacts_dir()
-            .expect("arkret-spec artifacts checkout")
+            .expect("arkret artifacts checkout")
             .join("fixtures/approval-signature-kat-fixture.json");
         let fixture: serde_json::Value =
             serde_json::from_slice(&std::fs::read(fixture_path).unwrap()).unwrap();
@@ -2606,7 +2606,7 @@ mod tests {
     #[test]
     fn replicated_event_rejects_first_admission_approval_votes() {
         let fixture_path = arkret_schema_conformance::default_spec_artifacts_dir()
-            .expect("arkret-spec artifacts checkout")
+            .expect("arkret artifacts checkout")
             .join("fixtures/approval-signature-kat-fixture.json");
         let fixture: serde_json::Value =
             serde_json::from_slice(&std::fs::read(fixture_path).unwrap()).unwrap();

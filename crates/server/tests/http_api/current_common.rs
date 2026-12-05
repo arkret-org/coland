@@ -130,7 +130,7 @@ impl TestClient {
 }
 
 /// Derived, never copied: the demo Realm id is `retype(genesis.event_id)` and
-/// moves with any `arkret-spec` change that touches the genesis payload.
+/// moves with any `arkret` change that touches the genesis payload.
 pub(crate) fn demo_realm_id() -> &'static str {
     static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         coland_test_support::app_state(test_config())

@@ -1,4 +1,4 @@
-name: 0927 managed Applet signed previews
+name: 0927 managed Applet configuration
 on:
   push:
     branches: [acceptance/0927-managed-publisher]
@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   check:
-    name: Run the complete managed signed preview case with native services
+    name: Run the complete managed configuration case with native services
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     services:
@@ -62,17 +62,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
           rustup toolchain install 1.99.0 --profile minimal
           df -h .
-      - name: Build the pinned Station and issuer and run the original managed signed preview case
+      - name: Build the pinned Station and issuer and run the original managed configuration case
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           cd "$JOINT/cotest"
-          grep -Fq "async fn applet_managed_service_verifies_installed_sources_and_signed_previews(" tests/native_operation_contracts.rs
+          grep -Fq "async fn applet_managed_configuration_retains_review_originals_and_native_route(" tests/native_operation_contracts.rs
           out="$RUNNER_TEMP/0927-receipt"
           mkdir -p "$out"
           cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
-          export COTEST_SPEC_ROOT="$JOINT/arkret-spec"
+          export COTEST_SPEC_ROOT="$JOINT/arkret"
           export COTEST_SPEC_ARTIFACTS_ROOT="$COTEST_SPEC_ROOT/spec/v1/artifacts"
           sha256sum Cargo.lock Cargo.toml > "$out/manifests.sha256"
           cargo +1.99.0 --version --verbose > "$out/toolchain.txt"
@@ -87,7 +87,7 @@ jobs:
           export COTEST_COAUTH_DATABASE_URL="$DATABASE_URL"
           export COTEST_REQUIRE_LIVE_SERVICES=1
           export COTEST_SUT_MANIFEST="$JOINT/coland/Cargo.toml" COTEST_SUT_MODE=process RUST_MIN_STACK=33554432
-          export ARKRET_SPEC_DIR="$JOINT/arkret-spec" ARKRET_SPEC_ARTIFACTS="$COTEST_SPEC_ARTIFACTS_ROOT"
+          export ARKRET_SPEC_DIR="$JOINT/arkret" ARKRET_SPEC_ARTIFACTS="$COTEST_SPEC_ARTIFACTS_ROOT"
           python3 -m venv "$RUNNER_TEMP/recording-venv"
           "$RUNNER_TEMP/recording-venv/bin/pip" -q install -r scripts/requirements-isolation.txt 'jsonschema>=4.18,<5'
           export COTEST_PYTHON_BIN="$RUNNER_TEMP/recording-venv/bin/python"
@@ -128,7 +128,7 @@ jobs:
             tail -40 "$out/$target.log"
             if (( code )) || ! grep -Fq "test $selector ... " "$out/$target.log" || ! grep -Fq "test result: ok. 1 passed; 0 failed;" "$out/$target.log"; then result=1; fi
           done <<'CASES'
-          native_operation_contracts applet_managed_service_verifies_installed_sources_and_signed_previews
+          native_operation_contracts applet_managed_configuration_retains_review_originals_and_native_route
           CASES
           if (( result )); then
             "$COTEST_PYTHON_BIN" - "$out/schema-diagnostics.json" <<'PYTHON'
@@ -143,7 +143,7 @@ jobs:
           ops = {r["operation_id"]:r for r in json.loads((root/"reports/operation-schema-index.json").read_text())["operations"]}
           required = {r["operation_id"] for r in json.loads(Path("tests/fixtures/native-operation-contracts.json").read_text())["operations"]}
           diagnostics = []
-          for p in Path(os.environ["COTEST_NATIVE_OPERATION_EVIDENCE_DIR"]).glob("attempt-applet-managed-signed-previews-*.json"):
+          for p in Path(os.environ["COTEST_NATIVE_OPERATION_EVIDENCE_DIR"]).glob("attempt-applet-managed-configuration-*.json"):
             for row in json.loads(p.read_text())["observations"]["exchanges"]:
               op = row["operation_id"]
               if op not in required: continue
@@ -161,7 +161,7 @@ jobs:
           db 'select datname from pg_database order by datname' > "$out/databases-after.txt"
           docker logs "$PG_CONTAINER" 2>&1 | sed -nE 's/.*statement: CREATE DATABASE "(cotest_[0-9_]+)".*/\1/p' | sort -u > "$out/created-databases.txt"
           if [[ $(wc -l < "$out/created-databases.txt") -lt 2 ]]; then result=1; fi
-          if ! jq -e '.cargo_exit_code == 0 and ([.invocations[].tests[]] == [{"name":"applet_managed_service_verifies_installed_sources_and_signed_previews","status":"passed"}])' "$out/libtest.json"; then result=1; fi
+          if ! jq -e '.cargo_exit_code == 0 and ([.invocations[].tests[]] == [{"name":"applet_managed_configuration_retains_review_originals_and_native_route","status":"passed"}])' "$out/libtest.json"; then result=1; fi
           echo "$result" > "$out/exit-code.txt"
           exit "$result"
       - name: Retain native results and Station logs
@@ -171,84 +171,4 @@ jobs:
           name: managed-publisher
           path: ${{ runner.temp }}/0927-receipt/
           if-no-files-found: warn
-          retention-days: 14
-  request-id:
-    name: Verify ${{ matrix.repo }} Bot request recovery
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        repo: [bridges, coland, arkret-rust-sdk]
-    env:
-      CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
-        with:
-          persist-credentials: false
-          sparse-checkout: .github
-      - name: Check out the exact joint workspace
-        shell: bash
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/0927-source"
-          cp .github/0927-managed-publisher-sources.json "$RUNNER_TEMP/compile-inputs.json"
-          while read -r repo sha; do
-            owner=arkret-org
-            if [[ "$repo" == savfox ]]; then owner=savfox-ai; fi
-            dir="$root/$owner/$repo"
-            mkdir -p "$dir"
-            git -C "$dir" init --quiet
-            git -C "$dir" remote add origin "https://github.com/$owner/$repo.git"
-            git -C "$dir" fetch --quiet --depth=1 origin "$sha"
-            git -C "$dir" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
-            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
-            echo "$owner/$repo $sha"
-          done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' "$RUNNER_TEMP/compile-inputs.json")
-          echo "JOINT=$root/arkret-org" >> "$GITHUB_ENV"
-      - name: Prepare hosted runner and Linux development libraries
-        run: |
-          set -euo pipefail
-          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpq-dev libasound2-dev protobuf-compiler
-          rustup toolchain install 1.99.0 --profile minimal
-          df -h .
-      - name: Exercise the registered journal and signed original cases
-        env:
-          REPO: ${{ matrix.repo }}
-        run: |
-          set -euo pipefail
-          cd "$JOINT/$REPO"
-          out="$RUNNER_TEMP/request-id"
-          mkdir "$out"
-          cp "$RUNNER_TEMP/compile-inputs.json" "$out/sources.json"
-          if [[ "$REPO" == bridges ]]; then
-            flags=(-p arkret-bridge-runtime --features managed-authoring --lib)
-            cases=(applet_configuration::tests::configuration_result_survives_reopen_without_resigning_or_disclosing_plaintext applet_configuration::tests::cancellation_fences_a_concurrent_execution_and_opaque_id_binds_the_full_intent)
-          elif [[ "$REPO" == arkret-rust-sdk ]]; then
-            flags=(-p arkret-models-integration --test applet_registration)
-            cases=(install_preview_has_only_package_and_authoring_basis)
-          else
-            flags=(-p coland-http --features conformance-harness --lib)
-            cases=(routing::extensions::applet_bridge::bot::tests::historical_bot_preview_reads_the_exact_signed_original)
-          fi
-          for name in "${cases[@]}"; do
-            log="$out/${name##*::}.log"
-            args=(cargo +1.99.0 test --locked -j2 "${flags[@]}" "$name" -- --exact --test-threads=1)
-            printf '%q ' "${args[@]}" > "$log.command"
-            if ! "${args[@]}" > "$log" 2>&1; then tail -60 "$log"; exit 1; fi
-            grep -Fx "test $name ... ok" "$log"
-            grep -F 'test result: ok. 1 passed; 0 failed;' "$log"
-          done
-      - name: Archive exact unit case logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: bot-request-id-${{ matrix.repo }}
-          path: ${{ runner.temp }}/request-id/
           retention-days: 14

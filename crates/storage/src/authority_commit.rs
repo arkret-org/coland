@@ -1735,9 +1735,7 @@ pub struct AccountContentDeliveryInput {
         arkret_models_collaboration::objects::query_projection::StrandPage,
     )>,
     pub account_status_observations: Vec<AccountStatusCurrentObservation>,
-    pub realm_lifecycle_reads: Vec<arkret_models_collaboration::governance::realm_governance::RealmLifecycleView>,
     pub realm_link_reads: Vec<(arkret_models_collaboration::governance::realm_governance::RealmLinkList, Option<Vec<String>>)>,
-    pub realm_exports: Vec<arkret_models_collaboration::governance::realm_governance::RealmExport>,
     pub snapshots: Vec<arkret_wire::RealmStateSnapshot>,
     /// Set only for an Agent recipient queue page consisting entirely of MLS Welcomes.
     pub agent_welcome_queue_page: bool,
@@ -3244,19 +3242,6 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
-    async fn realm_lifecycle_for_actor(
-        &self,
-        realm: &arkret_wire::RealmId,
-        actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::realm_governance::RealmLifecycleView>,
-    > {
-        let _ = (realm, actor);
-        Err(crate::PersistenceError::Internal(
-            "Realm lifecycle read is unavailable".into(),
-        ))
-    }
-
     async fn accepted_realm_links(
         &self,
         realm: &arkret_wire::RealmId,
@@ -3368,22 +3353,6 @@ pub trait AuthorityCommitStore: Send + Sync {
 
     /// A complete caller-visible export and its original accepted sources at
     /// one durable cut. Stored operation handles are metadata, not authority.
-    async fn realm_export_for_actor(
-        &self,
-        _realm_id: &arkret_wire::RealmId,
-        _actor: &arkret_wire::ActorId,
-        _station: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        Option<(
-            arkret_models_collaboration::governance::realm_governance::RealmExport,
-            Vec<arkret_wire::CommittedEventView>,
-        )>,
-    > {
-        Err(crate::PersistenceError::Internal(
-            "accepted Realm export is unavailable".into(),
-        ))
-    }
-
     /// The effective scope of a non-terminal Strand `actor` currently reads
     /// from durable current rows (governed here or held as a verified
     /// replica); `None` for every hidden, missing or terminal target.

@@ -1730,19 +1730,27 @@ async fn strand_projection_masks_signed_source_fields_at_the_read_cut() {
 
 #[tokio::test]
 async fn realm_projection_resolves_the_actual_controller_from_the_accepted_root() {
+    use arkret_models_collaboration::governance::realm_governance::RealmLinkDirection;
     use serde_json::json;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let reader = local(&pool, "realm-condition-reader").await;
     let realm = discussion(&pool, "realm-controller-read", &reader).await;
     let controller = founder_actor();
+    let station = &controller.as_account_id().unwrap().station_id;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let rule = json!([{"constraint_kind":"field_access","effect":"deny",
         "condition":{"kind":"actor_is_controller"},"denied_read_fields":["archived"]}]);
     assert!(
         store
-            .realm_lifecycle_for_actor(&realm.realm_id, &controller)
+            .accepted_realm_links(
+                &realm.realm_id,
+                &controller,
+                station,
+                RealmLinkDirection::Both,
+                None
+            )
             .await
             .unwrap()
             .is_some()
@@ -1759,7 +1767,13 @@ async fn realm_projection_resolves_the_actual_controller_from_the_accepted_root(
     uow.commit_event(ordinary.clone()).await.unwrap();
     assert!(
         store
-            .realm_lifecycle_for_actor(&realm.realm_id, &reader)
+            .accepted_realm_links(
+                &realm.realm_id,
+                &reader,
+                station,
+                RealmLinkDirection::Both,
+                None
+            )
             .await
             .unwrap()
             .is_some()
@@ -1775,7 +1789,13 @@ async fn realm_projection_resolves_the_actual_controller_from_the_accepted_root(
     .await;
     uow.commit_event(root).await.unwrap();
     let error = store
-        .realm_lifecycle_for_actor(&realm.realm_id, &controller)
+        .accepted_realm_links(
+            &realm.realm_id,
+            &controller,
+            station,
+            RealmLinkDirection::Both,
+            None,
+        )
         .await
         .unwrap_err();
     assert!(

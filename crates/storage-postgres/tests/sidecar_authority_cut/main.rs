@@ -157,31 +157,6 @@ fn fixture_delivery_step(
 
 // These exact current reads also poll the original native delivery authority
 // chain. Use the same cancellation-safe ordinary-task boundary as delivery/UOW.
-fn fixture_realm_export_step(
-    pool: &coland_storage_postgres::PgPool,
-    realm_id: &arkret_wire::RealmId,
-    actor: &arkret_wire::ActorId,
-    station: &arkret_wire::DidCoreId,
-) -> FixtureStoreFuture<
-    Option<(
-        arkret_models_collaboration::governance::realm_governance::RealmExport,
-        Vec<arkret_wire::CommittedEventView>,
-    )>,
-> {
-    let pool = pool.clone();
-    let realm_id = realm_id.clone();
-    let actor = actor.clone();
-    let station = station.clone();
-    fixture_future(|| async move {
-        fixture_step(fixture_future(|| async move {
-            PgAuthorityCommitStore { pool }
-                .realm_export_for_actor(&realm_id, &actor, &station)
-                .await
-        }))
-        .await
-    })
-}
-
 fn fixture_snapshot_step(
     pool: &coland_storage_postgres::PgPool,
     realm_id: &arkret_wire::RealmId,
@@ -5857,12 +5832,10 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
     let mut content_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
         serde_json::from_value(serde_json::json!({
             "actions":[arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-                arkret_wire::ServiceOperationId::SELF_REALM_READ_EXPORT_V1,
                 arkret_wire::CapabilityActionId::EventRead,
                 arkret_wire::CapabilityActionId::ObjectRead,
                 arkret_wire::CapabilityActionId::StrandRead],
             "resources":[{"kind":"operation","operation":arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1},
-                {"kind":"operation","operation":arkret_wire::ServiceOperationId::SELF_REALM_READ_EXPORT_V1},
                 {"kind":"realm","realm_id":parent.event.realm_id}]
         })).unwrap();
     content_scope.actions =
@@ -6057,81 +6030,6 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
             "owner watch identity cannot replace the actual Agent"
         );
         assert_eq!(agent_mode_footprint(&pool, &request.realm_id).await, before);
-        let (export, export_sources) = fixture_realm_export_step(
-            &pool,
-            &request.realm_id,
-            &ActorId::account(agent.clone()),
-            &agent.station_id,
-        )
-        .await
-        .unwrap()
-        .expect("a qualified current Agent can read its canonical Realm export");
-        assert!(export.events.iter().any(|row| {
-            row.get("event_id").and_then(serde_json::Value::as_str)
-                == Some(delivery_parent.event.event_id.as_str())
-        }));
-        assert_eq!(export.operations.len(), 1);
-        assert_eq!(export.operations[0]["operation_id"], operation_id);
-        assert_eq!(export.operations[0]["operation_type"], "create");
-        assert_eq!(export_sources.len(), export.events.len());
-        let mut export_connection = pool.get().await.unwrap();
-        diesel::sql_query("UPDATE projection_events p SET payload=$2 FROM realm_commits c WHERE c.event_pk=p.event_pk AND c.commit_json->>'event_ref'=$1")
-            .bind::<diesel::sql_types::Text,_>(delivery_parent.event.event_id.as_str())
-            .bind::<diesel::sql_types::Jsonb,_>(serde_json::json!({"forged":true}))
-            .execute(&mut export_connection).await.unwrap();
-        assert!(
-            fixture_realm_export_step(
-                &pool,
-                &request.realm_id,
-                &ActorId::account(agent.clone()),
-                &agent.station_id,
-            )
-            .await
-            .is_err(),
-            "a substituted projection payload is not an accepted Event source"
-        );
-        diesel::sql_query("UPDATE projection_events p SET payload=$2 FROM realm_commits c WHERE c.event_pk=p.event_pk AND c.commit_json->>'event_ref'=$1")
-            .bind::<diesel::sql_types::Text,_>(delivery_parent.event.event_id.as_str())
-            .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&delivery_parent.event.payload).unwrap())
-            .execute(&mut export_connection).await.unwrap();
-        drop(export_connection);
-        let mut export_input = input.clone();
-        export_input.realm_exports.push(export.clone());
-        export_input.committed_events.extend(export_sources);
-        let guard = fixture_delivery_step(&pool, &agent, &agent.station_id, &export_input)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(guard.permits_handoff());
-        guard.finish().await.unwrap();
-        let mut substituted = export_input.clone();
-        let row = substituted.realm_exports[0]
-            .events
-            .iter_mut()
-            .find(|row| {
-                row.get("event_id").and_then(serde_json::Value::as_str)
-                    == Some(delivery_parent.event.event_id.as_str())
-            })
-            .unwrap();
-        row.insert("payload".into(), serde_json::json!({"forged":true}));
-        assert!(
-            fixture_delivery_step(&pool, &agent, &agent.station_id, &substituted)
-                .await
-                .is_err(),
-            "a canonical Event ID cannot authorize substituted export content"
-        );
-        let mut omitted = export_input.clone();
-        omitted.realm_exports[0].events.clear();
-        omitted.realm_exports[0].operations.clear();
-        omitted.committed_events.clear();
-        assert!(
-            fixture_delivery_step(&pool, &agent, &agent.station_id, &omitted)
-                .await
-                .is_err(),
-            "an empty export cannot bypass complete current output validation"
-        );
-        assert_eq!(agent_mode_footprint(&pool, &request.realm_id).await, before);
-        input = export_input;
     }
     let realm_id = &agent_join.authority_commit.event.realm_id;
     let before = agent_mode_footprint(&pool, realm_id).await;

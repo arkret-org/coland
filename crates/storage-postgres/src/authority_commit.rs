@@ -6115,25 +6115,6 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn realm_lifecycle_for_actor(
-        &self,
-        realm: &arkret_wire::RealmId,
-        actor: &arkret_wire::ActorId,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::governance::realm_governance::RealmLifecycleView>,
-    > {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            if !accepted_realm_reader_in_connection(conn, realm, actor).await? {
-                return Ok(None);
-            }
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
-            Ok(crate::realm_reads::lifecycle_in_connection(conn, realm, actor).await?)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
     async fn accepted_realm_links(
         &self,
         realm: &arkret_wire::RealmId,
@@ -6375,23 +6356,6 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             realm_id,
             actor,
             include_terminal,
-        )
-        .await
-    }
-
-    async fn realm_export_for_actor(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        actor: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<
-        Option<(
-            arkret_models_collaboration::governance::realm_governance::RealmExport,
-            Vec<arkret_wire::CommittedEventView>,
-        )>,
-    > {
-        crate::account_content_delivery::realm_export_for_actor(
-            &self.pool, realm_id, actor, station,
         )
         .await
     }

@@ -1468,7 +1468,7 @@ pub(crate) async fn realm_link_list_in_connection(
                 .await
                 .map_err(PersistenceError::database)?;
         let governs = governor.service_id == station.as_str();
-        let floor = crate::account_content_delivery::export_floor_in_connection(
+        let floor = crate::account_content_delivery::realm_delivery_floor_in_connection(
             conn,
             &full.commit.stream_ref,
             actor,

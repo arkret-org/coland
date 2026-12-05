@@ -2667,33 +2667,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn realm_lifecycle_for_actor(
-        &self,
-        realm: &arkret_wire::RealmId,
-        actor: &arkret_wire::ActorId,
-    ) -> ServiceResult<
-        Option<arkret_models_collaboration::governance::realm_governance::RealmLifecycleView>,
-    > {
-        Ok(self.store().realm_lifecycle_for_actor(realm, actor).await?)
-    }
-
-    pub async fn realm_export_for_actor(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        actor: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<
-        Option<(
-            arkret_models_collaboration::governance::realm_governance::RealmExport,
-            Vec<arkret_wire::CommittedEventView>,
-        )>,
-    > {
-        Ok(self
-            .store()
-            .realm_export_for_actor(realm_id, actor, station)
-            .await?)
-    }
-
     /// The effective scope of a Strand `actor` currently reads from durable
     /// current, governed here or held as a verified replica.
     pub async fn visible_strand_scope_for_actor(

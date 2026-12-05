@@ -12,371 +12,7 @@ use horme::{OptionalExtension as _, RunQueryDsl};
 
 type Connection = diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>;
 
-/// Export originals and local operation mapping facts on the same caller cut.
-/// No reducer cache supplies content or authority, including an empty export.
-pub(crate) async fn realm_export_for_actor(
-    pool: &crate::PgPool,
-    realm: &arkret_wire::RealmId,
-    actor: &ActorId,
-    station: &DidCoreId,
-) -> PersistenceResult<
-    Option<(
-        arkret_models_collaboration::governance::realm_governance::RealmExport,
-        Vec<CommittedEventView>,
-    )>,
-> {
-    use diesel_async::AsyncConnection as _;
-    let mut conn = crate::pg_conn(pool).await?;
-    conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
-        if !crate::authority_commit::accepted_current_member_joined_in_connection(
-            conn, realm, actor,
-        )
-        .await?
-        {
-            return Ok(None);
-        }
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
-        Ok(realm_export_in_connection(
-            conn,
-            realm,
-            actor,
-            station,
-            arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
-        )
-        .await?)
-    })
-    .await
-    .map_err(crate::PgTransactionError::into_persistence)
-}
-
-#[derive(QueryableByName)]
-struct ExportSourceRow {
-    #[diesel(sql_type = diesel::sql_types::Jsonb)]
-    commit_json: serde_json::Value,
-    #[diesel(sql_type = diesel::sql_types::Bool)]
-    has_event: bool,
-    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Jsonb>)]
-    envelope: Option<serde_json::Value>,
-    #[diesel(sql_type = diesel::sql_types::BigInt)]
-    stream_position: i64,
-    #[diesel(sql_type = Text)]
-    stream_key: String,
-    #[diesel(sql_type = Text)]
-    commit_id: String,
-    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
-    mapping_operation_id: Option<String>,
-    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
-    mapping_kind: Option<String>,
-    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
-    mapping_operation_type: Option<String>,
-    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
-    mapping_sender: Option<String>,
-    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
-    mapping_realm: Option<String>,
-    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Jsonb>)]
-    mapping_payload: Option<serde_json::Value>,
-    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Timestamptz>)]
-    mapping_created_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-pub(crate) async fn realm_export_in_connection(
-    conn: &mut AsyncPgConnection,
-    realm: &arkret_wire::RealmId,
-    actor: &ActorId,
-    station: &DidCoreId,
-    generated_at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<
-    Option<(
-        arkret_models_collaboration::governance::realm_governance::RealmExport,
-        Vec<CommittedEventView>,
-    )>,
-> {
-    use arkret_models_collaboration::governance::realm_governance::{
-        RealmExport, RealmExportSchema,
-    };
-    use arkret_wire::{
-        CommitStreamRef, CommittedEventFullView, CommittedEventWithheldView, EventDisclosure,
-        EventDisclosureStatus,
-    };
-    if !crate::authority_commit::accepted_current_member_joined_in_connection(conn, realm, actor)
-        .await?
-    {
-        return Ok(None);
-    }
-    let governor = sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
-        .bind::<Text, _>(realm.as_str())
-        .get_result::<Governor>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        .ok_or_else(|| unavailable("Realm export has no accepted authority"))?;
-    let governs = governor.service_id == station.as_str();
-    let controller = if crate::committed_disclosure::ordinary_agent_read_ceiling(
-        crate::account_stream_scan::realm_purpose(conn, realm).await?,
-    ) {
-        crate::realm_authorization_cut::owned_controller_snapshot_in_connection(
-            conn,
-            realm,
-            actor,
-            chrono::Utc::now(),
-        )
-        .await?
-    } else {
-        None
-    };
-    let rows = sql_query("SELECT c.commit_json,c.stream_position,c.stream_key,c.commit_id,c.event_pk IS NOT NULL AS has_event,e.envelope,\
-        p.operation_id::text AS mapping_operation_id,p.event_kind AS mapping_kind,\
-        p.operation_kind AS mapping_operation_type,p.sender_id AS mapping_sender,\
-        p.realm_id AS mapping_realm,p.payload AS mapping_payload,p.created_at AS mapping_created_at \
-        FROM realm_commits c LEFT JOIN committed_events e ON e.pk=c.event_pk \
-        LEFT JOIN projection_events p ON p.event_pk=e.pk \
-        WHERE c.realm_id=$1 ORDER BY c.stream_key COLLATE \"C\",c.stream_position,c.commit_id COLLATE \"C\"")
-        .bind::<Text,_>(realm.as_str()).load::<ExportSourceRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let mut operations = Vec::new();
-    let mut events = Vec::new();
-    let mut sources = Vec::new();
-    let mut prior = std::collections::BTreeMap::<CommitStreamRef, arkret_wire::RealmCommit>::new();
-    let mut floors = std::collections::BTreeMap::<CommitStreamRef, Option<u64>>::new();
-    for row in rows {
-        let commit: arkret_wire::RealmCommit =
-            serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
-        if &commit.realm_id != realm
-            || commit.stream_ref.realm_id() != realm
-            || commit.commit_id.as_str() != row.commit_id
-            || i64::try_from(commit.stream_position).map_err(PersistenceError::database)?
-                != row.stream_position
-            || crate::authority_commit::stream_key(&commit.stream_ref)? != row.stream_key
-        {
-            return Err(unavailable(
-                "Realm export Commit coordinates differ from their original row",
-            ));
-        }
-        let floor = if let Some(floor) = floors.get(&commit.stream_ref) {
-            *floor
-        } else {
-            let caller_floor =
-                export_floor_in_connection(conn, &commit.stream_ref, actor, governs).await?;
-            let floor = if let Some(controller) = &controller {
-                match (
-                    caller_floor,
-                    export_floor_in_connection(conn, &commit.stream_ref, controller, governs)
-                        .await?,
-                ) {
-                    (Some(caller), Some(owner)) => Some(caller.max(owner)),
-                    _ => None,
-                }
-            } else {
-                caller_floor
-            };
-            floors.insert(commit.stream_ref.clone(), floor);
-            floor
-        };
-        let Some(floor) = floor else {
-            continue;
-        };
-        // Export obeys the ordinary stream interval, including its opening.
-        // Bootstrap genesis and MLS handshake exceptions belong to their
-        // registered surfaces, not to an export of ordinary history.
-        if commit.stream_position < floor {
-            continue;
-        }
-        if row.has_event != row.envelope.is_some() {
-            return Err(unavailable(
-                "Realm export original is not in committed state",
-            ));
-        }
-        let event = row
-            .envelope
-            .map(serde_json::from_value::<arkret_wire::Event>)
-            .transpose()
-            .map_err(PersistenceError::database)?;
-        commit
-            .verify_commit_id_matches_content()
-            .map_err(PersistenceError::database)?;
-        if let Some(previous) = prior.get(&commit.stream_ref) {
-            if previous.stream_position.checked_add(1) != Some(commit.stream_position)
-                || commit.previous_commit_ref.as_ref() != Some(&previous.commit_id)
-            {
-                return Err(unavailable(
-                    "Realm export has an unexplained readable Commit gap",
-                ));
-            }
-        } else if commit.stream_position != floor {
-            return Err(unavailable(
-                "Realm export is missing its readable opening Commit",
-            ));
-        }
-        prior.insert(commit.stream_ref.clone(), commit.clone());
-        let view = if let Some(event) = event {
-            let suite = arkret_canonical::canonical::digest_suite(
-                event.event_id.digest_suite_code().as_str(),
-            )
-            .map_err(PersistenceError::database)?;
-            event
-                .verify_event_id_matches_content_with_digest_suite(suite)
-                .map_err(PersistenceError::database)?;
-            if event.event_id != commit.event_ref
-                || &event.realm_id != realm
-                || arkret_wire::CommitStreamRef::from_scope(
-                    &event.scope_ref,
-                    Some(event.realm_id.clone()),
-                )
-                .map_err(PersistenceError::database)?
-                    != commit.stream_ref
-            {
-                return Err(unavailable(
-                    "Realm export Event differs from its accepted Commit",
-                ));
-            }
-            let original = crate::committed_disclosure::accepted_full_event_in_connection(
-                conn,
-                &event.event_id,
-            )
-            .await?
-            .ok_or_else(|| unavailable("Realm export original accepted Event is missing"))?;
-            if original.event != event || original.commit != commit {
-                return Err(unavailable(
-                    "Realm export source differs from its exact accepted original",
-                ));
-            }
-            let mut disclosed = crate::committed_disclosure::disclose_in_connection(
-                conn,
-                vec![CommittedEventFullView { event, commit }],
-            )
-            .await?;
-            let view = disclosed
-                .pop()
-                .ok_or_else(|| unavailable("Realm export disclosure is missing"))?;
-            match view {
-                CommittedEventView::Full(full)
-                    if crate::committed_disclosure::full_event_for_member_in_connection(
-                        conn,
-                        &full,
-                        actor,
-                        chrono::Utc::now(),
-                    )
-                    .await? =>
-                {
-                    CommittedEventView::Full(full)
-                }
-                CommittedEventView::Full(full) => {
-                    CommittedEventView::Withheld(CommittedEventWithheldView {
-                        commit: full.commit,
-                        event_disclosure: EventDisclosure {
-                            status: EventDisclosureStatus::Withheld,
-                        },
-                    })
-                }
-                withheld => withheld,
-            }
-        } else {
-            CommittedEventView::Withheld(CommittedEventWithheldView {
-                commit,
-                event_disclosure: EventDisclosure {
-                    status: EventDisclosureStatus::Withheld,
-                },
-            })
-        };
-        let value = serde_json::to_value(&view).map_err(PersistenceError::database)?;
-        let mut exported = value
-            .as_object()
-            .ok_or_else(|| unavailable("Realm export source is not an object"))?
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        if let CommittedEventView::Full(full) = &view {
-            let event = &full.event;
-            exported.extend([
-                ("event_id".to_owned(), serde_json::json!(event.event_id)),
-                ("realm_id".to_owned(), serde_json::json!(event.realm_id)),
-                ("event_kind".to_owned(), serde_json::json!(event.kind)),
-                (
-                    "sender".to_owned(),
-                    serde_json::json!(event.actor_id.to_string()),
-                ),
-                (
-                    "payload".to_owned(),
-                    serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-                ),
-                (
-                    "created_at".to_owned(),
-                    serde_json::json!(arkret_canonical::format_timestamp_canonical(
-                        event.created_at
-                    )),
-                ),
-            ]);
-            if row.mapping_kind.is_some() {
-                if row.mapping_kind.as_deref() != Some(event.kind.as_str())
-                    || row.mapping_realm.as_deref() != Some(realm.as_str())
-                    || row.mapping_sender.as_deref() != Some(event.actor_id.to_string().as_str())
-                    || row.mapping_created_at != Some(event.created_at)
-                    || row.mapping_payload
-                        != Some(
-                            serde_json::to_value(&event.payload)
-                                .map_err(PersistenceError::database)?,
-                        )
-                {
-                    return Err(unavailable(
-                        "Realm export operation mapping differs from its accepted Event",
-                    ));
-                }
-                let operation_type = row
-                    .mapping_operation_type
-                    .ok_or_else(|| unavailable("Realm export operation mapping type is missing"))?;
-                if operation_type.is_empty() {
-                    return Err(unavailable("Realm export operation mapping type is empty"));
-                }
-                exported.insert(
-                    "operation_type".to_owned(),
-                    serde_json::json!(operation_type),
-                );
-                if let Some(operation_id) = row.mapping_operation_id {
-                    let id = arkret_wire::OperationId::new(crate::ids::format_typed_uuid(
-                        "operation",
-                        &uuid::Uuid::parse_str(&operation_id)
-                            .map_err(PersistenceError::database)?,
-                    ))
-                    .map_err(PersistenceError::database)?;
-                    exported.insert("operation_id".to_owned(), serde_json::json!(id));
-                    operations.push(std::collections::BTreeMap::from([
-                        ("operation_id".to_owned(), serde_json::json!(id)),
-                        ("realm_id".to_owned(), serde_json::json!(realm)),
-                        ("object_kind".to_owned(), serde_json::json!(event.kind)),
-                        (
-                            "operation_type".to_owned(),
-                            serde_json::json!(operation_type),
-                        ),
-                        (
-                            "payload".to_owned(),
-                            serde_json::to_value(&event.payload)
-                                .map_err(PersistenceError::database)?,
-                        ),
-                        (
-                            "created_at".to_owned(),
-                            serde_json::json!(arkret_canonical::format_timestamp_canonical(
-                                event.created_at
-                            )),
-                        ),
-                    ]));
-                }
-            }
-        }
-        events.push(exported);
-        sources.push(view);
-    }
-    Ok(Some((
-        RealmExport {
-            schema: RealmExportSchema::V1,
-            realm_id: realm.clone(),
-            generated_at,
-            operations,
-            events,
-        },
-        sources,
-    )))
-}
-
-pub(crate) async fn export_floor_in_connection(
+pub(crate) async fn realm_delivery_floor_in_connection(
     conn: &mut AsyncPgConnection,
     stream: &arkret_wire::CommitStreamRef,
     actor: &ActorId,
@@ -1272,7 +908,6 @@ async fn acquire_realm_actor_material(
         || !input.committed_events.is_empty()
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.realm_exports.is_empty()
         || !input.snapshots.is_empty()
         || !input.future_materials.is_empty()
         || !input.notifications.is_empty()
@@ -1589,9 +1224,7 @@ async fn acquire_remote_watch_delivery(
         || !input.committed_events.is_empty()
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.realm_lifecycle_reads.is_empty()
         || !input.realm_link_reads.is_empty()
-        || !input.realm_exports.is_empty()
         || !input.snapshots.is_empty()
         || !input.future_materials.is_empty()
         || !input.notifications.is_empty()
@@ -1853,9 +1486,7 @@ pub(crate) async fn acquire_native_message_reply_preparation(
         || input.qualified_agent_scope_evidence.is_none()
         || !input.current_views.is_empty()
         || !input.projection_lists.is_empty()
-        || !input.realm_lifecycle_reads.is_empty()
         || !input.realm_link_reads.is_empty()
-        || !input.realm_exports.is_empty()
         || !input.snapshots.is_empty()
         || !input.future_materials.is_empty()
         || !input.notifications.is_empty()
@@ -2289,14 +1920,9 @@ async fn revalidate_projection_inputs_in_connection(
         blob_scope_operations: _,
         blob_source_actions: _,
     } = facts;
-    if !input.realm_lifecycle_reads.is_empty() || !input.realm_link_reads.is_empty() {
-        let mut projection_input = input.clone();
-        projection_input.realm_exports.clear();
+    if !input.realm_link_reads.is_empty() {
         let sources = Box::pin(crate::realm_reads::revalidate_in_connection(
-            conn,
-            &actor,
-            station,
-            &projection_input,
+            conn, &actor, station, input,
         ))
         .await?;
         for full in sources {
@@ -2306,15 +1932,9 @@ async fn revalidate_projection_inputs_in_connection(
             }
         }
         for realm in input
-            .realm_lifecycle_reads
+            .realm_link_reads
             .iter()
-            .map(|view| &view.realm_id)
-            .chain(
-                input
-                    .realm_link_reads
-                    .iter()
-                    .map(|(list, _)| &list.realm_id),
-            )
+            .map(|(list, _)| &list.realm_id)
         {
             let controller = delivery_reader_in_connection(conn, realm, &actor, at)
                 .await?
@@ -2336,57 +1956,6 @@ async fn revalidate_projection_inputs_in_connection(
                 ))
                 .await?;
             }
-        }
-    }
-    for export in input.realm_exports.clone() {
-        if !realms.contains(&export.realm_id) {
-            continue;
-        }
-        let (fresh, sources) = Box::pin(realm_export_in_connection(
-            &mut *conn,
-            &export.realm_id,
-            &actor,
-            station,
-            export.generated_at,
-        ))
-        .await?
-        .ok_or_else(|| unavailable("queued Realm export has no current caller cut"))?;
-        if arkret_canonical::canonical_json_bytes(&export).map_err(PersistenceError::database)?
-            != arkret_canonical::canonical_json_bytes(&fresh).map_err(PersistenceError::database)?
-        {
-            return Err(unavailable(
-                "queued Realm export differs from the complete accepted cut",
-            ));
-        }
-        // Reconstructed originals, including withheld slots, enter the same
-        // per-source Read/Deliver and transport ceilings as ordinary content.
-        for source in sources {
-            if !input.committed_events.contains(&source) {
-                input.committed_events.push(source);
-            }
-        }
-        let controller = delivery_reader_in_connection(&mut *conn, &export.realm_id, &actor, at)
-            .await?
-            .ok_or_else(|| unavailable("export controller is unavailable"))?;
-        let owner = controller
-            .as_account_id()
-            .ok_or_else(|| unavailable("export controller is not an Account"))?;
-        let resources = [arkret_models_collaboration::governance::operation_wire::PolicyResourceSelector {
-            kind: arkret_models_collaboration::governance::operation_wire::PolicyResourceKind::Realm,
-            realm_id: Some(export.realm_id.clone()), resource_ref: Some(export.realm_id.to_string()),
-        }];
-        for operation in [AgentPolicyOperation::Read, AgentPolicyOperation::Deliver] {
-            Box::pin(require_delivery_policy_in_connection(
-                &mut *conn,
-                &export.realm_id,
-                owner,
-                account,
-                operation,
-                CapabilityActionId::EventRead,
-                &resources,
-                at,
-            ))
-            .await?;
         }
     }
     for (realm, include_terminal, spaces, strands) in &input.projection_lists {
@@ -3037,13 +2606,6 @@ async fn acquire_with_native_reply(
                 .iter()
                 .map(|row| &row.commit().realm_id),
         )
-        .chain(input.realm_exports.iter().map(|export| &export.realm_id))
-        .chain(
-            input
-                .realm_lifecycle_reads
-                .iter()
-                .map(|view| &view.realm_id),
-        )
         .chain(
             input
                 .realm_link_reads
@@ -3566,17 +3128,9 @@ async fn acquire_owned_delivery_guard(
                 events.push(full.event);
             }
             if input
-                .realm_exports
+                .realm_link_reads
                 .iter()
-                .any(|export| &export.realm_id == realm)
-                || input
-                    .realm_lifecycle_reads
-                    .iter()
-                    .any(|view| &view.realm_id == realm)
-                || input
-                    .realm_link_reads
-                    .iter()
-                    .any(|(list, _)| &list.realm_id == realm)
+                .any(|(list, _)| &list.realm_id == realm)
             {
                 clock.scope_operations.push((
                     actor.clone(),
@@ -3706,17 +3260,9 @@ async fn acquire_owned_delivery_guard(
             .await?;
             if recipient == actor {
                 if input
-                    .realm_exports
+                    .realm_link_reads
                     .iter()
-                    .any(|export| &export.realm_id == realm)
-                    || input
-                        .realm_lifecycle_reads
-                        .iter()
-                        .any(|view| &view.realm_id == realm)
-                    || input
-                        .realm_link_reads
-                        .iter()
-                        .any(|(list, _)| &list.realm_id == realm)
+                    .any(|(list, _)| &list.realm_id == realm)
                 {
                     clock.scope_operations.push((
                         actor.clone(),

@@ -1,109 +1,15 @@
-//! Realm lifecycle read and export surfaces.
-//!
-//! Surfaces that remain:
-//! - `GET    /_arkret/self/realms/{realm_id}` — read a Realm lifecycle response.
-//! - `GET    /_arkret/self/realms/{realm_id}/export` — full event log + projection dump.
-//!
-//! Everything else in this module is the visibility / membership
-//! query helper surface that every other domain (federation, message, blob,
-//! directory, mimi, …) calls into to resolve "is this actor allowed to see /
-//! write in this Realm?".
+//! Realm visibility and membership checks used by the protocol routes.
 
 use arkret_identifiers::RealmId;
-use arkret_models_collaboration::governance::realm_governance::{RealmExport, RealmLifecycleView};
 #[cfg(test)]
 use arkret_wire::PlaintextDataClassKind;
 use chrono::{DateTime, Utc};
-use coland_http::error::AppError;
-use coland_http::result::{GuardedJsonResult, guarded_json_ok};
 use coland_services::identity::SessionIdentityState as SessionRecord;
-use salvo::oapi::extract::PathParam;
-use salvo::prelude::*;
 use serde_json::Value;
 
-use super::AuthArgs;
 use crate::state::AppState;
 #[cfg(test)]
 use crate::wire::now;
-
-/// Spec `realm_read` operation group (`ak.self.realm.*`): Realm lifecycle read
-/// and full export. Canonical path
-/// `/_arkret/self/realms/{realm_id}*`.
-pub(super) fn protocol_router() -> Router {
-    Router::new().push(
-        Router::with_path("realms/{realm_id}")
-            .get(get_realm)
-            .push(Router::with_path("export").get(export_realm)),
-    )
-}
-
-#[salvo::oapi::endpoint(operation_id = "ak.self.realm.resource.get", tags("spaces"))]
-#[tracing::instrument(skip_all, fields(op = "ak.self.realm.resource.get.v1"))]
-async fn get_realm(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    realm_id: PathParam<String>,
-) -> GuardedJsonResult<RealmLifecycleView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let actor =
-        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
-    let realm_id = RealmId::new(realm_id.into_inner())
-        .map_err(|_| AppError::param_invalid("invalid realm_id"))?;
-    let view = state
-        .authority_commits()
-        .realm_lifecycle_for_actor(&realm_id, &actor)
-        .await
-        .map_err(realm_lifecycle_read_error)?
-        .ok_or_else(|| AppError::not_found("not found"))?;
-    let input = coland_storage::AccountContentDeliveryInput {
-        realms: vec![realm_id],
-        realm_lifecycle_reads: vec![view.clone()],
-        ..Default::default()
-    };
-    let guard =
-        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-    guarded_json_ok(view, guard)
-}
-
-#[salvo::oapi::endpoint(operation_id = "ak.self.realm.read.export", tags("spaces"))]
-#[tracing::instrument(skip_all, fields(op = "ak.self.realm.read.export.v1"))]
-async fn export_realm(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    realm_id: PathParam<String>,
-) -> GuardedJsonResult<RealmExport> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let actor =
-        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
-    let realm_id = RealmId::new(realm_id.into_inner())
-        .map_err(|_| AppError::param_invalid("invalid realm_id"))?;
-    let (export, sources) = state
-        .authority_commits()
-        .realm_export_for_actor(&realm_id, &actor, &state.service_core_id())
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| AppError::not_found("not found"))?;
-    let input = coland_storage::AccountContentDeliveryInput {
-        realms: vec![realm_id],
-        committed_events: sources,
-        realm_exports: vec![export.clone()],
-        ..Default::default()
-    };
-    let guard =
-        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-    guarded_json_ok(export, guard)
-}
-
-// ── Helpers shared with the parent module ───────────────────────────────────
-//
-// Each is re-exported from `crate::routing::*` so sibling modules use the
-// same Realm metadata and membership checks.
-
-// ── Visibility + membership query helpers ─────────────────────────────────
 
 pub fn realm_scope_to_realm_id(scope_id: &str) -> Option<String> {
     RealmId::new(scope_id.to_owned())
@@ -481,37 +387,4 @@ pub async fn realm_allows_plaintext_service_for_data_class_id(
             && service.data_classes.contains(&data_class)
             && service.expires_at.is_none_or(|expires_at| expires_at > now)
     })
-}
-
-fn realm_lifecycle_read_error(error: coland_services::ServiceError) -> AppError {
-    if error.conflict_code() == Some(coland_storage::ConflictCode::TemporarilyUnavailable) {
-        return crate::app_error!(TemporarilyUnavailable, error.to_string());
-    }
-    AppError::internal(error.to_string())
-}
-
-#[cfg(test)]
-mod lifecycle_read_error_tests {
-    use super::*;
-
-    #[test]
-    fn unavailable_authorization_cut_remains_retryable_without_masking_internal_failures() {
-        use coland_http::error::ErrorCode;
-        use coland_services::ServiceError;
-        let unavailable = realm_lifecycle_read_error(ServiceError::Conflict(
-            "temporarily_unavailable: complete accepted authorization cut unavailable".into(),
-        ));
-        assert_eq!(unavailable.code, ErrorCode::TemporarilyUnavailable);
-        assert_eq!(unavailable.code.http_status(), 503);
-        for error in [
-            ServiceError::Conflict("unclassified invariant violation".into()),
-            ServiceError::Database("temporarily_unavailable".into()),
-            ServiceError::Internal("temporarily_unavailable".into()),
-        ] {
-            assert_eq!(
-                realm_lifecycle_read_error(error).code,
-                ErrorCode::InternalError
-            );
-        }
-    }
 }

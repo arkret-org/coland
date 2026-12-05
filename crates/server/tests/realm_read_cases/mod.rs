@@ -200,7 +200,7 @@ fn sdk(base: &str, session: &GrantSession) -> arkret_http_client::Client {
         .unwrap()
 }
 #[tokio::test]
-async fn sdk_realm_reads_enforce_visibility_and_use_durable_lifecycle_after_cold_state() {
+async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
     Box::pin(async {
         use salvo::conn::Listener;
         let acceptor = salvo::conn::TcpListener::new("127.0.0.1:0").try_bind().await.unwrap();
@@ -217,7 +217,7 @@ async fn sdk_realm_reads_enforce_visibility_and_use_durable_lifecycle_after_cold
         let hidden = hidden_unit.transactions[0].event.realm_id.clone();
         let store = session.state.test_persistence();
         let alien = ActorId::account(arkret_wire::AccountId::new(fixture.history.account.principal_id.clone(), arkret_wire::DidCoreId::new("ak:did_core:web:other-station.example").unwrap()));
-        assert!(store.authority_commits().realm_lifecycle_for_actor(&realm, &alien).await.unwrap().is_none());
+        assert!(store.authority_commits().accepted_realm_links(&realm, &alien, &session.state.service_core_id(), RealmLinkDirection::Both, None).await.unwrap().is_none());
         let link = Box::pin(next(&session, &fixture, unit.transactions.last().unwrap(), EventKind::RealmLink, json!({"target_realm_id":hidden,"link_kind":"governed_by","status":"active","label":"explicit source reference"}))).await;
         let inbound = Box::pin(next(&session, &other, hidden_unit.transactions.last().unwrap(), EventKind::RealmLink, json!({"target_realm_id":realm,"link_kind":"governed_by","status":"active","label":"private inbound source"}))).await;
         let frozen = Box::pin(next(&session, &fixture, &link.authority_commit, EventKind::RealmFreeze, json!({}))).await;
@@ -227,51 +227,46 @@ async fn sdk_realm_reads_enforce_visibility_and_use_durable_lifecycle_after_cold
         let state = session.state.clone();
         let server = tokio::spawn(async move { salvo::Server::new(acceptor).serve(service(state)).await; });
         let client = sdk(&base, &session);
-        let view = client.realm_get(&realm).await.unwrap();
-        assert!(view.frozen); assert!(!view.archived); assert!(!view.deleted);
-        assert_eq!(view.member_ids, vec![ActorId::account(fixture.history.account.clone())]);
+        let raw = reqwest::Client::new();
+        for suffix in ["", "/export"] {
+            let response = raw.get(format!("{base}/_arkret/self/realms/{realm}{suffix}")).send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        }
         assert!(client.realm_links_list(&realm, RealmLinkDirection::Inbound, None).await.unwrap().links.is_empty());
         let outbound = client.realm_links_list(&realm, RealmLinkDirection::Outbound, None).await.unwrap();
         assert_eq!(outbound.links.len(), 1); assert_eq!(outbound.links[0].target_realm_id, hidden);
         let unknown = arkret_wire::RealmId::new("ak:realm:AY6DJbBwavsGTQuBZZiqqw9MVcqPZ8QX8invQ3i2kpi7").unwrap();
-        for result in [client.realm_get(&unknown).await.map(|_| ()), client.realm_export(&unknown).await.map(|_| ()), client.realm_links_list(&unknown, RealmLinkDirection::Both, None).await.map(|_| ()), client.realm_get(&hidden).await.map(|_| ()), client.realm_export(&hidden).await.map(|_| ()), client.realm_links_list(&hidden, RealmLinkDirection::Both, None).await.map(|_| ())] {
-            assert!(matches!(result, Err(arkret_http_client::Error::Api { status:404, .. })), "{result:?}");
+        for inaccessible in [&unknown, &hidden] {
+            let result = client.realm_links_list(inaccessible, RealmLinkDirection::Both, None).await;
+            assert!(matches!(result, Err(arkret_http_client::Error::Api { status: 404, .. })), "{result:?}");
         }
-        let export = client.realm_export(&realm).await.unwrap();
-        assert!(export.events.iter().any(|row| row.get("event_kind")==Some(&json!("ak.realm.freeze"))));
-        assert!(export.events.iter().all(|row| row.get("realm_id").is_none_or(|id| id == &json!(realm))));
         use arkret_models_collaboration::governance::membership_invite::{MembershipPayload, MembershipPayloadState};
         let reader = ActorId::account(fixture.history.account.clone());
         let joined = Box::pin(next(&session,&fixture,&inbound.authority_commit,EventKind::MemberState,MembershipPayload::join(hidden.clone(),reader.clone(),"explicit reader join").to_value().unwrap())).await;
-        let hidden_view = client.realm_get(&hidden).await.unwrap();
-        assert!(hidden_view.member_ids.contains(&reader));
-        assert!(client.realm_links_list(&realm,RealmLinkDirection::Inbound,None).await.unwrap().links.is_empty(), "join must not reveal a link Event before its history floor");
-        let hidden_export = client.realm_export(&hidden).await.unwrap();
-        assert!(hidden_export.events.iter().all(|row| row.get("event_kind")!=Some(&json!("ak.realm.link"))));
+        assert!(client.realm_links_list(&realm, RealmLinkDirection::Inbound, None).await.unwrap().links.is_empty(), "join must not reveal a link Event before its history floor");
+        let hidden_links = client.realm_links_list(&hidden, RealmLinkDirection::Outbound, None).await.unwrap();
+        assert!(hidden_links.links.is_empty(), "a newly joined reader must not see an older outbound link");
         let observation = store.account_status_replicas().current(fixture.history.account.station_id.as_str(), &fixture.history.account).await.unwrap().map(coland_storage::AccountStatusCurrentObservation::after_authenticated_resolve).unwrap();
-        let input = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_lifecycle_reads:vec![view.clone()], realm_link_reads:vec![(outbound.clone(),None)], realm_exports:vec![export.clone()], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(30)), account_status_observations:vec![observation.clone()], ..Default::default() };
+        let input = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(outbound.clone(),None)], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(30)), account_status_observations:vec![observation.clone()], ..Default::default() };
         let guard = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &input)).await.unwrap().expect("ordinary reads retain an actual delivery transaction");
         assert!(guard.permits_handoff());
         let blocked = tokio::time::timeout(std::time::Duration::from_millis(100), Box::pin(next(&session,&fixture,&frozen.authority_commit,EventKind::RealmUnfreeze,json!({})))).await;
         assert!(blocked.is_err(), "lifecycle writer must wait for the response cut");
         guard.finish().await.unwrap();
         let reopened = Box::pin(next(&session,&fixture,&frozen.authority_commit,EventKind::RealmUnfreeze,json!({}))).await;
-        assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &input)).await.is_err(), "stale lifecycle/export must not be delivered");
-        assert!(!client.realm_get(&realm).await.unwrap().frozen);
-        let mut stale_links = input.clone(); stale_links.realm_lifecycle_reads.clear(); stale_links.realm_exports.clear();
         let changed = Box::pin(next(&session,&fixture,&reopened.authority_commit,EventKind::RealmLink,json!({"target_realm_id":hidden,"link_kind":"governed_by","status":"rejected","label":"withdrawn secret edge"}))).await;
-        assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &stale_links)).await.is_err(), "stale link must not be delivered");
-        let current = client.realm_get(&realm).await.unwrap();
-        let expiring = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_lifecycle_reads:vec![current], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(2)), account_status_observations:vec![observation.clone()], ..Default::default() };
+        assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &input)).await.is_err(), "stale link must not be delivered");
+        let current = client.realm_links_list(&realm, RealmLinkDirection::Outbound, None).await.unwrap();
+        let expiring = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(current,None)], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(2)), account_status_observations:vec![observation.clone()], ..Default::default() };
         let guard = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &expiring)).await.unwrap().unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
         assert!(!guard.permits_handoff(), "physical credential expiry must refuse the body");
         guard.finish().await.unwrap();
-        let hidden_input = coland_storage::AccountContentDeliveryInput { realms:vec![hidden.clone()], realm_lifecycle_reads:vec![hidden_view], realm_exports:vec![hidden_export], account_status_observations:vec![observation], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(30)), ..Default::default() };
+        let hidden_input = coland_storage::AccountContentDeliveryInput { realms:vec![hidden.clone()], realm_link_reads:vec![(hidden_links,None)], account_status_observations:vec![observation], credential_expires_at:Some(chrono::Utc::now()+chrono::Duration::seconds(30)), ..Default::default() };
         let held = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account,&session.state.service_core_id(),&hidden_input)).await.unwrap().unwrap(); held.finish().await.unwrap();
         let _left = Box::pin(next(&session,&fixture,&joined.authority_commit,EventKind::MemberState,MembershipPayload::transition(MembershipPayloadState::Leave,reader,"reader left").with_realm_id(hidden.clone()).to_value().unwrap())).await;
         assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account,&session.state.service_core_id(),&hidden_input)).await.is_err(), "accepted membership loss must refuse stale full output");
-        assert!(matches!(client.realm_get(&hidden).await,Err(arkret_http_client::Error::Api{status:404,..})));
+        assert!(matches!(client.realm_links_list(&hidden, RealmLinkDirection::Outbound, None).await,Err(arkret_http_client::Error::Api{status:404,..})));
         let before_withdrawal = client.realm_links_list(&realm,RealmLinkDirection::Outbound,None).await.unwrap();
         assert_eq!(before_withdrawal.links[0].label.as_deref(),Some("withdrawn secret edge"));
         let withdrawal_input = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(before_withdrawal,None)], account_status_observations:hidden_input.account_status_observations.clone(), credential_expires_at:hidden_input.credential_expires_at, ..Default::default() };
@@ -287,14 +282,9 @@ async fn sdk_realm_reads_enforce_visibility_and_use_durable_lifecycle_after_cold
         assert!(store.retention_tombstones().put(&wrong_realm).await.is_err(), "withdrawal cannot lock another Realm than its Event");
         assert!(client.realm_links_list(&realm,RealmLinkDirection::Outbound,None).await.unwrap().links.is_empty());
         assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account,&session.state.service_core_id(),&withdrawal_input)).await.is_err());
-        let withdrawn_export = client.realm_export(&realm).await.unwrap();
-        let withheld = withdrawn_export.events.iter().find(|row| row.get("commit").and_then(|commit|commit.get("commit_id"))==Some(&json!(changed.authority_commit.commit.commit_id))).unwrap();
-        assert_eq!(withheld.get("event_disclosure"),Some(&json!({"status":"withheld"}))); assert!(!withheld.contains_key("payload"));
-        assert!(!serde_json::to_string(&withdrawn_export).unwrap().contains("withdrawn secret edge"));
-        let tombstone = arkret_models_collaboration::governance::realm_lifecycle::RealmTombstonePayload { reason:"replaced in fixture".into(), successor_realm_id:hidden.clone(), replacement_event_id:None };
-        let _terminal = Box::pin(next(&session,&fixture,&changed.authority_commit,EventKind::RealmTombstone,serde_json::to_value(tombstone).unwrap())).await;
-        let terminal = client.realm_get(&realm).await.unwrap();
-        assert!(terminal.deleted); assert_eq!(terminal.terminal_state.as_deref(),Some("tombstoned")); assert_eq!(terminal.successor_realm_id,Some(hidden));
+        let withheld = client.committed_event_get(&changed.authority_commit.event.event_id).await.unwrap();
+        assert!(matches!(withheld, arkret_wire::CommittedEventView::Withheld(_)));
+        assert_eq!(withheld.commit().commit_id, changed.authority_commit.commit.commit_id);
         server.abort(); let _ = server.await;
     }).await;
 }

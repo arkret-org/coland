@@ -4588,13 +4588,6 @@ async fn member_station_anchor_case() {
             .unwrap_err(),
         ConflictCode::DependencyMissing,
     );
-    assert!(
-        member
-            .realm_lifecycle_for_actor(&realm_id, &alice)
-            .await
-            .is_err(),
-        "a pending join without accepted snapshot evidence cannot expose current"
-    );
     let pending_scan = member
         .scan_stream_for_account(
             &scan_request(&realm_id, After(None), 10),
@@ -4678,14 +4671,6 @@ async fn member_station_anchor_case() {
         Some("Fixture Realm")
     );
 
-    let lifecycle = member
-        .realm_lifecycle_for_actor(&realm_id, &alice)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!lifecycle.frozen && !lifecycle.archived && !lifecycle.deleted);
-    assert_eq!(lifecycle.owner_id, founder());
-    assert!(lifecycle.member_ids.contains(&alice));
     assert!(
         member
             .committed_event(&unfreeze.authority_commit.event.event_id)
@@ -4695,7 +4680,13 @@ async fn member_station_anchor_case() {
     );
     assert!(
         member
-            .realm_lifecycle_for_actor(&realm_id, &remote_member("unknown-reader"))
+            .accepted_realm_links(
+                &realm_id,
+                &remote_member("unknown-reader"),
+                &member_station(),
+                arkret_models_collaboration::governance::realm_governance::RealmLinkDirection::Both,
+                None,
+            )
             .await
             .unwrap()
             .is_none()

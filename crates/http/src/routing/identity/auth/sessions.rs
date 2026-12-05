@@ -529,11 +529,6 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
             Some(ServiceOperationId::SELF_REALM_READ_STREAMS_V1)
         }
         ("GET", path)
-            if ServiceOperationId::SelfRealmReadExportV1.matches_http_request("GET", path) =>
-        {
-            Some(ServiceOperationId::SELF_REALM_READ_EXPORT_V1)
-        }
-        ("GET", path)
             if path_template_matches("/_arkret/self/realm-state-snapshot/{snapshot_id}", path) =>
         {
             Some(ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_BY_REF_V1)
@@ -992,78 +987,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn owned_realm_export_operation_maps_only_registered_get() {
-        use arkret_wire::ServiceOperationId;
+    fn retired_realm_read_paths_have_no_agent_operation_binding() {
         for path in [
+            "/_arkret/self/realms/ak:realm:example",
             "/_arkret/self/realms/ak:realm:example/export",
-            "/_arkret/self/realms/ak:realm:another/export",
         ] {
-            assert!(ServiceOperationId::SelfRealmReadExportV1.matches_http_request("GET", path));
-            assert_eq!(
-                agent_recipient_operation("GET", path),
-                Some(ServiceOperationId::SELF_REALM_READ_EXPORT_V1)
-            );
-        }
-    }
-
-    #[test]
-    fn owned_realm_export_operation_requires_its_exact_grant_scope() {
-        use arkret_wire::{CapabilityActionId, ServiceOperationId};
-        let path = "/_arkret/self/realms/ak:realm:example/export";
-        let endpoint_and_content = [
-            ServiceOperationId::SELF_REALM_READ_EXPORT_V1.to_owned(),
-            CapabilityActionId::EventRead.to_string(),
-        ];
-        assert_eq!(
-            require_agent_operation_scope("GET", path, Some(&endpoint_and_content)),
-            Ok(())
-        );
-        // Passing this operation ceiling alone never grants EventRead. The
-        // original held content consumer must independently enforce it.
-        let endpoint_only = [ServiceOperationId::SELF_REALM_READ_EXPORT_V1.to_owned()];
-        assert_eq!(
-            require_agent_operation_scope("GET", path, Some(&endpoint_only)),
-            Ok(())
-        );
-        for scopes in [
-            vec![CapabilityActionId::EventRead.to_string()],
-            vec![ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1.to_owned()],
-            vec![],
-        ] {
-            assert_eq!(
-                require_agent_operation_scope("GET", path, Some(&scopes)),
-                Err((
-                    StatusCode::FORBIDDEN,
-                    "capability_denied",
-                    "Agent grant does not authorize this operation"
-                ))
-            );
-        }
-        assert!(require_agent_operation_scope("GET", path, None).is_err());
-    }
-
-    #[test]
-    fn owned_realm_export_operation_rejects_method_and_path_neighbors() {
-        let scope = [arkret_wire::ServiceOperationId::SELF_REALM_READ_EXPORT_V1.to_owned()];
-        for (method, path) in [
-            ("POST", "/_arkret/self/realms/ak:realm:example/export"),
-            ("QUERY", "/_arkret/self/realms/ak:realm:example/export"),
-            ("GET", "/_arkret/self/realms/ak:realm:example/export/extra"),
-            ("GET", "/_arkret/self/realms/ak:realm:example/export/"),
-            ("GET", "/_arkret/self/realms//export"),
-            ("GET", "/_arkret/self/realms/ak:realm:example/Export"),
-            ("GET", "/_coland/self/realms/ak:realm:example/export"),
-            ("GET", "/_arkret/self/realms/export"),
-        ] {
-            assert_eq!(agent_recipient_operation(method, path), None);
-            assert_eq!(
-                require_agent_operation_scope(method, path, Some(&scope)),
-                Err((
-                    StatusCode::FORBIDDEN,
-                    "capability_denied",
-                    "Agent operation requires a migrated endpoint authorization"
-                ))
-            );
+            assert_eq!(agent_recipient_operation("GET", path), None);
         }
     }
 

@@ -80,7 +80,7 @@ async fn require_request_in_connection(
 
     // This proves current resource readability; selectors and their Actor
     // floor are independently checked when granting actual historical keys.
-    let floor = crate::account_content_delivery::export_floor_in_connection(
+    let floor = crate::account_content_delivery::realm_delivery_floor_in_connection(
         conn,
         &request.history_cut.stream_ref,
         &event.actor_id,
@@ -140,7 +140,7 @@ async fn require_source_read(
         ));
     }
     for reader in readers {
-        let floor = crate::account_content_delivery::export_floor_in_connection(
+        let floor = crate::account_content_delivery::realm_delivery_floor_in_connection(
             conn,
             &cut.stream_ref,
             reader,
@@ -400,7 +400,7 @@ async fn require_closed_epoch(
         ));
     }
     for reader in readers {
-        let floor = crate::account_content_delivery::export_floor_in_connection(
+        let floor = crate::account_content_delivery::realm_delivery_floor_in_connection(
             conn,
             &cut.stream_ref,
             reader,

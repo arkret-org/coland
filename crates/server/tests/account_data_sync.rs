@@ -232,9 +232,8 @@ async fn account_grant_session_at(
             arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_GET_V1,
             arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_DELETE_V1,
             arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_READ_LIST_V1,
-            "ak.self.realm.resource.get.v1",
-            "ak.self.realm.read.export.v1",
-            "ak.self.realm_link.read.list.v1",
+            arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
+            arkret_wire::ServiceOperationId::SELF_REALM_LINK_READ_LIST_V1,
             "ak.self.read_cursor.command.advance.v1",
             "ak.self.read_cursor.read.list.v1",
         ];

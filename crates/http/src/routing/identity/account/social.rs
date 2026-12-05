@@ -23,6 +23,18 @@ fn contact_summary_diagnostic(branch: &'static str) {
     let _ = branch;
 }
 
+fn validate_contact_request_key(req: &Request, body_key: &str) -> Result<(), AppError> {
+    let mut headers = req.headers().get_all("idempotency-key").iter();
+    if let Some(header) = headers.next() {
+        if header.to_str().ok() != Some(body_key) || headers.next().is_some() {
+            return Err(AppError::schema_violation(
+                "Idempotency-Key must match the Contact phase idempotency_key",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[endpoint(
     operation_id = "ak.self.contact.command.request",
     summary = "Prepare or commit a holder-signed Contact request",
@@ -37,7 +49,13 @@ pub(crate) async fn contact_request(
 ) -> JsonResult<ContactOperationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    Box::pin(contact_write::request(state, &session, body.into_inner())).await
+    let body = body.into_inner();
+    let idempotency_key = match &body {
+        ContactOperationRequestBody::Prepare(phase) => &phase.idempotency_key,
+        ContactOperationRequestBody::Commit(phase) => &phase.idempotency_key,
+    };
+    validate_contact_request_key(req, idempotency_key.as_str())?;
+    Box::pin(contact_write::request(state, &session, body)).await
 }
 
 #[endpoint(
@@ -54,7 +72,13 @@ pub(crate) async fn contact_respond(
 ) -> JsonResult<ContactOperationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    Box::pin(contact_write::respond(state, &session, body.into_inner())).await
+    let body = body.into_inner();
+    let idempotency_key = match &body {
+        ContactAcceptRequestBody::Prepare(phase) => &phase.idempotency_key,
+        ContactAcceptRequestBody::Commit(phase) => &phase.idempotency_key,
+    };
+    validate_contact_request_key(req, idempotency_key.as_str())?;
+    Box::pin(contact_write::respond(state, &session, body)).await
 }
 
 #[endpoint(
@@ -71,7 +95,13 @@ pub(crate) async fn contact_reject(
 ) -> JsonResult<ContactOperationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    Box::pin(contact_write::reject(state, &session, body.into_inner())).await
+    let body = body.into_inner();
+    let idempotency_key = match &body {
+        ContactRejectRequestBody::Prepare(phase) => &phase.idempotency_key,
+        ContactRejectRequestBody::Commit(phase) => &phase.idempotency_key,
+    };
+    validate_contact_request_key(req, idempotency_key.as_str())?;
+    Box::pin(contact_write::reject(state, &session, body)).await
 }
 
 #[endpoint(
@@ -88,12 +118,13 @@ pub(crate) async fn contact_scope_update(
 ) -> JsonResult<ContactOperationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    Box::pin(contact_write::scope_update(
-        state,
-        &session,
-        body.into_inner(),
-    ))
-    .await
+    let body = body.into_inner();
+    let idempotency_key = match &body {
+        ContactScopeUpdateRequestBody::Prepare(phase) => &phase.idempotency_key,
+        ContactScopeUpdateRequestBody::Commit(phase) => &phase.idempotency_key,
+    };
+    validate_contact_request_key(req, idempotency_key.as_str())?;
+    Box::pin(contact_write::scope_update(state, &session, body)).await
 }
 
 #[endpoint(
@@ -110,7 +141,13 @@ pub(crate) async fn contact_tombstone(
 ) -> JsonResult<ContactOperationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    Box::pin(contact_write::tombstone(state, &session, body.into_inner())).await
+    let body = body.into_inner();
+    let idempotency_key = match &body {
+        ContactTombstoneRequestBody::Prepare(phase) => &phase.idempotency_key,
+        ContactTombstoneRequestBody::Commit(phase) => &phase.idempotency_key,
+    };
+    validate_contact_request_key(req, idempotency_key.as_str())?;
+    Box::pin(contact_write::tombstone(state, &session, body)).await
 }
 
 #[endpoint(

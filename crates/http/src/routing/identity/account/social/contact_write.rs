@@ -1042,10 +1042,12 @@ async fn reservation_for_commit(
     let reservation: ContactReservation = serde_json::from_value(record.response_body)
         .map_err(|error| AppError::internal(format!("stored Contact reservation: {error}")))?;
     if reservation.operation_id != body.operation_id
-        || reservation.idempotency_key != body.idempotency_key
         || reservation.reservation_handle != body.reservation_handle
     {
         return Err(AppError::conflict("Contact reservation binding mismatch"));
+    }
+    if reservation.idempotency_key == body.idempotency_key {
+        return Err(AppError::conflict("Contact commit requires its own idempotency key"));
     }
     validate_signed_event(&body.signed_event, &reservation.event_draft)?;
     Ok(reservation)

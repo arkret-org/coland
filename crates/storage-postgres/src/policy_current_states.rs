@@ -367,6 +367,56 @@ async fn read_scoped_applet_management_policies_at_cut(
     )
 }
 
+/// Select a locally hosted, signed snapshot reader for the Runtime's own
+/// recovery Event. The policy-history reader still proves each stream position.
+pub(crate) async fn recovery_snapshot_reader(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    controller: &arkret_wire::AccountId,
+    agent: &arkret_wire::AccountId,
+) -> PersistenceResult<Option<arkret_wire::AccountId>> {
+    use arkret_event_draft::EventPayloadExt as _;
+    if event.kind != EventKind::MlsCommit
+        || event.actor_id.as_account_id() != Some(agent)
+        || controller.station_id != agent.station_id
+        || !matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+    {
+        return Ok(None);
+    }
+    let payload = event.as_mls_commit().map_err(schema)?;
+    if !payload.recovery_binding().is_some_and(|binding| {
+        binding.replacement.actor_id == event.actor_id
+            && matches!(
+                binding.replacement.endpoint,
+                arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+            )
+    }) {
+        return Ok(None);
+    }
+    let row = sql_query(
+        "SELECT a.pin_snapshot_disclosure->'reader' AS payload
+        FROM replica_stream_anchors a JOIN realm_authorities g ON g.realm_id=a.realm_id
+        WHERE a.realm_id=$1 AND a.stream_key=$2 AND a.anchor_commit_id IS NOT NULL
+        AND current_device_inventory_station()=$3 AND g.service_id<>$3
+        AND a.pin_snapshot_disclosure->'reader' IN ($4,$5)",
+    )
+    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(crate::authority_commit::stream_key(
+        &CommitStreamRef::Realm {
+            realm_id: event.realm_id.clone(),
+        },
+    )?)
+    .bind::<Text, _>(agent.station_id.as_str())
+    .bind::<Jsonb, _>(serde_json::to_value(agent).map_err(schema)?)
+    .bind::<Jsonb, _>(serde_json::to_value(controller).map_err(schema)?)
+    .get_result::<crate::JsonPayloadRow>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    row.map(|row| serde_json::from_value(row.payload).map_err(schema))
+        .transpose()
+}
+
 pub(crate) async fn read_replicated_mls_management_policies(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,

@@ -2729,7 +2729,7 @@ async fn commit_one_inner(
     }
 
     if let Some(producer) = request.forwarded_agent_producer.as_ref() {
-        arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
+        let verified = arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
             event,
             producer.evidence(),
             &producer.account().station_id,
@@ -2744,6 +2744,17 @@ async fn commit_one_inner(
                     .unwrap_or(arkret_wire::ErrorCode::SignatureInvalid)
             ))
         })?;
+        if let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(fact)) = request.authority_commit.producer_signer_fact.as_ref() {
+            let authority = verified.evidence().agent_authority_state_evidence.state.as_ref()
+                .ok_or_else(|| PersistenceError::Conflict("missing verified Agent authorization".into()))?;
+            let key = verified.key().ed25519_bytes().map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            if fact.authorization_event_ref != authority.key_authorization_event.event_id
+                || fact.verification_method != authority.authorization.verification_method
+                || fact.public_key_base64url != arkret_canonical::base64url_encode(key)
+                || fact.actor_id.as_account_id() != Some(verified.account()) {
+                return Err(PersistenceError::Conflict("Agent recovery differs from its verified original signer".into()).into());
+            }
+        }
     }
 
     let mut sessionless_business = None;
@@ -3329,6 +3340,9 @@ async fn commit_prepared_event_authority(
             .await?;
         }
 
+        if let Some(fact @ arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(_)) = request.authority_commit.producer_signer_fact.as_ref() {
+            crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
+        }
         crate::policy_current_states::commit_in_connection(conn, event, commit).await?;
         crate::agent_confirmation_admission::commit_confirmation(conn, event, commit).await?;
         crate::approval_admission::consume_and_audit(

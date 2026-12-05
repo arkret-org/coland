@@ -1686,8 +1686,34 @@ impl AuthorityCommitApplication {
             CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
         let head = self.store().stream_head(&stream_ref).await?;
+        // The minimal runtime fact and its covering Commit use exactly the same wire timestamp.
+        let committed_at = arkret_canonical::normalize_timestamp_canonical(committed_at);
         let producer_signer_fact = match candidate {
             Some(fact) => Some(fact.clone()),
+            None if let Some(source) = &mls_state.recovery_source
+                && let arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+                    verification_method,
+                } = &source.attestation.replacement.endpoint =>
+            {
+                use arkret_models_collaboration::authority_commit::{
+                    AgentRuntimeHistoricalSignerFact, AgentRuntimeHistoricalSignerFactKind,
+                };
+                let endpoint = &source.attestation.replacement;
+                let fact =
+                    HistoricalProducerSignerFact::AgentRuntime(AgentRuntimeHistoricalSignerFact {
+                        kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
+                        event_ref: event.event_id.clone(),
+                        actor_id: endpoint.actor_id.clone(),
+                        verification_method: verification_method.clone(),
+                        public_key_base64url: endpoint.signature_key_base64url.clone(),
+                        authorization_event_ref: endpoint.authorization_event_ref.clone(),
+                        accepted_at: committed_at,
+                    });
+                source
+                    .validate_original_binding(event, committed_at, &fact)
+                    .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+                Some(fact)
+            }
             None => self
                 .store()
                 .prepare_account_device_signer_fact(event, committed_at)

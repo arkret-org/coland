@@ -76,7 +76,7 @@ pub(crate) async fn require_member_event_read_in_connection(
     require_member_event_read(&policies, realm, controller, agent, at)
 }
 
-fn require_member_event_read(
+pub(crate) fn require_member_event_read(
     policies: &[Policy],
     realm: &RealmId,
     controller: &AccountId,

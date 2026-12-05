@@ -2300,17 +2300,16 @@ async fn require_forward_bound_result_visibility(
         .await
         .map_err(temporary)?;
     if expected == Some(commit) {
-        // The caller already supplied this complete signed message. The two
-        // callers verified and materialized its governing receipt. Returning
-        // that exact receipt discloses no stored message or other history.
-        if event.kind == arkret_wire::EventKind::MessageCreate
+        // The original publisher already owns the signed Event. This path
+        // returns only its authenticated, locally materialized governing receipt.
+        if let Some(agent) = session.agent_session()
             && event.executed_by.is_none()
             && event.applet_id.is_none()
             && commit.event_ref == event.event_id
-            && session.agent_session().is_some_and(|agent| {
-                event.actor_id.as_account_id() == Some(&agent.metadata.account_id)
-                    && agent.metadata.account_id.station_id == state.service_core_id()
-            })
+            && event.actor_id.as_account_id() == Some(&agent.metadata.account_id)
+            && agent.metadata.account_id.station_id == state.service_core_id()
+            && (event.kind == arkret_wire::EventKind::MessageCreate
+                || own_runtime_recovery_receipt(event, &agent.metadata))
         {
             return Ok(());
         }
@@ -2332,6 +2331,34 @@ async fn require_forward_bound_result_visibility(
         }
     }
     require_forward_visibility(state, event, commit).await
+}
+
+fn own_runtime_recovery_receipt(
+    event: &arkret_wire::Event,
+    session: &arkret_models_identity::SessionGrantMetadata,
+) -> bool {
+    use arkret_event_draft::EventPayloadExt as _;
+    use arkret_models_identity::SessionGrantHolderBinding;
+    let SessionGrantHolderBinding::AgentRuntime {
+        agent_id,
+        agent_key_authorization_ref,
+        verification_method,
+    } = &session.holder_binding
+    else {
+        return false;
+    };
+    let Ok(payload) = event.as_mls_commit() else {
+        return false;
+    };
+    payload.recovery_binding().is_some_and(|binding| {
+        binding.replacement.actor_id == event.actor_id
+            && &session.account_id.principal_id == agent_id
+            && &binding.authorization_event_ref == agent_key_authorization_ref
+            && matches!(&binding.replacement.endpoint,
+                arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: method }
+                if method == verification_method)
+            && event.producer_proof.as_ref().is_some_and(|proof| &proof.verification_method == verification_method)
+    })
 }
 
 async fn require_forward_visibility(

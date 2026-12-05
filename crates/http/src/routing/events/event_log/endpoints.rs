@@ -115,7 +115,9 @@ async fn get_committed_event(
     view.validate_shape().map_err(|error| {
         AppError::internal(format!("durable committed Event view is invalid: {error}"))
     })?;
-    let input = coland_storage::AccountContentDeliveryInput::committed(std::slice::from_ref(&view));
+    let mut input =
+        coland_storage::AccountContentDeliveryInput::committed(std::slice::from_ref(&view));
+    input.exact_event_read = Some(event_id.clone());
     let guard = super::super::sync::content_delivery_guard(state, &session, &input).await?;
     coland_http::result::guarded_json_ok(view, guard)
 }

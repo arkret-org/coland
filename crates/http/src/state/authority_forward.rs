@@ -35,6 +35,7 @@ use super::AppState;
 
 pub(super) mod own_membership;
 pub(super) mod owner_transfer;
+mod recovery;
 
 fn temporarily_unavailable(detail: impl std::fmt::Display) -> ServiceError {
     ServiceError::Conflict(format!(
@@ -1346,6 +1347,8 @@ pub(super) async fn forward_self_mls(
         })
         .await
         .map_err(temporarily_unavailable)?;
+        recovery::verify_inline_transition(state, governance, &base.event, &submission, &public)
+            .await?;
         let candidate = super::authority_mls_unit::local_recovery_source(
             state,
             &submission.commit_event,

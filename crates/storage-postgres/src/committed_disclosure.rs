@@ -200,11 +200,17 @@ async fn full_event_for_member(
             PersistenceError::Conflict("failed_precondition: controller account unavailable".into())
         })?;
         let resources = crate::agent_management_admission::event_content_resources(&row.event)?;
-        let policy_snapshot = if matches!(site, MemberReadSite::ReplicaMls) {
+        let recovery_reader =
+            crate::policy_current_states::recovery_snapshot_reader(conn, &row.event, owner, agent)
+                .await?;
+        let replica_reader = recovery_reader
+            .as_ref()
+            .or_else(|| matches!(site, MemberReadSite::ReplicaMls).then_some(owner));
+        let policy_snapshot = if let Some(reader) = replica_reader {
             crate::policy_current_states::read_replicated_mls_management_policies(
                 conn,
                 &row.event.realm_id,
-                owner,
+                reader,
             )
             .await
         } else {

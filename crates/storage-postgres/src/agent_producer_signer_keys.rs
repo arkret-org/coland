@@ -857,6 +857,14 @@ pub(crate) async fn validate_prepared_local_account_device_in_connection(
         validate_producer_fact_binding(&transaction.event, &transaction.commit, Some(&fact))?;
         return Ok(None);
     }
+    if let Some(original @ arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(_)) = transaction.producer_signer_fact.as_ref() {
+        let source = transaction.mls_state.as_ref().and_then(|state| state.recovery_source.as_ref())
+            .ok_or_else(|| PersistenceError::Conflict("Agent runtime fact requires an admitted recovery".into()))?;
+        source.validate_original_binding(&transaction.event, transaction.commit.committed_at, original)
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        validate_producer_fact_binding(&transaction.event, &transaction.commit, Some(original))?;
+        return Ok(None);
+    }
     let prepared = prepare_local_account_device_source_in_connection(
         conn,
         &transaction.event,
@@ -1786,6 +1794,41 @@ pub(crate) async fn retain_prepared_producer_in_connection(
             if written != 1 {
                 return Err(PersistenceError::Conflict("Realm Device original signer source was already frozen".into()));
             }
+            Ok(())
+        }
+        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(runtime) => {
+            validate_producer_fact_binding(event, commit, Some(fact))?;
+            let recovery = arkret_event_draft::EventPayloadExt::as_mls_commit(event)
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            let replacement = recovery.recovery_binding().map(|binding| &binding.replacement)
+                .ok_or_else(|| PersistenceError::SchemaViolation("Agent historical fact requires an MLS recovery".into()))?;
+            if replacement.actor_id != runtime.actor_id || replacement.authorization_event_ref != runtime.authorization_event_ref
+                || replacement.signature_key_base64url != runtime.public_key_base64url
+                || replacement.endpoint != (arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: runtime.verification_method.clone() }) {
+                return Err(PersistenceError::Conflict("Agent historical fact differs from its recovery endpoint".into()));
+            }
+            // Replica signers retain the minimal Commit-bound fact without exposing
+            // a generic key query. An independently established local answer survives.
+            let unavailable = SignerKeyResolution::Unavailable {
+                selector: SignerKeyQuerySelector::HistoricalEvent {
+                    sender: HistoricalSignerKeyQuerySender::Agent {
+                        actor: runtime.actor_id.clone(),
+                        verification_method: runtime.verification_method.clone(),
+                        committed_event_ref: arkret_wire::CommittedEventRef {
+                            event_id: event.event_id.clone(), commit_id: commit.commit_id.clone(),
+                            stream_ref: commit.stream_ref.clone(), stream_position: commit.stream_position,
+                        },
+                    },
+                },
+            };
+            let written = sql_query("INSERT INTO agent_producer_signer_keys(commit_id,outcome,producer_source_fact) VALUES ($1,$2,$3)
+                ON CONFLICT(commit_id) DO UPDATE SET producer_source_fact=EXCLUDED.producer_source_fact
+                WHERE agent_producer_signer_keys.producer_source_fact IS NULL OR agent_producer_signer_keys.producer_source_fact=EXCLUDED.producer_source_fact")
+                .bind::<Text,_>(commit.commit_id.as_str())
+                .bind::<Jsonb,_>(serde_json::to_value(unavailable).map_err(PersistenceError::database)?)
+                .bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
+                .execute(conn).await.map_err(PersistenceError::database)?;
+            if written != 1 { return Err(PersistenceError::Conflict("Agent original signer source differs".into())); }
             Ok(())
         }
         _ => retain_prepared_applet_in_connection(conn, event, commit, fact).await,

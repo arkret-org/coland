@@ -55,6 +55,16 @@ pub(crate) async fn origin_entry(
     {
         return Err(invalid("held group differs from recovery base"));
     }
+    let payload = event.as_mls_commit().map_err(invalid)?;
+    let binding = payload.governance_binding();
+    let cut = arkret_mls::MlsGovernanceBindingPublicState::new(
+        event.scope_ref.clone(),
+        Some(group.current_mls_commit_event_ref),
+        group.epoch,
+        group.current_key_access_revision,
+    );
+    arkret_mls::verify_governance_binding_against_public_state_and_payload(binding, &cut, binding)
+        .map_err(|error| invalid(error.code()))?;
     if r.base_group_state_ref == entry.base_group_state_ref && r.expected_epoch == entry.epoch {
         return Ok(entry);
     }
@@ -135,10 +145,14 @@ pub(crate) async fn freeze_source(
     published
         .verify_publication(&info, &tree)
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    if published
-        .governance_binding()
-        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
-        != *payload.governance_binding()
+    let joining = entry.base_group_state_ref == recovery.base_group_state_ref;
+    // External Commits inherit the base extension and bind the new transition in
+    // authenticated_data. The origin replays both before freezing its source.
+    if !joining
+        && published
+            .governance_binding()
+            .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
+            != *payload.governance_binding()
     {
         return Err(PersistenceError::SchemaViolation(
             "published MLS binding differs from signed recovery Commit".into(),
@@ -150,7 +164,6 @@ pub(crate) async fn freeze_source(
         .iter()
         .filter(|leaf| leaf.actor_id == event.actor_id)
         .collect();
-    let joining = entry.base_group_state_ref == recovery.base_group_state_ref;
     if own
         .iter()
         .filter(|l| l.signature_key.as_str() == recovery.replacement.signature_key_base64url)

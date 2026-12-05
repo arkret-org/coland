@@ -1709,6 +1709,8 @@ pub struct AccountContentDeliveryInput {
     pub native_blob_upload: Option<arkret_wire::RealmId>,
     pub realms: Vec<arkret_wire::RealmId>,
     pub committed_events: Vec<arkret_wire::CommittedEventView>,
+    /// Exact original selected by the authenticated self committed Event GET.
+    pub exact_event_read: Option<arkret_wire::EventId>,
     /// Exact immutable claim response and the real native endpoints whose
     /// current material permission must remain held through this handoff.
     pub keypackage_claims: Vec<crate::MlsKeyPackageClaimDelivery>,

@@ -1940,8 +1940,35 @@ async fn revalidate_committed_events_in_connection(
         if accepted.commit != *row.commit() {
             return Err(unavailable("queued Commit differs from accepted content"));
         }
+        let recovery_reader = crate::policy_current_states::recovery_snapshot_reader(
+            conn,
+            &accepted.event,
+            controller_account,
+            account,
+        )
+        .await?;
+        let recovery_policies = if let Some(reader) = recovery_reader {
+            let policies = crate::policy_current_states::read_replicated_mls_management_policies(
+                conn, realm, &reader,
+            )
+            .await?;
+            crate::agent_management_admission::require_member_event_read(
+                &policies,
+                realm,
+                controller_account,
+                account,
+                at,
+            )?;
+            Some(policies)
+        } else {
+            None
+        };
         for recipient in [&actor, &controller] {
             let floor = match &row.commit().stream_ref {
+                arkret_wire::CommitStreamRef::Realm { .. } if recovery_policies.is_some() => {
+                    crate::account_stream_scan::hosted_project_member_floor(conn, realm, recipient)
+                        .await?
+                }
                 arkret_wire::CommitStreamRef::Realm { .. } => {
                     Box::pin(
                         crate::account_stream_scan::caller_realm_floor_in_connection(
@@ -2029,17 +2056,30 @@ async fn revalidate_committed_events_in_connection(
                 let resources =
                     crate::agent_management_admission::event_content_resources(&full.event)?;
 
-                Box::pin(require_delivery_policy_in_connection(
-                    &mut *conn,
-                    realm,
-                    controller_account,
-                    account,
-                    AgentPolicyOperation::Deliver,
-                    CapabilityActionId::EventRead,
-                    &resources,
-                    at,
-                ))
-                .await?;
+                if let Some(policies) = &recovery_policies {
+                    crate::agent_management_admission::require_content_policy(
+                        policies,
+                        realm,
+                        controller_account,
+                        account,
+                        AgentPolicyOperation::Deliver,
+                        CapabilityActionId::EventRead,
+                        &resources,
+                        at,
+                    )?;
+                } else {
+                    Box::pin(require_delivery_policy_in_connection(
+                        &mut *conn,
+                        realm,
+                        controller_account,
+                        account,
+                        AgentPolicyOperation::Deliver,
+                        CapabilityActionId::EventRead,
+                        &resources,
+                        at,
+                    ))
+                    .await?;
+                }
             }
             CommittedEventView::Withheld(_) => {
                 let resources =
@@ -3079,9 +3119,9 @@ async fn acquire_with_native_reply(
     .await
 }
 
-/// A member Station may output the exact Agent Welcome installed by committed
-/// replication. All other project reads retain the governing handoff barrier.
-fn require_replicated_welcome_cut<'a>(
+/// Verify an addressed Welcome or the runtime's own exact recovery original
+/// against the current governing replica cut before holding its local handoff.
+fn require_replicated_mls_delivery_cut<'a>(
     conn: &'a mut AsyncPgConnection,
     account: &'a AccountId,
     station: &'a DidCoreId,
@@ -3092,7 +3132,7 @@ fn require_replicated_welcome_cut<'a>(
         use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
         use arkret_wire::{CommitStreamRef, MlsWelcomeRecipientEndpoint, ScopeRef};
         let denied = || unavailable("no authenticated current governing delivery barrier");
-        if !input.agent_welcome_queue_page
+        if (!input.agent_welcome_queue_page && input.exact_event_read.is_none())
             || &account.station_id != station
             || crate::account_stream_scan::realm_purpose(conn, realm).await?
                 != Some(RealmPurpose::Collaboration)
@@ -3125,6 +3165,38 @@ fn require_replicated_welcome_cut<'a>(
         let scope = ScopeRef::Realm {
             realm_id: realm.clone(),
         };
+        if let Some(id) = &input.exact_event_read {
+            use arkret_event_draft::EventPayloadExt as _;
+            let [CommittedEventView::Full(full)] = input.committed_events.as_slice() else {
+                return Err(denied());
+            };
+            if &full.event.event_id != id
+                || full.commit.event_ref != *id
+                || full.event.kind != arkret_wire::EventKind::MlsCommit
+                || full.event.scope_ref != scope
+                || full.commit.stream_ref != stream
+                || full.event.actor_id != actor
+                || !(membership_floor..=verified_position).contains(&full.commit.stream_position)
+                || !full
+                    .event
+                    .producer_proof
+                    .as_ref()
+                    .is_some_and(|proof| proof.verification_method == endpoint.verification_method)
+            {
+                return Err(denied());
+            }
+            let payload = full.event.as_mls_commit().map_err(|_| denied())?;
+            let binding = payload.recovery_binding().ok_or_else(denied)?;
+            if binding.replacement.actor_id != actor
+                || binding.replacement.endpoint != physical
+                || binding.authorization_event_ref != endpoint.authorization_ref.event_id
+            {
+                return Err(denied());
+            }
+            // The canonical pair, policy history and Read/Deliver decisions are
+            // independently revalidated below, under this same locked transaction.
+            return Ok(());
+        }
         let matching_positions: Vec<usize> = input
             .future_materials
             .iter()
@@ -3215,8 +3287,14 @@ async fn acquire_owned_delivery_guard(
                     "no authenticated current governing delivery barrier",
                 ));
             }
-            require_replicated_welcome_cut(guard.connection(), account, station, realm, &input)
-                .await?;
+            require_replicated_mls_delivery_cut(
+                guard.connection(),
+                account,
+                station,
+                realm,
+                &input,
+            )
+            .await?;
         }
     }
     let actor = ActorId::account(account.clone());

@@ -696,27 +696,24 @@ pub(crate) async fn governed_content_intent(
     })
 }
 
-/// Read-only native capability/Policy preflight. Actual admission still proves
-/// the signed operation, key/session ceiling, fields, approvals and quota.
-pub(crate) async fn owned_agent_authorization_check_in_connection(
+/// Verify the current owned Agent capability and management ceiling before
+/// exposing a typed result from the governing Station.
+pub(crate) async fn owned_agent_current_read_allowed(
     conn: &mut AsyncPgConnection,
-    caller: &ActorId,
-    request: &arkret_models_collaboration::governance::authorization::AuthorizationCheckRequestBody,
-) -> PersistenceResult<
-    Option<arkret_models_collaboration::governance::authorization::AuthorizationCheckResponseBody>,
-> {
+    actor: &ActorId,
+    action: CapabilityActionId,
+    target: &WireResourceSelector,
+) -> PersistenceResult<bool> {
     use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
-    use arkret_wire::{AuthorizationDecision, PolicyEffect};
-    let Some(target) = request.resource.as_ref() else {
-        return Ok(None);
-    };
+    use arkret_wire::PolicyEffect;
+
     let Some(realm) = target.realm_id.as_ref() else {
-        return Ok(None);
+        return Ok(false);
     };
-    let source =
-        owned_source_in_connection(conn, realm, &request.actor_id, chrono::Utc::now(), true)
-            .await?
-            .ok_or_else(|| capability_denied("current owned Agent source is unavailable"))?;
+    let at = chrono::Utc::now();
+    let source = owned_source_in_connection(conn, realm, actor, at, true)
+        .await?
+        .ok_or_else(|| capability_denied("current owned Agent source is unavailable"))?;
     let IssuerAuthorityRef::OwnedAgent {
         controller_account_id,
         ..
@@ -725,125 +722,82 @@ pub(crate) async fn owned_agent_authorization_check_in_connection(
         return Err(capability_denied("owned source is unavailable"));
     };
     let controller = ActorId::account(controller_account_id.clone());
-    if caller != &controller && caller != &request.actor_id {
-        return Err(capability_denied("authorization subject is unavailable"));
-    }
-    let Some(agent) = request.actor_id.as_account_id() else {
+    let Some(agent) = actor.as_account_id() else {
         return Err(capability_denied("Agent account is unavailable"));
     };
-    let at = chrono::Utc::now();
-    let agent_cut = RealmAuthorizationCut::read(conn, realm, &request.actor_id).await?;
+    let agent_cut = RealmAuthorizationCut::read(conn, realm, actor).await?;
     let owner_cut = RealmAuthorizationCut::read(conn, realm, &controller).await?;
-    let scope = confirmed_resource_scope(conn, realm, target).await?;
-    let action = CapabilityActionId::from_wire(&request.action);
-    let mut decision = AuthorizationDecision::HardDeny;
-    let mut matched_grants = Vec::new();
-    if let (Some(scope), Some(action), Some(descriptor)) = (
-        &scope,
-        action,
-        arkret_schema::capability_action(&request.action),
-    ) && agent_cut.actor_is_joined()
-        && owner_cut.actor_is_joined()
-        && scope_member_readable(conn, realm, scope, &request.actor_id).await?
-        && scope_member_readable(conn, realm, scope, &controller).await?
+    let Some(scope) = confirmed_resource_scope(conn, realm, target).await? else {
+        return Ok(false);
+    };
+    let Some(descriptor) = arkret_schema::capability_action(action.as_str()) else {
+        return Ok(false);
+    };
+    if !agent_cut.actor_is_joined()
+        || !owner_cut.actor_is_joined()
+        || !scope_member_readable(conn, realm, &scope, actor).await?
+        || !scope_member_readable(conn, realm, &scope, &controller).await?
     {
-        let facts = OperationFacts {
-            strand_id: target.strand_id.as_ref().map(ToString::to_string),
-
-            track: (action == CapabilityActionId::MessageCreate)
-                .then(|| DISCUSSION_TRACK.to_owned()),
-            ..OperationFacts::default()
-        };
-        let actions = [request.action.as_str()];
-        let operation = AuthorizationOperation {
-            actor: &request.actor_id,
-            actions: &actions,
-            target,
-            at,
-            facts: &facts,
-        };
-
-        let resources =
-            crate::agent_management_admission::selector_content_resources(realm, target)?;
-        let policies =
-            crate::policy_current_states::read_scoped_agent_management_policies_in_connection(
-                conn, realm,
-            )
-            .await?;
-        let effect = arkret_policy::agent_management::evaluate_agent_management(
-            Some(&policies),
-            &arkret_policy::agent_management::AgentManagementContext {
-                realm_id: realm,
-                ownership: Some((controller_account_id, agent)),
-                operation: if descriptor.event_mapping_kind == "non_event_surface" {
-                    AgentPolicyOperation::Read
-                } else {
-                    AgentPolicyOperation::Execute
-                },
-                content_action: Some(action),
-                resources: Some(&resources),
-                at,
-            },
-        )
-        .map_err(capability_denied)?;
-        let evaluation = agent_cut.evaluate_current_controller_sources(
-            &owner_cut,
-            &operation,
-            &[],
-            Some(source.clone()),
-        )?;
-        let membership_read = descriptor.event_mapping_kind == "non_event_surface"
-            && matches!(
-                action,
-                CapabilityActionId::EventRead
-                    | CapabilityActionId::StrandRead
-                    | CapabilityActionId::ObjectRead
-                    | CapabilityActionId::ObjectReadContent
-                    | CapabilityActionId::ObjectReadHistory
-                    | CapabilityActionId::ObjectReadMetadata
-            )
-            && !evaluation.is_refusal();
-        decision = match (effect, &evaluation) {
-            (PolicyEffect::Deny, _) | (_, GrantEvaluation::Denied) => {
-                AuthorizationDecision::HardDeny
-            }
-            (PolicyEffect::Quarantine, _) | (_, GrantEvaluation::Quarantined) => {
-                AuthorizationDecision::Quarantine
-            }
-            (PolicyEffect::RequireReview, _) | (_, GrantEvaluation::RequiresReview) => {
-                AuthorizationDecision::RequireReview
-            }
-            _ if descriptor.required_evaluator_checks.is_empty()
-                && (membership_read || !evaluation.unreserved().is_empty()) =>
-            {
-                AuthorizationDecision::Allow
-            }
-            _ => AuthorizationDecision::HardDeny,
-        };
-        if decision == AuthorizationDecision::Allow {
-            matched_grants = evaluation.unreserved().iter().map(|grant| serde_json::json!({"grant_id":grant.id,"subject":grant.subject,"actions":grant.actions,"resources":grant.resources}).as_object().expect("diagnostic object literal").clone()).collect();
-        }
+        return Ok(false);
     }
-    Ok(Some(
-        arkret_models_collaboration::governance::authorization::AuthorizationCheckResponseBody {
-            decision: decision.clone(),
-            matched_grants,
-            applied_constraints: Vec::new(),
-            policy_evaluations: vec![
-                serde_json::json!({"actor_id":request.actor_id,"action":request.action,"resource":request.resource,"reason_detail":"owned_agent_current_capability_and_management", "evaluated_at":arkret_canonical::format_timestamp_canonical(at)}).as_object().expect("diagnostic object literal").clone(),
-            ],
-            missing_proofs: Vec::new(),
-            checkpoint: None,
-            freshness_state: Some(arkret_wire::FreshnessState::Fresh),
-            last_known_checkpoint_age_ms: None,
-            authority_status: Some(arkret_wire::AuthorityStatus::Fresh),
-            cache_expires_at: None,
-            reason_code: (decision != AuthorizationDecision::Allow)
-                .then(|| arkret_wire::ReasonCode::from_wire("capability_denied")),
-            retry_after_ms: None,
-            obligations: Vec::new(),
+    let facts = OperationFacts {
+        strand_id: target.strand_id.as_ref().map(ToString::to_string),
+
+        track: (action == CapabilityActionId::MessageCreate).then(|| DISCUSSION_TRACK.to_owned()),
+        ..OperationFacts::default()
+    };
+    let actions = [action.as_str()];
+    let operation = AuthorizationOperation {
+        actor,
+        actions: &actions,
+        target,
+        at,
+        facts: &facts,
+    };
+
+    let resources = crate::agent_management_admission::selector_content_resources(realm, target)?;
+    let policies =
+        crate::policy_current_states::read_scoped_agent_management_policies_in_connection(
+            conn, realm,
+        )
+        .await?;
+    let effect = arkret_policy::agent_management::evaluate_agent_management(
+        Some(&policies),
+        &arkret_policy::agent_management::AgentManagementContext {
+            realm_id: realm,
+            ownership: Some((controller_account_id, agent)),
+            operation: if descriptor.event_mapping_kind == "non_event_surface" {
+                AgentPolicyOperation::Read
+            } else {
+                AgentPolicyOperation::Execute
+            },
+            content_action: Some(action),
+            resources: Some(&resources),
+            at,
         },
-    ))
+    )
+    .map_err(capability_denied)?;
+    let evaluation = agent_cut.evaluate_current_controller_sources(
+        &owner_cut,
+        &operation,
+        &[],
+        Some(source.clone()),
+    )?;
+    let membership_read = descriptor.event_mapping_kind == "non_event_surface"
+        && matches!(
+            action,
+            CapabilityActionId::EventRead
+                | CapabilityActionId::StrandRead
+                | CapabilityActionId::ObjectRead
+                | CapabilityActionId::ObjectReadContent
+                | CapabilityActionId::ObjectReadHistory
+                | CapabilityActionId::ObjectReadMetadata
+        )
+        && !evaluation.is_refusal();
+    Ok(effect == PolicyEffect::Allow
+        && !evaluation.is_refusal()
+        && descriptor.required_evaluator_checks.is_empty()
+        && (membership_read || !evaluation.unreserved().is_empty()))
 }
 
 /// The four authorization inputs of one actor in one Realm, read at one cut.

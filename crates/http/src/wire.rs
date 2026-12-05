@@ -132,7 +132,7 @@ pub struct AuthBridgeExamples {
 // the SDK contracts crate (the authoritative definition shared by floria,
 // coland, and coauth) instead of a local copy.
 // Client-sync family DTOs come straight from the SDK (`ServiceDescribe`
-// answers `account/describe`, `AccountSubscribeParameters` carries the subscribe/sync
+// answers `/_arkret/describe`, `AccountSubscribeParameters` carries the subscribe/sync
 // request); both are shared SDK wire types, so coland keeps
 // no private copies that could drift. NOTE: the explicit `model::` path
 // matters — the SDK root re-exports a different, client-side typed
@@ -141,14 +141,6 @@ pub struct AuthBridgeExamples {
 // manifest. coland answers both operations with `not_implemented` until it can
 // produce a real Snapshot detached proof.
 
-// authz check DTOs are now the spec-authoritative SDK types. The SDK
-// `AuthorizationDecision` enum was aligned to the spec five-valued form
-// (allow / soft_deny / hard_deny / quarantine / require_review) and
-// `AuthorizationCheckRequestBody` to `{ actor_id, action, resource?, context? }`,
-// so coland re-uses them directly instead of carrying local copies.
-pub use arkret_models_collaboration::governance::authorization::{
-    AuthorizationCheckRequestBody, AuthorizationCheckResponseBody,
-};
 pub use arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeParameters;
 pub use arkret_models_integration::integration::{
     IntegrationDependencyDescriptor, IntegrationManifest, IntegrationSurfaceDescriptor,
@@ -264,7 +256,7 @@ fn profile_limitations() -> Vec<Value> {
             "area": "authz.capability_engine_depth",
             "status": "partial",
             "standard_self_surface": "implemented",
-            "reason": "standard /_arkret/self/authz/check, effective-grants, and invites are advertised and SDK-backed; deeper selector, constraint, delegation, and policy lifecycle semantics are tracked by dedicated AUTHZ audit items"
+            "reason": "effective grants are available on the standard self surface"
         }),
         json!({
             "area": "policies.describe",
@@ -734,34 +726,8 @@ pub fn describe(
                 "error_mapping_source": "arkret/spec/v1/artifacts/registry/operations-error-mapping.json",
                 "universal_error_codes_inherited": true,
                 "operations": [
-                    arkret_wire::ServiceOperationId::SELF_AUTHZ_READ_CHECK_V1,
-                    arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1,
-                    arkret_wire::ServiceOperationId::SELF_AUTHZ_INVITES_READ_LIST_V1
+                    arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1
                 ],
-                "authz_check": {
-                    "operation_id": arkret_wire::ServiceOperationId::SELF_AUTHZ_READ_CHECK_V1,
-                    "method": "POST",
-                    "path": "/_arkret/self/authz/check",
-                    "request_shape": "AuthorizationCheckRequestBody",
-                    "response_shape": "AuthorizationCheckResponseBody",
-                    "operation_specific_error_codes": [],
-                    "decision_source": "local_projection_preflight_diagnostic",
-                    "signed_decision": false,
-                    "emits_dynamic_obligations": false,
-                    "usable_as_event_auth_context": false,
-                    "explain_fields": [
-                        "matched_grants",
-                        "applied_constraints",
-                        "policy_evaluations",
-                        "missing_proofs",
-                        "reason_code"
-                    ],
-                    "policy_boundary": {
-                        "dynamic_claim_or_approval": false,
-                        "usable_as_policy_obligation_proof": false,
-                        "cross_service_signed_authorization_fact": false
-                    }
-                },
                 "effective_grants": {
                     "operation_id": arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1,
                     "method": "GET",
@@ -769,15 +735,6 @@ pub fn describe(
                     "query": ["realm_id", "subject_actor_id", "evaluation_at"],
                     "response_shape": "EffectiveGrantSnapshot",
                     "subject_scope": "authenticated_actor_or_realm_owner_for_realm_scoped_queries",
-                    "operation_specific_error_codes": []
-                },
-                "invites": {
-                    "operation_id": arkret_wire::ServiceOperationId::SELF_AUTHZ_INVITES_READ_LIST_V1,
-                    "method": "GET",
-                    "path": "/_arkret/self/authz/invites",
-                    "query": ["realm_id", "subject_account_id", "cursor"],
-                    "response_schema_ref": "schemas/authorization-operations.schema.json#/$defs/authorization_invite_page",
-                    "subject_scope": "authenticated_actor_or_inviter_or_realm_owner",
                     "operation_specific_error_codes": []
                 }
             },
@@ -1202,40 +1159,12 @@ mod tests {
             ])
         );
         assert_eq!(
-            value["limits"]["authz_policy"]["authz_check"]["decision_source"],
-            json!("local_projection_preflight_diagnostic")
-        );
-        assert_eq!(
-            value["limits"]["authz_policy"]["authz_check"]["path"],
-            json!("/_arkret/self/authz/check")
-        );
-        assert_eq!(
-            value["limits"]["authz_policy"]["authz_check"]["operation_specific_error_codes"],
-            json!([])
-        );
-        assert_eq!(
-            value["limits"]["authz_policy"]["authz_check"]["signed_decision"],
-            json!(false)
-        );
-        assert_eq!(
-            value["limits"]["authz_policy"]["authz_check"]["emits_dynamic_obligations"],
-            json!(false)
-        );
-        assert_eq!(
             value["limits"]["authz_policy"]["effective_grants"]["path"],
             json!("/_arkret/self/authz/effective-grants")
         );
         assert_eq!(
             value["limits"]["authz_policy"]["effective_grants"]["subject_scope"],
             json!("authenticated_actor_or_realm_owner_for_realm_scoped_queries")
-        );
-        assert_eq!(
-            value["limits"]["authz_policy"]["invites"]["path"],
-            json!("/_arkret/self/authz/invites")
-        );
-        assert_eq!(
-            value["limits"]["authz_policy"]["invites"]["response_schema_ref"],
-            json!("schemas/authorization-operations.schema.json#/$defs/authorization_invite_page")
         );
         assert_eq!(
             value["limits"]["personal_productivity"]["reminders"]["storage"],

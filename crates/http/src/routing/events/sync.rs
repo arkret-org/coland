@@ -2,7 +2,6 @@
 //! with events and device-message modules.
 //!
 //! Surfaces for the current sync/event wire layout:
-//! - `GET  /_arkret/self/account/describe`
 //! - `GET  /_arkret/self/account/subscribe`       — `ak.self.account.stream.subscribe.v1`
 //!   (account-aggregate NDJSON: timeline, account data, to_device).
 //! - `POST /_arkret/self/signal`                  — `ak.self.signal.command.send.v1` (Signal
@@ -537,7 +536,6 @@ pub(crate) use events_query::*;
 
 pub(super) fn protocol_router() -> Router {
     Router::new()
-        .push(Router::with_path("account/describe").get(subscribe::account_describe))
         .push(Router::with_path("account/subscribe").get(subscribe::account_subscribe))
         .push(Router::with_path("account/cursor/revoke").post(cursor::account_cursor_revoke))
         .push(Router::with_path("signal").post(signal::submit_signal))

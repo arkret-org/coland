@@ -14,10 +14,6 @@ use coland_storage::ActorRealmAuthorization;
 
 use crate::state::AppState;
 
-const REASON_CAPABILITY_ACTION_UNKNOWN: &str = "capability_action_unknown";
-const REASON_CAPABILITY_ACTION_INVALID: &str = "capability_action_invalid";
-const REASON_CAPABILITY_ACTION_WILDCARD_FORBIDDEN: &str = "capability_action_wildcard_forbidden";
-
 /// Read `actor`'s authorization inputs in `realm_id` at `at`.
 pub(crate) async fn actor_realm_authorization(
     state: &AppState,
@@ -116,42 +112,6 @@ pub(crate) fn resource_selector(
     serde_json::from_value(value).ok()
 }
 
-/// Structural and registry validity of an action named by a caller.
-pub(crate) fn validate_runtime_capability_action(action: &str) -> Result<(), &'static str> {
-    if action.contains('*') {
-        return Err(REASON_CAPABILITY_ACTION_WILDCARD_FORBIDDEN);
-    }
-    let mut segments = action.split('.');
-    if segments.next() != Some("ak") {
-        return Err(REASON_CAPABILITY_ACTION_INVALID);
-    }
-    let mut saw_segment = false;
-    for segment in segments {
-        saw_segment = true;
-        if segment.is_empty()
-            || !segment
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        {
-            return Err(REASON_CAPABILITY_ACTION_INVALID);
-        }
-    }
-    if !saw_segment {
-        return Err(REASON_CAPABILITY_ACTION_INVALID);
-    }
-    arkret_schema::capability_action(action)
-        .map(|_| ())
-        .ok_or(REASON_CAPABILITY_ACTION_UNKNOWN)
-}
-
-/// The refusal reason for an action nothing authorizes.
-pub(crate) fn default_deny_reason(action: &str) -> &'static str {
-    match action {
-        arkret_wire::CapabilityActionId::MESSAGE_CREATE => "no_strand_track_message_grant",
-        _ => "capability_denied",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,23 +147,6 @@ mod tests {
                 "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru"
             )
             .is_none()
-        );
-    }
-
-    #[test]
-    fn runtime_actions_must_be_registered_and_literal() {
-        assert_eq!(validate_runtime_capability_action("ak.realm.admin"), Ok(()));
-        assert_eq!(
-            validate_runtime_capability_action("ak.realm.*"),
-            Err(REASON_CAPABILITY_ACTION_WILDCARD_FORBIDDEN)
-        );
-        assert_eq!(
-            validate_runtime_capability_action("realm.admin"),
-            Err(REASON_CAPABILITY_ACTION_INVALID)
-        );
-        assert_eq!(
-            validate_runtime_capability_action("ak.realm.nonexistent"),
-            Err(REASON_CAPABILITY_ACTION_UNKNOWN)
         );
     }
 }

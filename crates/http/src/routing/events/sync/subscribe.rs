@@ -1,19 +1,8 @@
-//! Account-aggregate describe + long-lived subscribe stream
+//! Account-aggregate long-lived subscribe stream
 //! (`ak.self.account.stream.subscribe.v1`): the timeline / account-data /
 //! to_device NDJSON delta machinery and its auth-material gate.
 
 use super::*;
-
-#[endpoint(operation_id = "ak.self.account.read.describe")]
-#[tracing::instrument(skip_all, fields(op = "ak.self.account.read.describe.v1"))]
-pub(super) async fn account_describe(
-    depot: &mut Depot,
-) -> coland_http::result::JsonResult<arkret_models_discovery::ServiceDescribe> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    coland_http::result::json_ok(crate::routing::system::describe::build_server_description(
-        state,
-    ))
-}
 
 /// Bounded account long-poll window. An incremental request with no visible
 /// changes waits for a durable/broadcast wake-up and completes after 30s with

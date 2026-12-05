@@ -445,22 +445,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn owned_agent_authorization_check(
-        &self,
-        caller: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-        request: &arkret_models_collaboration::governance::authorization::AuthorizationCheckRequestBody,
-    ) -> ServiceResult<
-        Option<
-            arkret_models_collaboration::governance::authorization::AuthorizationCheckResponseBody,
-        >,
-    > {
-        Ok(self
-            .store()
-            .owned_agent_authorization_check(caller, station, request)
-            .await?)
-    }
-
     /// Native provider asset read without an Account credential or projection.
     pub async fn acquire_mimi_public_blob_delivery(
         &self,

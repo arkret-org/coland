@@ -144,10 +144,6 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
                 "RFC 9421 PoP signature required for this operation on this deployment",
             ));
         }
-        if state.config().sovereign_enclave_enabled && is_public_projection_request(req) {
-            req.headers_mut().remove(salvo::http::header::AUTHORIZATION);
-            req.headers_mut().remove("dpop");
-        }
         return Ok(());
     }
 
@@ -313,17 +309,7 @@ async fn session_signing_key_jwk(state: &AppState, req: &mut Request) -> Result<
 /// The classifier comes from generated operation descriptors; an unknown self
 /// operation fails closed.
 fn pop_required(state: &AppState, req: &Request) -> bool {
-    if !state.config().sovereign_enclave_enabled || req.method() == salvo::http::Method::OPTIONS {
-        return false;
-    }
-    !is_public_projection_request(req)
-}
-
-fn is_public_projection_request(req: &Request) -> bool {
-    arkret_schema::UNAUTHENTICATED_PUBLIC_PROJECTION_OPERATIONS
-        .iter()
-        .copied()
-        .any(|operation| request_matches_operation(req, operation))
+    state.config().sovereign_enclave_enabled && req.method() != salvo::http::Method::OPTIONS
 }
 
 pub(in crate::routing) fn request_matches_operation(
@@ -522,10 +508,17 @@ mod tests {
     }
 
     #[test]
-    fn generated_policy_has_explicit_public_projection_exceptions() {
-        let policy = arkret_schema::UNAUTHENTICATED_PUBLIC_PROJECTION_OPERATIONS;
-        assert!(policy.contains(&arkret_wire::ServiceOperationId::SelfAccountReadDescribeV1));
-        assert!(!policy.contains(&arkret_wire::ServiceOperationId::SelfCommittedEventReadScanV1));
+    fn high_security_self_surface_requires_proof_for_unsigned_get() {
+        let state = AppState::new(
+            crate::config::AppConfig {
+                sovereign_enclave_enabled: true,
+                ..crate::config::AppConfig::test_default()
+            },
+            coland_storage_postgres::Db { pool: None },
+        );
+        let mut request = Request::new();
+        *request.uri_mut() = "/_arkret/self/account/viewer".parse().unwrap();
+        assert!(pop_required(&state, &request));
     }
 
     #[tokio::test]

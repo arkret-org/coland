@@ -505,20 +505,13 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 )
                 .await?
             {
-                let check =
-                    arkret_models_collaboration::governance::authorization::AuthorizationCheckRequestBody {
-                        actor_id: caller.clone(),
-                        action: arkret_wire::CapabilityActionId::REALM_ADMIN.to_owned(),
-                        resource: Some(arkret_wire::WireResourceSelector::realm(
-                            request.realm_id.clone(),
-                        )),
-                        context: None,
-                    };
-                if !crate::realm_authorization_cut::owned_agent_authorization_check_in_connection(
-                    conn, &caller, &check,
+                if !crate::realm_authorization_cut::owned_agent_current_read_allowed(
+                    conn,
+                    &caller,
+                    arkret_wire::CapabilityActionId::RealmAdmin,
+                    &arkret_wire::WireResourceSelector::realm(request.realm_id.clone()),
                 )
                 .await?
-                .is_some_and(|result| result.decision == arkret_wire::AuthorizationDecision::Allow)
                 {
                     return Ok(SelfExactCurrentRead::NotFound);
                 }
@@ -952,18 +945,13 @@ async fn policy_exact_read(
     {
         // An ordinary grant to the Agent cannot bypass its owner's current
         // upper bound merely because this read does not author an Event.
-        let check =
-            arkret_models_collaboration::governance::authorization::AuthorizationCheckRequestBody {
-                actor_id: caller.clone(),
-                action: arkret_wire::CapabilityActionId::POLICY_SET.to_owned(),
-                resource: Some(target.clone()),
-                context: None,
-            };
-        if !crate::realm_authorization_cut::owned_agent_authorization_check_in_connection(
-            conn, caller, &check,
+        if !crate::realm_authorization_cut::owned_agent_current_read_allowed(
+            conn,
+            caller,
+            arkret_wire::CapabilityActionId::PolicySet,
+            &target,
         )
         .await?
-        .is_some_and(|result| result.decision == arkret_wire::AuthorizationDecision::Allow)
         {
             return Ok(SelfExactCurrentRead::NotFound);
         }

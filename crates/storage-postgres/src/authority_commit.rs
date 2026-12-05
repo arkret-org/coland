@@ -3187,40 +3187,6 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         Ok(Some(commits))
     }
 
-    async fn owned_agent_authorization_check(
-        &self,
-        caller: &arkret_wire::ActorId,
-        station: &arkret_wire::DidCoreId,
-        request: &arkret_models_collaboration::governance::authorization::AuthorizationCheckRequestBody,
-    ) -> PersistenceResult<
-        Option<
-            arkret_models_collaboration::governance::authorization::AuthorizationCheckResponseBody,
-        >,
-    > {
-        let Some(realm) = request
-            .resource
-            .as_ref()
-            .and_then(|resource| resource.realm_id.as_ref())
-        else {
-            return Ok(None);
-        };
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            let Some(account) = request.actor_id.as_account_id() else { return Ok(None) };
-            if !crate::committed_disclosure::ordinary_agent_read_ceiling(crate::account_stream_scan::realm_purpose(conn, realm).await?)
-                || !crate::realm_authorization_cut::is_owned_agent_in_connection(conn, realm, account).await? {
-                return Ok(None);
-            }
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
-            let authority = sql_query("SELECT realm_id,generation,service_id,authority_ref,last_handoff_ref FROM realm_authorities WHERE realm_id=$1")
-                .bind::<Text,_>(realm.as_str()).get_result::<AuthorityRow>(&mut *conn).await?;
-            if authority.service_id != station.as_str() {
-                return Err(PersistenceError::Conflict("revision_unavailable: current governing authorization is unavailable".into()).into());
-            }
-            crate::realm_authorization_cut::owned_agent_authorization_check_in_connection(conn, caller, request).await.map_err(Into::into)
-        }).await.map_err(PgTransactionError::into_persistence)
-    }
-
     async fn acquire_mimi_public_blob_delivery(
         &self,
         station: &arkret_wire::DidCoreId,

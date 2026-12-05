@@ -1965,21 +1965,6 @@ pub trait AuthorityCommitStore: Send + Sync {
             "temporarily_unavailable: media service current is not available".to_owned(),
         ))
     }
-    /// Governing capability/management preflight for self or the exact verified
-    /// controller of an owned Agent. This does not issue a runtime/session grant.
-    async fn owned_agent_authorization_check(
-        &self,
-        _caller: &arkret_wire::ActorId,
-        _station: &arkret_wire::DidCoreId,
-        _request: &arkret_models_collaboration::governance::authorization::AuthorizationCheckRequestBody,
-    ) -> PersistenceResult<
-        Option<
-            arkret_models_collaboration::governance::authorization::AuthorizationCheckResponseBody,
-        >,
-    > {
-        Ok(None)
-    }
-
     /// Revalidate complete bytes at this Station's current governing cut and
     /// retain all revocable dependency locks through network handoff. A replica
     /// without a registered authenticated governing barrier must fail closed.

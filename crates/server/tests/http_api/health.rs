@@ -75,6 +75,14 @@ async fn health_and_describe_work_body() {
     let describe: Value = describe_response.take_json().await.unwrap();
     assert_eq!(describe["protocol_version"], "1.0");
     assert_eq!(describe["service_kind"], "station");
+    for request in [
+        TestClient::get("http://server/_arkret/self/account/describe"),
+        TestClient::get("http://server/_arkret/self/authz/invites"),
+        TestClient::post("http://server/_arkret/self/authz/check"),
+    ] {
+        let response = request.send(&app()).await;
+        assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+    }
     assert!(
         !describe["supported_profiles"]
             .as_array()
@@ -178,20 +186,8 @@ async fn health_and_describe_work_body() {
         "standard_self_supported"
     );
     assert_eq!(
-        describe["limits"]["authz_policy"]["authz_check"]["path"],
-        "/_arkret/self/authz/check"
-    );
-    assert_eq!(
-        describe["limits"]["authz_policy"]["authz_check"]["operation_specific_error_codes"],
-        serde_json::json!([])
-    );
-    assert_eq!(
         describe["limits"]["authz_policy"]["effective_grants"]["path"],
         "/_arkret/self/authz/effective-grants"
-    );
-    assert_eq!(
-        describe["limits"]["authz_policy"]["invites"]["response_schema_ref"],
-        "schemas/authorization-operations.schema.json#/$defs/authorization_invite_page"
     );
     for bundle in describe["supported_operation_bundles"].as_array().unwrap() {
         let bundle = bundle.as_str().expect("bundle id string");

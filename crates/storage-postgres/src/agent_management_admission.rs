@@ -831,7 +831,6 @@ fn management_selector_coverage(
                 | Kind::Policy
                 | Kind::Invite
                 | Kind::Blob
-                | Kind::Notification
                 | Kind::ReadCursor
         )
     {

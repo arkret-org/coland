@@ -53,6 +53,7 @@ jobs:
       - name: Checkout frozen release dependencies
         uses: ./arkret-org/coland/.github/actions/checkout-workspace
         with:
+          frozen: ${{ github.ref_type == 'tag' }}
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - uses: actions/setup-python@v6
         with:

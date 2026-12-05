@@ -36,6 +36,7 @@ jobs:
       - name: Checkout workspace dependencies
         uses: ./arkret-org/coland/.github/actions/checkout-workspace
         with:
+          frozen: ${{ github.ref_type == 'tag' }}
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
       - name: Set up Docker Buildx

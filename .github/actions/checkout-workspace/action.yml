@@ -4,6 +4,9 @@ inputs:
   token:
     description: Token for dependency repositories.
     required: true
+  frozen:
+    description: Use the dependency sources committed with the release tag.
+    default: "false"
 runs:
   using: composite
   steps:
@@ -11,18 +14,22 @@ runs:
       id: revisions
       shell: bash
       env:
+        FROZEN: ${{ inputs.frozen }}
         SOURCE_FILE: ${{ github.action_path }}/../../../.ci/release-sources.json
       run: |
         node <<'JS'
         const fs = require('node:fs');
-        const revisions = JSON.parse(fs.readFileSync(process.env.SOURCE_FILE, 'utf8'));
-        const names = ['sdk', 'floria', 'spec', 'garth', 'bridges'];
-        if (Object.keys(revisions).length !== names.length ||
-            names.some(name => !/^[0-9a-f]{40}$/.test(revisions[name]))) {
-          throw new Error('Invalid release dependency source set');
+        const names = ['sdk', 'floria', 'spec', 'garth', 'bridges', 'savfox'];
+        let revisions;
+        if (process.env.FROZEN === 'true') {
+          revisions = JSON.parse(fs.readFileSync(process.env.SOURCE_FILE, 'utf8'));
+          if (Object.keys(revisions).length !== names.length ||
+              names.some(name => !/^[0-9a-f]{40}$/.test(revisions[name]))) {
+            throw new Error('Invalid release dependency source set');
+          }
         }
         for (const name of names) {
-          const ref = revisions[name];
+          const ref = process.env.FROZEN === 'true' ? revisions[name] : 'main';
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${ref}\n`);
         }
         JS

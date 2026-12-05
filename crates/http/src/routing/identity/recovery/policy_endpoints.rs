@@ -94,12 +94,12 @@ fn recovery_policy_publish_response_body(
 }
 
 #[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.recovery_policy.resource.get",
+    operation_id = "ak.self.recovery_policy.resource.get",
     tags("identity")
 )]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.root.identity.recovery_policy.resource.get.v1")
+    fields(op = "ak.self.recovery_policy.resource.get.v1")
 )]
 pub(super) async fn recovery_policy_get(
     aa: AuthArgs,

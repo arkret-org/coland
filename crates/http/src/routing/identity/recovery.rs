@@ -2,7 +2,7 @@
 //!
 //! Mounts recovery policy and durable recovery-transaction endpoints:
 //!
-//! - `GET /_arkret/root/identity/recovery-policy` — read the active recovery policy.
+//! - `GET /_arkret/self/recovery-policy` — read the active recovery policy.
 //! - `POST /_arkret/root/identity/recovery-policy` — persist + advance a recovery policy.
 //!
 //! Wire-level validation lands here (proof_kind enum, recovery_session
@@ -95,22 +95,17 @@ pub(super) fn recovery_session_unlock_verifying_key(
     decode_recovery_key_public_key(&entry)
 }
 
-/// Spec-canonical recovery surface mounted under `/_arkret/root/identity`.
-///
-/// The standard surface exposes recovery policy read/publish plus recovery
-/// session lifecycle operations. A recovery receipt has no independent write
-/// endpoint: it is the signed terminal artifact of a durable
-/// `RecoveryTransaction`.
+/// Existing recovery policy publication remains on the root surface.
 pub(super) fn protocol_router() -> Router {
     Router::with_path("identity")
-        .push(
-            Router::with_path("recovery-policy")
-                .post(recovery_policy_put)
-                .get(recovery_policy_get),
-        )
-        .push(
-            Router::with_path("recovery-sessions").post(recovery_session_create), // C-P2 (REC-1)
-        )
+        .push(Router::with_path("recovery-policy").post(recovery_policy_put))
+}
+
+/// Recovery operations and transaction coordination on the owning Station.
+pub(super) fn self_protocol_router() -> Router {
+    Router::new()
+        .push(Router::with_path("recovery-policy").get(recovery_policy_get))
+        .push(Router::with_path("recovery-sessions").post(recovery_session_create))
         .push(
             Router::with_path("recovery-sessions/{recovery_session_id}").get(recovery_session_get),
         )
@@ -118,12 +113,6 @@ pub(super) fn protocol_router() -> Router {
             Router::with_path("recovery-sessions/{recovery_session_id}/proofs")
                 .post(recovery_session_proof_submit),
         )
-}
-
-/// Spec-canonical authenticated transaction coordinator surface mounted under
-/// `/_arkret/self`.
-pub(super) fn self_protocol_router() -> Router {
-    Router::new()
         .push(Router::with_path("security-transactions").post(security_transaction_create))
         .push(
             Router::with_path("security-transactions/{transaction_id}")

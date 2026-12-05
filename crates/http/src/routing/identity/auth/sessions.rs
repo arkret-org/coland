@@ -327,10 +327,10 @@ async fn enforce_recovery_session_grant_operation(
     }
     let pre_proof = matches!(
         operation,
-        arkret_wire::ServiceOperationId::ROOT_IDENTITY_RECOVERY_POLICY_RESOURCE_GET_V1
-            | arkret_wire::ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_COMMAND_CREATE_V1
-            | arkret_wire::ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_RESOURCE_GET_V1
-            | arkret_wire::ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1
+        arkret_wire::ServiceOperationId::SELF_RECOVERY_POLICY_RESOURCE_GET_V1
+            | arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_CREATE_V1
+            | arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_RESOURCE_GET_V1
+            | arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1
     );
     if pre_proof {
         return Ok(());
@@ -390,16 +390,16 @@ fn recovery_http_operation_requires_session_grant(method: &str, path: &str) -> b
     matches!(
         (method, path),
         ("POST", "/_arkret/root/identity/recovery-policy")
-            | ("GET", "/_arkret/root/identity/recovery-policy")
-            | ("POST", "/_arkret/root/identity/recovery-sessions")
+            | ("GET", "/_arkret/self/recovery-policy")
+            | ("POST", "/_arkret/self/recovery-sessions")
     ) || (method == "GET"
         && path_template_matches(
-            "/_arkret/root/identity/recovery-sessions/{recovery_session_id}",
+            "/_arkret/self/recovery-sessions/{recovery_session_id}",
             path,
         ))
         || (method == "POST"
             && path_template_matches(
-                "/_arkret/root/identity/recovery-sessions/{recovery_session_id}/proofs",
+                "/_arkret/self/recovery-sessions/{recovery_session_id}/proofs",
                 path,
             ))
 }
@@ -407,11 +407,11 @@ fn recovery_http_operation_requires_session_grant(method: &str, path: &str) -> b
 fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static str> {
     use arkret_wire::ServiceOperationId;
     match (method, path) {
-        ("GET", "/_arkret/root/identity/recovery-policy") => {
-            Some(ServiceOperationId::ROOT_IDENTITY_RECOVERY_POLICY_RESOURCE_GET_V1)
+        ("GET", "/_arkret/self/recovery-policy") => {
+            Some(ServiceOperationId::SELF_RECOVERY_POLICY_RESOURCE_GET_V1)
         }
-        ("POST", "/_arkret/root/identity/recovery-sessions") => {
-            Some(ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_COMMAND_CREATE_V1)
+        ("POST", "/_arkret/self/recovery-sessions") => {
+            Some(ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_CREATE_V1)
         }
         ("GET", "/_arkret/root/identity/log") => {
             Some(ServiceOperationId::ROOT_IDENTITY_LOG_READ_LIST_V1)
@@ -428,19 +428,19 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
         }
         _ if method == "GET"
             && path_template_matches(
-                "/_arkret/root/identity/recovery-sessions/{recovery_session_id}",
+                "/_arkret/self/recovery-sessions/{recovery_session_id}",
                 path,
             ) =>
         {
-            Some(ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_RESOURCE_GET_V1)
+            Some(ServiceOperationId::SELF_RECOVERY_SESSION_RESOURCE_GET_V1)
         }
         _ if method == "POST"
             && path_template_matches(
-                "/_arkret/root/identity/recovery-sessions/{recovery_session_id}/proofs",
+                "/_arkret/self/recovery-sessions/{recovery_session_id}/proofs",
                 path,
             ) =>
         {
-            Some(ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1)
+            Some(ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1)
         }
         _ if method == "POST"
             && path_template_matches("/_arkret/self/keys/backups/{backup_id}/unlock", path) =>
@@ -1345,15 +1345,15 @@ mod tests {
     fn recovery_request_gate_is_exactly_the_sdk_closed_operation_set() {
         let admitted = [
             ("GET", "/_arkret/root/identity/log"),
-            ("GET", "/_arkret/root/identity/recovery-policy"),
-            ("POST", "/_arkret/root/identity/recovery-sessions"),
+            ("GET", "/_arkret/self/recovery-policy"),
+            ("POST", "/_arkret/self/recovery-sessions"),
             (
                 "POST",
-                "/_arkret/root/identity/recovery-sessions/ak:recovery_session:1/proofs",
+                "/_arkret/self/recovery-sessions/ak:recovery_session:1/proofs",
             ),
             (
                 "GET",
-                "/_arkret/root/identity/recovery-sessions/ak:recovery_session:1",
+                "/_arkret/self/recovery-sessions/ak:recovery_session:1",
             ),
             ("POST", "/_arkret/self/streams/scan"),
             ("POST", "/_arkret/self/keys/backups/ak:key_backup:1/unlock"),
@@ -1391,7 +1391,7 @@ mod tests {
             ("GET", "/_arkret/self/keys/query"),
             ("GET", "/_arkret/self/mls/content-recoveries/authorization"),
             ("POST", "/_arkret/root/identity/recovery-policy"),
-            ("GET", "/_arkret/root/identity/recovery-sessions"),
+            ("GET", "/_arkret/self/recovery-sessions"),
             ("POST", "/_arkret/self/security-transactions/1/cancel"),
         ] {
             assert_eq!(

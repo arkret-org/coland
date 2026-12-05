@@ -410,6 +410,7 @@ fn session_state_label(state: SessionState) -> &'static str {
 async fn current_recovery_root_authority(
     state: &AppState,
     account_id: &AccountId,
+    proof_submission: bool,
 ) -> Result<(serde_json::Value, Vec<DidUrl>), AppError> {
     let authority = state
         .persistence()
@@ -417,6 +418,10 @@ async fn current_recovery_root_authority(
         .await
         .map_err(|e| AppError::internal(format!("principal authority lookup failed: {e}")))?
         .ok_or_else(|| recovery_proof_authority_error("accepted principal resolution missing"))?;
+    if proof_submission && !authority.projection.did.as_str().starts_with("did:webvh:") {
+        return Err(AppError::conflict("this DID method has no native recovery verifier")
+            .with_wire_code("recovery_proof_kind_unimplemented"));
+    }
     let pinned = state
         .dids()
         .resolve_current_webvh_state(&authority.projection.did)
@@ -658,7 +663,7 @@ async fn pcr_policy_recovery_publication_authority_context(
     })?;
     let device_methods = device_quorum_methods_at_policy_basis(state, active, &policy).await?;
     let root_methods = if recovery_method(&policy, RecoveryProofKind::DidRoot).is_some() {
-        current_recovery_root_authority(state, &active.account_id)
+        current_recovery_root_authority(state, &active.account_id, false)
             .await?
             .1
     } else {
@@ -794,6 +799,10 @@ pub(crate) async fn validate_frozen_session_policy(
         policy.validate_shape().map_err(|error| {
             recovery_proof_authority_error(format!("accepted recovery policy is invalid: {error}"))
         })?;
+        if submitted_proof.is_some() && policy.revokes_recovery() {
+            return Err(AppError::conflict("recovery policy was explicitly revoked")
+                .with_wire_code("recovery_policy_revoked"));
+        }
         if policy.revokes_recovery()
             || policy.not_before.is_some_and(|not_before| now < not_before)
             || policy
@@ -884,12 +893,12 @@ fn recovery_grant_coordinates(
 }
 
 #[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.recovery_session.command.create",
+    operation_id = "ak.self.recovery_session.command.create",
     tags("identity")
 )]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.root.identity.recovery_session.command.create.v1")
+    fields(op = "ak.self.recovery_session.command.create.v1")
 )]
 pub(super) async fn recovery_session_create(
     aa: AuthArgs,
@@ -1175,7 +1184,7 @@ pub(super) async fn recovery_session_create(
     append_audit_log(
         state,
         Some(&session.actor),
-        arkret_wire::ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_COMMAND_CREATE_V1,
+        arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_CREATE_V1,
         json!({
             "recovery_session_id": record.recovery_session_id.clone(),
             "account_id": {
@@ -1194,12 +1203,12 @@ pub(super) async fn recovery_session_create(
 }
 
 #[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.recovery_session.resource.get",
+    operation_id = "ak.self.recovery_session.resource.get",
     tags("identity")
 )]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.root.identity.recovery_session.resource.get.v1")
+    fields(op = "ak.self.recovery_session.resource.get.v1")
 )]
 pub(super) async fn recovery_session_get(
     aa: AuthArgs,
@@ -1215,12 +1224,12 @@ pub(super) async fn recovery_session_get(
 }
 
 #[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.recovery_session.command.submit_proof",
+    operation_id = "ak.self.recovery_session.command.submit_proof",
     tags("identity")
 )]
 #[tracing::instrument(
     skip_all,
-    fields(op = "ak.root.identity.recovery_session.command.submit_proof.v1")
+    fields(op = "ak.self.recovery_session.command.submit_proof.v1")
 )]
 pub(super) async fn recovery_session_proof_submit(
     aa: AuthArgs,
@@ -1251,7 +1260,7 @@ pub(super) async fn recovery_session_proof_submit(
             "proof.kind `{}` is not permitted by the bound recovery policy",
             recovery_kind_label(proof_kind)
         ))
-        .with_internal_reason("recovery_proof_kind_not_allowed"));
+        .with_wire_code("recovery_proof_kind_not_allowed"));
     }
     if bound_policy.cooldown_seconds.is_some_and(|seconds| {
         chrono::Utc::now()
@@ -1311,7 +1320,7 @@ pub(super) async fn recovery_session_proof_submit(
     append_audit_log(
         state,
         Some(updated.principal_id.as_str()),
-        arkret_wire::ServiceOperationId::ROOT_IDENTITY_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1,
+        arkret_wire::ServiceOperationId::SELF_RECOVERY_SESSION_COMMAND_SUBMIT_PROOF_V1,
         json!({
             "recovery_session_id": updated.recovery_session_id.clone(),
             "principal_id": updated.principal_id.clone(),
@@ -1383,9 +1392,8 @@ async fn verify_device_quorum_recovery_proof(
                 .iter()
                 .any(|issuer| issuer.verification_method == signature.verification_method)
         {
-            return Err(recovery_proof_authority_error(
-                "quorum contains a duplicate, unlisted or differently bound signer",
-            ));
+            return Err(AppError::conflict("quorum signer is not authorized by the recovery policy")
+                .with_wire_code("recovery_policy_device_unauthorized"));
         }
         let key = crate::jws_verify::resolve_principal_authorized_device_key_with_account_authority_async(
             signature.verification_method.as_str(), &account, &signature.device_id, state,
@@ -1418,7 +1426,7 @@ async fn verify_did_root_proof(
     }
     let verification_method = proof.verification_method.as_str();
     let account_id = AccountId::new(record.principal_id.clone(), record.station_id.clone());
-    let (document, roots) = current_recovery_root_authority(state, &account_id).await?;
+    let (document, roots) = current_recovery_root_authority(state, &account_id, true).await?;
     if !roots
         .iter()
         .any(|root| root.as_str() == verification_method)

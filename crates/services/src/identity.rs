@@ -1176,6 +1176,17 @@ pub trait SecurityTransactionPort: Send + Sync {
         .into())
     }
 
+    async fn stage_agent_recovery_manifest(
+        &self,
+        _reader: &coland_storage::HumanPcrHistoryReader,
+        _authorization: &arkret_wire::EventId,
+        _sealed_bytes: &[u8],
+    ) -> crate::ServiceResult<Option<arkret_wire::BlobRef>> {
+        Err(coland_storage::PersistenceError::Conflict(
+            "revision_unavailable: private manifest storage unavailable".into(),
+        )
+        .into())
+    }
     async fn human_content_recovery_preparation(
         &self,
         _reader: &coland_storage::HumanPcrHistoryReader,
@@ -1351,6 +1362,16 @@ impl SecurityTransactionService {
             .await
     }
 
+    pub async fn stage_agent_recovery_manifest(
+        &self,
+        reader: &coland_storage::HumanPcrHistoryReader,
+        authorization: &arkret_wire::EventId,
+        sealed_bytes: &[u8],
+    ) -> crate::ServiceResult<Option<arkret_wire::BlobRef>> {
+        self.transactions
+            .stage_agent_recovery_manifest(reader, authorization, sealed_bytes)
+            .await
+    }
     pub async fn human_content_recovery_preparation(
         &self,
         reader: &coland_storage::HumanPcrHistoryReader,

@@ -593,6 +593,7 @@ impl AuthorityProtocolPort for AppState {
             arkret_wire::EventKind::ProfileCreate
                 | arkret_wire::EventKind::ProfileUpdate
                 | arkret_wire::EventKind::KeyBackupActiveSeries
+                | arkret_wire::EventKind::MlsHistoryRecovery
         ) && event
             .executed_by
             .as_ref()

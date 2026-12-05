@@ -672,6 +672,18 @@ pub trait SecurityTransactionStore: Send + Sync {
         ))
     }
 
+    /// Stage private ciphertext for the original controller's prepared replacement.
+    async fn stage_agent_recovery_manifest(
+        &self,
+        _reader: &crate::HumanPcrHistoryReader,
+        _authorization: &arkret_wire::EventId,
+        _sealed_bytes: &[u8],
+    ) -> PersistenceResult<Option<arkret_wire::BlobRef>> {
+        Err(PersistenceError::Conflict(
+            "revision_unavailable: private Agent recovery staging unavailable".into(),
+        ))
+    }
+
     async fn human_content_recovery_preparation(
         &self,
         _reader: &crate::HumanPcrHistoryReader,

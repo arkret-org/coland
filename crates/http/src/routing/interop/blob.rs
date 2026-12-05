@@ -1043,7 +1043,7 @@ async fn recovery_inventory_get(
         .insert(salvo::http::header::ACCEPT_RANGES, "bytes".parse().unwrap());
     res.headers_mut().insert(
         salvo::http::header::CONTENT_TYPE,
-        "application/json".parse().unwrap(),
+        blob.media_type.parse().map_err(|_| missing())?,
     );
     let head = req.method() == Method::HEAD;
     res.stream(async_stream::stream! {

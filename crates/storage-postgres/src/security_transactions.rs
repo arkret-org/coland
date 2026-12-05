@@ -714,6 +714,21 @@ impl SecurityTransactionStore for PgSecurityTransactionStore {
         agent_recovery_episode::inventory(&self.pool, input, authorization, reference, head).await
     }
 
+    async fn stage_agent_recovery_manifest(
+        &self,
+        reader: &coland_storage::HumanPcrHistoryReader,
+        authorization: &arkret_wire::EventId,
+        sealed_bytes: &[u8],
+    ) -> PersistenceResult<Option<arkret_wire::BlobRef>> {
+        content_recovery_preparation::stage_agent_manifest(
+            &self.pool,
+            reader,
+            authorization,
+            sealed_bytes,
+        )
+        .await
+    }
+
     async fn human_content_recovery_preparation(
         &self,
         reader: &coland_storage::HumanPcrHistoryReader,

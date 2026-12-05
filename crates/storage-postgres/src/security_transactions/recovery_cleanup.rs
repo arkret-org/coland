@@ -3,8 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::{
-    ContentCleanupInventory, ContentCoveragePage, ContentRecoveryCheckpoint,
-    ContentRecoveryInventory, ContentScopeCleanup,
+    ContentCleanupInventory, ContentCoveragePage, ContentRecoveryInventory, ContentScopeCleanup,
 };
 use arkret_wire::{ActorId, BackupId, BlobRef, EventId, Hash, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -165,16 +164,15 @@ async fn roots(
 pub(super) async fn confirm(
     conn: &mut AsyncPgConnection,
     inv: &ContentRecoveryInventory,
-    checkpoint: &ContentRecoveryCheckpoint,
+    cleanup_reference: Option<&BlobRef>,
+    cleanup_digest: Option<&Hash>,
     pages: &[ContentCoveragePage],
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     let Some((cleanup, reference, digest)) = publish(conn, inv).await? else {
         return Err(invalid("unsettled inventory"));
     };
-    if checkpoint.cleanup_blob_ref.as_ref() != Some(&reference)
-        || checkpoint.cleanup_inventory_digest.as_ref() != Some(&digest)
-    {
+    if cleanup_reference != Some(&reference) || cleanup_digest != Some(&digest) {
         return Err(invalid("signed checkpoint identifies a different cleanup"));
     }
     for page in pages {
@@ -204,46 +202,45 @@ pub(super) async fn confirm(
         }
     }
     for item in &cleanup.scope_cleanups {
-        if let ContentScopeCleanup::Rekeyed {
-            effective_scope,
-            winning_commit,
-            root_refs,
-            backup_refs,
-            ..
-        } = item
-        {
-            let (event, commit) = super::content_recovery_source::original_in_scope(
-                conn,
-                &winning_commit.event_id,
+        match item {
+            // publish() already replays the original qualified retirement receipt.
+            ContentScopeCleanup::Removed { .. } | ContentScopeCleanup::Terminated { .. } => {}
+            ContentScopeCleanup::Rekeyed {
                 effective_scope,
-            )
-            .await?;
-            let payload = event.as_mls_commit().map_err(invalid)?;
-            if commit.commit_id != winning_commit.commit_id
-                || commit.stream_ref != winning_commit.stream_ref
-                || commit.stream_position != winning_commit.stream_position
-                || payload.recovery_binding().is_none_or(|b| {
-                    b.authorization_event_ref != inv.authorization_event_ref
-                        || b.replacement != inv.replacement
-                })
-            {
-                return Err(invalid(
-                    "personal result differs from original winning Commit",
-                ));
-            }
-            roots(
-                conn,
-                &inv.actor_id,
-                effective_scope,
-                root_refs.iter().collect(),
+                winning_commit,
+                root_refs,
                 backup_refs,
-                Some(&event.event_id),
-            )
-            .await?;
-        } else {
-            return Err(invalid(
-                "retirement requires its original native verification",
-            ));
+                ..
+            } => {
+                let (event, commit) = super::content_recovery_source::original_in_scope(
+                    conn,
+                    &winning_commit.event_id,
+                    effective_scope,
+                )
+                .await?;
+                let payload = event.as_mls_commit().map_err(invalid)?;
+                if commit.commit_id != winning_commit.commit_id
+                    || commit.stream_ref != winning_commit.stream_ref
+                    || commit.stream_position != winning_commit.stream_position
+                    || payload.recovery_binding().is_none_or(|b| {
+                        b.authorization_event_ref != inv.authorization_event_ref
+                            || b.replacement != inv.replacement
+                    })
+                {
+                    return Err(invalid(
+                        "personal result differs from original winning Commit",
+                    ));
+                }
+                roots(
+                    conn,
+                    &inv.actor_id,
+                    effective_scope,
+                    root_refs.iter().collect(),
+                    backup_refs,
+                    Some(&event.event_id),
+                )
+                .await?;
+            }
         }
     }
     let updated=sql_query("UPDATE content_recovery_episodes SET security_completed_at=$2 WHERE authorization_event_ref=$1 AND state='prepared' AND security_completed_at IS NULL")

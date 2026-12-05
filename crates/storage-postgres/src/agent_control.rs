@@ -85,7 +85,10 @@ pub(crate) fn is_agent_control_event(event: &arkret_wire::Event) -> bool {
     is_agent_control_kind(&event.kind)
         || (matches!(
             event.kind,
-            EventKind::ProfileCreate | EventKind::ProfileUpdate | EventKind::KeyBackupActiveSeries
+            EventKind::ProfileCreate
+                | EventKind::ProfileUpdate
+                | EventKind::KeyBackupActiveSeries
+                | EventKind::MlsHistoryRecovery
         ) && event
             .executed_by
             .as_ref()
@@ -551,6 +554,24 @@ async fn admit_agent_control_in_connection(
     let non_terminal = matches!(lifecycle.as_deref(), Some("active" | "paused"));
     let payload_value = Value::Object(event.payload.clone().into_iter().collect());
     match event.kind {
+        EventKind::MlsHistoryRecovery => {
+            let (owner_pcr, provision, _) =
+                crate::agent_provisioning::declared_agent_provision_in_connection(
+                    conn,
+                    &event.realm_id,
+                )
+                .await?
+                .ok_or_else(|| precondition("Agent has no accepted provision"))?;
+            if !non_terminal
+                || owner_pcr != controller_realm
+                || provision.agent_id != agent.principal_id
+                || Some(&provision.history_custody.custodian_actor_id) != event.executed_by.as_ref()
+            {
+                return Err(precondition(
+                    "Agent recovery requires its current original custodian",
+                ));
+            }
+        }
         EventKind::KeyBackupActiveSeries => {
             use arkret_models_collaboration::events_payloads::{
                 KeyBackupActiveSeries, validate_key_backup_active_series_record,

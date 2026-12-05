@@ -3344,6 +3344,14 @@ CREATE TABLE content_recovery_inventory_blobs (
     canonical_bytes BYTEA NOT NULL CHECK(octet_length(canonical_bytes)>0),
     UNIQUE(authorization_event_ref,blob_ref)
 );
+-- The owner may restage after a crash until its signed commit fixes the address.
+-- Staging does not register a readable Blob.
+CREATE TABLE agent_recovery_staged_manifests (
+    authorization_event_ref TEXT PRIMARY KEY REFERENCES content_recovery_inventory_blobs(authorization_event_ref) ON DELETE CASCADE,
+    blob_ref TEXT NOT NULL,
+    sealed_bytes BYTEA NOT NULL CHECK (octet_length(sealed_bytes) > 0),
+    custodian_commit_id TEXT UNIQUE REFERENCES realm_commits(commit_id) DEFERRABLE INITIALLY DEFERRED
+);
 CREATE TABLE content_recovery_cleanup_blobs (
     blob_ref TEXT PRIMARY KEY REFERENCES blobs(id),
     authorization_event_ref TEXT NOT NULL UNIQUE REFERENCES content_recovery_inventory_blobs(authorization_event_ref),

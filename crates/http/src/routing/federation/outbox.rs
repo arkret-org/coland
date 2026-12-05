@@ -1264,7 +1264,7 @@ impl FederationDispatcher {
                 outbox_id = %row.delivery.id,
                 peer_id = %row.delivery.peer_id,
                 realm_id = %binding.realm_id,
-                "federation outbox delivery suppressed by accepted Organization moderation policy"
+                "federation outbox delivery requires unavailable Organization moderation authority"
             );
             crate::metrics::record_federation_retry_state("policy_suppressed");
             let command = self.transport_retry(

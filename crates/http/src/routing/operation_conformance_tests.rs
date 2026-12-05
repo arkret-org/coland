@@ -487,31 +487,6 @@ fn builtin_operation_conformance_vectors_cover_registry() {
             valid: false,
         },
         OperationVector {
-            name: "applet discovery",
-            kind: arkret_wire::EventKind::AppletDiscovery,
-            payload: json!({
-                "resource_id": "ak:applet:01904100-0000-7000-8000-aaaaaaaaaaaa",
-                "value": {
-                    "resource_kind": "applet",
-                    "discoverability": "listed",
-                    "directory_ids": ["ak:did_core:web:directory.example"]
-                },
-            }),
-            valid: true,
-        },
-        OperationVector {
-            name: "applet discovery missing directory services",
-            kind: arkret_wire::EventKind::AppletDiscovery,
-            payload: json!({
-                "resource_id": "ak:did_core:web:applet.example",
-                "value": {
-                    "resource_kind": "applet",
-                    "discoverability": "listed"
-                },
-            }),
-            valid: false,
-        },
-        OperationVector {
             name: "applet bridge error",
             kind: arkret_wire::EventKind::AppletBridgeError,
             // applet_bridge_error_payload: required {applet_id, realm_id, failed_transaction_ref,

@@ -314,12 +314,7 @@ pub struct SidecarContextProjection {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Server-side Applet registry entry. Populated by
-/// `ak.applet.registration` (creates) and `ak.applet.discovery` (refreshes
-/// discovery freshness). Spec `extensions/applet-integration.md` doesn't pin
-/// down a state-machine for applet entries themselves (the bridge state
-/// machine is per-session and lives client-side), so this is a simple
-/// last-write-wins projection.
+/// Latest accepted registration of a canonical Applet identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppletProjection {
     pub applet_id: AppletId,

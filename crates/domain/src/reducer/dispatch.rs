@@ -495,14 +495,6 @@ fn apply_applet_registration_dispatch(
 ) -> ProjectionEffect {
     s.apply_applet_registration(op, op.created_at)
 }
-fn apply_applet_discovery_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_applet_discovery(op, op.created_at)
-}
-
 // REDU-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — transition-state model
 // dispatch for `ak.agent.{pause,resume,deactivate}`. Bottom = `Reject`;
 // `Deactivated` is terminal (no transition out, no resume after).

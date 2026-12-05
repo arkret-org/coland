@@ -133,9 +133,7 @@ pub struct ProjectionState {
     pub sidecar_create_refs: BTreeMap<String, String>,
     /// Server-side Applet registry projection, keyed by canonical `applet_id`.
     /// `service_id` remains an authority attribute and may identify multiple
-    /// Applets. Populated by
-    /// `ak.applet.registration` (initial registration / re-registration)
-    /// and updated by `ak.applet.discovery` (freshness only). Used by
+    /// Applets. The latest accepted `ak.applet.registration` supplies the row. Used by
     /// `GET /_coland/admin/applets` admin snapshot. Runtime-private applet
     /// session progress is not a durable Arkret event and is not mirrored here.
     pub applets: BTreeMap<AppletId, AppletProjection>,

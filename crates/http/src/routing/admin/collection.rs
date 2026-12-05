@@ -415,8 +415,7 @@ async fn admin_federation_items(state: &AppState) -> Vec<Value> {
 /// Snapshot of the in-memory applet registry maintained
 /// by `reducer::ProjectionState::applets`. Each row is one applet
 /// identified by canonical `applet_id`, with the latest registration metadata.
-/// Empty until a `ak.applet.registration` or
-/// `ak.applet.discovery` event has been accepted.
+/// Entries appear after an accepted `ak.applet.registration`.
 fn admin_applet_items(state: &AppState) -> Vec<Value> {
     let proj = state.projections().snapshot();
     proj.applets

@@ -79,13 +79,6 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_durable_fact_dispatch),
     },
     EffectRegistration {
-        kind: arkret_wire::event_kind_str::APPLET_DISCOVERY,
-        owner: EventEffectOwnership::TypedStateWriter,
-        scope: EventWireScope::DurableEvent,
-        reducer_input: true,
-        slot: CacheSlot::Shared(apply_applet_discovery_dispatch),
-    },
-    EffectRegistration {
         kind: arkret_wire::event_kind_str::REALM_ACTOR_CONTROL_RESET,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
@@ -441,13 +434,6 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
         slot: CacheSlot::Shared(apply_moderation_decision_lift_dispatch),
-    },
-    EffectRegistration {
-        kind: arkret_wire::event_kind_str::ORGANIZATION_MODERATION_POLICY,
-        owner: EventEffectOwnership::TypedStateWriter,
-        scope: EventWireScope::DurableEvent,
-        reducer_input: true,
-        slot: CacheSlot::FailClosed,
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::PIN_ADD,

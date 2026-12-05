@@ -83,47 +83,6 @@ impl ProjectionState {
         ProjectionEffect::AppletProjectionUpdated { applet_id }
     }
 
-    /// Apply `ak.applet.discovery` to an existing exact Applet projection.
-    /// Discovery never creates a service-keyed or empty-id placeholder.
-    pub(crate) fn apply_applet_discovery(
-        &mut self,
-        operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> ProjectionEffect {
-        let Some(applet_id) = operation
-            .payload
-            .get("resource_id")
-            .and_then(|v| v.as_str())
-            .and_then(|value| arkret_wire::AppletId::new(value.to_owned()).ok())
-        else {
-            return ProjectionEffect::Rejected {
-                reason: "applet_discovery_missing_applet_id".to_owned(),
-            };
-        };
-        let Some(_discovery_value) = operation
-            .payload
-            .get("value")
-            .filter(|value| {
-                value
-                    .get("resource_kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("applet")
-            })
-            .cloned()
-        else {
-            return ProjectionEffect::Rejected {
-                reason: "applet_discovery_resource_kind_mismatch".to_owned(),
-            };
-        };
-        let Some(entry) = self.applets.get_mut(&applet_id) else {
-            return ProjectionEffect::Rejected {
-                reason: "applet_discovery_unknown_applet_id".to_owned(),
-            };
-        };
-        entry.updated_at = now;
-        ProjectionEffect::AppletProjectionUpdated { applet_id }
-    }
-
     /// REDU-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — apply
     /// an `ak.agent.{pause,resume,deactivate}` transition transition. The
     /// state model is `transition` with `bottom=reject`; allowed transitions are:

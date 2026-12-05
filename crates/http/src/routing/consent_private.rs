@@ -69,10 +69,21 @@ pub(in crate::routing) async fn request(
     let request_bytes = arkret_canonical::canonical_json_bytes(&body).map_err(invalid)?;
     let request_hash = arkret_canonical::sha256_digest(&request_bytes);
     let actor = &body.requester_actor_id;
+    // The peer handler has already proved that this Station owns the original
+    // requester. The remote Account has no local private projection to lock.
+    let source_station;
+    let ledger_actor = if operation_id == ServiceOperationId::PeerConsentCommandRequestV1 {
+        let source = actor.as_account_id()
+            .ok_or_else(|| invalid("Consent requester must be an Account Actor"))?;
+        source_station = ActorId::service(source.station_id.clone());
+        &source_station
+    } else {
+        actor
+    };
     let operation = operation_id.as_str();
     let store = state.persistence();
     let accepted = ConsentRequestResponseBody::accepted();
-    let existing = store.scoped_idempotency_record(actor, operation, &idempotency_key)
+    let existing = store.scoped_idempotency_record(ledger_actor, operation, &idempotency_key)
         .await.map_err(unavailable)?;
     let pending = match existing {
         Some(record) => record,
@@ -86,7 +97,7 @@ pub(in crate::routing) async fn request(
             }
             let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
             store.record_idempotency(&IdempotencyRecord {
-                authenticated_actor: actor.clone(),
+                authenticated_actor: ledger_actor.clone(),
                 operation_id: operation.to_owned(),
                 idempotency_key: idempotency_key.clone(),
                 request_hash: request_hash.clone(),
@@ -95,7 +106,7 @@ pub(in crate::routing) async fn request(
                 created_at: now,
                 expires_at: now + chrono::Duration::days(1),
             }).await.map_err(unavailable)?;
-            store.scoped_idempotency_record(actor, operation, &idempotency_key)
+            store.scoped_idempotency_record(ledger_actor, operation, &idempotency_key)
                 .await.map_err(unavailable)?
                 .ok_or_else(|| unavailable("Consent retry record unavailable"))?
         }

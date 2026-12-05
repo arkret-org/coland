@@ -146,6 +146,7 @@ pub async fn admit_controller_history_custody(
         origin_seal(&mut commit, station_method, station_key);
         policies
             .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
+                approval: None,
                 commit: origin_tx(event, commit.clone(), &account.station_id),
                 queued_at: commit.committed_at,
             })

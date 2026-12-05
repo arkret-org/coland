@@ -550,6 +550,12 @@ impl AuthorityProtocolPort for AppState {
         super::authority_forward::refuse_bare_mls_commit(event)?;
         super::authority_self_event_unit::validate_replay_event_identity(event)?;
         refuse_actor_private_event(&event.kind)?;
+        if arkret_wire::recovery_policy_approval::is_recovery_policy_event(event) {
+            return crate::boxed_future(|| {
+                crate::routing::identity::recovery::submit_recovery_policy(self, session, &request)
+            })
+            .await;
+        }
         if let Some(outcome) =
             crate::boxed_future(|| super::authority_pcr::submit_self(self, session, &request))
                 .await?

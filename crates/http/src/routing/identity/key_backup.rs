@@ -36,14 +36,11 @@ use validation::*;
 
 pub(super) fn protocol_router() -> Router {
     Router::new()
-        .push(
-            Router::with_path("keys/backups/{backup_id}")
-                .put(put_key_backup)
-                .delete(delete_key_backup),
-        )
+        .push(Router::with_path("keys/backups/{backup_id}").put(put_key_backup))
+        .push(Router::with_path("keys/backups/{backup_id}/delete").post(delete_key_backup))
         .push(
             // key-management.md §7.8.1 step 1: the server mints every freshness
-            // value for a high-risk delete. Without this endpoint the DELETE
+            // value for a high-risk delete. Without this endpoint the deletion command
             // below has nothing valid to consume.
             Router::with_path("keys/backups/{backup_id}/delete-challenge")
                 .post(issue_key_backup_delete_challenge),
@@ -505,7 +502,7 @@ mod tests {
                 "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio",
             )
             .unwrap(),
-            operation: "ak.self.keys.backups.resource.delete.v1".to_owned(),
+            operation: "ak.self.keys.backups.command.delete.v1".to_owned(),
             account_id: arkret_wire::AccountId::new(
                 DidCoreId::new(ACTOR.to_owned()).unwrap(),
                 DidCoreId::new("ak:did_core:web:coland.test".to_owned()).unwrap(),
@@ -589,7 +586,7 @@ mod tests {
         );
         assert_eq!(
             object["operation"],
-            "ak.self.keys.backups.resource.delete.v1"
+            "ak.self.keys.backups.command.delete.v1"
         );
         assert!(
             object["reason"].is_null(),

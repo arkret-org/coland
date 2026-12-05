@@ -595,6 +595,12 @@ async fn require_active_strand_track(
         .and_then(Value::as_object)
         .ok_or_else(|| conflict("Message target track is unavailable"))?;
     if track.get("enabled") == Some(&Value::Bool(false)) {
+        if track_name == "discussion" {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: Message target discussion track is disabled",
+                arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED,
+            )));
+        }
         return Err(conflict("Message target track is disabled"));
     }
     // Unsupported structural or terminal writes still invalidate the proof.

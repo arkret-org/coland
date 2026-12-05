@@ -6,7 +6,7 @@ use arkret_models_collaboration::events_payloads::agent::{
 use arkret_models_crypto::{
     ContentRootContext, KeyBackup, KeyBackupPutStatus, KeyBackupRecipientMethod,
     KeysBackupsReplaceResponseBody, RecoveryMethod, RecoveryPolicy, SecretStorageItemKind,
-    SidecarBackupPrepareResponseBody,
+    SidecarBackupSeriesContextResponseBody,
 };
 use arkret_wire::{ActorId, ScopeRef, ServiceOperationId, SidecarId};
 use chrono::{DateTime, Utc};
@@ -322,7 +322,7 @@ async fn current_prepare(
     conn: &mut AsyncPgConnection,
     input: &AccountContentDeliveryInput,
     sidecar: &SidecarId,
-) -> PersistenceResult<(SidecarBackupPrepareResponseBody, DateTime<Utc>)> {
+) -> PersistenceResult<(SidecarBackupSeriesContextResponseBody, DateTime<Utc>)> {
     let cut = current(conn, input, Some(sidecar)).await?;
     let root_context = sidecar_context(conn, &cut.controller_realm, sidecar).await?;
     let predecessor = sql_query("SELECT jsonb_build_array('ak:backup:' || id::text, signing_payload_digest, series_sequence, deleted_at IS NULL) AS payload
@@ -348,7 +348,7 @@ async fn current_prepare(
             )
         }
     };
-    let prepare = SidecarBackupPrepareResponseBody {
+    let prepare = SidecarBackupSeriesContextResponseBody {
         sidecar_id: sidecar.clone(),
         root_context,
         series_id: cut.series_id,
@@ -480,7 +480,7 @@ async fn require_current_reply(
 struct PreparedDelivery {
     held: Box<DeliveryGuard>,
     input: AccountContentDeliveryInput,
-    expected: SidecarBackupPrepareResponseBody,
+    expected: SidecarBackupSeriesContextResponseBody,
     expires: DateTime<Utc>,
 }
 
@@ -511,7 +511,7 @@ pub(crate) async fn prepare(
     input: &AccountContentDeliveryInput,
     id: &SidecarId,
 ) -> PersistenceResult<(
-    SidecarBackupPrepareResponseBody,
+    SidecarBackupSeriesContextResponseBody,
     Box<dyn AccountContentDeliveryGuard>,
 )> {
     let mut held = DeliveryGuard::begin(pool).await?;

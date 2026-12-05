@@ -349,6 +349,49 @@ impl WebvhStore for PgWebvhStore {
         .map_err(PersistenceError::database)
     }
 
+    async fn page_log_events(
+        &self,
+        did: &str,
+        after: Option<(u64, &str)>,
+        through: Option<u64>,
+        limit: u16,
+    ) -> PersistenceResult<(u64, Vec<WebvhLogRecord>)> {
+        #[derive(QueryableByName)]
+        struct PageEntry {
+            #[diesel(embed)]
+            event: WebvhLogRow,
+            #[diesel(sql_type = BigInt)]
+            through: i64,
+        }
+        let (after_sequence, after_id) = match after {
+            Some((sequence, id)) => (
+                i64::try_from(sequence).map_err(PersistenceError::database)?,
+                id,
+            ),
+            None => (-1, ""),
+        };
+        let through = through
+            .map(i64::try_from)
+            .transpose()
+            .map_err(PersistenceError::database)?;
+        let mut conn = crate::pg_db(&self.pool);
+        let rows = sql_query(
+            "WITH history AS NOT MATERIALIZED (SELECT id, did, sequence, operation, created_at FROM webvh_log_events
+              WHERE (did = $1 OR (did LIKE 'did:webvh:%' AND $1 LIKE 'did:webvh:%' AND split_part(did, ':', 3) = split_part($1, ':', 3)))),
+              boundary AS (SELECT COALESCE($4, (SELECT MAX(sequence) FROM history)) AS through)
+              SELECT id AS event_digest, did, sequence, operation, created_at, through FROM history CROSS JOIN boundary
+              WHERE (sequence, id) > ($2, $3) AND sequence <= through ORDER BY sequence, id LIMIT $5",
+        )
+        .bind::<Text,_>(did).bind::<BigInt,_>(after_sequence).bind::<Text,_>(after_id)
+        .bind::<Nullable<BigInt>,_>(through).bind::<BigInt,_>(i64::from(limit)).load::<PageEntry>(&mut conn)
+        .await.map_err(PersistenceError::database)?;
+        let through = rows.first().map(|row| row.through).or(through).unwrap_or(0);
+        Ok((
+            u64::try_from(through).map_err(PersistenceError::database)?,
+            rows.into_iter().map(|row| row.event.into()).collect(),
+        ))
+    }
+
     async fn ingest_verified_history(
         &self,
         expected_current_head: Option<String>,

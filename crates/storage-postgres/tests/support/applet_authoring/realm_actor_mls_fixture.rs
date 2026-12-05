@@ -1007,18 +1007,24 @@ pub(super) async fn publish_human_root(
         },
         json!({"policy_id":policy_id,"value":policy}),
     );
-    let request =
-        RecoveryPolicyPublishRequestBody::new(arkret_wire::EventAdmissionSubmission::new(event))
-            .unwrap();
-    let (status, response) = account_request(
-        fixture,
-        reqwest::Method::POST,
-        "/_arkret/root/identity/recovery-policy",
-        ServiceOperationId::RootIdentityRecoveryPolicyCommandPublishV1,
-        Some(json!(request)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "Human root policy: {response}");
+    let transaction = completion_application(&fixture.state)
+        .prepare_self_event_transaction(
+            &event,
+            &fixture.state.service_core_id(),
+            fixture.state.service_verification_method("notary-key").unwrap(),
+            fixture.state.notary_signing_key().as_ref(),
+            at,
+        )
+        .await
+        .unwrap();
+    fixture.state.test_persistence().recovery_policies()
+        .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
+            queued_at: transaction.commit.committed_at,
+            commit: transaction,
+            approval: None,
+        })
+        .await
+        .unwrap();
     let store = PgAuthorityCommitStore {
         pool: fixture.pool.clone(),
     };

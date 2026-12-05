@@ -829,9 +829,41 @@ pub(super) async fn renew_agent_pairing(
     let agent_id = agent_id.into_inner();
     let body = body.into_inner();
     let record = require_agent_controller(state, &session, &agent_id).await?;
+    let mut keys = req.headers().get_all("idempotency-key").iter();
+    let key = keys
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|key| !key.is_empty() && key.len() <= 128)
+        .filter(|_| keys.next().is_none())
+        .ok_or_else(|| AppError::param_invalid("exactly one Idempotency-Key is required"))?;
+    let owner = crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
+        state, &session,
+    )
+    .await?;
+    let actor = arkret_wire::ActorId::account(owner);
+    let operation = arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_RENEW_PAIRING_V1;
+    let request_hash = arkret_canonical::canonical_sha256(&(&agent_id, &body))
+        .map_err(|error| AppError::param_invalid(error.to_string()))?;
+    if let Some(original) = state
+        .jobs()
+        .scoped_idempotency_record(&actor, operation, key)
+        .await
+        .map_err(PairingRenewalError::service)?
+    {
+        if original.request_hash != request_hash {
+            return Err(crate::app_error!(
+                DuplicateConflict,
+                "Agent renewal changed its exact request"
+            ));
+        }
+        let outcome = serde_json::from_value(original.response_body)
+            .map_err(PairingRenewalError::stored_outcome)?;
+        return json_ok(outcome);
+    }
     // Lazy-expire first so a stale pending record renews through the same
     // state path as an observed-expired one.
     let mut record = lazily_expire_pairing(state, record).await?;
+    let expected = record.clone();
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
         &record,
@@ -879,31 +911,6 @@ pub(super) async fn renew_agent_pairing(
     record.pending_pairing_commit_intent = None;
     record.approval_notification_id = None;
     record.updated_at = now_utc;
-    state
-        .agent_pairings()
-        .save_agent(record.clone())
-        .await
-        .map_err(crate::state::actor_private_refusal)?;
-    if let Some(context) = terminal_notification {
-        persist_terminal_account_notification(
-            state,
-            context,
-            arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Renewed,
-        )
-        .await?;
-    }
-    append_audit_log(
-        state,
-        Some(&session.actor),
-        arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_RENEW_PAIRING_V1,
-        json!({
-            "agent_id": agent_id,
-            "controller_principal_id": session.actor,
-            "pairing_request_id": pairing_request_id,
-        }),
-        "accepted",
-    )
-    .await;
     let agent_id = arkret_identifiers::DidCoreId::new(agent_id)
         .map_err(|err| AppError::internal(format!("persisted agent id invalid: {err}")))?;
     let principal_control_realm_id = RealmId::new(record.principal_control_realm_id.clone())
@@ -911,15 +918,69 @@ pub(super) async fn renew_agent_pairing(
     let controller_authorization_ref = record.controller_authorization_ref.clone();
     let requested_scope_digest =
         crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?;
-    json_ok(AgentRenewPairingResponseBody {
-        agent_id,
+    let outcome = AgentRenewPairingResponseBody {
+        agent_id: agent_id.clone(),
         principal_control_realm_id,
         controller_authorization_ref,
         requested_scope_digest,
-        pairing_request_id,
+        pairing_request_id: pairing_request_id.clone(),
         pairing_code,
         expires_at,
-    })
+    };
+    let notice = terminal_notification.map(|context| super::pairing::terminal_account_notification_delta(
+        context,
+        arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Renewed,
+    )).transpose()?;
+    let outcome_record = coland_storage::IdempotencyRecord {
+        authenticated_actor: actor,
+        operation_id: operation.to_owned(),
+        idempotency_key: key.to_owned(),
+        request_hash,
+        response_status: 200,
+        response_body: serde_json::to_value(&outcome)
+            .map_err(PairingRenewalError::stored_outcome)?,
+        created_at: now_utc,
+        expires_at: now_utc + chrono::Duration::hours(24),
+    };
+    let accepted = state
+        .agent_pairings()
+        .put_pairing_renewal(expected, record, &outcome_record, notice)
+        .await
+        .map_err(PairingRenewalError::service)?;
+    if accepted.response_body == outcome_record.response_body {
+        append_audit_log(
+            state,
+            Some(&session.actor),
+            arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_RENEW_PAIRING_V1,
+            json!({
+                "agent_id": agent_id,
+                "controller_principal_id": session.actor,
+                "pairing_request_id": pairing_request_id,
+            }),
+            "accepted",
+        )
+        .await;
+    }
+    json_ok(
+        serde_json::from_value(accepted.response_body)
+            .map_err(PairingRenewalError::stored_outcome)?,
+    )
+}
+
+struct PairingRenewalError;
+impl PairingRenewalError {
+    fn service(error: coland_services::ServiceError) -> AppError {
+        match error.conflict_code() {
+            Some(coland_storage::ConflictCode::FailedPrecondition) => {
+                pairing_failed_precondition(error.detail())
+            }
+            _ => crate::state::actor_private_refusal(error),
+        }
+    }
+
+    fn stored_outcome(error: serde_json::Error) -> AppError {
+        AppError::internal(format!("invalid stored Agent renewal outcome: {error}"))
+    }
 }
 
 #[endpoint(
@@ -933,15 +994,55 @@ pub(super) async fn list_agents(
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<AgentPage> {
+    use super::super::collection_cursor;
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct AgentPosition {
+        created_at: chrono::DateTime<chrono::Utc>,
+        agent_id: String,
+        created_through: chrono::DateTime<chrono::Utc>,
+    }
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    let records = state
+    let account = crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
+        state, &session,
+    )
+    .await?;
+    let device = session.human_device_id().ok_or_else(|| {
+        AppError::capability_denied("Agent listing requires its controller Device")
+    })?;
+    let filter = arkret_server::cursor_filter_digest(&"ak.self.agent.read.list.v1")
+        .map_err(collection_cursor::cursor_error)?;
+    let context =
+        arkret_server::CursorBindingContext::for_account(&account, device.clone(), filter)
+            .map_err(collection_cursor::cursor_error)?;
+    let prior = collection_cursor::position::<AgentPosition>(state, req, &context).await?;
+    let created_through = prior
+        .as_ref()
+        .map_or_else(chrono::Utc::now, |(position, _)| position.created_through);
+    let after = prior
+        .as_ref()
+        .map(|(position, _)| (position.created_at, position.agent_id.as_str()));
+    let limit = collection_cursor::limit(req)?;
+    let mut records = state
         .agent_pairings()
-        .agents_for_controller(&session.actor)
+        .controller_agent_page(
+            account.principal_id.as_str(),
+            created_through,
+            after,
+            limit + 1,
+        )
         .await
-        .map_err(|err| AppError::internal(format!("agent list failed: {err}")))?
-        .into_iter()
-        .collect::<Vec<_>>();
+        .map_err(|error| AppError::internal(format!("agent list failed: {error}")))?;
+    let has_more = records.len() > usize::from(limit);
+    records.truncate(usize::from(limit));
+    let next_position = records
+        .last()
+        .filter(|_| has_more)
+        .map(|last| AgentPosition {
+            created_at: last.created_at,
+            agent_id: last.id.clone(),
+            created_through,
+        });
     // Lazily expire any agent past its pairing window before projecting, so
     // the derived runtime_state reflects `pairing_expired` without changing the
     // lifecycle intent or Realm grants.
@@ -959,11 +1060,23 @@ pub(super) async fn list_agents(
             agent_runtime_state_from_record(&record, !keys.is_empty(), chrono::Utc::now());
         agents.push(accepted_agent_projection(state, &record, runtime_state).await?);
     }
-    // spec `agent_page` = `{agents: [agent_projection], next_cursor?, has_more}`.
+    let next_cursor = match next_position {
+        Some(position) => Some(
+            collection_cursor::issue(
+                state,
+                context,
+                position,
+                prior.map(|(_, expiry)| expiry),
+                Some(session.token_hash.clone()),
+            )
+            .await?,
+        ),
+        None => None,
+    };
     json_ok(AgentPage {
         agents,
-        next_cursor: None,
-        has_more: false,
+        next_cursor,
+        has_more,
     })
 }
 

@@ -36,6 +36,14 @@ pub trait WebvhStore: Send + Sync {
         document: WebvhDocumentRecord,
     ) -> PersistenceResult<WebvhLogCommitOutcome>;
     async fn list_log_events(&self, did: &str) -> PersistenceResult<Vec<WebvhLogRecord>>;
+    /// Keyset continuation bounded by the largest accepted sequence of the first page.
+    async fn page_log_events(
+        &self,
+        did: &str,
+        after: Option<(u64, &str)>,
+        through: Option<u64>,
+        limit: u16,
+    ) -> PersistenceResult<(u64, Vec<WebvhLogRecord>)>;
     async fn commit_log_operation(
         &self,
         expected_current_head: Option<String>,

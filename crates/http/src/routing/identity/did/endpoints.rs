@@ -300,48 +300,81 @@ fn identity_resolve_outcome(
 pub(crate) async fn identity_log(
     did: salvo::oapi::extract::QueryParam<String, true>,
     depot: &mut Depot,
+    req: &mut Request,
 ) -> JsonResult<IdentityLogListResponseBody> {
+    use super::super::collection_cursor;
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct LogPosition {
+        sequence: u64,
+        event_digest: String,
+        through: u64,
+    }
+
     let state = depot.get_typed::<AppState>().expect("state injected");
     let did = did.into_inner();
     if validate_did(&did).is_err() {
         return Err(AppError::param_invalid("invalid did"));
     }
-    let method = did_method_token(&did)?;
-    let (method, native_history, entries) = match method.as_str() {
-        // The persisted operation is the accepted method-native did.jsonl
-        // object. Returning it directly avoids creating a second Arkret log
-        // envelope, sequence, digest chain, or proof transcript.
-        "did:webvh" => (
-            arkret_models_identity::DidMethodUri::Webvh,
-            Some(true),
-            state
-                .dids()
-                .log_events(&did)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|record| record.operation)
-                .collect(),
-        ),
-        // did:web has no method-native append-only history.
-        "did:web" => (
-            arkret_models_identity::DidMethodUri::Web,
-            Some(false),
-            Vec::new(),
-        ),
+    let method = match did_method_token(&did)?.as_str() {
+        "did:webvh" => arkret_models_identity::DidMethodUri::Webvh,
+        "did:web" => arkret_models_identity::DidMethodUri::Web,
         _ => {
             return Err(AppError::param_invalid(
                 "DID method does not expose a supported native history",
             ));
         }
     };
+    let limit = collection_cursor::limit(req)?;
+    let filter = arkret_server::cursor_filter_digest(&("ak.root.identity.log.read.list.v1", &did))
+        .map_err(collection_cursor::cursor_error)?;
+    let context = arkret_server::CursorBindingContext::new(
+        "anonymous",
+        None,
+        state.service_core_id(),
+        filter,
+    );
+    let prior = collection_cursor::position::<LogPosition>(state, req, &context).await?;
+    let native_history = method == arkret_models_identity::DidMethodUri::Webvh;
+    let (through, mut records) = if native_history {
+        state
+            .dids()
+            .log_event_page(
+                &did,
+                prior
+                    .as_ref()
+                    .map(|(pos, _)| (pos.sequence, pos.event_digest.as_str())),
+                prior.as_ref().map(|(pos, _)| pos.through),
+                limit + 1,
+            )
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?
+    } else {
+        (0, Vec::new())
+    };
+    let has_more = records.len() > usize::from(limit);
+    records.truncate(usize::from(limit));
+    let next_cursor = if has_more {
+        let last = records.last().expect("nonempty page");
+        let next = LogPosition {
+            sequence: last.sequence,
+            event_digest: last.event_digest.clone(),
+            through,
+        };
+        Some(
+            collection_cursor::issue(state, context, next, prior.map(|(_, expiry)| expiry), None)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let entries = records.into_iter().map(|row| row.operation).collect();
     json_ok(IdentityLogListResponseBody {
         did: Did::new(did).map_err(|error| AppError::internal(error.to_string()))?,
         method,
-        native_history,
+        native_history: Some(native_history),
         entries,
-        next_cursor: None,
-        has_more: false,
+        next_cursor,
+        has_more,
     })
 }
 
@@ -374,15 +407,33 @@ mod identity_log_tests {
 #[tracing::instrument(skip_all, fields(op = "ak.root.identity.receipts.read.list.v1"))]
 pub(crate) async fn identity_receipts(
     did: salvo::oapi::extract::QueryParam<String, true>,
-    _depot: &mut Depot,
+    req: &mut Request,
 ) -> JsonResult<IdentityReceiptListResponseBody> {
     let did = did.into_inner();
     if validate_did(&did).is_err() {
         return Err(AppError::param_invalid("invalid did"));
     }
+    super::super::collection_cursor::limit(req)?;
+    if req
+        .query::<String>("version_id")
+        .is_some_and(|id| id.is_empty() || id.starts_with("ak:"))
+    {
+        return Err(AppError::param_invalid("invalid DID version_id"));
+    }
+    if let Some(cursor) = req.query::<String>("cursor") {
+        arkret_server::CursorAuthority::decode_stream(&cursor)
+            .map_err(super::super::collection_cursor::cursor_error)?;
+        // This registry has no retained public witness receipts to issue a cursor for.
+        return Err(crate::app_error!(
+            CursorIntegrityInvalid,
+            "no matching receipt cursor"
+        ));
+    }
     json_ok(IdentityReceiptListResponseBody {
         receipts: Vec::new(),
         threshold_met: None,
+        next_cursor: None,
+        has_more: false,
     })
 }
 

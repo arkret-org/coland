@@ -1,5 +1,7 @@
 use arkret_wire::OpaqueLocalId;
-use coland_storage::PendingAgentPairingCommitIntent;
+use coland_storage::{
+    AccountNotificationDeltaWrite, IdempotencyRecord, PendingAgentPairingCommitIntent,
+};
 use diesel::dsl::case_when;
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, PgExpressionMethods, QueryDsl, SelectableHelper,
@@ -768,6 +770,55 @@ impl AgentStore for PgAgentStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
+    async fn put_pairing_renewal(
+        &self,
+        expected: AgentPrincipalRecord,
+        replacement: AgentPrincipalRecord,
+        outcome: &IdempotencyRecord,
+        notice: Option<AccountNotificationDeltaWrite>,
+    ) -> PersistenceResult<IdempotencyRecord> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            let owner = accepted_controller_account(conn, &replacement.id, &replacement.principal_control_realm_id).await?;
+            if outcome.authenticated_actor != arkret_wire::ActorId::account(owner.clone())
+                || outcome.operation_id != arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_RENEW_PAIRING_V1
+                || expected.id != replacement.id
+            {
+                return Err(PersistenceError::SchemaViolation("Agent renewal diverged from its owner or target".into()).into());
+            }
+            crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
+            let identity = arkret_canonical::canonical_json_string(&(&outcome.authenticated_actor, &outcome.operation_id, &outcome.idempotency_key))
+                .map_err(PersistenceError::database)?;
+            sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind::<Text,_>(identity).execute(&mut *conn).await?;
+            if let Some(original) = crate::idempotency::preparation_record(conn, outcome).await? {
+                if original.request_hash != outcome.request_hash {
+                    return Err(PersistenceError::Conflict("duplicate_conflict: Agent renewal changed its exact request".into()).into());
+                }
+                return Ok(original);
+            }
+            let current = agent_principals::table.find(&expected.id).for_update().select(AgentPrincipalRow::as_select())
+                .first::<AgentPrincipalRow>(&mut *conn).await?;
+            if AgentPrincipalRecord::try_from(current)? != expected {
+                return Err(PersistenceError::Conflict("failed_precondition: Agent pairing changed before renewal".into()).into());
+            }
+            let response: arkret_models_collaboration::agent_operations::AgentRenewPairingResponseBody = serde_json::from_value(outcome.response_body.clone()).map_err(PersistenceError::database)?;
+            if response.agent_id.as_str() != replacement.id
+                || response.principal_control_realm_id.as_str() != replacement.principal_control_realm_id
+                || Some(&response.pairing_request_id) != replacement.pairing_request_id.as_ref()
+                || Some(&response.pairing_code) != replacement.pairing_code.as_ref()
+                || Some(response.expires_at) != replacement.pairing_expires_at
+            {
+                return Err(PersistenceError::SchemaViolation("Agent renewal outcome differs from its saved pairing".into()).into());
+            }
+            write_agent_principal(conn, replacement, &owner).await?;
+            if let Some(notice) = notice {
+                crate::notifications::put_account_delta_in_connection(conn, notice).await?;
+            }
+            crate::idempotency::record_idempotency_in_connection(conn, outcome).await?;
+            Ok(outcome.clone())
+        }).await.map_err(PgTransactionError::into_persistence)
+    }
+
     async fn controller_account(
         &self,
         agent_id: &str,
@@ -803,6 +854,43 @@ impl AgentStore for PgAgentStore {
             .optional()
             .map_err(PersistenceError::database)?;
         record.map(TryInto::try_into).transpose()
+    }
+
+    async fn page_for_controller(
+        &self,
+        controller_principal_id: &str,
+        created_through: chrono::DateTime<chrono::Utc>,
+        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        limit: u16,
+    ) -> PersistenceResult<Vec<AgentPrincipalRecord>> {
+        let mut conn = crate::pg_db(&self.pool);
+        let mut query = agent_principals::table
+            .filter(agent_principals::controller_principal_id.eq(controller_principal_id))
+            .filter(agent_principals::created_at.le(created_through))
+            .filter(diesel::dsl::sql::<Bool>(
+                "COALESCE(provision_event_refs->'did_binding_accepted' = 'true'::jsonb, false)",
+            ))
+            .into_boxed();
+        if let Some((created_at, id)) = after {
+            query = query.filter(
+                agent_principals::created_at
+                    .gt(created_at)
+                    .or(agent_principals::created_at
+                        .eq(created_at)
+                        .and(agent_principals::id.gt(id))),
+            );
+        }
+        let records = query
+            .order((
+                agent_principals::created_at.asc(),
+                agent_principals::id.asc(),
+            ))
+            .limit(i64::from(limit))
+            .select(AgentPrincipalRow::as_select())
+            .load::<AgentPrincipalRow>(&mut conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        records.into_iter().map(TryInto::try_into).collect()
     }
 
     async fn list_for_controller(

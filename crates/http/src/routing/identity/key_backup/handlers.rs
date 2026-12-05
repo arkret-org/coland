@@ -666,11 +666,8 @@ pub(super) async fn unlock_key_backup(
     )
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.backups.resource.delete",
-    tags("identity")
-)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.resource.delete.v1"))]
+#[salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.delete", tags("identity"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.command.delete.v1"))]
 pub(super) async fn delete_key_backup(
     aa: AuthArgs,
     backup_id: PathParam<String>,
@@ -694,7 +691,7 @@ pub(super) async fn delete_key_backup(
         .await
         .map_err(|error| {
             AppError::param_invalid(format!(
-                "ak.self.keys.backups.resource.delete.v1 request body is invalid: {error}"
+                "ak.self.keys.backups.command.delete.v1 request body is invalid: {error}"
             ))
         })?;
     // The closed `keys_backups_delete_proof` admits only the three high-risk
@@ -744,7 +741,7 @@ pub(super) async fn delete_key_backup(
     let now = chrono::Utc::now();
     let replay = coland_storage::IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
-        operation_id: "ak.self.keys.backups.resource.delete".to_owned(),
+        operation_id: "ak.self.keys.backups.command.delete".to_owned(),
         idempotency_key: idempotency_key.clone(),
         request_hash: request_hash.clone(),
         response_status: 200,
@@ -817,7 +814,7 @@ async fn accepted_delete_replay(
 ) -> Result<bool, AppError> {
     let record = state
         .jobs()
-        .scoped_idempotency_record(actor, "ak.self.keys.backups.resource.delete", key)
+        .scoped_idempotency_record(actor, "ak.self.keys.backups.command.delete", key)
         .await
         .map_err(|error| {
             AppError::internal(format!("delete idempotency lookup failed: {error}"))

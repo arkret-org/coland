@@ -84,6 +84,7 @@ pub(super) async fn history_custody(
         let commit = station_successor(&head, &event, &principal.history.station_did, 1);
         policies
             .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
+                approval: None,
                 commit: coland_storage::AuthorityCommitTransaction {
                     expected_authority: principal.unit.transactions[1].expected_authority.clone(),
                     event,

@@ -224,7 +224,7 @@ pub trait KeyBackupStore: Send + Sync {
         _input: &crate::AccountContentDeliveryInput,
         _sidecar: &arkret_wire::SidecarId,
     ) -> PersistenceResult<(
-        arkret_models_crypto::SidecarBackupPrepareResponseBody,
+        arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,
     )> {
         Err(crate::PersistenceError::Conflict(

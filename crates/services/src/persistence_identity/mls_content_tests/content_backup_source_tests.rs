@@ -258,6 +258,7 @@ async fn foreign_original_requires_signed_native_custody_without_copying_foreign
     governor_store
         .recovery_policies()
         .commit_publication(RecoveryPolicyPublicationWrite {
+            approval: None,
             commit: coland_storage::AuthorityCommitTransaction {
                 expected_authority: fixture.pcr.unit.transactions[1].expected_authority.clone(),
                 event: fixture.pcr.history.events.last().unwrap().clone(),

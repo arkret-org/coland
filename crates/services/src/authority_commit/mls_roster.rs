@@ -313,6 +313,7 @@ fn roster_page(
         page_index: u64::try_from(page_index)
             .map_err(|_| internal("MLS roster page index exceeds u64"))?,
         records: records[start..end].to_vec(),
+        has_more: next_cursor.is_some(),
         next_cursor,
     })
 }

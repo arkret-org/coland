@@ -40,7 +40,7 @@ pub(super) const DELETE_CHALLENGE_TTL_SECONDS: i64 = 300;
 
 /// The operation every delete challenge and transcript is bound to.
 pub(super) const KEY_BACKUP_DELETE_OPERATION: &str =
-    ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_DELETE_V1;
+    ServiceOperationId::SELF_KEYS_BACKUPS_COMMAND_DELETE_V1;
 
 /// How long the `(account_id, backup_id, request_id)` terminal outcome is
 /// replayable (§7.8.1 step 4). Matches the generic `Idempotency-Key` TTL.

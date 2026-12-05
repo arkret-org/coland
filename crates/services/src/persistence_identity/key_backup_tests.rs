@@ -185,6 +185,7 @@ impl RootFixture {
         persistence
             .recovery_policies()
             .commit_publication(RecoveryPolicyPublicationWrite {
+                approval: None,
                 commit: AuthorityCommitTransaction {
                     expected_authority: pcr.unit.transactions[1].expected_authority.clone(),
                     event,

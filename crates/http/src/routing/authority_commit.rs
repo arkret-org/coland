@@ -238,13 +238,57 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
         if let Some(
             code @ (ErrorCode::DigestMismatch
             | ErrorCode::Unauthenticated
+            | ErrorCode::CapabilityDenied
+            | ErrorCode::RevisionUnavailable
             | ErrorCode::UnsupportedProfilePatchPath
-            | ErrorCode::AvatarBlobRefInvalid),
+            | ErrorCode::AvatarBlobRefInvalid
+            | ErrorCode::DiscussionTrackDisabled),
         ) = ErrorCode::from_wire(token)
         {
             return crate::error::render_error_code(code, res, detail);
         }
+        if token == arkret_wire::ReasonCode::RECORDING_DENIED {
+            return crate::error::render_error_with_reason_code(
+                res,
+                StatusCode::FORBIDDEN,
+                ErrorCode::CAPABILITY_DENIED,
+                detail,
+                arkret_wire::ReasonCode::RECORDING_DENIED,
+                None,
+            );
+        }
+        if let Some((status, code, reason)) = match token {
+            arkret_wire::ReasonCode::RECOVERY_PRINCIPAL_ISOLATION => Some((
+                StatusCode::FORBIDDEN,
+                ErrorCode::CAPABILITY_DENIED,
+                arkret_wire::ReasonCode::RECOVERY_PRINCIPAL_ISOLATION,
+            )),
+            arkret_wire::ReasonCode::RECOVERY_PROOF_KIND_UNKNOWN => Some((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::SCHEMA_VIOLATION,
+                arkret_wire::ReasonCode::RECOVERY_PROOF_KIND_UNKNOWN,
+            )),
+            _ => None,
+        } {
+            return crate::error::render_error_with_reason_code(
+                res, status, code, detail, reason, None,
+            );
+        }
         match error.conflict_code() {
+            Some(
+                code @ (coland_storage::ConflictCode::RecoveryPolicyGenesisNotV1
+                | coland_storage::ConflictCode::RecoveryPolicySupersedesInvalid
+                | coland_storage::ConflictCode::RecoveryPolicyVersionNotMonotonic),
+            ) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::CONFLICT,
+                    "conflict",
+                    detail,
+                    code.as_str(),
+                    None,
+                );
+            }
             Some(coland_storage::ConflictCode::AccountDeactivated) => {
                 return crate::error::render_error_code(ErrorCode::AccountDeactivated, res, detail);
             }

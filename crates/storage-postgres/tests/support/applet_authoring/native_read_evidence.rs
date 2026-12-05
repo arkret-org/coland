@@ -194,7 +194,6 @@ pub async fn run(pool: PgPool) {
         "ak.self.identity.read.resolution_audit.v1",
         "ak.self.actor_profile.read.resolve.v1",
         "ak.self.consent.read.list.v1",
-        "ak.self.consent.resource.get.v1",
         "ak.self.media_service_binding.read.resolve.v1",
         "ak.self.mls.read.group_state_material.v1",
         "ak.self.mls.read.roster_authority.v1",

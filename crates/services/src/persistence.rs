@@ -323,7 +323,10 @@ impl PersistenceHandle {
         acceptor: &arkret_wire::DidCoreId,
         quota: &arkret_wire::NewSourceQuotaConstraints,
         prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
-        retry: Option<(&coland_storage::IdempotencyRecord, &coland_storage::IdempotencyRecord)>,
+        retry: Option<(
+            &coland_storage::IdempotencyRecord,
+            &coland_storage::IdempotencyRecord,
+        )>,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
     > {
@@ -1250,7 +1253,7 @@ impl PersistenceHandle {
         input: &coland_storage::AccountContentDeliveryInput,
         sidecar: &arkret_wire::SidecarId,
     ) -> PersistenceResult<(
-        arkret_models_crypto::SidecarBackupPrepareResponseBody,
+        arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
         Box<dyn coland_storage::AccountContentDeliveryGuard>,
     )> {
         self.persistence

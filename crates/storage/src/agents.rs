@@ -1,6 +1,9 @@
 use arkret_wire::OpaqueLocalId;
 
-use super::{AccountPk, AgentPrincipalRecord, PersistenceResult, Value, async_trait};
+use super::{
+    AccountNotificationDeltaWrite, AccountPk, AgentPrincipalRecord, IdempotencyRecord,
+    PersistenceResult, Value, async_trait,
+};
 /// Original private receipt identity and canonical plaintext integrity binding.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -387,6 +390,13 @@ pub trait AgentStore: Send + Sync {
     ) -> PersistenceResult<crate::IdempotencyRecord>;
     /// Complete an already accepted public projection or clear expired private
     /// adjuncts. Terminal controllers retain only minimum accepted public facts.
+    async fn put_pairing_renewal(
+        &self,
+        expected: AgentPrincipalRecord,
+        replacement: AgentPrincipalRecord,
+        outcome: &IdempotencyRecord,
+        notice: Option<AccountNotificationDeltaWrite>,
+    ) -> PersistenceResult<IdempotencyRecord>;
     async fn put_accepted_projection(&self, record: AgentPrincipalRecord) -> PersistenceResult<()>;
     /// Complete controller identity from the original accepted provision.
     /// This public-source read does not grant current private-write permission.
@@ -399,6 +409,13 @@ pub trait AgentStore: Send + Sync {
         &self,
         pairing_request_id: &str,
     ) -> PersistenceResult<Option<AgentPrincipalRecord>>;
+    async fn page_for_controller(
+        &self,
+        controller_principal_id: &str,
+        created_through: chrono::DateTime<chrono::Utc>,
+        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        limit: u16,
+    ) -> PersistenceResult<Vec<AgentPrincipalRecord>>;
     async fn list_for_controller(
         &self,
         controller_principal_id: &str,

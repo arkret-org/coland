@@ -14,6 +14,7 @@ pub(crate) mod realm_actor_material;
 // validated against a TTL-cached coauth introspection. The default ② session
 // path has no local credential issuance step.
 pub(crate) mod auth_grant_dpop;
+mod collection_cursor;
 pub(crate) mod consent;
 pub(crate) mod contact_federation;
 pub(crate) mod current_signer_evidence;
@@ -98,7 +99,6 @@ pub fn protocol_router() -> Router {
         )
         // SOL-06-001: recovery_session.* is a core-tier protocol surface; mount
         // the spec-canonical recovery-sessions routes under /_arkret/root.
-        .push(Router::with_path("root").push(recovery::protocol_router()))
         .push(
             Router::with_path("self")
                 .hoop(session_pop::verify_session_pop)

@@ -540,7 +540,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         input: &coland_storage::AccountContentDeliveryInput,
         sidecar: &arkret_wire::SidecarId,
     ) -> PersistenceResult<(
-        arkret_models_crypto::SidecarBackupPrepareResponseBody,
+        arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
         Box<dyn coland_storage::AccountContentDeliveryGuard>,
     )> {
         crate::agent_root_backup::prepare(&self.pool, input, sidecar).await

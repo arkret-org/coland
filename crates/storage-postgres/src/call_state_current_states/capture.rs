@@ -243,7 +243,18 @@ pub(super) async fn start(
         arkret_wire::CapabilityActionId::CALL_RECORD
     };
     cut.require_call_actions(conn, event, commit, prepared, &[action])
-        .await?;
+        .await
+        .map_err(|error| {
+            if payload.capture_kind == RecordingCaptureKind::Recording
+                && error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied)
+            {
+                return PersistenceError::Conflict(format!(
+                    "{}: recording is outside the producer's policy or capability",
+                    arkret_wire::ReasonCode::RECORDING_DENIED,
+                ));
+            }
+            error
+        })?;
     let current = read_before_in_connection(
         conn,
         &event.realm_id,
@@ -268,13 +279,19 @@ pub(super) async fn start(
     let media = media_in_connection(conn, &event.realm_id)
         .await?
         .ok_or_else(|| conflict("Capture media service is unavailable"))?;
-    if (payload.capture_kind == RecordingCaptureKind::Recording
-        && media.recording_supported != Some(true))
-        || current
-            .focus
-            .as_ref()
-            .and_then(|f| f.session_focus.as_ref())
-            .is_none_or(|focus| !media.foci.iter().any(|f| f.focus_id == *focus))
+    if payload.capture_kind == RecordingCaptureKind::Recording
+        && media.recording_supported != Some(true)
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: current media binding does not permit recording",
+            arkret_wire::ReasonCode::RECORDING_DENIED,
+        )));
+    }
+    if current
+        .focus
+        .as_ref()
+        .and_then(|f| f.session_focus.as_ref())
+        .is_none_or(|focus| !media.foci.iter().any(|f| f.focus_id == *focus))
     {
         return Err(conflict(
             "Capture media policy or committed focus is unavailable",

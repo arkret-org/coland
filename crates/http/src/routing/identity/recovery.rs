@@ -3,7 +3,7 @@
 //! Mounts recovery policy and durable recovery-transaction endpoints:
 //!
 //! - `GET /_arkret/self/recovery-policy` — read the active recovery policy.
-//! - `POST /_arkret/root/identity/recovery-policy` — persist + advance a recovery policy.
+//! - `POST /_arkret/self/events` — submit an approved recovery policy Event.
 //!
 //! Wire-level validation lands here (proof_kind enum, recovery_session
 //! uuid pattern, expires/policy_version monotonicity,
@@ -20,7 +20,7 @@ use arkret_models_crypto::{
     AuthoritySetAuthorizationIssuer, AuthoritySetAuthorizationRule, AuthoritySetIssuerRole,
     AuthoritySetPolicy, DidRootRecoveryTranscript, GenericRecoveryTranscript,
     PublicationAuthorityContext, RecoveryIdentityModel, RecoveryPolicy,
-    RecoveryPolicyPublishRequestBody, RecoveryPolicyPublishResponseBody, RecoveryPolicyRef,
+    RecoveryPolicyRef,
     RecoveryPolicyStatusView, RecoveryPolicySummary, RecoveryProofKind,
     RecoverySession as RecoverySessionState, RecoverySessionCreateRequestBody,
     RecoverySessionProofSubmitRequestBody, RecoverySessionProofSubmitResponseBody,
@@ -55,6 +55,7 @@ mod errors;
 use errors::*;
 mod policy_endpoints;
 use policy_endpoints::*;
+pub(crate) use policy_endpoints::submit_recovery_policy;
 mod session_endpoints;
 pub(crate) use session_endpoints::validate_frozen_session_policy;
 use session_endpoints::*;
@@ -93,12 +94,6 @@ pub(super) fn recovery_session_unlock_verifying_key(
         record.created_at,
     )?;
     decode_recovery_key_public_key(&entry)
-}
-
-/// Existing recovery policy publication remains on the root surface.
-pub(super) fn protocol_router() -> Router {
-    Router::with_path("identity")
-        .push(Router::with_path("recovery-policy").post(recovery_policy_put))
 }
 
 /// Recovery operations and transaction coordination on the owning Station.

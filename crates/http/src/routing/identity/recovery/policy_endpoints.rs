@@ -80,27 +80,11 @@ pub(super) fn recovery_policy_ref_from_summary(
         })
 }
 
-fn recovery_policy_publish_response_body(
-    record: &RecoveryPolicyState,
-) -> Result<RecoveryPolicyPublishResponseBody, AppError> {
-    Ok(RecoveryPolicyPublishResponseBody {
-        policy_id: PolicyId::new(record.policy_id.clone())
-            .map_err(|error| stored_recovery_type_error("policy id", error))?,
-        account_id: record.account_id.clone(),
-        version: u64::from(record.version),
-        acceptance_basis_ref: record.acceptance_basis.clone(),
-        accepted_at: record.accepted_at,
-    })
-}
-
 #[salvo::oapi::endpoint(
     operation_id = "ak.self.recovery_policy.resource.get",
     tags("identity")
 )]
-#[tracing::instrument(
-    skip_all,
-    fields(op = "ak.self.recovery_policy.resource.get.v1")
-)]
+#[tracing::instrument(skip_all, fields(op = "ak.self.recovery_policy.resource.get.v1"))]
 pub(super) async fn recovery_policy_get(
     aa: AuthArgs,
     account_id: QueryParam<String, false>,
@@ -156,112 +140,183 @@ pub(super) async fn recovery_policies_get(
     json_ok(ColandRecoveryPoliciesOutcome { policies })
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.recovery_policy.command.publish",
-    tags("identity")
-)]
-#[tracing::instrument(
-    skip_all,
-    fields(op = "ak.root.identity.recovery_policy.command.publish.v1")
-)]
-pub(super) async fn recovery_policy_put(
-    aa: AuthArgs,
-    body: JsonBody<RecoveryPolicyPublishRequestBody>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<RecoveryPolicyPublishResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let request = body.into_inner();
-    request.validate().map_err(|error| {
-        AppError::schema_violation(format!("invalid recovery policy publication: {error}"))
-    })?;
-    let typed_payload = request.payload().map_err(|error| {
-        AppError::schema_violation(format!("invalid recovery policy payload: {error}"))
-    })?;
-    let payload = serde_json::to_value(&typed_payload.value)
-        .map_err(|error| AppError::internal(format!("recovery policy serialize: {error}")))?;
+/// The self admission boundary owns this high-risk branch. The approval
+/// remains private transport evidence and is consumed by the PCR transaction.
+pub(crate) async fn submit_recovery_policy(
+    state: &AppState,
+    session: &SessionRecord,
+    request: &arkret_wire::EventAdmissionSubmission,
+) -> coland_services::ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
+    use arkret_models_identity::{SessionGrantCredentialClass, SessionGrantHolderBinding};
+    use arkret_wire::recovery_policy_approval::RecoveryPolicyApprovalRequestBody;
+    use arkret_wire::{AuthorityCommitStatus, AuthoritySubmitResponseBody};
+    use coland_services::ServiceError;
+    use coland_storage::RecoveryPolicyPublicationOutcome;
 
-    let policy_account = validate_recovery_policy(&payload)?;
-    let session_actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    if policy_account
-        != *session_actor.as_account_id().ok_or_else(|| {
-            crate::app_error!(
-                CapabilityDenied,
-                "recovery policy requires an account actor",
-            )
-        })?
-        || request.event().actor_id != session_actor
-    {
-        return Err(crate::app_error!(
-            CapabilityDenied,
-            "Event actor and recovery policy account must match the authenticated account",
+    let event = &request.event;
+    let approval = request.recovery_policy_approval.as_deref().ok_or_else(|| {
+        ServiceError::protocol(
+            ErrorCode::FailedPrecondition,
+            "one-time Account Authority approval required",
         )
-        .with_reason_code("recovery_principal_isolation"));
+    })?;
+    let metadata = session
+        .session_grant
+        .as_ref()
+        .filter(|grant| {
+            grant.credential_class == SessionGrantCredentialClass::Standard
+                && matches!(
+                    grant.holder_binding,
+                    SessionGrantHolderBinding::HumanDevice { .. }
+                )
+        })
+        .ok_or_else(|| {
+            ServiceError::protocol(
+                ErrorCode::CapabilityDenied,
+                "recovery policy requires a standard Human Device SessionGrant",
+            )
+        })?;
+    let producer = event
+        .account_device_producer()
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
+        .ok_or_else(|| {
+            ServiceError::protocol(
+                ErrorCode::CapabilityDenied,
+                "recovery policy requires an actual Account Device producer",
+            )
+        })?;
+    let actor = crate::routing::identity::session_actor::validated_session_actor(state, session)
+        .await
+        .map_err(|error| ServiceError::protocol(error.code, error.message))?;
+    let payload = event.payload.get("value").ok_or_else(|| {
+        ServiceError::SchemaViolation("recovery policy Event has no value".into())
+    })?;
+    if payload
+        .get("methods")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|methods| {
+            methods
+                .iter()
+                .filter_map(|method| method.get("kind").and_then(serde_json::Value::as_str))
+                .any(|kind| {
+                    !matches!(
+                        kind,
+                        "did_root"
+                            | "recovery_unlock"
+                            | "device_quorum"
+                            | "trusted_recovery_service"
+                    )
+                })
+        })
+    {
+        return Err(ServiceError::Conflict(format!(
+            "{}: unregistered recovery policy proof kind",
+            arkret_wire::ReasonCode::RECOVERY_PROOF_KIND_UNKNOWN
+        )));
     }
-    if request.submission().approval_signatures.is_some() {
-        return Err(AppError::param_invalid(
-            "a device-signed recovery policy publication carries no approval signatures",
+    let policy_account = validate_recovery_policy(payload)
+        .map_err(|error| ServiceError::protocol(error.code, error.message))?;
+    let origin = state
+        .persistence()
+        .principal_resolution_for_realm(&event.realm_id)
+        .await?
+        .ok_or_else(|| {
+            ServiceError::protocol(
+                ErrorCode::FailedPrecondition,
+                "recovery policy requires the original Human PCR",
+            )
+        })?;
+    let governance = arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event)
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let core = &approval.core;
+    let station = state.service_core_id();
+    if actor.as_account_id() != Some(&policy_account) || metadata.account_id != policy_account {
+        return Err(ServiceError::Conflict(format!(
+            "{}: policy does not bind the authenticated Account",
+            arkret_wire::ReasonCode::RECOVERY_PRINCIPAL_ISOLATION
+        )));
+    }
+    if !governance.is_human()
+        || origin.account_id != policy_account
+        || event.actor_id != actor
+        || event.executed_by.is_some()
+        || policy_account.station_id != station
+        || metadata.audience_id != station
+        || core.account_id != policy_account
+        || session.human_device_id().map(String::as_str) != Some(producer.device_id.as_str())
+        || core.device_id != producer.device_id
+        || core.session_grant_ref != metadata.grant_ref()
+        || core.holder_jkt != metadata.cnf_jkt
+        || core.expires_at > metadata.expires_at
+        || core.issued_at > chrono::Utc::now()
+        || core.target
+            != RecoveryPolicyApprovalRequestBody::for_event(event)
+                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
+    {
+        return Err(ServiceError::protocol(
+            ErrorCode::FailedPrecondition,
+            "approval does not bind the exact Account, Station, SessionGrant, Device and Event",
         ));
     }
-    let event = request.event();
-    let committed_at = chrono::Utc::now();
-    let method = DidUrl::new(
-        crate::routing::federation::federation_service_signature_key_id(
-            state.service_did().as_str(),
-        ),
+    let public_key = crate::routing::events::peer::recovery_policy_approval_key(state, core)
+        .await
+        .map_err(|error| ServiceError::protocol(error.code, error.message))?;
+    arkret_signatures::recovery_policy_approval::verify_recovery_policy_approval(
+        approval,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: public_key.to_bytes().to_vec(),
+        },
     )
-    .map_err(|error| AppError::internal(error.to_string()))?;
-    // Signer device, generation, version ratchet, quorum membership and both
-    // signatures are decided by the registered PCR unit at the locked cut.
-    let transaction = state
+    .map_err(|error| ServiceError::protocol(ErrorCode::SignatureInvalid, error))?;
+
+    let committed_at = chrono::Utc::now();
+    let method = state
+        .service_verification_method("notary-key")
+        .map_err(ServiceError::Internal)?;
+    let commit = state
         .authority_commits()
         .prepare_self_event_transaction(
             event,
-            &state.service_core_id(),
+            &station,
             method,
             state.notary_signing_key().as_ref(),
             committed_at,
         )
-        .await
-        .map_err(recovery_policy_publication_error)?;
+        .await?;
     let outcome = state
         .recovery_policies()
         .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
-            commit: transaction,
+            commit,
             queued_at: committed_at,
+            approval: Some(coland_storage::VerifiedRecoveryPolicyApproval {
+                approval: approval.clone(),
+                verification_key: public_key.to_bytes(),
+            }),
         })
-        .await
-        .map_err(recovery_policy_publication_error)?;
-    let record = match outcome {
-        coland_storage::RecoveryPolicyPublicationOutcome::Committed(record)
-        | coland_storage::RecoveryPolicyPublicationOutcome::Duplicate(record) => record,
-    };
-    json_ok(recovery_policy_publish_response_body(&record)?)
-}
-
-fn recovery_policy_publication_error(error: coland_services::ServiceError) -> AppError {
-    use coland_storage::ConflictCode;
-    let registered = match error.conflict_code() {
-        // §8.1: the signer is not an active current-generation device of
-        // this account; the operation has no device-specific code.
-        Some(
-            ConflictCode::DeviceRevoked
-            | ConflictCode::DeviceRevocationPending
-            | ConflictCode::DeviceGenerationFenced
-            | ConflictCode::DeviceUnauthorized,
-        ) => Some(ErrorCode::CapabilityDenied),
-        Some(ConflictCode::SignatureInvalid) => Some(ErrorCode::SignatureInvalid),
-        Some(ConflictCode::SchemaViolation | ConflictCode::EventIdDigestMismatch) => {
-            Some(ErrorCode::SchemaViolation)
+        .await?;
+    let (status, record) = match outcome {
+        RecoveryPolicyPublicationOutcome::Committed(record) => {
+            (AuthorityCommitStatus::Committed, record)
         }
-        Some(ConflictCode::FailedPrecondition) => Some(ErrorCode::FailedPrecondition),
-        Some(ConflictCode::UnsupportedFeature) => Some(ErrorCode::UnsupportedFeature),
-        _ => None,
+        RecoveryPolicyPublicationOutcome::Duplicate(record) => {
+            (AuthorityCommitStatus::Duplicate, record)
+        }
     };
-    match registered {
-        Some(code) => AppError::from_rejection(code, error.detail()),
-        None => recovery_policy_service_error(error),
-    }
+    let accepted = state
+        .authority_commits()
+        .committed_event(&event.event_id)
+        .await?
+        .filter(|accepted| {
+            accepted.commit.commit_id == record.acceptance_basis && accepted.event == *event
+        })
+        .ok_or_else(|| {
+            ServiceError::protocol(
+                ErrorCode::RevisionUnavailable,
+                "accepted recovery policy RealmCommit is unavailable",
+            )
+        })?;
+    Ok(AuthoritySubmitResponseBody::Accepted {
+        status,
+        commit: accepted.commit,
+    })
 }

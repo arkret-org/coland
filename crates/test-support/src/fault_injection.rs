@@ -238,6 +238,19 @@ impl WebvhStore for FaultWebvhStore {
     async fn list_log_events(&self, did: &str) -> PersistenceResult<Vec<WebvhLogRecord>> {
         self.inner.webvh().list_log_events(did).await
     }
+
+    async fn page_log_events(
+        &self,
+        did: &str,
+        after: Option<(u64, &str)>,
+        through: Option<u64>,
+        limit: u16,
+    ) -> PersistenceResult<(u64, Vec<WebvhLogRecord>)> {
+        self.inner
+            .webvh()
+            .page_log_events(did, after, through, limit)
+            .await
+    }
     async fn ingest_verified_history(
         &self,
         expected_current_head: Option<String>,
@@ -353,6 +366,24 @@ impl AgentStore for FaultAgentStore {
             .check(FaultPoint::AgentPut, FaultTiming::After)?;
         Ok(result)
     }
+    async fn put_pairing_renewal(
+        &self,
+        expected: AgentPrincipalRecord,
+        replacement: AgentPrincipalRecord,
+        outcome: &coland_storage::IdempotencyRecord,
+        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
+    ) -> PersistenceResult<coland_storage::IdempotencyRecord> {
+        self.injector
+            .check(FaultPoint::AgentPut, FaultTiming::Before)?;
+        let outcome = self
+            .inner
+            .agents()
+            .put_pairing_renewal(expected, replacement, outcome, notice)
+            .await?;
+        self.injector
+            .check(FaultPoint::AgentPut, FaultTiming::After)?;
+        Ok(outcome)
+    }
     async fn put_accepted_projection(&self, record: AgentPrincipalRecord) -> PersistenceResult<()> {
         self.injector
             .check(FaultPoint::AgentPut, FaultTiming::Before)?;
@@ -379,6 +410,19 @@ impl AgentStore for FaultAgentStore {
             .get_by_pairing_request_id(pairing_request_id)
             .await
     }
+    async fn page_for_controller(
+        &self,
+        controller_principal_id: &str,
+        created_through: chrono::DateTime<chrono::Utc>,
+        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        limit: u16,
+    ) -> PersistenceResult<Vec<AgentPrincipalRecord>> {
+        self.inner
+            .agents()
+            .page_for_controller(controller_principal_id, created_through, after, limit)
+            .await
+    }
+
     async fn list_for_controller(
         &self,
         controller_principal_id: &str,

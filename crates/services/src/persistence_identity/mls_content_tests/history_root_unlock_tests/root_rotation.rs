@@ -61,6 +61,7 @@ async fn prepare_policy(
     (
         policy,
         coland_storage::RecoveryPolicyPublicationWrite {
+            approval: None,
             commit,
             queued_at: at,
         },

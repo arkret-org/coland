@@ -761,6 +761,7 @@ async fn fixture_with_damage(
     store
         .recovery_policies()
         .commit_publication(RecoveryPolicyPublicationWrite {
+            approval: None,
             commit: coland_storage::AuthorityCommitTransaction {
                 expected_authority: pcr.unit.transactions[1].expected_authority.clone(),
                 event: policy_event,
@@ -1926,6 +1927,7 @@ async fn policy_revocation_write(fixture: &mut Fixture) -> RecoveryPolicyPublica
     fixture.pcr.history.append(vec![event.clone()]);
     let commit = fixture.pcr.history.commits.last().unwrap().clone();
     RecoveryPolicyPublicationWrite {
+        approval: None,
         commit: coland_storage::AuthorityCommitTransaction {
             expected_authority: fixture.pcr.unit.transactions[1].expected_authority.clone(),
             event,
@@ -1973,12 +1975,59 @@ async fn accepted_policy_revocation_refuses_a_prepared_recovery_without_fencing(
 async fn policy_revocation_boundaries_roll_back_and_response_loss_replays_without_writes() {
     let mut fixture = fixture().await;
     let history_len = fixture.pcr.history.events.len();
-    let write = policy_revocation_write(&mut fixture).await;
+    let mut write = policy_revocation_write(&mut fixture).await;
+    let key = SigningKey::from_bytes(&[76; 32]);
+    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let station = fixture.pcr.history.account.station_id.clone();
+    let core = recovery_policy_approval::RecoveryPolicyApprovalCore {
+        approval_id: uuid::Uuid::now_v7(),
+        account_id: fixture.pcr.history.account.clone(),
+        session_grant_ref: SessionGrantRef {
+            issuer_id: station.clone(),
+            id: SessionGrantId::new(format!("ak:session_grant:{}", uuid::Uuid::now_v7())).unwrap(),
+        },
+        device_id: fixture.pcr.history.founding_device_id.clone(),
+        holder_jkt: arkret_canonical::base64url::base64url_encode(&[43; 32]),
+        target: recovery_policy_approval::RecoveryPolicyApprovalRequestBody::for_event(
+            &write.commit.event,
+        )
+        .unwrap(),
+        issued_at: now - chrono::Duration::seconds(1),
+        expires_at: now + chrono::Duration::seconds(100),
+        verification_method: DidUrl::new(format!("{station}#account-authority")).unwrap(),
+    };
+    let verified = |core| coland_storage::VerifiedRecoveryPolicyApproval {
+        approval: arkret_signatures::recovery_policy_approval::sign_recovery_policy_approval(
+            core, &key,
+        )
+        .unwrap(),
+        verification_key: key.verifying_key().to_bytes(),
+    };
+    write.approval = Some(verified(core.clone()));
     fixture.pcr.history.events.truncate(history_len);
     fixture.pcr.history.commits.truncate(history_len);
     // A second valid publication is prepared at the same original PCR cut.
-    let conflicting = policy_revocation_write(&mut fixture).await;
+    let mut conflicting = policy_revocation_write(&mut fixture).await;
+    conflicting.approval = write.approval.clone();
     let before = footprint(&fixture).await;
+    let mut expired = write.clone();
+    expired.approval = Some(verified(
+        recovery_policy_approval::RecoveryPolicyApprovalCore {
+            issued_at: now - chrono::Duration::seconds(20),
+            expires_at: now - chrono::Duration::seconds(10),
+            ..core
+        },
+    ));
+    assert!(
+        fixture
+            .state
+            .test_persistence()
+            .recovery_policies()
+            .commit_publication(expired)
+            .await
+            .is_err()
+    );
+    assert_eq!(footprint(&fixture).await, before);
     for (table, condition) in [
         ("canonical_events", "NEW.kind='ak.policy.set'"),
         ("realm_commits", "TRUE"),
@@ -1986,6 +2035,10 @@ async fn policy_revocation_boundaries_roll_back_and_response_loss_replays_withou
         ("policy_current_states", "TRUE"),
         ("recovery_policies", "TRUE"),
         ("recovery_sessions", "NEW.state='rejected'"),
+        (
+            "event_approval_private_audit",
+            "NEW.approval_context='ak.recovery_policy_approval.signature.v1'",
+        ),
     ] {
         let mut conn = fixture.pool.get().await.unwrap();
         conn.batch_execute(&format!("CREATE FUNCTION fail_policy_boundary() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF {condition} THEN RAISE EXCEPTION 'injected policy durable boundary'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_policy_boundary BEFORE INSERT OR UPDATE ON {table} FOR EACH ROW EXECUTE FUNCTION fail_policy_boundary();")).await.unwrap();

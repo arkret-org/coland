@@ -827,6 +827,20 @@ pub trait AgentPairingPort: Send + Sync {
         &self,
         agent_id: &str,
     ) -> ServiceResult<Option<arkret_wire::AccountId>>;
+    async fn controller_agent_page(
+        &self,
+        controller: &str,
+        through: chrono::DateTime<chrono::Utc>,
+        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        limit: u16,
+    ) -> ServiceResult<Vec<AgentPairingState>>;
+    async fn put_pairing_renewal(
+        &self,
+        expected: AgentPairingState,
+        replacement: AgentPairingState,
+        outcome: &coland_storage::IdempotencyRecord,
+        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
+    ) -> ServiceResult<coland_storage::IdempotencyRecord>;
     async fn save_agent(&self, agent: AgentPairingState) -> ServiceResult<()>;
     async fn save_accepted_agent_projection(&self, agent: AgentPairingState) -> ServiceResult<()>;
     async fn commit_agent_pairing_preparation(
@@ -1974,6 +1988,30 @@ impl AgentPairingService {
         self.pairing.controller_account(agent_id).await
     }
 
+    pub async fn controller_agent_page(
+        &self,
+        controller: &str,
+        through: chrono::DateTime<chrono::Utc>,
+        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        limit: u16,
+    ) -> ServiceResult<Vec<AgentPairingState>> {
+        self.pairing
+            .controller_agent_page(controller, through, after, limit)
+            .await
+    }
+
+    pub async fn put_pairing_renewal(
+        &self,
+        expected: AgentPairingState,
+        replacement: AgentPairingState,
+        outcome: &coland_storage::IdempotencyRecord,
+        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
+    ) -> ServiceResult<coland_storage::IdempotencyRecord> {
+        self.pairing
+            .put_pairing_renewal(expected, replacement, outcome, notice)
+            .await
+    }
+
     pub async fn save_agent(&self, agent: AgentPairingState) -> ServiceResult<()> {
         self.pairing.save_agent(agent).await
     }
@@ -2541,6 +2579,17 @@ pub trait DidDocumentPort: Send + Sync {
         expected_log_url: &str,
     ) -> ServiceResult<Option<DidDocumentState>>;
     async fn log_events(&self, did: &str) -> ServiceResult<Vec<DidLogEvent>>;
+    async fn log_event_page(
+        &self,
+        _did: &str,
+        _after: Option<(u64, &str)>,
+        _through: Option<u64>,
+        _limit: u16,
+    ) -> ServiceResult<(u64, Vec<DidLogEvent>)> {
+        Err(crate::ServiceError::Internal(
+            "DID history paging is unavailable".into(),
+        ))
+    }
     async fn store_document(&self, document: DidDocumentState) -> ServiceResult<()>;
     async fn append_log_event(&self, event: DidLogEvent) -> ServiceResult<()>;
     async fn ingest_verified_history(
@@ -2986,6 +3035,18 @@ impl DidService {
     ) -> ServiceResult<Option<DidDocumentState>> {
         self.documents
             .embedded_document(local_id, expected_log_url)
+            .await
+    }
+
+    pub async fn log_event_page(
+        &self,
+        did: &str,
+        after: Option<(u64, &str)>,
+        through: Option<u64>,
+        limit: u16,
+    ) -> ServiceResult<(u64, Vec<DidLogEvent>)> {
+        self.documents
+            .log_event_page(did, after, through, limit)
             .await
     }
 

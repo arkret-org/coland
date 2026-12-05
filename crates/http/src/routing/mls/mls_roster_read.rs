@@ -401,7 +401,8 @@ async fn member_page(
     if page.records.is_empty()
         || page.records.len() > 8
         || page.page_index >= page.manifest.page_count
-        || page.next_cursor.is_some() != (page.page_index + 1 < page.manifest.page_count)
+        || page.has_more != (page.page_index + 1 < page.manifest.page_count)
+        || page.has_more != page.next_cursor.is_some()
     {
         return Err(unavailable());
     }

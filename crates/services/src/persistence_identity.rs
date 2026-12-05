@@ -721,12 +721,40 @@ impl crate::identity::AgentPairingPort for PersistenceAgentPairing {
         Ok(self.0.agents().controller_account(agent_id).await?)
     }
 
+    async fn controller_agent_page(
+        &self,
+        controller: &str,
+        through: chrono::DateTime<chrono::Utc>,
+        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        limit: u16,
+    ) -> crate::ServiceResult<Vec<crate::identity::AgentPairingState>> {
+        Ok(self
+            .0
+            .agents()
+            .page_for_controller(controller, through, after, limit)
+            .await?)
+    }
+
     async fn save_agent(
         &self,
         agent: crate::identity::AgentPairingState,
     ) -> crate::ServiceResult<()> {
         self.0.agents().put(agent).await?;
         Ok(())
+    }
+
+    async fn put_pairing_renewal(
+        &self,
+        expected: crate::identity::AgentPairingState,
+        replacement: crate::identity::AgentPairingState,
+        outcome: &coland_storage::IdempotencyRecord,
+        notice: Option<coland_storage::AccountNotificationDeltaWrite>,
+    ) -> crate::ServiceResult<coland_storage::IdempotencyRecord> {
+        Ok(self
+            .0
+            .agents()
+            .put_pairing_renewal(expected, replacement, outcome, notice)
+            .await?)
     }
 
     async fn save_accepted_agent_projection(
@@ -1702,6 +1730,20 @@ impl crate::identity::DidDocumentPort for PersistenceDidDocuments {
             .0
             .webvh()
             .get_embedded_webvh_document_by_local_id(local_id, expected_log_url)
+            .await?)
+    }
+
+    async fn log_event_page(
+        &self,
+        did: &str,
+        after: Option<(u64, &str)>,
+        through: Option<u64>,
+        limit: u16,
+    ) -> crate::ServiceResult<(u64, Vec<crate::identity::DidLogEvent>)> {
+        Ok(self
+            .0
+            .webvh()
+            .page_log_events(did, after, through, limit)
             .await?)
     }
 

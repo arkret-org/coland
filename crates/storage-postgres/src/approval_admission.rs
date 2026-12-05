@@ -223,6 +223,7 @@ fn validate_candidate_with_operation_digest<'a>(
                     .validate_approved_at(commit.committed_at)
                     .map_err(|e| error(crypt_code, e))?;
                 let original = arkret_wire::EventAdmissionSubmission {
+                    recovery_policy_approval: None,
                     mls_group_state_material: None,
                     mls_join_admission_receipt: None,
                     membership_compensation_delegation: None,

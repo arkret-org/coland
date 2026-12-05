@@ -1677,6 +1677,16 @@ fn local_commit_refusal(error: coland_services::ServiceError) -> AppError {
     }
 }
 
+fn recovery_receipt_validation_error(error: arkret_wire::WireError) -> AppError {
+    match error {
+        arkret_wire::WireError::ProtocolCode {
+            code: code @ arkret_wire::ErrorCode::DeviceReanchorAuthorityMismatch,
+            message,
+        } => AppError::from_rejection(code, message),
+        error => AppError::schema_violation(error.to_string()),
+    }
+}
+
 /// The replacement device submits the signed recovery receipt. The Station
 /// signs consecutive PCR RealmCommits for the prepared Events, then stores
 /// both Commits, session consumption and terminal result in one transaction.
@@ -1690,7 +1700,7 @@ async fn submit_recovery_unit(
 ) -> JsonResult<SecurityTransaction> {
     request
         .validate()
-        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        .map_err(recovery_receipt_validation_error)?;
     let receipt = &request.recovery_receipt;
     let canonical_request = arkret_canonical::canonical_json_bytes(
         &SecurityTransactionCreateRequestBody::Recovery(request.clone()),
@@ -1755,7 +1765,7 @@ async fn submit_recovery_unit(
             &super::session_endpoints::typed_recovery_session_state(&recovery_session)?,
             now,
         )
-        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        .map_err(recovery_receipt_validation_error)?;
     let summary = recovery_proof_summary(&recovery_session)
         .ok_or_else(|| AppError::conflict("verified proof summary unavailable"))?;
     let quorum_count = if summary.kind == RecoveryProofKind::DeviceQuorum {

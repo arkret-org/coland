@@ -423,13 +423,6 @@ impl MediaServiceEpoch {
     fn focus(&self, focus_id: &str) -> Option<&MediaProviderConfig> {
         self.foci.iter().find(|focus| focus.focus_id == focus_id)
     }
-
-    fn focus_ids(&self) -> Vec<String> {
-        self.foci
-            .iter()
-            .map(|focus| focus.focus_id.clone())
-            .collect()
-    }
 }
 
 struct MediaTokenIssueRequestBody<'a> {
@@ -668,7 +661,8 @@ async fn handle_rtc_token_with_original(
     .await?
     .allowed();
     if desired_media.2 && !allow_screen_share {
-        return Err(AppError::capability_denied(
+        return Err(crate::app_error!(
+            MediaPermissionDenied,
             "screen publish requires its current capability",
         ));
     }
@@ -783,11 +777,21 @@ async fn validate_token_join_context(
                     .ok_or_else(|| invalid("invited subject is not an Account"))?
                 || context.invitation.call_id != body.call_id
                 || context.invitation.scope_ref != current.scope_ref
-                || !media.is_subset_of(&context.invitation.media)
-                || context.invitation.expires_at <= Utc::now()
             {
                 return Err(invalid(
                     "invitation is not this exact first-contact request",
+                ));
+            }
+            if context.invitation.expires_at <= Utc::now() {
+                return Err(crate::app_error!(
+                    CallExpired,
+                    "matching invitation has expired"
+                ));
+            }
+            if !media.is_subset_of(&context.invitation.media) {
+                return Err(crate::app_error!(
+                    MediaPermissionDenied,
+                    "requested media exceeds the invitation"
                 ));
             }
             Ok(None)
@@ -938,6 +942,12 @@ async fn final_invitation_token_cut(
         if &context.invitation.scope_ref != scope {
             return Err(AppError::capability_denied("invitation scope changed"));
         }
+        if context.invitation.expires_at <= Utc::now() {
+            return Err(crate::app_error!(
+                CallExpired,
+                "matching invitation expired before token release"
+            ));
+        }
         let request = CallInvitationAdmissionRequestBody {
             invitation: context.invitation.clone(),
             envelope: context.envelope.clone(),
@@ -992,15 +1002,9 @@ fn session_focus_for_call(
     if !requested.is_empty() && media_epoch.focus(requested).is_some() {
         return Ok(requested.to_owned());
     }
-    // No committed focus and the request did not name a legal epoch focus: fall
-    // back to a deterministic default so the issuer can still mint a token for a
-    // well-formed epoch (the mismatch against `requested_focus_id` is then
-    // surfaced as `focus_mismatch` by the caller).
-    if let Some(focus_id) = media_epoch.focus_ids().into_iter().next() {
-        return Ok(focus_id);
-    }
-    Err(focus_unavailable_error(
-        "realm media_service epoch has no available foci",
+    Err(crate::app_error!(
+        SfuNotAllowed,
+        "requested focus is outside the accepted Realm media service binding",
     ))
 }
 
@@ -1030,7 +1034,9 @@ impl CallMediaCells {
             )
             .await
             .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
-            .ok_or_else(|| AppError::capability_denied("Call has no visible accepted source"))?;
+            .ok_or_else(|| {
+                crate::app_error!(CallNotFound, "Call has no visible accepted source")
+            })?;
         if matches!(
             accepted.lifecycle,
             arkret_models_collaboration::events_payloads::call::CallLifecycleState::Ended

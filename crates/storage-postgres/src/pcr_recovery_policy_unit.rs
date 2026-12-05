@@ -122,6 +122,71 @@ pub(crate) async fn current_policy(
 
 mod root_coverage;
 
+const APPROVAL_CONTEXT: &str = "ak.recovery_policy_approval.signature.v1";
+
+#[derive(QueryableByName)]
+struct UsedApproval {
+    #[diesel(sql_type = Text)]
+    accepted_commit_id: String,
+    #[diesel(sql_type = Jsonb)]
+    evidence: Value,
+}
+
+async fn used_approval(
+    conn: &mut AsyncPgConnection,
+    core: &arkret_wire::recovery_policy_approval::RecoveryPolicyApprovalCore,
+) -> Result<Option<UsedApproval>, PgTransactionError> {
+    Ok(sql_query(
+        "SELECT accepted_commit_id,evidence FROM event_approval_private_audit \
+        WHERE approval_context=$1 AND approver_did=$2 AND nonce=$3",
+    )
+    .bind::<Text, _>(APPROVAL_CONTEXT)
+    .bind::<Text, _>(core.session_grant_ref.issuer_id.as_str())
+    .bind::<Text, _>(core.approval_id.to_string())
+    .get_result::<UsedApproval>(conn)
+    .await
+    .optional()?)
+}
+
+async fn consume_approval(
+    conn: &mut AsyncPgConnection,
+    write: &RecoveryPolicyPublicationWrite,
+) -> Result<(), PgTransactionError> {
+    let Some(verified) = &write.approval else {
+        return Ok(());
+    };
+    let core = &verified.approval.core;
+    let commit = &write.commit.commit;
+    let basis = serde_json::json!({
+        "verification_method": core.verification_method,
+        "public_key": arkret_canonical::base64url::base64url_encode(&verified.verification_key)
+    });
+    let inserted = sql_query("INSERT INTO event_approval_private_audit \
+        (approval_context,approver_did,nonce,event_id,event_digest,realm_id,accepted_commit_id,evidence,accepted_basis,accepted_at) \
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE clock_timestamp() >= $11 AND clock_timestamp() < $12 \
+        ON CONFLICT (approval_context,approver_did,nonce) DO NOTHING")
+        .bind::<Text, _>(APPROVAL_CONTEXT)
+        .bind::<Text, _>(core.session_grant_ref.issuer_id.as_str())
+        .bind::<Text, _>(core.approval_id.to_string())
+        .bind::<Text, _>(core.target.event_id.as_str())
+        .bind::<Text, _>(core.target.event_digest.as_str())
+        .bind::<Text, _>(core.target.realm_id.as_str())
+        .bind::<Text, _>(commit.commit_id.as_str())
+        .bind::<Jsonb, _>(serde_json::to_value(&verified.approval).map_err(PersistenceError::database)?)
+        .bind::<Jsonb, _>(basis)
+        .bind::<Timestamptz, _>(commit.committed_at)
+        .bind::<Timestamptz, _>(core.issued_at)
+        .bind::<Timestamptz, _>(core.expires_at)
+        .execute(conn).await?;
+    if inserted == 0 {
+        return Err(rejected(
+            ConflictCode::FailedPrecondition,
+            "recovery-policy approval is expired or consumed",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn commit_recovery_policy_unit_in_connection(
     conn: &mut AsyncPgConnection,
     write: &RecoveryPolicyPublicationWrite,
@@ -210,6 +275,20 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
             "recovery policy method is not a device of this account",
         )
     })?;
+    if let Some(verified) = &write.approval {
+        let core = &verified.approval.core;
+        let exact_target =
+            arkret_wire::recovery_policy_approval::RecoveryPolicyApprovalRequestBody::for_event(
+                event,
+            )
+            .map_err(|error| rejected(ConflictCode::SchemaViolation, &error.to_string()))?;
+        if &core.account_id != account || core.device_id != signer || core.target != exact_target {
+            return Err(rejected(
+                ConflictCode::FailedPrecondition,
+                "approval does not bind the recovery policy and signer",
+            ));
+        }
+    }
 
     // Every accepted PCR writer takes this row lock before changing its head,
     // so the status cut read below cannot move before this unit commits.
@@ -254,6 +333,20 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
         };
         let stored: arkret_wire::RealmCommit = serde_json::from_value(stored)
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        if let Some(verified) = &write.approval {
+            let evidence =
+                serde_json::to_value(&verified.approval).map_err(PersistenceError::database)?;
+            let used = used_approval(conn, &verified.approval.core).await?;
+            if !used.is_some_and(|original| {
+                original.accepted_commit_id == stored.commit_id.as_str()
+                    && original.evidence == evidence
+            }) {
+                return Err(rejected(
+                    ConflictCode::DuplicateConflict,
+                    "recovery-policy replay differs from the accepted approval",
+                ));
+            }
+        }
         let record = policy_accepted_by(conn, &stored.commit_id)
             .await?
             .ok_or_else(|| {
@@ -431,6 +524,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     };
     upsert_policy_current_in_connection(conn, &record, event, commit).await?;
     insert_accepted_policy_in_connection(conn, &record, policy.revokes_recovery()).await?;
+    consume_approval(conn, write).await?;
     Ok(RecoveryPolicyPublicationOutcome::Committed(record))
 }
 

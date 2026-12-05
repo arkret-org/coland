@@ -1611,6 +1611,31 @@ pub(super) async fn persist_terminal_account_notification(
         .ok_or_else(|| {
             AppError::internal("terminal approval notification requires an Account Actor")
         })?;
+    let recipient_id = context.recipient_id.clone();
+    state
+        .deliveries()
+        .store_account_delta(
+            coland_services::delivery::StoreAccountNotificationDeltaCommand {
+                record: terminal_account_notification_delta(context, reason)?,
+            },
+        )
+        .await
+        .map_err(|error| {
+            AppError::internal(format!(
+                "terminal approval notification save failed: {error}"
+            ))
+        })?;
+    let _ = state.publish_event_notification(crate::state::EventNotification::account(
+        account_id,
+        recipient_id,
+    ));
+    Ok(())
+}
+
+pub(super) fn terminal_account_notification_delta(
+    context: AccountNotificationContext,
+    reason: arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason,
+) -> Result<coland_storage::AccountNotificationDeltaWrite, AppError> {
     let delta =
         arkret_models_collaboration::sync_frames::account_subscribe::NotificationDelta::try_new(
             arkret_models_collaboration::objects::read_receipts::NotificationIdentity::AgentApproval(
@@ -1628,30 +1653,13 @@ pub(super) async fn persist_terminal_account_notification(
         .map_err(|error| {
             AppError::internal(format!("terminal notification delta is invalid: {error}"))
         })?;
-    state
-        .deliveries()
-        .store_account_delta(
-            coland_services::delivery::StoreAccountNotificationDeltaCommand {
-                record: coland_services::delivery::AccountNotificationDeltaWrite {
-                    delta,
-                    recipient_actor_id: context.recipient_actor_id,
-                    controller_account_pk: context.controller_account_pk,
-                    recipient_id: context.recipient_id.clone(),
-                    source_account_artifact_id: context.approval_request_id.to_string(),
-                },
-            },
-        )
-        .await
-        .map_err(|error| {
-            AppError::internal(format!(
-                "terminal approval notification save failed: {error}"
-            ))
-        })?;
-    let _ = state.publish_event_notification(crate::state::EventNotification::account(
-        account_id,
-        context.recipient_id,
-    ));
-    Ok(())
+    Ok(coland_storage::AccountNotificationDeltaWrite {
+        delta,
+        recipient_actor_id: context.recipient_actor_id,
+        controller_account_pk: context.controller_account_pk,
+        recipient_id: context.recipient_id,
+        source_account_artifact_id: context.approval_request_id.to_string(),
+    })
 }
 
 /// Persist the terminal notification delta before clearing the correlation

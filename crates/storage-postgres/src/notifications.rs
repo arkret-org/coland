@@ -308,6 +308,62 @@ where
 pub struct PgNotificationStore {
     pub pool: PgPool,
 }
+pub(crate) async fn put_account_delta_in_connection(
+    conn: &mut crate::AsyncPgConnection,
+    record: AccountNotificationDeltaWrite,
+) -> PersistenceResult<()> {
+    if record.delta.id.as_str().trim().is_empty() {
+        return Err(PersistenceError::SchemaViolation(
+            "account notification delta id is empty".to_owned(),
+        ));
+    }
+    let action = encode_enum("projection_action", &record.delta.action)?;
+    let data = record
+        .delta
+        .data
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| {
+            PersistenceError::Internal(format!(
+                "account notification data is not serializable: {error}"
+            ))
+        })?;
+    sql_query(
+        "INSERT INTO notifications \
+             (id, recipient_actor_id, controller_account_pk, recipient_id, \
+              source_account_artifact_kind, source_account_artifact_id, \
+              priority, state, projection_action, projection_data, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, 'agent_runtime_approval', $5, \
+              'normal', 'unread', $6, $7, NOW(), NOW()) \
+             ON CONFLICT (controller_account_pk, recipient_id, \
+              source_account_artifact_kind, source_account_artifact_id) \
+              WHERE controller_account_pk IS NOT NULL DO UPDATE SET \
+              projection_action = EXCLUDED.projection_action, \
+              projection_data = EXCLUDED.projection_data, \
+              projection_position = CASE \
+                WHEN notifications.projection_action IS DISTINCT FROM EXCLUDED.projection_action \
+                  OR notifications.projection_data IS DISTINCT FROM EXCLUDED.projection_data \
+                THEN nextval('notification_projection_position_seq') \
+                ELSE notifications.projection_position \
+              END, \
+              updated_at = NOW()",
+    )
+    .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(
+        record.delta.id.as_str(),
+    ))
+    .bind::<Text, _>(record.recipient_actor_id.to_string())
+    .bind::<BigInt, _>(record.controller_account_pk.get())
+    .bind::<Text, _>(record.recipient_id.as_str())
+    .bind::<Text, _>(&record.source_account_artifact_id)
+    .bind::<Text, _>(&action)
+    .bind::<Nullable<Jsonb>, _>(data)
+    .execute(conn)
+    .await
+    .map(|_| ())
+    .map_err(crate::persistence_query_error)
+}
+
 #[async_trait]
 impl NotificationStore for PgNotificationStore {
     async fn put(&self, record: RecipientNotificationRecord) -> PersistenceResult<()> {
@@ -437,57 +493,8 @@ impl NotificationStore for PgNotificationStore {
         &self,
         record: AccountNotificationDeltaWrite,
     ) -> PersistenceResult<()> {
-        let mut conn = crate::pg_db(&self.pool);
-        if record.delta.id.as_str().trim().is_empty() {
-            return Err(PersistenceError::SchemaViolation(
-                "account notification delta id is empty".to_owned(),
-            ));
-        }
-        let action = encode_enum("projection_action", &record.delta.action)?;
-        let data = record
-            .delta
-            .data
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|error| {
-                PersistenceError::Internal(format!(
-                    "account notification data is not serializable: {error}"
-                ))
-            })?;
-        sql_query(
-            "INSERT INTO notifications \
-             (id, recipient_actor_id, controller_account_pk, recipient_id, \
-              source_account_artifact_kind, source_account_artifact_id, \
-              priority, state, projection_action, projection_data, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, 'agent_runtime_approval', $5, \
-              'normal', 'unread', $6, $7, NOW(), NOW()) \
-             ON CONFLICT (controller_account_pk, recipient_id, \
-              source_account_artifact_kind, source_account_artifact_id) \
-              WHERE controller_account_pk IS NOT NULL DO UPDATE SET \
-              projection_action = EXCLUDED.projection_action, \
-              projection_data = EXCLUDED.projection_data, \
-              projection_position = CASE \
-                WHEN notifications.projection_action IS DISTINCT FROM EXCLUDED.projection_action \
-                  OR notifications.projection_data IS DISTINCT FROM EXCLUDED.projection_data \
-                THEN nextval('notification_projection_position_seq') \
-                ELSE notifications.projection_position \
-              END, \
-              updated_at = NOW()",
-        )
-        .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(
-            record.delta.id.as_str(),
-        ))
-        .bind::<Text, _>(record.recipient_actor_id.to_string())
-        .bind::<BigInt, _>(record.controller_account_pk.get())
-        .bind::<Text, _>(record.recipient_id.as_str())
-        .bind::<Text, _>(&record.source_account_artifact_id)
-        .bind::<Text, _>(&action)
-        .bind::<Nullable<Jsonb>, _>(data)
-        .execute(&mut conn)
-        .await
-        .map(|_| ())
-        .map_err(crate::persistence_query_error)
+        let mut conn = pg_conn(&self.pool).await.map_err(PersistenceError::database)?;
+        put_account_delta_in_connection(&mut conn, record).await
     }
 
     async fn list_for_recipient(

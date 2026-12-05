@@ -329,6 +329,7 @@ async fn admit_mls_event_inner(
     let outcome = super::authority_self_event_unit::commit_event_unit(
         state,
         &EventAdmissionSubmission {
+            recovery_policy_approval: None,
             mls_group_state_material: None,
             mls_join_admission_receipt: None,
             membership_compensation_delegation: None,

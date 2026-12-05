@@ -4408,6 +4408,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     let publish = async |event: &arkret_wire::Event, commit: arkret_wire::RealmCommit| {
         policies
             .commit_publication(RecoveryPolicyPublicationWrite {
+                approval: None,
                 commit: tx(event.clone(), commit),
                 queued_at: at,
             })

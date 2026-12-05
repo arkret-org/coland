@@ -472,6 +472,7 @@ impl Fixture {
                 .capability_revocations
                 .iter()
                 .map(|intent| arkret_wire::EventAdmissionSubmission {
+                    recovery_policy_approval: None,
                     mls_group_state_material: None,
                     mls_join_admission_receipt: None,
                     membership_compensation_delegation: None,
@@ -493,6 +494,7 @@ impl Fixture {
                 })
                 .collect();
             let members=preview.revoke_plan.membership_removals.iter().map(|intent| arkret_wire::EventAdmissionSubmission {
+                recovery_policy_approval: None,
                 mls_group_state_material: None,
                 mls_join_admission_receipt: None,
                 membership_compensation_delegation: None,

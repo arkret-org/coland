@@ -389,8 +389,7 @@ fn path_template_matches(template: &str, actual: &str) -> bool {
 fn recovery_http_operation_requires_session_grant(method: &str, path: &str) -> bool {
     matches!(
         (method, path),
-        ("POST", "/_arkret/root/identity/recovery-policy")
-            | ("GET", "/_arkret/self/recovery-policy")
+        ("GET", "/_arkret/self/recovery-policy")
             | ("POST", "/_arkret/self/recovery-sessions")
     ) || (method == "GET"
         && path_template_matches(

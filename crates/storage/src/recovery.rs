@@ -479,6 +479,15 @@ pub trait RecoveryPolicyStore: Send + Sync {
 pub struct RecoveryPolicyPublicationWrite {
     pub commit: AuthorityCommitTransaction,
     pub queued_at: chrono::DateTime<chrono::Utc>,
+    /// Self ingress supplies verified Authority evidence. Internal policy
+    /// unit fixtures can exercise PCR validation independently.
+    pub approval: Option<VerifiedRecoveryPolicyApproval>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedRecoveryPolicyApproval {
+    pub approval: arkret_wire::recovery_policy_approval::RecoveryPolicyApproval,
+    pub verification_key: [u8; 32],
 }
 
 #[derive(Clone, Debug)]

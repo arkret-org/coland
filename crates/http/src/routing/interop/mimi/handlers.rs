@@ -1153,7 +1153,6 @@ pub(super) async fn mimi_identifiers_query(
     json_ok(MimiIdentifierQueryResponseBody {
         matches,
         proofs: Vec::new(),
-        has_more: false,
     })
 }
 

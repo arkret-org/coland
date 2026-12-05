@@ -981,17 +981,32 @@ pub(super) async fn get_sidecar(
 pub(super) async fn list_sidecars(
     aa: AuthArgs,
     realm_id: QueryParam<RealmId, false>,
-    cursor: QueryParam<String, false>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<AgentSidecarPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    let controller_account_id = arkret_wire::AccountId::new(
-        arkret_wire::DidCoreId::new(session.actor.clone())
-            .map_err(|error| AppError::internal(format!("session actor invalid: {error}")))?,
-        state.service_core_id().clone(),
-    );
+    use super::super::collection_cursor;
+    let controller_account_id =
+        crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
+            state, &session,
+        )
+        .await?;
+    let device = session.human_device_id().ok_or_else(|| {
+        AppError::capability_denied("Sidecar listing requires its controller Device")
+    })?;
+    let filter = arkret_server::cursor_filter_digest(&(
+        "ak.self.agent.sidecar.read.list.v1",
+        realm_id.as_ref().map(RealmId::as_str),
+    ))
+    .map_err(collection_cursor::cursor_error)?;
+    let context = arkret_server::CursorBindingContext::for_account(
+        &controller_account_id,
+        device.clone(),
+        filter,
+    )
+    .map_err(collection_cursor::cursor_error)?;
+    let prior = collection_cursor::position::<String>(state, req, &context).await?;
     let mut records = state
         .agent_pairings()
         .sidecars_for_controller(
@@ -1001,24 +1016,39 @@ pub(super) async fn list_sidecars(
         .await
         .map_err(|error| AppError::internal(format!("Sidecar list failed: {error}")))?;
     records.sort_by(|left, right| left.sidecar_id.cmp(&right.sidecar_id));
-    if let Some(cursor) = cursor.as_ref() {
+    if let Some((cursor, _)) = &prior {
         records.retain(|record| record.sidecar_id.as_str() > cursor.as_str());
     }
     let has_more = records.len() > SIDECAR_LIST_PAGE_SIZE;
     records.truncate(SIDECAR_LIST_PAGE_SIZE);
-    let next_cursor = has_more
-        .then(|| records.last().map(|record| record.sidecar_id.clone()))
-        .flatten()
-        .map(NonEmptyString::new)
-        .transpose()
-        .map_err(|error| AppError::internal(format!("Sidecar cursor: {error}")))?;
+    let next_position = records
+        .last()
+        .filter(|_| has_more)
+        .map(|record| record.sidecar_id.clone());
     let mut items = Vec::with_capacity(records.len());
     for record in records {
         items.push(sidecar_view(state, &record, &session).await?);
     }
+    let next_cursor = match next_position {
+        Some(position) => Some(
+            NonEmptyString::new(
+                collection_cursor::issue(
+                    state,
+                    context,
+                    position,
+                    prior.map(|(_, expiry)| expiry),
+                    Some(session.token_hash.clone()),
+                )
+                .await?,
+            )
+            .map_err(|error| AppError::internal(error.to_string()))?,
+        ),
+        None => None,
+    };
     json_ok(AgentSidecarPage {
         sidecars: items,
         next_cursor,
+        has_more,
     })
 }
 

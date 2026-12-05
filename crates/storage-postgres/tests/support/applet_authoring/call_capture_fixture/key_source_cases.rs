@@ -5,42 +5,6 @@ use coland_storage::MlsGroupCurrentStore as _;
 
 use super::*;
 
-async fn public_blob(fixture: &Fixture, realm: &RealmId, bytes: Vec<u8>) -> arkret_wire::BlobRef {
-    let sha256 = arkret_canonical::sha256_hex(&bytes);
-    let reference = arkret_wire::BlobRef::new(format!("ak:blob:sha256:{sha256}")).unwrap();
-    let storage_key = fixture.state.test_object_key_for_sha256(&sha256);
-    fixture
-        .state
-        .test_put_object(&storage_key, bytes.clone())
-        .await
-        .unwrap();
-    fixture
-        .state
-        .test_persistence()
-        .blobs()
-        .put(
-            reference.as_str(),
-            &coland_storage::BlobRecord {
-                sha256,
-                size_bytes: bytes.len() as i64,
-                storage_backend: "memory".into(),
-                storage_key,
-                media_type: "application/octet-stream".into(),
-                filename: None,
-                realm_id: Some(realm.to_string()),
-                encryption: None,
-                legal_hold: false,
-                redacted: false,
-                visibility: BlobVisibility::RealmBound,
-                uploaded_by: fixture.pcr.history.account.principal_id.to_string(),
-                created_at: chrono::Utc::now(),
-            },
-        )
-        .await
-        .unwrap();
-    reference
-}
-
 pub(super) async fn genesis(
     fixture: &Fixture,
     scope: &ScopeRef,
@@ -70,8 +34,9 @@ pub(super) async fn genesis(
             .unwrap(),
     );
     let (info, tree) = group.public_group_state_bytes().unwrap();
-    let info = public_blob(fixture, scope.realm_id(), info).await;
-    let tree = public_blob(fixture, scope.realm_id(), tree).await;
+    let material = arkret_wire::MlsGroupStateMaterial::from_bytes(&info, &tree);
+    let info = super::super::realm_actor_mls_fixture::public_material_ref(&info);
+    let tree = super::super::realm_actor_mls_fixture::public_material_ref(&tree);
     let mut event=fixture.admin_event(EventKind::MlsGenesis,scope.clone(),json!({
         "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519","group_info_ref":info,"ratchet_tree_ref":tree,
         "creator_leaf_authority":{"leaf_signature_key_base64url":arkret_canonical::base64url_encode(key.verifying_key().as_bytes()),
@@ -87,7 +52,10 @@ pub(super) async fn genesis(
     let event = fixture.sign_admin(event);
     let submission =
         arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
+            arkret_wire::EventAdmissionSubmission::with_genesis_material(
+                event.clone(),
+                material.clone(),
+            ),
         );
     let (status, outcome) = realm_native_fixture::boxed_step(|| async {
         fixture
@@ -139,20 +107,19 @@ pub(super) async fn advance(
     let envelope = group
         .self_update_commit_with_governance_binding(&binding)
         .unwrap();
-    let payload = super::super::realm_actor_mls_fixture::commit_payload(
-        fixture,
+    let (payload, material) = super::super::realm_actor_mls_fixture::commit_payload(
         group,
         previous.current_mls_commit_event_ref.clone(),
         previous.current_key_access_revision,
         &envelope,
         binding,
     )
-    .await
     .unwrap();
     let event = fixture.admin_event(EventKind::MlsCommit, scope.clone(), json!(payload));
     let submission =
         arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(
             arkret_wire::MlsCommitSubmission {
+                mls_group_state_material: Some(material.clone()),
                 approval_signatures: None,
 
                 recovery_source: None,

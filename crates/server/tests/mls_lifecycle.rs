@@ -504,19 +504,10 @@ fn blob_ref(bytes: &[u8]) -> arkret_wire::BlobRef {
     .expect("content-addressed Blob ref")
 }
 
-async fn retain_public_blob(state: &AppState, bytes: &[u8]) -> coland_storage::MlsPublicBlob {
-    let sha256 = arkret_canonical::sha256_hex(bytes);
-    let storage_key = state.test_object_key_for_sha256(&sha256);
-    state
-        .test_put_object(&storage_key, bytes.to_vec())
-        .await
-        .unwrap();
+fn public_blob(bytes: &[u8]) -> coland_storage::MlsPublicBlob {
     coland_storage::MlsPublicBlob {
         blob_ref: blob_ref(bytes),
-        sha256,
-        size_bytes: bytes.len() as i64,
-        storage_backend: "memory".to_owned(),
-        storage_key,
+        bytes: bytes.to_vec(),
     }
 }
 
@@ -912,10 +903,7 @@ async fn mls_lifecycle_body() {
     let tracker = MlsPublicGroupTracker::from_external(&group_info, &tree, group_id.as_str(), 0)
         .expect("Genesis public state");
     let genesis_state = tracker.export_state().unwrap();
-    let genesis_blobs = vec![
-        retain_public_blob(&state, &group_info).await,
-        retain_public_blob(&state, &tree).await,
-    ];
+    let genesis_blobs = vec![public_blob(&group_info), public_blob(&tree)];
     let genesis = commit_next(
         &pool,
         &join.authority_commit,
@@ -1151,10 +1139,7 @@ async fn mls_lifecycle_body() {
     public
         .verify_publication(&current_info, &current_tree)
         .unwrap();
-    let public_blobs = vec![
-        retain_public_blob(&state, &current_info).await,
-        retain_public_blob(&state, &current_tree).await,
-    ];
+    let public_blobs = vec![public_blob(&current_info), public_blob(&current_tree)];
     let leaf =
         |leaf: arkret_mls::MlsPublicEndpointLeaf| coland_storage::MlsProposalLeafProvenance {
             leaf_index: leaf.leaf_index,

@@ -55,6 +55,7 @@ impl MlsRequest {
         let submission = &forward.mls_submission;
         let original =
             SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+                mls_group_state_material: Some(forward.mls_group_state_material.clone()),
                 commit_event: submission.commit_event.clone(),
                 welcomes: submission.welcomes.clone(),
                 idempotency_key: submission.idempotency_key,
@@ -360,6 +361,9 @@ mod tests {
         )
         .unwrap();
         let submission = MlsCommitSubmission {
+            mls_group_state_material: Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
+                &info, &tree,
+            )),
             commit_event: authored.into_event(),
             welcomes: Vec::new(),
             idempotency_key: serde_json::from_value(serde_json::json!(

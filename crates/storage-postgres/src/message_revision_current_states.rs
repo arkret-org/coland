@@ -266,34 +266,12 @@ async fn commit_message_create_current_state_in_connection_inner(
             ));
         }
     }
-    let mimi = payload.get("mimi_provenance");
-    let mut carrier = payload.clone();
-    if mimi.is_some() {
-        carrier
-            .as_object_mut()
-            .ok_or_else(|| conflict("invalid MIMI carrier"))?
-            .remove("mimi_provenance");
-        carrier
-            .as_object_mut()
-            .expect("object checked")
-            .remove("metadata");
-    }
-    let mls_carrier = supported_mls_carrier(&carrier);
+    let mls_carrier = supported_mls_carrier(&payload);
     let poll = crate::poll_state::supported_plaintext_poll(&payload);
-    if !mls_carrier && !supported_plain_text(&carrier) && poll.is_none() {
+    if !mls_carrier && !supported_plain_text(&payload) && poll.is_none() {
         return Err(conflict("Message carrier needs a dedicated authority cut"));
     }
-    let mut attributed = event.clone();
-    if let Some(provenance) = mimi {
-        attributed.actor_id = serde_json::from_value(
-            provenance
-                .get("attributed_sender_actor_id")
-                .cloned()
-                .ok_or_else(|| conflict("MIMI sender missing"))?,
-        )
-        .map_err(PersistenceError::database)?;
-    }
-    let admitted_actor = &attributed.actor_id;
+    let admitted_actor = &event.actor_id;
     let root = diesel::sql_query(
         "SELECT r.controller_actor_id,r.authority_event_ref FROM realm_authority_root_current_states r \
          JOIN realm_commits c ON c.commit_id=r.current_commit_id \
@@ -317,12 +295,7 @@ async fn commit_message_create_current_state_in_connection_inner(
     // controller through its effective `ak.realm.owner`.
     let (cut, accepted_approvals) =
         crate::realm_authorization_cut::authorize_message_create_in_connection(
-            conn,
-            event,
-            &attributed,
-            commit,
-            prepared,
-            forwarded,
+            conn, event, commit, prepared, forwarded,
         )
         .await?;
 
@@ -363,10 +336,7 @@ async fn commit_message_create_current_state_in_connection_inner(
     .await?;
     require_active_discussion_strand(conn, &event.realm_id, &typed.strand_id, &event.scope_ref)
         .await?;
-    if mimi.is_none() {
-        crate::message_interactions::require_message_actor(conn, event, commit.committed_at)
-            .await?;
-    }
+    crate::message_interactions::require_message_actor(conn, event, commit.committed_at).await?;
     crate::message_interactions::require_poll_content_in_connection(conn, event, commit, &typed)
         .await?;
     crate::message_interactions::require_reply_and_mentions_in_connection(
@@ -500,7 +470,6 @@ async fn admit_sidecar_message(
             .encrypted_metadata
             .as_ref()
             .is_some_and(|metadata| metadata.content_type != MESSAGE_METADATA_MLS_CONTENT_TYPE)
-        || event.payload.contains_key("mimi_provenance")
     {
         return Err(conflict(
             "private Message requires the registered encrypted carriers",
@@ -845,8 +814,7 @@ pub(crate) async fn message_is_redacted(
 }
 
 /// The shared carrier rules of a Message revise or redact: a directly
-/// authored Realm-scope Event on the Realm stream, outside the MIMI facade
-/// branch (whose `service_attested` admission has its own ingress).
+/// authored Realm-scope Event on the Realm stream.
 pub(crate) fn require_message_write_carrier(
     event: &arkret_wire::Event,
     commit: &arkret_wire::RealmCommit,
@@ -854,9 +822,6 @@ pub(crate) fn require_message_write_carrier(
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     require_message_source_stream(event, commit)?;
-    if event.payload.contains_key("mimi_provenance") {
-        return Err(conflict("Message carrier needs a dedicated authority cut"));
-    }
     // A Realm actor's own Device retains its Applet marker. Its native
     // producer guard and Service grant chain are checked by the enclosing
     // unit; the marker must not turn a direct author into a Service proxy.

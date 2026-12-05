@@ -23,7 +23,7 @@ pub(crate) async fn origin_entry(
     let account = event
         .actor_id
         .as_account_id()
-        .ok_or_else(|| invalid("requires a Human"))?;
+        .ok_or_else(|| invalid("requires an Account"))?;
     let (inv, ..) = super::local_rekey::native_inventory(conn, event, r).await?;
     let entry = inv
         .entries
@@ -103,10 +103,24 @@ pub(crate) async fn freeze_source(
         .actor_id
         .as_account_id()
         .ok_or_else(|| invalid("requires a native Account"))?;
-    crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
+    if matches!(
+        recovery.replacement.endpoint,
+        arkret_wire::MlsWelcomeRecipientEndpoint::Device { .. }
+    ) {
+        crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
+    }
+    // Agent Runtime pairing is checked against the prepared inventory in origin_entry.
     crate::managed_forward_source::lock_source(conn, event).await?;
     let entry = origin_entry(conn, event, recovery).await?;
-    let (info, tree) = public.decode_for_event(event).map_err(invalid)?;
+    let (info, tree) =
+        public
+            .decode_for_event(event)
+            .map_err(|error| match error.error_code() {
+                Some(arkret_wire::ErrorCode::DigestMismatch) => {
+                    PersistenceError::Conflict(format!("digest_mismatch: {error}"))
+                }
+                _ => PersistenceError::SchemaViolation(error.to_string()),
+            })?;
     let published = arkret_mls::MlsPublicGroupTracker::from_external(
         &info,
         &tree,
@@ -117,7 +131,20 @@ pub(crate) async fn freeze_source(
             .as_str(),
         payload.next_epoch(),
     )
-    .map_err(invalid)?;
+    .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    published
+        .verify_publication(&info, &tree)
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    if published
+        .governance_binding()
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
+        != *payload.governance_binding()
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "published MLS binding differs from signed recovery Commit".into(),
+        )
+        .into());
+    }
     let leaves = published.leaves().map_err(invalid)?;
     let own: Vec<_> = leaves
         .iter()
@@ -161,7 +188,7 @@ pub(crate) async fn freeze_source(
         ON CONFLICT(event_pk) DO UPDATE SET recovery_source_json=COALESCE(authority_forward_attempts.recovery_source_json,EXCLUDED.recovery_source_json)
         WHERE authority_forward_attempts.original_submission_json=EXCLUDED.original_submission_json RETURNING recovery_source_json AS payload")
         .bind::<Timestamptz,_>(now).bind::<Jsonb,_>(json!(original)).bind::<Jsonb,_>(json!(candidate)).bind::<Jsonb,_>(json!(event))
-        .get_result::<JsonPayloadRow>(conn).await.optional()?.ok_or_else(||invalid("intent differs from frozen original"))?;
+        .get_result::<JsonPayloadRow>(conn).await.optional()?.ok_or_else(||PersistenceError::Conflict("duplicate_conflict: recovery intent differs from its frozen original".into()))?;
     Ok(serde_json::from_value(row.payload).map_err(invalid)?)
 }
 
@@ -181,7 +208,7 @@ pub(super) async fn governor_entry(
         )
         .await?
     {
-        return Err(invalid("requires the currently joined Human"));
+        return Err(invalid("requires the currently joined Account"));
     }
     let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
     let group = crate::mls_group_current_states::locked_group(conn, &key)

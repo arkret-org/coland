@@ -81,6 +81,7 @@ fn batch(
         events: vec![request],
         realm_organization_proof: Some(proof),
         event_approvals: None,
+        mimi_mapping: None,
         applet_authoring_preview: None,
         agent_membership_cascade: None,
     }

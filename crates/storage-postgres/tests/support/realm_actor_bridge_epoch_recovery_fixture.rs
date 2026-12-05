@@ -189,7 +189,8 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
         &provision,
         true,
         &native.archive,
-    );
+    )
+    .await;
     let create = authority_admission_create(&actor, &actor_signer);
     let (status, value) =
         boxed_step(|| authority_admission_send(fixture, &native.package, &create)).await;

@@ -878,6 +878,9 @@ CREATE TABLE public.audit_logs (
     )
 );
 
+CREATE UNIQUE INDEX audit_logs_mimi_mapping_event_idx ON public.audit_logs ((payload->>'arkret_event_id'))
+    WHERE action = 'mimi.content_mapping';
+
 CREATE INDEX audit_logs_action_idx ON public.audit_logs USING btree (action);
 
 CREATE INDEX audit_logs_actor_idx ON public.audit_logs USING btree (actor_id, created_at);
@@ -894,6 +897,7 @@ CREATE TABLE public.blobs (
     size_bytes bigint NOT NULL,
     storage_backend text NOT NULL,
     storage_key text NOT NULL,
+    mls_public_bytes bytea CHECK (octet_length(mls_public_bytes) BETWEEN 1 AND 4194304),
     payload jsonb DEFAULT '{"encryption":null}'::jsonb NOT NULL,
     legal_hold boolean DEFAULT false NOT NULL,
     redacted boolean DEFAULT false NOT NULL,

@@ -384,7 +384,7 @@ async fn realm_creation_uniqueness_refuses_new_originals(
         assert_ne!(candidate.actor_id, winner.actor_id);
         let mut value = json!(candidate);
         value.as_object_mut().unwrap().remove("control_signature");
-        value["request_id"] = json!(uuid::Uuid::now_v7().simple().to_string());
+        value["request_id"] = json!(arkret_wire::new_prefixed_uuid7("ak:request:"));
         value["external_ref"]["external_id"] = json!(format!("unique-{}", uuid::Uuid::now_v7()));
         if conflict == "external" {
             value["external_ref"] = json!(winner.external_ref);
@@ -439,7 +439,11 @@ async fn realm_creation_uniqueness_refuses_new_originals(
         );
         assert_eq!(
             problem["type"],
-            "https://arkret.org/problems/failed_precondition"
+            if conflict == "request" {
+                "https://arkret.org/problems/duplicate_conflict"
+            } else {
+                "https://arkret.org/problems/failed_precondition"
+            }
         );
         assert!(
             fixture
@@ -712,7 +716,7 @@ async fn realm_creation_quota_exhaustion(
     );
     let mut value = json!(candidate);
     value.as_object_mut().unwrap().remove("control_signature");
-    value["request_id"] = json!(uuid::Uuid::now_v7().simple().to_string());
+    value["request_id"] = json!(arkret_wire::new_prefixed_uuid7("ak:request:"));
     value["external_ref"]["external_id"] = json!(format!("quota-second-{}", uuid::Uuid::now_v7()));
     let transcript: RealmActorCreationTranscript = serde_json::from_value(value.clone()).unwrap();
     value["control_signature"] = json!(

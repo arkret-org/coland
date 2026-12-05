@@ -1561,6 +1561,7 @@ mls_state: None, welcomes: vec![], recipient_queue_capacity: 0 },
             events: batch,
             realm_organization_proof: None,
             event_approvals: None,
+            mimi_mapping: None,
             applet_authoring_preview: None,
             agent_membership_cascade: None,
         })

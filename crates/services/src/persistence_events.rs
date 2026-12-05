@@ -586,17 +586,6 @@ impl crate::events::AppletPort for PersistenceEventReader {
     ) -> crate::ServiceResult<crate::events::AppletAuthoringPreviewState> {
         Ok(self.0.applets().issue_authoring_preview(candidate).await?)
     }
-
-    async fn current_applet_authoring_preview(
-        &self,
-        subject_key: &str,
-    ) -> crate::ServiceResult<Option<crate::events::AppletAuthoringPreviewState>> {
-        Ok(self
-            .0
-            .applets()
-            .current_authoring_preview(subject_key)
-            .await?)
-    }
 }
 
 #[async_trait::async_trait]
@@ -1173,6 +1162,7 @@ impl crate::events::EventCommitPort for PersistenceEventCommitter {
                     .collect(),
                 realm_organization_proof: command.realm_organization_proof,
                 event_approvals: command.event_approvals,
+                mimi_mapping: command.mimi_mapping,
                 applet_authoring_preview: command.applet_authoring_preview,
                 agent_membership_cascade: command.agent_membership_cascade,
             })

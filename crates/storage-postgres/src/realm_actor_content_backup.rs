@@ -136,7 +136,7 @@ pub(crate) async fn require_recipient_original(
                     "recipient differs from accepted creation declaration",
                 ));
             }
-            arkret_identity::verify_realm_actor_initial_resolution(
+            arkret_identity::verify_realm_actor_creation_identity(
                 &payload,
                 original.commit.committed_at,
             )

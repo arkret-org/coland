@@ -466,7 +466,8 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         &arkret_wire::GrantId::from_event_id(&provision.event_id),
         false,
         &service.archive,
-    );
+    )
+    .await;
     let pending = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
@@ -642,7 +643,8 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
         &arkret_wire::GrantId::from_event_id(&wrong_source.event_id),
         false,
         &service.archive,
-    );
+    )
+    .await;
     let original = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
@@ -744,7 +746,8 @@ pub(super) async fn policy_blocks_fresh_native_join(
         &arkret_wire::GrantId::from_event_id(&creation.event_id),
         false,
         manager_archive,
-    );
+    )
+    .await;
     let event = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
@@ -932,7 +935,8 @@ pub(super) async fn admission_native_endpoint(
         &arkret_wire::GrantId::from_event_id(&source("ak.applet.ghost.provision").event_id),
         false,
         manager_archive,
-    );
+    )
+    .await;
     let create = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,

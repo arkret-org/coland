@@ -470,10 +470,6 @@ pub trait AppletPort: Send + Sync {
         &self,
         candidate: AppletAuthoringPreviewState,
     ) -> ServiceResult<AppletAuthoringPreviewState>;
-    async fn current_applet_authoring_preview(
-        &self,
-        subject_key: &str,
-    ) -> ServiceResult<Option<AppletAuthoringPreviewState>>;
     async fn pending_applet_authoring_completions(
         &self,
         _limit: u32,
@@ -569,6 +565,7 @@ pub struct CommitAcceptedEventBatchCommand {
     pub events: Vec<CommitAcceptedEventCommand>,
     pub realm_organization_proof: Option<coland_storage::RealmOrganizationProofCommit>,
     pub event_approvals: Option<coland_storage::EventApprovalCommit>,
+    pub mimi_mapping: Option<coland_storage::MimiMappingCommit>,
     pub applet_authoring_preview: Option<CommitAppletAuthoringPreview>,
     pub agent_membership_cascade: Option<coland_storage::AgentMembershipCascadeCommit>,
 }
@@ -1034,14 +1031,6 @@ impl EventQueryService {
             .await
     }
 
-    pub async fn current_applet_authoring_preview(
-        &self,
-        subject_key: &str,
-    ) -> ServiceResult<Option<AppletAuthoringPreviewState>> {
-        self.applets
-            .current_applet_authoring_preview(subject_key)
-            .await
-    }
     pub async fn issue_widget_token(
         &self,
         record: coland_storage::AppletWidgetTokenRecord,

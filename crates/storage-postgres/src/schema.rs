@@ -256,6 +256,7 @@ diesel::table! {
         size_bytes -> Int8,
         storage_backend -> Text,
         storage_key -> Text,
+        mls_public_bytes -> Nullable<Bytea>,
         payload -> Jsonb,
         legal_hold -> Bool,
         redacted -> Bool,

@@ -61,7 +61,9 @@ impl coland_storage::RecoveryInventoryPublicMaterial for AppState {
         &self,
         blob: &coland_storage::BlobRecord,
     ) -> coland_storage::PersistenceResult<Option<Vec<u8>>> {
-        if blob.storage_backend != self.deliveries().object_storage_backend_name() {
+        if blob.storage_backend != coland_storage::MLS_PUBLIC_STORAGE_BACKEND
+            && blob.storage_backend != self.deliveries().object_storage_backend_name()
+        {
             return Ok(None);
         }
         let bytes = self

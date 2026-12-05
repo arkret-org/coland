@@ -186,10 +186,105 @@ pub(super) fn beneficiary(request: &ManagementReviewRequestBody) -> PersistenceR
     Ok(creation_target(request)?.1.actor_id)
 }
 
-pub(super) fn deadline(request: &ManagementReviewRequestBody) -> Option<DateTime<Utc>> {
-    creation_target(request)
-        .ok()
-        .map(|(_, candidate)| candidate.expires_at)
+/// The Realm lock serializes the private review ledger with first acceptance.
+pub(super) async fn require_creation_original(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    candidate: &RealmActorCreatePayload,
+) -> PersistenceResult<()> {
+    let conflict = sql_query(
+        "SELECT to_jsonb(EXISTS(
+           SELECT 1 FROM realm_actor_creations WHERE realm_id=$1 AND applet_id=$2
+             AND request_id=$3 AND event_id<>$4
+           UNION ALL
+           SELECT 1 FROM management_review_requests WHERE realm_id=$1
+             AND management_operation IN ('create_bot','map_ghost')
+             AND request_body#>>'{target,event,payload,applet_id}'=$2
+             AND request_body#>>'{target,event,payload,request_id}'=$3 AND target_digest<>$5
+         )) AS value",
+    )
+    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(candidate.applet_id.as_str())
+    .bind::<Text, _>(candidate.request_id.as_str())
+    .bind::<Text, _>(event.event_id.as_str())
+    .bind::<Text, _>(arkret_canonical::canonical_sha256(event).map_err(invalid)?)
+    .get_result::<JsonRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if conflict.value == true {
+        return Err(refused(
+            "duplicate_conflict",
+            "creation request is already bound to another signed Event",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_creation_preview(
+    conn: &mut AsyncPgConnection,
+    candidate: &RealmActorCreatePayload,
+    at: DateTime<Utc>,
+) -> PersistenceResult<()> {
+    let invalid_preview = || {
+        refused(
+            "failed_precondition",
+            "creation requires an unexpired candidate and matching issued preview",
+        )
+    };
+    let mut basis = if let Some(external) = &candidate.external_ref {
+        json!({"purpose":"provision_ghost", "external_ref":external})
+    } else {
+        json!({"purpose":"provision_bot", "request_id":candidate.request_id})
+    };
+    basis["applet_id"] = json!(candidate.applet_id);
+    basis["effective_scope"] = json!(candidate.creation_scope);
+    basis["registration_event_ref"] = json!(candidate.registration_ref);
+    basis["authorization_ref"] = json!(candidate.creation_authorization_ref);
+    basis["service_id"] = json!(candidate.service_id);
+    // The signed ledger moves with the Realm at handoff. Match the governor's
+    // original issuance at control-signing time, including a since superseded row.
+    let row = sql_query(
+        "SELECT signed_request AS value FROM applet_authoring_previews
+         WHERE issued_at <= $1 AND expires_at > $2
+           AND (superseded_at IS NULL OR superseded_at > $1)
+           AND signed_request->'basis' @> $3
+         ORDER BY issued_at DESC LIMIT 1 FOR SHARE",
+    )
+    .bind::<Timestamptz, _>(candidate.control_signature.created_at)
+    .bind::<Timestamptz, _>(at)
+    .bind::<Jsonb, _>(basis)
+    .get_result::<JsonRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .ok_or_else(invalid_preview)?;
+    let preview: arkret_models_integration::AppletManagedActorAuthoringRequest =
+        serde_json::from_value(row.value).map_err(invalid)?;
+    preview.validate_bindings().map_err(invalid)?;
+    if preview
+        .basis
+        .ghost()
+        .is_some_and(|b| b.existing_managed_actor.is_some())
+    {
+        return Err(invalid_preview());
+    }
+    Ok(())
+}
+
+pub(super) async fn require_fresh_creation_preview(
+    conn: &mut AsyncPgConnection,
+    request: &ManagementReviewRequestBody,
+    at: DateTime<Utc>,
+) -> PersistenceResult<()> {
+    let (event, candidate) = creation_target(request)?;
+    require_creation_original(conn, event, &candidate).await?;
+    if at >= candidate.expires_at {
+        return Err(refused(
+            "failed_precondition",
+            "creation candidate expired before review registration",
+        ));
+    }
+    require_creation_preview(conn, &candidate, at).await
 }
 
 pub(super) async fn lock(
@@ -228,7 +323,7 @@ pub(super) async fn pins(
     )
     .await?;
     cut.require_open_lifecycle(event)?;
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, at).map_err(invalid)?;
+    arkret_identity::verify_realm_actor_creation_identity(&candidate, at).map_err(invalid)?;
     let signer = crate::managed_message_actor::prepare_applet_producer_in_connection(
         conn,
         event,

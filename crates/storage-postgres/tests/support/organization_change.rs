@@ -99,6 +99,7 @@ pub(crate) fn approve_event(
         .collect::<Vec<_>>();
     votes.sort_by_key(|vote| arkret_canonical::canonical_json_string(&vote.input).unwrap());
     EventAdmissionSubmission {
+        mls_group_state_material: None,
         mls_join_admission_receipt: None,
         membership_compensation_delegation: None,
         event,

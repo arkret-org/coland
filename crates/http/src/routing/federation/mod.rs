@@ -12,6 +12,7 @@ pub mod outbox;
 pub mod outbox_operator;
 
 mod signature;
+pub(in crate::routing) use signature::verifying_key_for_service_id;
 pub(crate) mod well_known;
 mod wire;
 

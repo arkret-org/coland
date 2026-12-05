@@ -900,9 +900,10 @@ pub(crate) async fn request_in_connection(
         .min()
         .ok_or_else(hidden)?
         .min(86400);
-    let expires_at = applet::deadline(request)
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
-        .min(at + chrono::Duration::seconds(i64::try_from(lifetime).map_err(invalid)?));
+    if applet::creation(request) {
+        applet::require_fresh_creation_preview(conn, request, at).await?;
+    }
+    let expires_at = at + chrono::Duration::seconds(i64::try_from(lifetime).map_err(invalid)?);
     let target_digest = request
         .target
         .canonical_target_digest()
@@ -1643,6 +1644,9 @@ pub(crate) async fn prepare_admission_in_connection(
     at: DateTime<Utc>,
     producer: Option<&coland_storage::SelfProducerCommitGuard>,
 ) -> PersistenceResult<Option<ReviewAdmission>> {
+    if let Some(candidate) = crate::realm_actor_control::creation(event)? {
+        applet::require_creation_original(conn, event, &candidate).await?;
+    }
     if !prepared.is_some_and(|p| {
         p.methods.iter().any(|m| {
             matches!(
@@ -1654,6 +1658,27 @@ pub(crate) async fn prepare_admission_in_connection(
         if event.kind == EventKind::RealmActorCreate {
             let (_, decision) = applet::select_current_creation(conn, event, at).await?;
             if !decision.review_requirements.is_empty() {
+                let candidate = crate::realm_actor_control::creation(event)?.ok_or_else(hidden)?;
+                if at >= candidate.expires_at {
+                    let pending = sql_query(
+                        "SELECT to_jsonb(EXISTS(SELECT 1 FROM management_review_requests
+                         WHERE realm_id=$1 AND target_digest=$2 AND created_at<$3
+                           AND status IN ('pending','approved') AND expires_at>$4)) AS value",
+                    )
+                    .bind::<Text, _>(event.realm_id.as_str())
+                    .bind::<Text, _>(arkret_canonical::canonical_sha256(event).map_err(invalid)?)
+                    .bind::<Timestamptz, _>(candidate.expires_at)
+                    .bind::<Timestamptz, _>(at)
+                    .get_result::<JsonRow>(&mut *conn)
+                    .await
+                    .map_err(PersistenceError::database)?;
+                    if pending.value != true {
+                        return Err(refused(
+                            "failed_precondition",
+                            "creation candidate expired before acceptance or review registration",
+                        ));
+                    }
+                }
                 return Err(refused(
                     "approval_required",
                     "creation requires its current private management decision",

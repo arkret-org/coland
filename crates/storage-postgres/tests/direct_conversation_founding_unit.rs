@@ -3195,6 +3195,15 @@ fn with_group(
     epoch: u64,
     principals: &[&ActorId],
 ) -> coland_storage::EventCommitRequest {
+    let publications = if base.is_some() {
+        let signed = &request.authority_commit.event.payload;
+        let commit =
+            arkret_canonical::base64url_decode(signed["commit_base64url"].as_str().unwrap())
+                .unwrap();
+        [commit.clone(), commit]
+    } else {
+        [b"group-info".to_vec(), b"ratchet-tree".to_vec()]
+    };
     request.authority_commit.mls_state = Some(coland_storage::MlsStateInstallation {
         recovery_source: None,
         effective_scope: request.authority_commit.event.scope_ref.clone(),
@@ -3206,18 +3215,13 @@ fn with_group(
         public_state: format!("public-state-{epoch}").into_bytes(),
         member_principals: principals.iter().map(|actor| (*actor).clone()).collect(),
         consumed_proposals: Vec::new(),
-        public_blobs: if base.is_some() {
-            let sha256 = format!("{epoch:064x}");
-            vec![coland_storage::MlsPublicBlob {
-                blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:sha256:{sha256}")).unwrap(),
-                sha256: sha256.clone(),
-                size_bytes: 11,
-                storage_backend: "local".to_owned(),
-                storage_key: format!("sha256/{sha256}"),
-            }]
-        } else {
-            Vec::new()
-        },
+        public_blobs: publications
+            .into_iter()
+            .map(|bytes| coland_storage::MlsPublicBlob {
+                blob_ref: arkret_wire::BlobRef::from_bytes(&bytes),
+                bytes,
+            })
+            .collect(),
     });
     request
 }
@@ -3251,8 +3255,8 @@ fn mls_genesis_payload(
 ) -> serde_json::Value {
     serde_json::json!({
         "cipher_suite": "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-        "group_info_ref": format!("ak:blob:sha256:{}", "3".repeat(64)),
-        "ratchet_tree_ref": format!("ak:blob:sha256:{}", "4".repeat(64)),
+        "group_info_ref": arkret_wire::BlobRef::from_bytes(b"group-info"),
+        "ratchet_tree_ref": arkret_wire::BlobRef::from_bytes(b"ratchet-tree"),
         "creator_leaf_authority": pair.founder_leaf_authority,
         "governance_binding":
             arkret_models_crypto::MlsGovernanceBindingPayload::realm(realm_id.clone(), None, 0, 0, 0)
@@ -4176,18 +4180,9 @@ async fn participant_authority_scenario() {
             ))
             .unwrap()
         };
-        let public_blob = |bytes: &[u8]| {
-            let sha256 = arkret_canonical::sha256_digest(bytes)
-                .strip_prefix("sha256:")
-                .unwrap()
-                .to_owned();
-            coland_storage::MlsPublicBlob {
-                blob_ref: blob_ref(bytes),
-                sha256: sha256.clone(),
-                size_bytes: i64::try_from(bytes.len()).unwrap(),
-                storage_backend: "local".to_owned(),
-                storage_key: format!("sha256/{sha256}"),
-            }
+        let public_blob = |bytes: &[u8]| coland_storage::MlsPublicBlob {
+            blob_ref: blob_ref(bytes),
+            bytes: bytes.to_vec(),
         };
         let mut genesis_payload = mls_genesis_payload(&pair, &realm_id, at);
         genesis_payload["group_info_ref"] = serde_json::to_value(blob_ref(&group_info)).unwrap();

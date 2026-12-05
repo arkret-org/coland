@@ -493,16 +493,9 @@ async fn pending_agent_handshake_reads(
                 public_blobs: Vec::new(),
             };
             let public_blob = |bytes: &[u8]| {
-                let sha256 = arkret_canonical::sha256_digest(bytes)
-                    .strip_prefix("sha256:")
-                    .unwrap()
-                    .to_owned();
                 coland_storage::MlsPublicBlob {
-                    blob_ref: blob(bytes),
-                    size_bytes: i64::try_from(bytes.len()).unwrap(),
-                    storage_backend: "local".to_owned(),
-                    storage_key: format!("sha256/{sha256}"),
-                    sha256,
+                blob_ref: blob(bytes),
+                bytes: bytes.to_vec(),
                 }
             };
             let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -2274,11 +2267,9 @@ async fn consumed_sidecar_agent_scenario(
                 .collect(),
             public_blobs: [&add_info, &add_tree].into_iter().map(|bytes| {
                 let digest = arkret_canonical::sha256_digest(bytes);
-                let sha256 = digest.trim_start_matches("sha256:").to_owned();
                 coland_storage::MlsPublicBlob {
-                    blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
-                    size_bytes: bytes.len() as i64, storage_backend: "local".into(),
-                    storage_key: format!("sha256/{sha256}"), sha256,
+                blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
+                bytes: bytes.to_vec(),
                 }
             }).collect(),
         });
@@ -2403,6 +2394,7 @@ async fn consumed_sidecar_agent_scenario(
                 pool: origin_pool.clone(),
             };
             let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+    mls_group_state_material: None,
     approval_signatures: None,
 
     recovery_source: None,
@@ -4216,8 +4208,8 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
         &controller.principal_id,
         serde_json::json!({
             "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-            "group_info_ref":format!("ak:blob:sha256:{}", "3".repeat(64)),
-            "ratchet_tree_ref":format!("ak:blob:sha256:{}", "4".repeat(64)),
+            "group_info_ref":arkret_wire::BlobRef::from_bytes(b"group-info"),
+            "ratchet_tree_ref":arkret_wire::BlobRef::from_bytes(b"ratchet-tree"),
             "creator_leaf_authority":{
                 "leaf_signature_key_base64url":arkret_canonical::base64url_encode(
                     ed25519_dalek::SigningKey::from_bytes(&principal.history.founding_device_signing_seed).verifying_key().as_bytes()),
@@ -4241,7 +4233,13 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
             controller.clone(),
         )]),
         consumed_proposals: Vec::new(),
-        public_blobs: Vec::new(),
+        public_blobs: [b"group-info".as_slice(), b"ratchet-tree".as_slice()]
+            .into_iter()
+            .map(|bytes| coland_storage::MlsPublicBlob {
+                blob_ref: arkret_wire::BlobRef::from_bytes(bytes),
+                bytes: bytes.to_vec(),
+            })
+            .collect(),
     });
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let group = ordinary_realm::source_request(&pool, group).await;
@@ -5360,13 +5358,9 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
             .into_iter()
             .map(|bytes| {
                 let digest = arkret_canonical::sha256_digest(&bytes);
-                let sha256 = digest.strip_prefix("sha256:").unwrap().to_owned();
                 coland_storage::MlsPublicBlob {
                     blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
-                    sha256: sha256.clone(),
-                    size_bytes: bytes.len() as i64,
-                    storage_backend: "local".into(),
-                    storage_key: format!("sha256/{sha256}"),
+                    bytes: bytes.to_vec(),
                 }
             })
             .collect();
@@ -7631,6 +7625,7 @@ async fn management_review_atomic_join_scenario(
             }),
             events: vec![attempt],
             realm_organization_proof: None,
+            mimi_mapping: None,
             applet_authoring_preview: None,
             agent_membership_cascade: None,
         };
@@ -7772,6 +7767,7 @@ async fn management_review_atomic_join_scenario(
             events: vec![attempt],
             event_approvals: Some(prepared),
             realm_organization_proof: None,
+            mimi_mapping: None,
             applet_authoring_preview: None,
             agent_membership_cascade: None,
         };
@@ -7811,6 +7807,7 @@ async fn management_review_atomic_join_scenario(
             methods: vec![vote.clone()],
         }),
         realm_organization_proof: None,
+        mimi_mapping: None,
         applet_authoring_preview: None,
         agent_membership_cascade: None,
     };
@@ -8136,6 +8133,7 @@ async fn management_review_atomic_join_scenario(
         }),
         events: vec![execution_public],
         realm_organization_proof: None,
+        mimi_mapping: None,
         applet_authoring_preview: None,
         agent_membership_cascade: None,
     };
@@ -12568,10 +12566,7 @@ async fn owned_consumer_queue_later_welcome(
             .collect(),
         public_blobs: vec![coland_storage::MlsPublicBlob {
             blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:sha256:{sha256}")).unwrap(),
-            size_bytes: tree.len() as i64,
-            storage_backend: "local".into(),
-            storage_key: format!("sha256/{sha256}"),
-            sha256,
+            bytes: tree.to_vec(),
         }],
     });
     let placeholder = arkret_wire::DetachedObjectSignature {

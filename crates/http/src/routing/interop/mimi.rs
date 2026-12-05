@@ -1,19 +1,7 @@
 //! MIMI (Messaging Layer Interop) provider-facade handlers.
 //!
-//! Surfaces under `/_arkret/open/mimi/*` plus the well-known
-//! `mimi-protocol-directory`. Writes from the MIMI side use their
-//! operation-specific durable-effect contract:
-//!
-//!   * `POST /mimi/strands/{strand_id}/messages` -> emits a `MessageRecord` + a `ak.message.create`
-//!     projection event so the MIMI ingress shows up on the canonical Arkret timeline.
-//!   * `POST /mimi/strands/{strand_id}/update` -> emits a `ak.mimi.room_binding` projection event
-//!     whenever the update body carries a `room_binding` block.
-//!   * `POST /mimi/strands/{strand_id}/notify` requires a real provider delivery consumer;
-//!     unavailable delivery never creates an Event or a fake ACK.
-//!
-//! Canonical message-ingress Events carry `payload.mimi_provenance` metadata
-//! (provider id, original MIMI envelope hash, MIMI message id) so the receiver
-//! can distinguish MIMI ingress from a native signed Move.
+//! The signed room transport carries the original participant Event. The governor
+//! admits it together with a facade-signed receipt in controlled audit storage.
 
 use arkret_identifiers::{EventId, Hash};
 use arkret_models_collaboration::events_payloads::consent::ConsentPeer;
@@ -25,14 +13,13 @@ use arkret_models_collaboration::mimi_operations::{
     MimiUpdateConsentRequestBody, MimiUpdateConsentResponseBody,
 };
 use arkret_models_collaboration::objects::mimi::{
-    MimiCiphertext, MimiConsentPurpose, MimiDelivery, MimiDeliveryStatus, MimiIdentifierMatch,
-    MimiOpaquePayload,
+    MimiConsentPurpose, MimiDelivery, MimiDeliveryStatus, MimiIdentifierMatch, MimiOpaquePayload,
 };
 use arkret_signatures::http_signature::{
     HttpMessageVerificationError, HttpSignatureScenario, SignatureError, SignatureInput,
     SignaturePolicyError, SignatureVerificationPolicy,
 };
-use arkret_wire::{Audience, MimiRoomUri, MimiUri, MlsGroupId};
+use arkret_wire::{Audience, MimiRoomUri, MimiUri};
 #[cfg(test)]
 use chrono::Duration;
 use coland_http::error::AppError;

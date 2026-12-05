@@ -106,6 +106,7 @@ impl AdmittedProducer {
 /// Kind-specific durable effects committed atomically with the Event.
 #[derive(Default)]
 pub(super) struct SelfEventUnitEffects {
+    pub(super) mimi_mapping: Option<coland_storage::MimiMappingCommit>,
     pub(super) owner_transfer_successor: Option<coland_storage::OwnerTransferSuccessorSource>,
     /// The verified public MLS transition and Welcomes of an `ak.mls.genesis`
     /// or `ak.mls.commit` (`authority_mls_unit`).
@@ -347,6 +348,7 @@ struct PreparedSelfEventProjection {
 }
 
 struct PreparedSelfEventUnit {
+    mimi_mapping: Option<coland_storage::MimiMappingCommit>,
     mls_attempt: Option<coland_storage::MlsApprovalAttempt>,
     command: Box<coland_services::events::CommitAcceptedEventCommand>,
     realm_organization_proof: Option<coland_storage::RealmOrganizationProofCommit>,
@@ -570,6 +572,7 @@ async fn prepare_self_event_unit(
     }
     let origin_source = super::authority_forward::prepare_control_source(state, event).await?;
     let SelfEventUnitEffects {
+        mimi_mapping,
         mls,
         content_backup_source,
         owner_transfer_successor,
@@ -762,6 +765,7 @@ async fn prepare_self_event_unit(
     .await?;
     Ok(SelfEventPreparation::Prepared(Box::new(
         PreparedSelfEventUnit {
+            mimi_mapping,
             mls_attempt: native_mls_request
                 .as_ref()
                 .and_then(|r| r.approval_attempt()),
@@ -787,6 +791,7 @@ fn commit_prepared_self_event_unit<'a>(
     Box<dyn std::future::Future<Output = ServiceResult<AuthoritySubmitResponseBody>> + Send + 'a>,
 > {
     let PreparedSelfEventUnit {
+        mimi_mapping,
         mls_attempt,
         command,
         realm_organization_proof,
@@ -834,13 +839,15 @@ fn commit_prepared_self_event_unit<'a>(
                 > + Send
                 + 'a,
         >,
-    > = if realm_organization_proof.is_some() || event_approvals.is_some() {
+    > = if mimi_mapping.is_some() || realm_organization_proof.is_some() || event_approvals.is_some()
+    {
         Box::pin(state.events().commit_accepted_event_batch(
             coland_services::events::CommitAcceptedEventBatchCommand {
                 audit_unit: None,
                 events: vec![*command],
                 realm_organization_proof,
                 event_approvals,
+                mimi_mapping,
                 applet_authoring_preview: None,
                 agent_membership_cascade: None,
             },
@@ -996,6 +1003,7 @@ pub(crate) async fn submit_applet_event(
         });
     }
     let submission = EventAdmissionSubmission {
+        mls_group_state_material: None,
         mls_join_admission_receipt: None,
         membership_compensation_delegation: None,
         event,

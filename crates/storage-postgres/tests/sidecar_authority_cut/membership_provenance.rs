@@ -133,17 +133,9 @@ async fn controller_group() -> Box<ControllerGroup> {
     genesis.authority_commit.commit.stream_ref = CommitStreamRef::from_scope(&scope, None).unwrap();
     genesis.authority_commit.commit.stream_position = 0;
     genesis.authority_commit.commit.previous_commit_ref = None;
-    let public_blob = |bytes: &[u8]| {
-        let sha256 = arkret_canonical::sha256_digest(bytes)
-            .trim_start_matches("sha256:")
-            .to_owned();
-        coland_storage::MlsPublicBlob {
-            blob_ref: blob(bytes),
-            size_bytes: bytes.len() as i64,
-            storage_backend: "local".into(),
-            storage_key: format!("sha256/{sha256}"),
-            sha256,
-        }
+    let public_blob = |bytes: &[u8]| coland_storage::MlsPublicBlob {
+        blob_ref: blob(bytes),
+        bytes: bytes.to_vec(),
     };
     genesis.authority_commit.mls_state = Some(coland_storage::MlsStateInstallation {
         recovery_source: None,

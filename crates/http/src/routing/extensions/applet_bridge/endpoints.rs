@@ -322,34 +322,19 @@ fn require_exact_successful_install_replay(
 pub(super) fn applet_authoring_preview_subject_key(
     request: &AppletManagedActorAuthoringRequest,
 ) -> Result<String, AppError> {
-    let subject = if let Some(basis) = request.basis.bot() {
-        return bot_preview_subject_key(basis);
-    } else if let Some(basis) = request.basis.ghost() {
-        json!({
-            "purpose": "provision_ghost",
-            "applet_id": basis.applet_id,
-            "target_station_id": basis.target_station_id,
-            "external_ref": basis.external_ref,
-            "effective_scope": basis.effective_scope,
-        })
-    } else {
-        return Err(AppError::internal(
-            "managed actor authoring request has no closed branch subject",
-        ));
-    };
-    crate::util::canonical_digest(&subject)
-}
-
-pub(super) fn bot_preview_subject_key(
-    basis: &arkret_models_integration::AppletBotAuthoringRequestBasis,
-) -> Result<String, AppError> {
-    crate::util::canonical_digest(&json!({
-        "purpose": "provision_bot",
-        "request_id": basis.request_id,
-        "effective_scope": basis.effective_scope,
-        "applet_id": basis.applet_id,
-        "target_station_id": basis.target_station_id,
-    }))
+    match &request.basis {
+        arkret_models_integration::AppletManagedActorAuthoringBasis::ProvisionBot(b) => {
+            coland_storage::bot_preview_subject_key(&b.applet_id, &b.effective_scope, &b.request_id)
+        }
+        arkret_models_integration::AppletManagedActorAuthoringBasis::ProvisionGhost(b) => {
+            coland_storage::ghost_preview_subject_key(
+                &b.applet_id,
+                &b.effective_scope,
+                &b.external_ref,
+            )
+        }
+    }
+    .map_err(|e| AppError::internal(e.to_string()))
 }
 
 pub(super) fn applet_authoring_preview_basis_digest(
@@ -387,10 +372,7 @@ pub(super) async fn issue_applet_authoring_preview(
             expires_at: request.expires_at,
         })
         .await
-        .map_err(|error| {
-            tracing::error!(%error, "failed to persist Applet authoring preview winner");
-            AppError::internal("failed to persist Applet authoring preview winner")
-        })?;
+        .map_err(super::configuration::service_error)?;
     verified_preview_record(&stored)
 }
 

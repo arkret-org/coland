@@ -40,10 +40,7 @@ fn public_blob(bytes: &[u8]) -> MlsPublicBlob {
     let hex = digest.strip_prefix("sha256:").unwrap();
     MlsPublicBlob {
         blob_ref: BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
-        sha256: hex.into(),
-        size_bytes: i64::try_from(bytes.len()).unwrap(),
-        storage_backend: "local".into(),
-        storage_key: format!("sha256/{hex}"),
+        bytes: bytes.to_vec(),
     }
 }
 

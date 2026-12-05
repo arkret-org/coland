@@ -318,7 +318,8 @@ pub(super) async fn service_epoch_revoke_and_original_recovery(pool: PgPool) {
         &provision,
         true,
         &native.archive,
-    );
+    )
+    .await;
     let create = authority_admission_create(&actor, &actor_signer);
     let (status, value) =
         boxed_step(|| authority_admission_send(fixture, &native.package, &create)).await;

@@ -834,6 +834,24 @@ async fn prepare_configuration_completion(
 }
 
 // The same signed activation is exercised by configuration and native MLS.
+/// Exercise the handoff repair path on the imported ordinary publication.
+async fn set_fixture_mls_bytes(
+    fixture: &Fixture,
+    reference: &arkret_wire::BlobRef,
+    bytes: Option<Vec<u8>>,
+) {
+    use diesel::sql_types::{Binary, Nullable, Text};
+    use diesel_async::RunQueryDsl as _;
+    let mut conn = fixture.pool.get().await.unwrap();
+    let changed = diesel::sql_query("UPDATE blobs SET mls_public_bytes=$2 WHERE id=$1")
+        .bind::<Text, _>(reference.as_str())
+        .bind::<Nullable<Binary>, _>(bytes)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
 async fn activate_fixture_handoff(
     previous: &Fixture,
     next: &Fixture,
@@ -1181,7 +1199,14 @@ async fn activate_fixture_handoff(
                 .await
                 .unwrap()
                 .unwrap();
-            let bytes = previous.state.test_object_by_sha256(&record.sha256).await;
+            let bytes = previous
+                .state
+                .test_persistence()
+                .blobs()
+                .mls_public_bytes(reference.as_str())
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 reference.as_str(),
                 format!("ak:blob:{}", arkret_canonical::sha256_digest(&bytes))
@@ -1194,22 +1219,29 @@ async fn activate_fixture_handoff(
                     .await
                     .unwrap(),
                 Some(record.clone()),
-                "the imported index alone does not import its public bytes"
+                "the imported Blob metadata differs"
             );
-            public_objects.push((record.storage_key, bytes));
+            assert_eq!(
+                next.state
+                    .test_persistence()
+                    .blobs()
+                    .mls_public_bytes(reference.as_str())
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(bytes.as_slice()),
+                "ordinary copy preserves the winning bytes"
+            );
+            public_objects.push((reference.clone(), bytes));
         }
     }
     if !public_objects.is_empty() {
         // Neither absent nor corrupted public objects may enable authority.
         // Only public GroupInfo/tree bytes are copied, never member secrets.
         for corrupt in [false, true] {
-            if corrupt {
-                for (key, bytes) in &public_objects {
-                    next.state
-                        .test_put_object(key, vec![0; bytes.len()])
-                        .await
-                        .unwrap();
-                }
+            for (reference, bytes) in &public_objects {
+                let replacement = corrupt.then(|| vec![0; bytes.len()]);
+                set_fixture_mls_bytes(next, reference, replacement).await;
             }
             let (status, refused) = configuration_peer_post(
                 previous,
@@ -1253,8 +1285,8 @@ async fn activate_fixture_handoff(
                 .unwrap();
             assert_eq!(bytes, unchanged);
         }
-        for (key, bytes) in public_objects {
-            next.state.test_put_object(&key, bytes).await.unwrap();
+        for (reference, bytes) in public_objects {
+            set_fixture_mls_bytes(next, &reference, Some(bytes)).await;
         }
     }
     for (sender, receiver) in [(previous, next), (next, previous)] {

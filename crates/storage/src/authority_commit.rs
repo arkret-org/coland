@@ -498,23 +498,34 @@ pub type RealmActorMaterialSigner<'a> = &'a (
             + Sync
     );
 
+/// Verified transport binding for a native Event admitted through the MIMI facade.
+#[derive(Clone)]
+pub struct MimiMappingCommit {
+    pub room_uri: arkret_wire::MimiRoomUri,
+    pub strand_id: arkret_wire::StrandId,
+    pub binding_event_id: arkret_wire::EventId,
+    pub service_id: arkret_wire::DidCoreId,
+    pub request_hash: arkret_wire::Hash,
+    pub governance_binding: Option<arkret_models_crypto::MlsGovernanceBindingPayload>,
+    pub epoch: Option<u64>,
+    pub source_format: String,
+    pub receipt_signer: std::sync::Arc<arkret_signatures::Ed25519PayloadSigner>,
+}
+
+impl std::fmt::Debug for MimiMappingCommit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MimiMappingCommit")
+            .field("room_uri", &self.room_uri)
+            .field("request_hash", &self.request_hash)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Current producer authorization pinned by the self submit preflight and
 /// rechecked inside the same transaction that commits the Event. This is an
 /// internal persistence guard, never a caller-supplied protocol claim.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SelfProducerCommitGuard {
-    /// The locally configured MIMI facade authored this Event. The exact
-    /// binding and independently verified sender are rechecked at cut.
-    MimiFacade {
-        service_id: arkret_wire::DidCoreId,
-        verification_method: arkret_wire::DidUrl,
-        room_uri: arkret_wire::MimiRoomUri,
-        binding_event_id: arkret_wire::EventId,
-        attributed_actor: arkret_wire::ActorId,
-        source_provider_id: arkret_wire::DidCoreId,
-        submit_request_body: Option<serde_json::Value>,
-        mapping_receipt: Option<serde_json::Value>,
-    },
     /// Native managed Device identity and exact signed business scope. Current
     /// permission and source provenance are rechecked in the accepting unit.
     AppletManagedDevice(Box<AppletManagedDeviceScopeGuard>),
@@ -995,7 +1006,7 @@ impl OrdinaryRealmBootstrapCommitUnit {
 /// turns this attempt into a zero-write refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MlsStateInstallation {
-    /// Present only for a recovery submitted by the original local Human Device.
+    /// Native signed source for a recovery by the replacement Device or Agent Runtime.
     pub recovery_source:
         Option<arkret_models_collaboration::content_history::ContentRecoverySource>,
     pub effective_scope: arkret_wire::ScopeRef,
@@ -1016,9 +1027,7 @@ pub struct MlsStateInstallation {
     /// signed PublicMessage wire order. Empty for Genesis or self-update.
     /// The accepting PG transaction freezes these with the winning Commit.
     pub consumed_proposals: Vec<MlsConsumedProposalInstallation>,
-    /// The public Blobs published atomically with this transition: exact
-    /// GroupInfo and ratchet tree for every Commit. A local
-    /// Genesis may use its already published Blobs.
+    /// Verified GroupInfo and ratchet tree bytes, published in the winning transaction.
     pub public_blobs: Vec<MlsPublicBlob>,
 }
 
@@ -1044,19 +1053,20 @@ pub struct MlsConsumedProposalInstallation {
     pub target_after: Option<MlsProposalLeafProvenance>,
 }
 
-/// One content-addressed public Genesis artifact or post-Commit tree. Its bytes
-/// are already in the object store under `storage_key`; the accepting
-/// transaction writes the Blob row that serves them to
-/// `ak.peer.mls.read.group_state_material.v1`.
+/// Verified bytes which become durable only in the winning MLS transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MlsPublicBlob {
-    /// The content-addressed reference of the verified public bytes.
     pub blob_ref: arkret_wire::BlobRef,
-    /// Lower-case hex SHA-256 of the bytes, the object store's key input.
-    pub sha256: String,
-    pub size_bytes: i64,
-    pub storage_backend: String,
-    pub storage_key: String,
+    pub bytes: Vec<u8>,
+}
+
+pub const MLS_PUBLIC_STORAGE_BACKEND: &str = "mls_public";
+pub const MLS_PUBLIC_STORAGE_PREFIX: &str = "mls-public/";
+
+impl MlsPublicBlob {
+    pub fn storage_key(&self) -> String {
+        format!("{MLS_PUBLIC_STORAGE_PREFIX}{}", self.blob_ref)
+    }
 }
 
 /// The current group coordinates a Commit transition was verified against.
@@ -1325,11 +1335,9 @@ fn validate_mls_installation(
                 .iter()
                 .map(|blob| &blob.blob_ref)
                 .collect::<Vec<_>>();
-            if !carried.is_empty()
-                && carried != [&payload.group_info_ref, &payload.ratchet_tree_ref]
-            {
+            if carried != [&payload.group_info_ref, &payload.ratchet_tree_ref] {
                 return Err(arkret_wire::WireError::Protocol(
-                    "a forwarded Genesis stores exactly its GroupInfo and ratchet tree Blobs"
+                    "an accepted Genesis stores exactly its GroupInfo and ratchet tree Blobs"
                         .to_owned(),
                 ));
             }
@@ -3086,6 +3094,11 @@ pub trait AuthorityCommitStore: Send + Sync {
         commit_id: &arkret_wire::RealmCommitId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
+    async fn mimi_mapping_receipt(
+        &self,
+        id: &arkret_wire::EventId,
+    ) -> PersistenceResult<Option<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>>;
+
     async fn current_mimi_room_binding(
         &self,
         room_uri: &arkret_wire::MimiRoomUri,
@@ -3975,16 +3988,12 @@ mod mls_installation_tests {
             commit_digest: Hash::new(arkret_canonical::sha256_digest(commit_bytes)).unwrap(),
             ratchet_tree: None,
         };
-        let public_blob = |digit: &str| MlsPublicBlob {
-            blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:sha256:{}", digit.repeat(64)))
-                .unwrap(),
-            sha256: digit.repeat(64),
-            size_bytes: 11,
-            storage_backend: "local".to_owned(),
-            storage_key: format!("sha256/{}", digit.repeat(64)),
+        let public_blob = |bytes: &[u8]| MlsPublicBlob {
+            blob_ref: arkret_wire::BlobRef::from_bytes(bytes),
+            bytes: bytes.to_vec(),
         };
-        let info = public_blob("4");
-        let tree = public_blob("5");
+        let info = public_blob(b"info");
+        let tree = public_blob(b"tree");
         let payload = MlsCommitPayload::new(
             base.clone(),
             7,

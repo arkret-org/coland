@@ -62,6 +62,17 @@ pub(crate) async fn put_blob_if_absent_in_connection(
 }
 #[async_trait]
 impl BlobStore for PgBlobStore {
+    async fn mls_public_bytes(&self, blob_ref: &str) -> PersistenceResult<Option<Vec<u8>>> {
+        #[derive(QueryableByName)]
+        struct MaterialRow {
+            #[diesel(sql_type=diesel::sql_types::Binary)]
+            mls_public_bytes: Vec<u8>,
+        }
+        let mut conn = crate::pg_db(&self.pool);
+        Ok(sql_query("SELECT mls_public_bytes FROM blobs WHERE id=$1 AND mls_public_bytes IS NOT NULL AND NOT redacted")
+            .bind::<Text,_>(blob_ref).get_result::<MaterialRow>(&mut conn)
+            .await.optional().map_err(PersistenceError::database)?.map(|r|r.mls_public_bytes))
+    }
     async fn get(&self, blob_ref: &str) -> PersistenceResult<Option<BlobRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(

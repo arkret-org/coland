@@ -1,59 +1,160 @@
-//! Service-authored MIMI Events, using the durable Service identity and native unit.
-use arkret_wire::{ActorId, Event, EventAdmissionSubmission, EventKind, ScopeRef};
+//! Producer authority for a MIMI message submitted without a local client session.
+use arkret_models_collaboration::mimi_operations::MimiSubmitMessageRequestBody;
+use arkret_signatures::PublicKeyMaterial;
+use arkret_wire::{DidCoreId, ErrorCode, MlsWelcomeRecipientEndpoint};
 use coland_services::{ServiceError, ServiceResult};
-use coland_storage::SelfProducerCommitGuard;
+use coland_storage::{MimiMappingCommit, SelfProducerCommitGuard};
 
 use super::AppState;
-use super::authority_self_event_unit::{
-    AdmittedProducer, SelfEventUnitEffects, commit_event_unit_with_idempotency,
-};
+use super::authority_self_event_unit::{AdmittedProducer, SelfEventUnitEffects, commit_event_unit};
 
-pub(crate) async fn author_mimi_event<K: arkret_event_draft::EventSpec>(
-    state: &AppState,
-    scope: ScopeRef,
-    payload: K::Payload,
-) -> ServiceResult<Event> {
-    if !matches!(K::KIND, EventKind::MessageCreate) {
-        return Err(ServiceError::SchemaViolation(
-            "unsupported MIMI service Event".into(),
-        ));
-    }
-    let (_, method) = state
-        .current_service_receipt_binding()
-        .await
-        .map_err(ServiceError::internal)?;
-    let actor = ActorId::service(state.service_core_id());
-    let created_at = chrono::Utc::now();
-    let mut draft = arkret_event_draft::TypedEventDraft::<K>::new(scope, actor, payload)
-        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?
-        .author_with_digest_suite(created_at, arkret_canonical::DigestSuite::Sha256)
-        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    let signer = arkret_signatures::Ed25519PayloadSigner::new(
-        state.notary_signing_key().as_ref().clone(),
-        state.service_did(),
-        method,
-    );
-    arkret_signatures::sign_event(
-        &mut draft,
-        &signer,
-        arkret_signatures::SignEventOptions::new().with_created_at(created_at),
-    )
-    .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-    Ok(draft.into_event())
+fn denied(detail: impl ToString) -> ServiceError {
+    ServiceError::protocol(ErrorCode::CapabilityDenied, detail.to_string())
 }
 
 pub(crate) async fn commit_mimi_event(
     state: &AppState,
-    event: Event,
-    guard: SelfProducerCommitGuard,
-    idempotency: Option<coland_services::events::IdempotentResponse>,
+    request: &MimiSubmitMessageRequestBody,
+    source: &DidCoreId,
+    mapping: MimiMappingCommit,
 ) -> ServiceResult<arkret_wire::AuthoritySubmitResponseBody> {
-    commit_event_unit_with_idempotency(
+    let event = &request.event_submission.event;
+    super::authority_port::require_guarded_unit_event(&request.event_submission)?;
+    let producer = if source != &state.service_core_id() {
+        if request.producer_device_evidence.is_some() {
+            return Err(ServiceError::protocol(
+                ErrorCode::DependencyMissing,
+                "registered Device evidence has no digest projection for a MIMI submission",
+            ));
+        }
+        if request.content_backup_source.is_some() {
+            return Err(ServiceError::protocol(
+                ErrorCode::DependencyMissing,
+                "registered Agent evidence has no signed MIMI request digest",
+            ));
+        }
+        let authority = request
+            .producer_agent_evidence
+            .as_ref()
+            .ok_or_else(|| denied("missing remote Agent producer authority"))?;
+        let verified = arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
+            event,
+            authority,
+            source,
+            chrono::Utc::now(),
+            None,
+        )
+        .map_err(|error| {
+            ServiceError::protocol(
+                error.error_code().unwrap_or(ErrorCode::SignatureInvalid),
+                error,
+            )
+        })?;
+        AdmittedProducer::ForwardedAgent(Box::new(verified))
+    } else {
+        let proof = event
+            .producer_proof
+            .as_ref()
+            .ok_or_else(|| denied("MIMI producer proof missing"))?;
+        let (key, guard) = match (
+            &request.sender_endpoint,
+            event.actual_signer().as_account_id(),
+        ) {
+            (MlsWelcomeRecipientEndpoint::Device { .. }, Some(account)) => {
+                super::authority_producer_validation::account_device_producer_key(
+                    state,
+                    account,
+                    &proof.verification_method,
+                )
+                .await?
+            }
+            (
+                MlsWelcomeRecipientEndpoint::AgentRuntime {
+                    verification_method,
+                },
+                Some(account),
+            ) => {
+                let (key,auth)=crate::routing::identity::current_signer_evidence::current_agent_producer_binding(state,event).await.map_err(denied)?;
+                (
+                    PublicKeyMaterial::Ed25519Raw {
+                        bytes: key.to_vec(),
+                    },
+                    SelfProducerCommitGuard::Agent {
+                        pcr_realm_id: auth.stream_ref.realm_id().clone(),
+                        agent_id: account.principal_id.clone(),
+                        authorization_ref: auth,
+                        verification_method: verification_method.clone(),
+                    },
+                )
+            }
+            (MlsWelcomeRecipientEndpoint::Device { device_id }, None) => {
+                let authority = state
+                    .persistence()
+                    .applet_managed_event_producer(event, chrono::Utc::now())
+                    .await?
+                    .ok_or_else(|| denied("MIMI Realm Device has no current authority"))?;
+                if &authority.actor_id != event.actual_signer()
+                    || &authority.device_id != device_id
+                    || authority.governance_service_id != *source
+                {
+                    return Err(denied(
+                        "MIMI Realm Device identity differs from current authority",
+                    ));
+                }
+                let record = crate::routing::extensions::applet_bridge::record::applet_record(
+                    state,
+                    authority.applet_id.as_str(),
+                    authority.source_service_id.as_str(),
+                    &event.scope_ref,
+                )
+                .await
+                .map_err(|_| denied("MIMI Applet installation unavailable"))?
+                .ok_or_else(|| denied("MIMI Applet installation missing"))?;
+                let epoch=crate::routing::extensions::applet_bridge::registration_epoch_evidence_from_event(&record.registration_event).map_err(|_|denied("invalid Applet registration epoch"))?;
+                let service_did_document =
+                    crate::jws_verify::resolve_did_document(state, &epoch.did)
+                        .map_err(|_| denied("Applet Service DID unavailable"))?;
+                (
+                    PublicKeyMaterial::Ed25519Raw {
+                        bytes: authority.public_key.to_vec(),
+                    },
+                    SelfProducerCommitGuard::AppletManagedDevice(Box::new(
+                        coland_storage::AppletManagedDeviceScopeGuard {
+                            authority,
+                            effective_scope: event.scope_ref.clone(),
+                            service_did_document,
+                        },
+                    )),
+                )
+            }
+            _ => return Err(denied("invalid MIMI signer class")),
+        };
+        let suite = event.realm_id.digest_suite_code().digest_suite();
+        event
+            .verify_event_id_matches_content_with_digest_suite(suite)
+            .map_err(denied)?;
+        let bytes = arkret_signatures::EventProofBuilder::new()
+            .envelope_bytes(event)
+            .map_err(denied)?;
+        arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+            proof,
+            &bytes,
+            &event.actor_id,
+            &key,
+            suite,
+        )
+        .map_err(|e| ServiceError::protocol(ErrorCode::SignatureInvalid, e.to_string()))?;
+        AdmittedProducer::Local(Box::new(guard))
+    };
+    commit_event_unit(
         state,
-        &EventAdmissionSubmission::new(event),
-        AdmittedProducer::Local(Box::new(guard)),
-        SelfEventUnitEffects::default(),
-        idempotency,
+        &request.event_submission,
+        producer,
+        SelfEventUnitEffects {
+            mimi_mapping: Some(mapping),
+            content_backup_source: request.content_backup_source.clone(),
+            ..Default::default()
+        },
     )
     .await
 }

@@ -2524,6 +2524,13 @@ impl AuthorityCommitApplication {
         Ok(self.store().committed_event_by_commit_id(commit_id).await?)
     }
 
+    pub async fn mimi_mapping_receipt(
+        &self,
+        id: &arkret_wire::EventId,
+    ) -> ServiceResult<Option<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>> {
+        Ok(self.store().mimi_mapping_receipt(id).await?)
+    }
+
     pub async fn current_mimi_room_binding(
         &self,
         room_uri: &arkret_wire::MimiRoomUri,

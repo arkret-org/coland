@@ -674,8 +674,7 @@ async fn verify_admin_producer(
         .verify_event_id_matches_content_with_digest_suite(suite)
         .map_err(rejected)?;
     match guard {
-        coland_storage::SelfProducerCommitGuard::MimiFacade { .. }
-        | coland_storage::SelfProducerCommitGuard::AppletManagedDevice(_) => {
+        coland_storage::SelfProducerCommitGuard::AppletManagedDevice(_) => {
             return Err(rejected(
                 "this producer cannot administer an Applet installation",
             ));

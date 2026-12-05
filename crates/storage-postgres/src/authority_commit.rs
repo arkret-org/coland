@@ -2496,15 +2496,6 @@ pub(crate) async fn check_self_producer_guard_in_connection(
     guard: &SelfProducerCommitGuard,
     committed_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    if let SelfProducerCommitGuard::MimiFacade { .. } = guard {
-        return crate::mimi_admission::check_facade_producer_in_connection(
-            conn,
-            event,
-            guard,
-            committed_at,
-        )
-        .await;
-    }
     if let SelfProducerCommitGuard::AppletManagedDevice(guard) = guard {
         let current =
             crate::realm_actor_device_authority::for_event_in_connection(conn, event, committed_at)
@@ -2536,7 +2527,6 @@ pub(crate) async fn check_self_producer_guard_in_connection(
         })?
         .verification_method;
     match guard {
-        SelfProducerCommitGuard::MimiFacade { .. } => unreachable!("MIMI guard dispatched above"),
         SelfProducerCommitGuard::AppletManagedDevice(_) => {
             unreachable!("managed Device dispatched above")
         }
@@ -5279,10 +5269,13 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         request.validate().map_err(invalid)?;
         let original = match request {
             P::AuthorityForwardEvent(v) if &v.event_submission.event == event => {
-                S::Event(v.event_submission.clone())
+                let mut original = v.event_submission.clone();
+                original.mls_group_state_material = v.mls_group_state_material.clone();
+                S::Event(original)
             }
             P::AuthorityForwardMls(v) if &v.mls_submission.commit_event == event => {
                 S::MlsCommit(arkret_wire::MlsCommitSubmission {
+                    mls_group_state_material: Some(v.mls_group_state_material.clone()),
                     commit_event: v.mls_submission.commit_event.clone(),
                     welcomes: v.mls_submission.welcomes.clone(),
                     idempotency_key: v.mls_submission.idempotency_key,
@@ -5978,6 +5971,14 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             Ok(coland_storage::CommittedEventRecord { commit, event })
         })
         .transpose()
+    }
+
+    async fn mimi_mapping_receipt(
+        &self,
+        id: &arkret_wire::EventId,
+    ) -> PersistenceResult<Option<(arkret_wire::MimiRoomUri, arkret_wire::Hash)>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::mimi_admission::mapping_receipt(&mut conn, id).await
     }
 
     async fn current_mimi_room_binding(

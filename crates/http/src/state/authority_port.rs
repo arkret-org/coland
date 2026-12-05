@@ -736,7 +736,7 @@ impl AuthorityProtocolPort for AppState {
                         self,
                         event,
                         &[],
-                        None,
+                        request.mls_group_state_material.as_ref(),
                         super::authority_self_event_unit::AdmittedProducer::Local(Box::new(
                             producer_guard,
                         )),
@@ -866,7 +866,7 @@ impl AuthorityProtocolPort for AppState {
                     self,
                     event,
                     &request.welcomes,
-                    None,
+                    request.mls_group_state_material.as_ref(),
                     super::authority_self_event_unit::AdmittedProducer::Local(Box::new(
                         producer_guard,
                     )),

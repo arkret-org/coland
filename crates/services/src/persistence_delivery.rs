@@ -148,6 +148,9 @@ impl crate::delivery::SignalRelayPort for PersistenceSignalRelay {
 
 #[async_trait::async_trait]
 impl crate::delivery::BlobPort for PersistenceBlobs {
+    async fn mls_public_bytes(&self, blob_ref: &str) -> crate::ServiceResult<Option<Vec<u8>>> {
+        Ok(self.0.blobs().mls_public_bytes(blob_ref).await?)
+    }
     async fn blob(
         &self,
         blob_ref: &str,

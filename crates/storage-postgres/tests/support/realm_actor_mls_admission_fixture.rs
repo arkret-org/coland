@@ -710,15 +710,13 @@ async fn admission_native_last_resort(
             &binding,
         )
         .unwrap();
-    let payload = super::realm_actor_mls_fixture::commit_payload(
-        fixture,
+    let (payload, material) = super::realm_actor_mls_fixture::commit_payload(
         group,
         current.current_mls_commit_event_ref.clone(),
         current.current_key_access_revision,
         &added.commit,
         binding,
     )
-    .await
     .unwrap();
     let signer = Ed25519PayloadSigner::new(
         SigningKey::from_bytes(&[79; 32]),
@@ -769,6 +767,7 @@ async fn admission_native_last_resort(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        mls_group_state_material: Some(material.clone()),
         approval_signatures: None,
 
         recovery_source: None,
@@ -1113,15 +1112,13 @@ async fn admission_current_mls_policy(
     let update = prepared
         .self_update_commit_with_governance_binding(&binding)
         .unwrap();
-    let payload = super::realm_actor_mls_fixture::commit_payload(
-        fixture,
+    let (payload, material) = super::realm_actor_mls_fixture::commit_payload(
         &prepared,
         state.current_mls_commit_event_ref.clone(),
         state.current_key_access_revision,
         &update,
         binding,
     )
-    .await
     .unwrap();
     let signer = Ed25519PayloadSigner::new(
         SigningKey::from_bytes(&[79; 32]),
@@ -1138,6 +1135,7 @@ async fn admission_current_mls_policy(
         &signer,
     );
     let request = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        mls_group_state_material: Some(material.clone()),
         approval_signatures: None,
 
         recovery_source: None,
@@ -1221,15 +1219,13 @@ async fn admission_accepted_self_update(
     let update = group
         .self_update_commit_with_governance_binding(&binding)
         .unwrap();
-    let payload = super::realm_actor_mls_fixture::commit_payload(
-        fixture,
+    let (payload, material) = super::realm_actor_mls_fixture::commit_payload(
         group,
         current.current_mls_commit_event_ref.clone(),
         current.current_key_access_revision,
         &update,
         binding,
     )
-    .await
     .unwrap();
     let signer = Ed25519PayloadSigner::new(
         SigningKey::from_bytes(&[79; 32]),
@@ -1246,6 +1242,7 @@ async fn admission_accepted_self_update(
         &signer,
     );
     let request = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        mls_group_state_material: Some(material.clone()),
         approval_signatures: None,
 
         recovery_source: None,
@@ -1440,15 +1437,13 @@ async fn admission_claimed_target_fence(
             &binding,
         )
         .unwrap();
-    let payload = super::realm_actor_mls_fixture::commit_payload(
-        fixture,
+    let (payload, material) = super::realm_actor_mls_fixture::commit_payload(
         &prepared,
         current.current_mls_commit_event_ref.clone(),
         current.current_key_access_revision,
         &added.commit,
         binding,
     )
-    .await
     .unwrap();
     let source_method = DidUrl::new(format!("{}#{}", source.native_did, source.device_id)).unwrap();
     let event = signed_event(
@@ -1497,6 +1492,7 @@ async fn admission_claimed_target_fence(
     )
     .unwrap();
     let submission = SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+        mls_group_state_material: Some(material.clone()),
         approval_signatures: None,
 
         recovery_source: None,

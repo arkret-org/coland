@@ -2583,22 +2583,6 @@ async fn commit_one_inner(
         )
         .into());
     }
-    let mimi = event.payload.contains_key("mimi_provenance")
-        || event
-            .payload
-            .get("provenance")
-            .is_some_and(|value| value == "mimi_facade");
-    if mimi
-        && !matches!(
-            request.self_producer_guard,
-            Some(coland_storage::SelfProducerCommitGuard::MimiFacade { .. })
-        )
-    {
-        return Err(PersistenceError::Conflict(
-            "capability_denied: MIMI facade requires its verified Service producer guard".into(),
-        )
-        .into());
-    }
     if matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
         && (!crate::realm_actor_governance::is_command(event)
             || !request.projections.is_empty()
@@ -2977,9 +2961,6 @@ async fn commit_prepared_event_authority(
     let service_approvals = &sources.service_approvals;
     let event = &request.authority_commit.event;
 
-    crate::realm_actor_control::admit_creation(conn, event, &request.authority_commit.commit)
-        .await?;
-
     let scope_profile = if crate::applet_scope_profiles::is_profile(event) {
         let Some(source) = managed_device_source(request) else {
             return Err(PersistenceError::Conflict(
@@ -3011,6 +2992,14 @@ async fn commit_prepared_event_authority(
             request.self_producer_guard.as_ref(),
         )
     })
+    .await?;
+
+    crate::realm_actor_control::admit_creation(
+        conn,
+        event,
+        &request.authority_commit.commit,
+        management_review.as_ref(),
+    )
     .await?;
 
     if event.kind == arkret_wire::EventKind::AgentInteractionSet {
@@ -3370,17 +3359,6 @@ async fn commit_prepared_event_authority(
         if let Some(producer) = request.forwarded_agent_producer.as_ref() {
             crate::agent_producer_evidence::retain_in_connection(conn, event, commit, producer)
                 .await?;
-        }
-        if let Some(guard @ coland_storage::SelfProducerCommitGuard::MimiFacade { .. }) =
-            request.self_producer_guard.as_ref()
-        {
-            crate::mimi_admission::persist_mapping_receipt_in_connection(
-                conn,
-                event,
-                guard,
-                commit.committed_at,
-            )
-            .await?;
         }
     }
     Ok(authority_write)
@@ -3991,6 +3969,12 @@ pub(crate) async fn commit_batch_in_connection(
     for realm_id in snapshot_contexts.keys() {
         advisory_lock(conn, format!("realm-snapshot-capacity:{realm_id}")).await?;
     }
+    if let Some(mapping) = &request.mimi_mapping {
+        let [slot] = request.events.as_slice() else {
+            return Err(PersistenceError::SchemaViolation("MIMI requires one Event".into()).into());
+        };
+        crate::mimi_admission::admit_mapping(conn, &slot.authority_commit, mapping).await?;
+    }
     stage_agent_membership_cascade(
         conn,
         request.agent_membership_cascade.as_ref(),
@@ -4067,6 +4051,9 @@ pub(crate) async fn commit_batch_in_connection(
         }
     }
 
+    if request.mimi_mapping.is_some() && !outcome.event_inserted {
+        return Err(conflict("duplicate_conflict").into());
+    }
     if let Some(preview) = request.applet_authoring_preview.as_ref() {
         let updated = sql_query(
             "UPDATE applet_authoring_previews SET status = 'committed', committed_at = NOW() \
@@ -4298,6 +4285,7 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
             events: vec![request],
             realm_organization_proof: None,
             event_approvals: None,
+            mimi_mapping: None,
             applet_authoring_preview: None,
             agent_membership_cascade: None,
         })

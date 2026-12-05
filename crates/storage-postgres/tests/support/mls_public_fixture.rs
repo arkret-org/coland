@@ -466,13 +466,9 @@ fn public_blobs(info: &[u8], tree: &[u8]) -> Vec<MlsPublicBlob> {
         .into_iter()
         .map(|bytes| {
             let digest = arkret_canonical::sha256_digest(bytes);
-            let sha256 = digest.as_str().strip_prefix("sha256:").unwrap().to_owned();
             MlsPublicBlob {
                 blob_ref: format!("ak:blob:{digest}").parse().unwrap(),
-                sha256: sha256.clone(),
-                size_bytes: i64::try_from(bytes.len()).unwrap(),
-                storage_backend: "local".into(),
-                storage_key: format!("sha256/{sha256}"),
+                bytes: bytes.to_vec(),
             }
         })
         .collect()

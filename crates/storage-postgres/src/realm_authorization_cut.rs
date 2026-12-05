@@ -2226,10 +2226,7 @@ impl RealmAuthorizationCut {
         }
         let message: MessageCreatePayload =
             serde_json::from_value(serde_json::to_value(&event.payload).ok()?).ok()?;
-        if !message.blob_refs.is_empty()
-            || message.metadata.is_some()
-            || message.mimi_provenance.is_some()
-        {
+        if !message.blob_refs.is_empty() || message.metadata.is_some() {
             return None;
         }
         let encrypted = match (&message.content, &message.encrypted_content) {
@@ -3160,22 +3157,19 @@ impl RealmAuthorizationCut {
         &self,
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
-        attributed: &arkret_wire::Event,
         commit: &arkret_wire::RealmCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         self.require_open_lifecycle(event)?;
         self.require_governed_member(&event.kind)?;
         if self.profile_authorized() {
-            self.require_event_in_connection(conn, attributed, commit.committed_at)
+            self.require_event_in_connection(conn, event, commit.committed_at)
                 .await?;
             return Ok(Vec::new());
         }
-        let (target, mut facts) = self.event_operation(attributed);
-        self.complete_event_facts_in_connection(conn, attributed, &mut facts)
+        let (target, mut facts) = self.event_operation(event);
+        self.complete_event_facts_in_connection(conn, event, &mut facts)
             .await?;
-        // Attribution selects the authorization cut; detached evidence always
-        // binds the original producer-signed Event, including its provenance.
         Box::pin(self.require_action_with_approvals(
             conn,
             event,
@@ -4667,14 +4661,13 @@ type MessageCreateAuthorizationFuture<'a> = std::pin::Pin<
 pub(crate) fn authorize_message_create_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,
     event: &'a arkret_wire::Event,
-    attributed: &'a arkret_wire::Event,
     commit: &'a arkret_wire::RealmCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
     forwarded: Option<&'a arkret_identity::agent_authority_evidence::VerifiedAgentProducer>,
 ) -> MessageCreateAuthorizationFuture<'a> {
     Box::pin(async move {
         lock_realm_authorization_cut(conn, &event.realm_id).await?;
-        let mut cut = RealmAuthorizationCut::read_for_event(conn, attributed).await?;
+        let mut cut = RealmAuthorizationCut::read_for_event(conn, event).await?;
         if let Some(home) =
             forwarded.filter(|_| event.executed_by.is_none() && !cut.is_direct_conversation())
         {
@@ -4710,10 +4703,9 @@ pub(crate) fn authorize_message_create_in_connection<'a>(
                 agent_join_event_id: pair.agent_commit.event_ref,
             });
         }
-        let approved = Box::pin(
-            cut.require_message_create_with_approvals(conn, event, attributed, commit, prepared),
-        )
-        .await?;
+        let approved =
+            Box::pin(cut.require_message_create_with_approvals(conn, event, commit, prepared))
+                .await?;
         Ok((cut, approved))
     })
 }

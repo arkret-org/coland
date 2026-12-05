@@ -218,132 +218,82 @@ pub(super) async fn mimi_room_message(
     let body = body.into_inner();
     let room_uri = mimi_room_uri(state, &room_id)?;
     let source_provider =
-        verify_mimi_source_service_signature(state, req, Some(room_uri.as_str())).await?;
-    if !valid_mimi_room_id(&room_id) {
-        return Err(AppError::param_invalid("invalid MIMI room id"));
-    }
-    let room_binding = latest_mimi_room_binding(state, &room_id)
+        verify_mimi_message_source_signature(state, req, room_uri.as_str()).await?;
+    let strand =
+        arkret_wire::StrandId::new(room_id).map_err(|e| AppError::param_invalid(e.to_string()))?;
+    let source = arkret_wire::DidCoreId::new(source_provider)
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+    let room_binding = current_mimi_room_binding_for_uri(state, room_uri.as_str())
         .await?
         .ok_or_else(|| {
-            AppError::not_found("MIMI room is not bound to any Arkret Realm")
+            AppError::not_found("MIMI room is unbound")
                 .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISSING)
         })?;
     enforce_mimi_writable_binding(&room_binding.binding)?;
-    let message = decode_mimi_ciphertext_payload(&body.ciphertext)?;
-    let associated_data = decode_mimi_associated_data(body.associated_data.as_ref())?;
-    let source_format = body.ciphertext.content_type.as_str().to_owned();
-    if !valid_mimi_content_type(&source_format) {
-        return Err(AppError::param_invalid("unsupported MIMI content type"));
+    body.validate_for_stations(&source, &state.service_core_id())
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let event = &body.event_submission.event;
+    if event.scope_ref
+        != (arkret_wire::ScopeRef::Realm {
+            realm_id: event.realm_id.clone(),
+        })
+        || event.realm_id.as_str() != room_binding.realm_id
+    {
+        return Err(AppError::capability_denied(
+            "MIMI Event is outside the bound Realm",
+        ));
     }
-    enforce_mimi_submit_binding(
-        state,
-        &source_provider,
-        &room_binding,
-        &body,
-        &message,
-        associated_data.as_ref(),
+    let original_request: Value = serde_json::from_slice(
+        req.payload()
+            .await
+            .map_err(|e| AppError::json_invalid(e.to_string()))?,
     )
-    .await?;
-    let operation_id = ids::generate_operation_id();
-    let mimi_message_id = message
-        .get("mimi_message_id")
-        .and_then(|value| value.as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            format!(
-                "mimi-msg-{}",
-                operation_id.trim_start_matches("ak:operation:")
-            )
-        });
-    let body_bytes = arkret_canonical::canonical_json_bytes(&body)
-        .map_err(|error| AppError::internal(format!("MIMI request canonicalization: {error}")))?;
-    let original_hash = arkret_canonical::sha256_digest(&body_bytes);
-
-    // Map the MIMI message into the canonical Arkret timeline.
-    // Append a MessageRecord + a `ak.message.create` projection event so
-    // the message shows up in `QUERY /_arkret/self/events`. The
-    // MIMI provenance is bound in the closed top-level payload branch so
-    // admission and audit consumers can verify service authorship separately
-    // from external sender attribution.
-    let realm_id = room_binding.realm_id.clone();
-    let sender = body.sender_actor_id.to_string();
-    let mapped_content = map_mimi_message_content(&message, &source_format)?;
-    let thread_id = message
-        .get("thread_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| crate::routing::events::strand::strand_id_from_realm_id(&realm_id))
-        .ok_or_else(|| AppError::param_invalid("MIMI binding carries a non-canonical realm_id"))?;
-    let mut event_payload = json!({
-        "strand_id": thread_id.clone(),
-        "track_name": "discussion",
-        "content": mapped_content.content.clone(),
-        "metadata": {
-            "mimi_policy": mapped_content.policy.clone(),
-            "quarantine": mapped_content.quarantine.clone(),
-        },
-        "mimi_provenance": {
-            "provenance": "mimi_facade",
-            "source_provider_id": source_provider,
-            "attributed_sender_actor_id": body.sender_actor_id,
-            "attributed_sender_device_id": body.device_id,
-            "source_envelope_digest": original_hash,
-            "room_binding_ref": room_binding.event_id.clone(),
-        },
-    });
-    if let Some(encrypted) = message.get("encrypted_content") {
-        let object = event_payload
-            .as_object_mut()
-            .expect("message payload object");
-        object.remove("content");
-        object.remove("metadata");
-        object.insert("encrypted_content".into(), encrypted.clone());
-        if let Some(metadata) = message.get("encrypted_metadata") {
-            object.insert("encrypted_metadata".into(), metadata.clone());
+    .map_err(|e| AppError::json_invalid(e.to_string()))?;
+    let hash = arkret_canonical::canonical_sha256(&original_request)
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    if !mimi_mapped_original(state, &event.event_id, &room_uri, &hash).await? {
+        let governance_binding = enforce_mimi_submit_binding(state, &room_binding, &body).await?;
+        let source_format = body
+            .ciphertext
+            .as_ref()
+            .map(|value| value.content_type.as_str())
+            .unwrap_or("application/vnd.arkret.content+json");
+        if !valid_mimi_content_type(source_format) {
+            return Err(AppError::schema_violation("unsupported MIMI source format"));
+        }
+        let (_, method) = state
+            .current_service_receipt_binding()
+            .await
+            .map_err(AppError::internal)?;
+        let receipt_signer = arkret_signatures::Ed25519PayloadSigner::new(
+            state.notary_signing_key().as_ref().clone(),
+            state.service_did(),
+            method,
+        );
+        let mapping = coland_storage::MimiMappingCommit {
+            service_id: state.service_core_id(),
+            strand_id: strand,
+            room_uri: room_uri.clone(),
+            binding_event_id: EventId::new(room_binding.event_id)
+                .map_err(|e| AppError::internal(e.to_string()))?,
+            governance_binding,
+            epoch: body.epoch,
+            source_format: source_format.to_owned(),
+            receipt_signer: std::sync::Arc::new(receipt_signer),
+            request_hash: arkret_wire::Hash::new(hash.clone())
+                .map_err(|e| AppError::internal(e.to_string()))?,
+        };
+        let result = crate::state::commit_mimi_event(state, &body, &source, mapping).await;
+        if !mimi_mapped_original(state, &event.event_id, &room_uri, &hash).await? {
+            result.map_err(mimi_admission_error)?;
+            return Err(AppError::from_rejection(
+                arkret_wire::ErrorCode::DuplicateConflict,
+                "Event already belongs to another admission",
+            ));
         }
     }
-    let event_payload = serde_json::from_value::<
-        arkret_models_collaboration::events_payloads::message::MessageCreatePayload,
-    >(event_payload)
-    .map_err(|error| {
-        mimi_admission_error(coland_services::ServiceError::SchemaViolation(
-            error.to_string(),
-        ))
-    })?;
-    let event_id = persist_mimi_canonical_message_event(
-        state,
-        &realm_id,
-        room_uri,
-        EventId::new(room_binding.event_id.clone())
-            .map_err(|e| AppError::internal(e.to_string()))?,
-        arkret_wire::DidCoreId::new(source_provider)
-            .map_err(|e| AppError::internal(e.to_string()))?,
-        &body,
-        event_payload,
-    )
-    .await?;
-
-    append_audit_log(
-        state,
-        Some(&sender),
-        "mimi.submit_message",
-        json!({
-            "room_id": room_id,
-            "realm_id": realm_id,
-            "operation_id": operation_id,
-            "event_id": event_id,
-            "source_format": source_format,
-            "mimi_message_id": mimi_message_id,
-            "mimi_policy": mapped_content.policy,
-            "quarantine": mapped_content.quarantine,
-        }),
-        mapped_content.status,
-    )
-    .await;
-    let event_ref = EventId::new(event_id)
-        .map_err(|error| AppError::internal(format!("MIMI mapped event ref: {error}")))?;
     json_ok(MimiSubmitMessageResponseBody {
-        event_ref: Some(event_ref),
+        event_ref: Some(event.event_id.clone()),
         delivery: MimiDelivery {
             status: MimiDeliveryStatus::Accepted,
             delivered_to_ids: Vec::new(),

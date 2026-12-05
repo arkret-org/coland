@@ -417,6 +417,7 @@ impl PersistenceHandle {
                     )],
                     realm_organization_proof: organization,
                     event_approvals: approvals,
+                    mimi_mapping: None,
                     applet_authoring_preview: None,
                     agent_membership_cascade: None,
                 },

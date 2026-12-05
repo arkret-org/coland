@@ -235,8 +235,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
     }
     if let ServiceError::Conflict(detail) = &error {
         let (token, detail) = detail.split_once(": ").unwrap_or(("", ""));
-        // encryption-and-audit.md §5.1.2: a forwarded Genesis whose carried
-        // material does not address its refs.
+        // Both local and forwarded MLS publications must address the signed refs.
         if let Some(code @ (ErrorCode::DigestMismatch | ErrorCode::Unauthenticated)) =
             ErrorCode::from_wire(token)
         {

@@ -98,6 +98,8 @@ struct AppletAuthoringPreviewRow {
     #[diesel(sql_type = Text)]
     subject_key: String,
     #[diesel(sql_type = Text)]
+    status: String,
+    #[diesel(sql_type = Text)]
     basis_digest: String,
     #[diesel(sql_type = Text)]
     request_digest: String,
@@ -695,14 +697,22 @@ impl AppletStore for PgAppletStore {
                 .execute(&mut *conn)
                 .await?;
             let current = sql_query(
-                "SELECT subject_key, basis_digest, request_digest, signed_request, issued_at, expires_at \
-                 FROM applet_authoring_previews WHERE subject_key = $1 AND status = 'current'",
+                "SELECT subject_key, status, basis_digest, request_digest, signed_request, issued_at, expires_at \
+                 FROM applet_authoring_previews WHERE subject_key = $1 ORDER BY (status='current') DESC, issued_at DESC LIMIT 1",
             )
             .bind::<Text, _>(&candidate.subject_key)
             .get_result::<AppletAuthoringPreviewRow>(&mut *conn)
             .await
             .optional()?;
+            if let Some(current) = &current
+                && candidate.signed_request["purpose"] == "provision_bot"
+                && ["service_id", "effective_scope", "display_name", "request_id", "applet_id"]
+                    .iter().any(|key| current.signed_request["basis"].get(*key) != candidate.signed_request["basis"].get(*key))
+            {
+                return Err(PersistenceError::Conflict("duplicate_conflict: Bot preview request ID is already bound to different inputs".into()).into());
+            }
             if let Some(current) = current
+                && current.status == "current"
                 && current.basis_digest == candidate.basis_digest
                 && current.expires_at > candidate.issued_at
             {
@@ -744,7 +754,7 @@ impl AppletStore for PgAppletStore {
     ) -> PersistenceResult<Option<AppletAuthoringPreviewRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
-            "SELECT subject_key, basis_digest, request_digest, signed_request, issued_at, expires_at \
+            "SELECT subject_key, status, basis_digest, request_digest, signed_request, issued_at, expires_at \
              FROM applet_authoring_previews WHERE subject_key = $1 AND status = 'current'",
         )
         .bind::<Text, _>(subject_key)

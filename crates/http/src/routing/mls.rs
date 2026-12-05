@@ -790,11 +790,19 @@ pub(crate) async fn load_mls_public_blob(
             "MLS group-state material exceeds requested bound",
         ));
     }
-    let bytes = state
+    let bytes = match state
         .deliveries()
-        .get_object(&blob.storage_key)
+        .accepted_mls_public_bytes(blob_ref)
         .await
-        .map_err(|_| AppError::not_found("MLS group-state material not found"))?;
+        .map_err(|error| AppError::internal(format!("MLS publication lookup: {error}")))?
+    {
+        Some(bytes) => bytes,
+        None => state
+            .deliveries()
+            .get_object(&blob.storage_key)
+            .await
+            .map_err(|_| AppError::not_found("MLS group-state material not found"))?,
+    };
     if bytes.len() != declared_size || bytes.len() > limit {
         return Err(AppError::not_found("MLS group-state material not found"));
     }

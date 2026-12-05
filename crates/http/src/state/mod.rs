@@ -78,4 +78,4 @@ pub(crate) use service_route_fetcher::VerifiedBindingRouteFetcher;
 pub use crate::routing::mls::spawn_mls_claim_maintenance;
 
 mod authority_mimi_unit;
-pub(crate) use authority_mimi_unit::{author_mimi_event, commit_mimi_event};
+pub(crate) use authority_mimi_unit::commit_mimi_event;

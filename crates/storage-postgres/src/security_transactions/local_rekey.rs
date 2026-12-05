@@ -192,7 +192,7 @@ pub(crate) async fn accept(
     let fact = tx
         .producer_signer_fact
         .as_ref()
-        .ok_or_else(|| invalid("has no original Device fact"))?;
+        .ok_or_else(|| invalid("has no original endpoint signer fact"))?;
     source
         .validate_original_binding(event, tx.commit.committed_at, fact)
         .map_err(invalid)?;
@@ -206,7 +206,7 @@ pub(crate) async fn accept(
     let account = event
         .actor_id
         .as_account_id()
-        .ok_or_else(|| invalid("requires a Human"))?;
+        .ok_or_else(|| invalid("requires an Account"))?;
     let auth = &a.replacement.authorization_event_ref;
     let native = tx.expected_authority.service_id == account.station_id;
     let recovery = event

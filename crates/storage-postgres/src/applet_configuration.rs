@@ -141,8 +141,8 @@ async fn read(conn: &mut AsyncPgConnection, intent: &Intent) -> PersistenceResul
             || outcome.request_id != intent.request_id
             || outcome.intent_digest != intent.digest().map_err(invalid)?
         {
-            return Err(invalid(
-                "duplicate_conflict: configuration original intent differs",
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: configuration original intent differs".into(),
             ));
         }
         if let Some(source) = &outcome.source_response_body {
@@ -196,8 +196,8 @@ pub(crate) async fn original_intent(
         || original.effective_scope != request.effective_scope
         || original.selection != request.selection
     {
-        return Err(invalid(
-            "duplicate_conflict: configuration caller or intent differs",
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: configuration caller or intent differs".into(),
         ));
     }
     gate(conn, governor, &original, false, current).await?;
@@ -317,11 +317,15 @@ pub(crate) async fn command(
             #[diesel(sql_type = Text)]
             status: String,
         }
-        let status = sql_query("SELECT status FROM management_review_requests WHERE request_id=$1")
-            .bind::<Text, _>(review_id.as_str())
-            .get_result::<ReviewStatus>(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
+        let status = sql_query(
+            "SELECT CASE WHEN status IN ('pending','approved') AND expires_at<=clock_timestamp()
+                     THEN 'expired' ELSE status END AS status
+             FROM management_review_requests WHERE request_id=$1",
+        )
+        .bind::<Text, _>(review_id.as_str())
+        .get_result::<ReviewStatus>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
         if matches!(
             outcome.admission_status,
             Admission::NotStarted | Admission::Pending
@@ -439,7 +443,15 @@ pub(crate) async fn source(
             outcome.admission_status,
             Admission::Cancelled | Admission::Denied
         ) {
-            outcome.admission_status = Admission::Pending;
+            let candidate = crate::realm_actor_control::creation(event)?
+                .ok_or_else(|| invalid("configuration requires a creation candidate"))?;
+            outcome.admission_status = if outcome.review_request_id.is_none()
+                && candidate.expires_at <= chrono::Utc::now()
+            {
+                Admission::Denied
+            } else {
+                Admission::Pending
+            };
         }
     } else if matches!(source.status, SourceStatus::Created | SourceStatus::Reused) {
         let actor = source

@@ -189,7 +189,7 @@ pub(crate) async fn admit(
                 .ok_or_else(|| invalid("recovery Applet absent"))?;
             let previous_request = sql_query("SELECT outcome AS value FROM realm_actor_recovery_intents WHERE realm_id=$1 AND actor_id=$2 AND manager_ref=$3 AND request_id=$4")
                 .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(manager_ref))
-                .bind::<Text,_>(&payload.request_id).get_result::<Row>(&mut *conn).await.optional()?;
+                .bind::<Text,_>(payload.request_id.as_str()).get_result::<Row>(&mut *conn).await.optional()?;
             if previous_request.is_some() {
                 return Err(PersistenceError::Conflict("duplicate_conflict: recovery request_id already names another accepted original".into()).into());
             }
@@ -229,7 +229,7 @@ pub(crate) async fn admit(
             };
             sql_query("INSERT INTO realm_actor_recovery_intents(realm_id,actor_id,manager_ref,request_id,begin_event_id,outcome) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(manager_ref))
-                .bind::<Text,_>(&payload.request_id).bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(json!(outcome)).execute(&mut *conn).await?;
+                .bind::<Text,_>(payload.request_id.as_str()).bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(json!(outcome)).execute(&mut *conn).await?;
             inventory(
                 conn,
                 &actor,

@@ -66,6 +66,9 @@ fn complete_with_material(
         previous.commit.committed_at + Duration::seconds(1),
     );
     let submission = arkret_wire::MlsCommitSubmission {
+        mls_group_state_material: Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
+            &info, &tree,
+        )),
         commit_event: event,
         welcomes: Vec::new(),
         idempotency_key: serde_json::from_value(serde_json::json!(uuid::Uuid::now_v7())).unwrap(),

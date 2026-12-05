@@ -72,127 +72,67 @@ pub(super) fn enforce_mimi_writable_binding(binding: &Value) -> Result<(), AppEr
 
 pub(super) async fn enforce_mimi_submit_binding(
     state: &AppState,
-    source_provider: &str,
     room_binding: &MimiRoomBindingProjection,
     body: &MimiSubmitMessageRequestBody,
-    message: &Value,
-    associated_data: Option<&Value>,
-) -> Result<(), AppError> {
-    enforce_mimi_writable_binding(&room_binding.binding)?;
-    let binding_payload = mimi_room_binding_security_payload(&room_binding.binding);
-    let Some(binding_group_id) = binding_payload
-        .get("mls_group_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-    else {
-        return Ok(());
-    };
-    let submit_group_id = mimi_submit_mls_group_id(body).ok_or_else(|| {
-        AppError::param_invalid("MIMI submit_message is missing mls_group_id")
-            .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
-    })?;
-    let expected_scope: arkret_wire::ScopeRef = serde_json::from_value(serde_json::json!({
-        "kind": "realm",
-        "realm_id": room_binding.realm_id,
-    }))
-    .map_err(|_| {
-        AppError::param_invalid("MIMI room binding has an invalid Realm scope")
-            .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
-    })?;
-    validate_mimi_group_ids(&expected_scope, binding_group_id, submit_group_id)?;
-    let epoch = mimi_submit_epoch(body).ok_or_else(|| {
-        AppError::param_invalid("MIMI submit_message is missing MLS epoch")
-            .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
-    })?;
-    let governance_binding =
-        mimi_governance_binding_candidate(binding_payload, message, associated_data).ok_or_else(
-            || {
-                AppError::param_invalid("MIMI submit_message lacks governance_binding")
-                    .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISSING)
-            },
-        )?;
-    validate_mimi_submit_governance_binding(
-        governance_binding,
-        &room_binding.realm_id,
-        binding_group_id,
-        epoch,
-    )?;
-
-    let sender_route = crate::routing::actor_delivery_station(state, &body.sender_actor_id).await?;
-    if sender_route.as_str() != source_provider {
-        return Err(AppError::capability_denied(
-            "MIMI source provider does not attest the sender's current route",
-        )
-        .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH));
-    }
-    if !crate::routing::realm_has_member(
-        state,
-        &room_binding.realm_id,
-        &body.sender_actor_id.to_string(),
-    )
-    .await
-    {
-        return Err(AppError::capability_denied(
-            "MIMI attributed sender is not a current Realm member",
-        )
-        .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH));
-    }
-
-    let Some(current) = state
-        .mls_groups()
-        .current(&expected_scope)
-        .await
-        .map_err(|error| AppError::internal(format!("current MLS group lookup: {error}")))?
-    else {
-        return Err(AppError::param_invalid(
-            "MIMI submit_message has no accepted MLS security frontier",
-        )
-        .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISSING));
-    };
+) -> Result<Option<arkret_models_crypto::MlsGovernanceBindingPayload>, AppError> {
     let mismatch = || {
-        AppError::param_invalid(
-            "MIMI accepted GroupInfo, room binding and effective scope disagree",
+        AppError::capability_denied(
+            "MIMI group and signed Event do not match the accepted MLS frontier",
         )
         .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
     };
-    let derived = expected_scope
-        .canonical_mls_group_id()
-        .map_err(|_| mismatch())?;
-    if current.value.effective_scope != expected_scope {
+    let event = &body.event_submission.event;
+    let binding = mimi_room_binding_security_payload(&room_binding.binding);
+    let associated = decode_mimi_associated_data(body.associated_data.as_ref())?;
+    let Some(group) = state
+        .mls_groups()
+        .current(&event.scope_ref)
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+    else {
+        if body.mls_group_id.is_some() || binding.get("mls_group_id").is_some() {
+            return Err(mismatch());
+        }
+        return Ok(None);
+    };
+    let group_id = binding
+        .get("mls_group_id")
+        .and_then(Value::as_str)
+        .ok_or_else(mismatch)?;
+    validate_mimi_group_ids(
+        &event.scope_ref,
+        group_id,
+        body.mls_group_id.as_ref().ok_or_else(mismatch)?.as_str(),
+    )?;
+    if group.value.effective_scope != event.scope_ref
+        || body.epoch.is_some_and(|e| e != group.value.epoch)
+    {
         return Err(mismatch());
     }
-    // This public state is installed only by native RFC 9420 admission. Recheck
-    // its actual authenticated group, rather than trusting a claimed JSON id.
     let tracker = arkret_mls::MlsPublicGroupTracker::restore(
-        &current.public_state,
-        derived.as_str(),
-        current.value.epoch,
+        &group.public_state,
+        group_id,
+        group.value.epoch,
     )
     .map_err(|_| mismatch())?;
-    let verified_binding = tracker.governance_binding().map_err(|_| mismatch())?;
-    let current = current.value;
-    let current_binding = crate::routing::mls::current_mls_group_binding(state, &current).await?;
-    if verified_binding != current_binding {
+    let authenticated = tracker.governance_binding().map_err(|_| mismatch())?;
+    if authenticated.key_access_revision() != group.value.current_key_access_revision
+        || authenticated
+            != crate::routing::mls::current_mls_group_binding(state, &group.value).await?
+    {
         return Err(mismatch());
     }
-    let current_group_id = expected_scope.canonical_mls_group_id().map_err(|_| {
-        AppError::param_invalid("MIMI MLS scope cannot derive a group id")
-            .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
-    })?;
-    validate_mimi_group_ids(&expected_scope, binding_group_id, current_group_id.as_str())?;
-    if current.epoch != epoch
-        || arkret_canonical::canonical_json_bytes(&current_binding).map_err(|error| {
-            AppError::internal(format!("MLS frontier canonicalization: {error}"))
-        })? != arkret_canonical::canonical_json_bytes(governance_binding).map_err(|error| {
-            AppError::internal(format!("MIMI governance binding canonicalization: {error}"))
-        })?
+    let current =
+        serde_json::to_value(&authenticated).map_err(|e| AppError::internal(e.to_string()))?;
+    if [Some(binding), associated.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(governance_binding_field)
+        .any(|value| value != &current)
     {
-        return Err(AppError::param_invalid(
-            "MIMI submit_message does not match the current accepted MLS security frontier",
-        )
-        .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH));
+        return Err(mismatch());
     }
-    Ok(())
+    Ok(Some(authenticated))
 }
 
 fn validate_mimi_group_ids(
@@ -252,67 +192,8 @@ pub(super) fn mimi_room_binding_security_payload(binding: &Value) -> &Value {
         .unwrap_or(binding)
 }
 
-pub(super) fn mimi_submit_mls_group_id(body: &MimiSubmitMessageRequestBody) -> Option<&str> {
-    body.mls_group_id
-        .as_ref()
-        .map(MlsGroupId::as_str)
-        .filter(|value| !value.trim().is_empty())
-}
-
-pub(super) fn mimi_submit_epoch(body: &MimiSubmitMessageRequestBody) -> Option<u64> {
-    body.epoch
-}
-
-pub(super) fn mimi_governance_binding_candidate<'a>(
-    binding_payload: &'a Value,
-    message: &'a Value,
-    associated_data: Option<&'a Value>,
-) -> Option<&'a Value> {
-    governance_binding_field(message)
-        .or_else(|| associated_data.and_then(governance_binding_field))
-        .or_else(|| governance_binding_field(binding_payload))
-}
-
-/// `governance_binding` is the canonical carrier name in every schema that
-/// defines the object (`event-payload.schema.json#/$defs/mls_governance_binding`
-/// and `mls-governance-proof-bundle.schema.json`); no spec schema defines a
-/// field named `mls_governance_binding`.
 pub(super) fn governance_binding_field(value: &Value) -> Option<&Value> {
     crate::routing::mls::payload_fields::governance_binding(value)
-}
-
-pub(super) fn validate_mimi_submit_governance_binding(
-    binding: &Value,
-    realm_id: &str,
-    group_id: &str,
-    epoch: u64,
-) -> Result<(), AppError> {
-    let error = |reason: &'static str| {
-        AppError::param_invalid("MIMI submit_message governance_binding is not valid")
-            .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
-            .with_reason_detail(reason)
-    };
-    let binding: arkret_models_crypto::MlsGovernanceBindingPayload =
-        serde_json::from_value(binding.clone())
-            .map_err(|_| error("mls_governance_binding_invalid"))?;
-    binding
-        .validate()
-        .map_err(|_| error("mls_governance_binding_invalid"))?;
-    let derived_group_id = binding
-        .mls_group_id()
-        .map_err(|_| error("mls_governance_binding_invalid"))?;
-    if derived_group_id.as_str() != group_id || binding.next_epoch() != epoch {
-        return Err(error("mls_governance_binding_generation_mismatch"));
-    }
-    if binding
-        .effective_scope()
-        .realm_id_opt()
-        .map(|id| id.as_str())
-        != Some(realm_id)
-    {
-        return Err(error("mls_governance_binding_scope_mismatch"));
-    }
-    Ok(())
 }
 
 /// Admit the exact caller-authored room-binding Event carried by a MIMI update.

@@ -419,7 +419,7 @@ async fn realm_review_creation_grant(
     id
 }
 
-fn realm_review_candidate(
+async fn realm_review_candidate(
     context: &RealmReviewFixture,
     grant: &arkret_wire::GrantId,
     bot: bool,
@@ -432,6 +432,7 @@ fn realm_review_candidate(
         bot,
         &context._native.archive,
     )
+    .await
 }
 
 fn realm_review_create_event(
@@ -560,7 +561,7 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
         ManagementOperation::MapGhost
     };
     let grant = boxed_step(|| realm_review_creation_grant(&context, action.as_str(), true)).await;
-    let (candidate, signer) = realm_review_candidate(&context, &grant, bot);
+    let (candidate, signer) = realm_review_candidate(&context, &grant, bot).await;
     let event = realm_review_create_event(&candidate, &signer);
     // Keep a genuinely valid Service signature while corrupting only the
     // candidate's independent control possession. No retired bundle is built.
@@ -596,6 +597,27 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
     let (status, problem) = boxed_step(|| realm_review_service_submit(&context, &event, &[])).await;
     realm_review_assert_required(status, &problem);
     assert_eq!(boxed_step(|| realm_review_footprint(fixture)).await, before);
+    // Keep the original Station preview valid, but let this exact controlled
+    // candidate expire after registration and before final approval consumption.
+    let (candidate, event) = if bot {
+        let mut short = candidate;
+        short.expires_at = arkret_canonical::normalize_timestamp_canonical(
+            chrono::Utc::now() + chrono::Duration::seconds(15),
+        )
+        .min(short.expires_at);
+        short.control_signature = sign_detached_object(
+            &short.creation_transcript(),
+            DetachedSignatureContext::RealmActorCreation,
+            short.control_method_kid.clone(),
+            short.control_signature.created_at,
+            &SigningKey::from_bytes(&[33; 32]),
+        )
+        .unwrap();
+        let event = realm_review_create_event(&short, &signer);
+        (short, event)
+    } else {
+        (candidate, event)
+    };
     let (request, management) = boxed_step(|| {
         realm_review_open_and_approve(
             fixture,
@@ -607,6 +629,12 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
         )
     })
     .await;
+    if bot {
+        if let Ok(remaining) = (candidate.expires_at - chrono::Utc::now()).to_std() {
+            tokio::time::sleep(remaining).await;
+        }
+        assert!(chrono::Utc::now() >= candidate.expires_at);
+    }
     let grant_vote = realm_review_vote(
         fixture,
         &event,
@@ -756,7 +784,7 @@ async fn realm_review_governance_only_creation(pool: PgPool) {
     let fixture = &context.factory.fixture;
     let grant =
         boxed_step(|| realm_review_creation_grant(&context, "ak.applet.bot.provision", true)).await;
-    let (candidate, signer) = realm_review_candidate(&context, &grant, true);
+    let (candidate, signer) = realm_review_candidate(&context, &grant, true).await;
     let event = realm_review_create_event(&candidate, &signer);
     boxed_step(|| realm_review_governance(fixture, "ak.applet.bot.provision")).await;
     let governance = realm_review_vote(
@@ -838,7 +866,7 @@ async fn realm_review_governance_only_creation(pool: PgPool) {
     // restoring real RealmAdmin must admit that same original and vote.
     let grant =
         boxed_step(|| realm_review_creation_grant(&context, "ak.applet.bot.provision", true)).await;
-    let (candidate, signer) = realm_review_candidate(&context, &grant, true);
+    let (candidate, signer) = realm_review_candidate(&context, &grant, true).await;
     let fresh = realm_review_create_event(&candidate, &signer);
     assert_ne!(fresh.payload["actor_id"], event.payload["actor_id"]);
     assert_ne!(fresh.payload["request_id"], event.payload["request_id"]);
@@ -899,7 +927,7 @@ async fn realm_review_current_actor(
     let grant =
         boxed_step(|| realm_review_creation_grant(context, "ak.applet.ghost.provision", false))
             .await;
-    let (candidate, signer) = realm_review_candidate(context, &grant, false);
+    let (candidate, signer) = realm_review_candidate(context, &grant, false).await;
     let event = realm_review_create_event(&candidate, &signer);
     let (status, outcome) = boxed_step(|| realm_review_service_submit(context, &event, &[])).await;
     assert_eq!(status, StatusCode::OK, "actual review subject: {outcome}");

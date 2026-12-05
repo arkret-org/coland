@@ -133,7 +133,8 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
         &provision,
         true,
         &native.archive,
-    );
+    )
+    .await;
     let request = authority_admission_create(&candidate, &actor_signer);
     let (status, value) = boxed_step(|| authority_admission_send(fixture, package, &request)).await;
     assert_eq!(status, StatusCode::OK, "genuine Bot source: {value}");

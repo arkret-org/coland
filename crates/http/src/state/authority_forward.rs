@@ -17,10 +17,9 @@
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::authority_commit::{
-    MLS_GROUP_STATE_MATERIAL_MAX_BLOB_BYTES, MlsGroupStateMaterial,
-    PeerAuthorityForwardEventRequestBody, PeerAuthorityForwardMlsRequestBody,
-    PeerAuthoritySubmitRequestBody, PeerAuthoritySubmitResponseBody,
-    SelfAuthoritySubmitRequestBody,
+    MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
+    PeerAuthorityForwardMlsRequestBody, PeerAuthoritySubmitRequestBody,
+    PeerAuthoritySubmitResponseBody, SelfAuthoritySubmitRequestBody,
 };
 use arkret_models_identity::{AccountDeviceSignerEvidence, ForwardAccountDeviceSignerEvidence};
 use arkret_wire::{
@@ -289,14 +288,6 @@ pub(crate) async fn admit_forwarded_event(
         return super::authority_organization_pcr_genesis::admit_forwarded(state, peer, request)
             .await;
     }
-    if let Some(material) = &request.mls_group_state_material {
-        material.decode_for_event(event).map_err(|error| {
-            ServiceError::protocol(
-                error.error_code().unwrap_or(ErrorCode::SchemaViolation),
-                error.to_string(),
-            )
-        })?;
-    }
     refuse_bare_mls_commit(event)?;
     super::authority_port::refuse_actor_private_event(&event.kind)?;
     if event.kind == arkret_wire::EventKind::RealmGovernanceStationChange
@@ -325,6 +316,7 @@ pub(crate) async fn admit_forwarded_event(
         return super::authority_pcr::admit_forwarded(state, peer, &request).await;
     }
     if let Some(outcome) = super::authority_self_event_unit::exact_replay(state, event).await? {
+        verify_genesis_replay(event, request.mls_group_state_material.as_ref())?;
         return Ok(outcome);
     }
     require_content_backup_source_presence(&[event], request.content_backup_sources.as_deref())?;
@@ -399,15 +391,6 @@ pub(crate) async fn admit_forwarded_mls(
         // even when an earlier unit result is already known.
         request.validate().map_err(wire_refusal)?;
     }
-    request
-        .mls_group_state_material
-        .decode_for_event(event)
-        .map_err(|error| {
-            ServiceError::protocol(
-                error.error_code().unwrap_or(ErrorCode::SchemaViolation),
-                error.to_string(),
-            )
-        })?;
     let native_request = super::authority_managed_device::mls::MlsRequest::from_forwarded(
         &request,
         &peer.source_service_id,
@@ -450,6 +433,10 @@ pub(crate) async fn admit_forwarded_mls(
         }
         return Ok(outcome);
     }
+    request
+        .mls_group_state_material
+        .decode_for_event(event)
+        .map_err(wire_refusal)?;
     if request.is_original_result_probe() {
         return Err(ServiceError::NotFound(
             "the exact complete MLS original has no terminal result".into(),
@@ -905,77 +892,65 @@ pub(crate) async fn fresh_producer_agent_evidence(
     Ok(Some(verified.evidence().clone()))
 }
 
-/// A: the raw GroupInfo and ratchet tree an MLS Genesis or Commit forward
-/// carries (encryption-and-audit.md §5.1.2), read from this Station's Blob
-/// store and proven to address the original signed refs; `None` for other kinds.
-/// A Blob that is missing, larger than one carrier member holds or does not
-/// address its ref is a bare `failed_precondition` before anything is
-/// forwarded.
-async fn forwarded_mls_public_material(
-    state: &AppState,
+/// The accepted signed refs commit to both exact byte strings.
+pub(super) fn verify_genesis_replay(
     event: &Event,
-) -> ServiceResult<Option<MlsGroupStateMaterial>> {
-    let value = serde_json::to_value(&event.payload)
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let (info_ref, tree_ref, epoch) = match event.kind {
-        arkret_wire::EventKind::MlsGenesis => {
-            let payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
-                serde_json::from_value(value)
-                    .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-            payload.validate().map_err(wire_refusal)?;
-            (payload.group_info_ref, payload.ratchet_tree_ref, 0)
-        }
-        arkret_wire::EventKind::MlsCommit => {
-            let payload: arkret_models_crypto::MlsCommitPayload = serde_json::from_value(value)
-                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-            payload.validate().map_err(wire_refusal)?;
-            (
-                payload.group_info_ref().clone(),
-                payload.ratchet_tree_ref().clone(),
-                payload.next_epoch(),
-            )
-        }
-        _ => return Ok(None),
-    };
-    let mut blobs = Vec::with_capacity(2);
-    for blob_ref in [&info_ref, &tree_ref] {
-        let unavailable = || {
-            ServiceError::Conflict(format!(
-                "{}: MLS publication Blob {blob_ref} is not a local Blob addressing its bytes",
-                ConflictCode::FailedPrecondition
-            ))
-        };
-        let bytes = crate::routing::mls::load_mls_public_blob(
-            state,
-            blob_ref.as_str(),
-            MLS_GROUP_STATE_MATERIAL_MAX_BLOB_BYTES,
-        )
-        .await
-        .map_err(|_| unavailable())?;
-        let digest = blob_ref
-            .as_str()
-            .strip_prefix("ak:blob:")
-            .ok_or_else(unavailable)?;
-        arkret_canonical::verify_digest(&bytes, digest).map_err(|_| unavailable())?;
-        blobs.push(bytes);
+    material: Option<&MlsGroupStateMaterial>,
+) -> ServiceResult<()> {
+    if event.kind == arkret_wire::EventKind::MlsGenesis {
+        let material = material.ok_or_else(|| {
+            ServiceError::SchemaViolation("Genesis requires inline public material".into())
+        })?;
+        material.decode_for_event(event).map_err(|error| match error.error_code() {
+            Some(ErrorCode::DigestMismatch) => ServiceError::Conflict("duplicate_conflict: Genesis public material differs from the accepted original".into()),
+            _ => wire_refusal(error),
+        })?;
     }
+    Ok(())
+}
+
+/// Verify the producer's inline publication before freezing the forward intent.
+fn verify_mls_public_material(
+    event: &Event,
+    material: &MlsGroupStateMaterial,
+) -> ServiceResult<()> {
+    let (info, tree) = material.decode_for_event(event).map_err(wire_refusal)?;
+    let binding = if event.kind == arkret_wire::EventKind::MlsGenesis {
+        event
+            .as_mls_genesis()
+            .map_err(wire_refusal)?
+            .governance_binding
+    } else {
+        event
+            .as_mls_commit()
+            .map_err(wire_refusal)?
+            .governance_binding()
+            .clone()
+    };
     let group_id = event
         .scope_ref
         .canonical_mls_group_id()
         .map_err(wire_refusal)?;
     let public = arkret_mls::MlsPublicGroupTracker::from_external(
-        &blobs[0],
-        &blobs[1],
+        &info,
+        &tree,
         group_id.as_str(),
-        epoch,
+        binding.next_epoch(),
     )
     .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    if binding.effective_scope() != &event.scope_ref
+        || public
+            .governance_binding()
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?
+            != binding
+    {
+        return Err(ServiceError::SchemaViolation(
+            "signed and published MLS governance bindings differ".into(),
+        ));
+    }
     public
-        .verify_publication(&blobs[0], &blobs[1])
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    Ok(Some(MlsGroupStateMaterial::from_bytes(
-        &blobs[0], &blobs[1],
-    )))
+        .verify_publication(&info, &tree)
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))
 }
 
 /// A: forward one self-submitted Event to its current governance Station and
@@ -1226,11 +1201,15 @@ async fn forward_self_event_inner(
     // Device admission and Genesis material are preflight gates.  In
     // particular, a revoked/pending/fenced producer must leave no queued
     // Event behind at the forwarding Station.
-    let material = forwarded_mls_public_material(state, &submission.event).await?;
+    let mut inner = submission.clone();
+    let material = inner.mls_group_state_material.take();
+    if let Some(material) = &material {
+        verify_mls_public_material(&submission.event, material)?;
+    }
     let mut request = PeerAuthorityForwardEventRequestBody {
         branch:
             arkret_models_collaboration::authority_commit::AuthorityForwardBranch::AuthorityForward,
-        event_submission: submission.clone(),
+        event_submission: inner,
         mls_group_state_material: material,
         content_backup_sources: content_backup_sources(state, governance, &[&submission.event])
             .await?,
@@ -1333,11 +1312,9 @@ pub(super) async fn forward_self_mls(
     require_live_forward(state, &submission.commit_event, None).await?;
     // Match ordinary forwarding: the live device gate precedes every durable
     // forwarding effect, including the local queued Event.
-    let public = forwarded_mls_public_material(state, &submission.commit_event)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::SchemaViolation("MLS Commit requires exact public material".into())
-        })?;
+    let public = submission.mls_group_state_material.clone().ok_or_else(|| {
+        ServiceError::SchemaViolation("MLS Commit requires exact public material".into())
+    })?;
     let payload = submission
         .commit_event
         .as_mls_commit()
@@ -1355,7 +1332,7 @@ pub(super) async fn forward_self_mls(
             .actor_id
             .as_account_id()
             .ok_or_else(|| {
-                ServiceError::SchemaViolation("expected Human recovery producer".into())
+                ServiceError::SchemaViolation("expected recovery Account producer".into())
             })?;
         if base.event.scope_ref != submission.commit_event.scope_ref
             || base.event.realm_id != submission.commit_event.realm_id
@@ -1382,6 +1359,7 @@ pub(super) async fn forward_self_mls(
                 .await?,
         )
     } else {
+        verify_mls_public_material(&submission.commit_event, &public)?;
         None
     };
     let mut request = PeerAuthorityForwardMlsRequestBody {
@@ -1440,7 +1418,13 @@ pub(crate) async fn recover_forwarded_original(
             return Ok(None);
         }
         validate_recovery_caller(state, session, event).await?;
-        return super::authority_self_event_unit::exact_replay(state, event).await;
+        let outcome = super::authority_self_event_unit::exact_replay(state, event).await?;
+        if outcome.is_some()
+            && let SelfAuthoritySubmitRequestBody::Event(inner) = submission
+        {
+            verify_genesis_replay(event, inner.mls_group_state_material.as_ref())?;
+        }
+        return Ok(outcome);
     };
     require_federated_scope(event)?;
     let Some(original) = attempt.original_submission.as_ref() else {
@@ -1666,6 +1650,7 @@ async fn recover_pending_mls_forward(
     };
     request.validate().map_err(wire_refusal)?;
     let original = SelfAuthoritySubmitRequestBody::MlsCommit(MlsCommitSubmission {
+        mls_group_state_material: Some(forward.mls_group_state_material.clone()),
         commit_event: forward.mls_submission.commit_event.clone(),
         welcomes: forward.mls_submission.welcomes.clone(),
         idempotency_key: forward.mls_submission.idempotency_key,

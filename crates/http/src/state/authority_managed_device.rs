@@ -40,12 +40,16 @@ async fn submit_inner(
         .validate()
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     let native_mls = mls::MlsRequest::from_request(&request)?;
-    let (submission, welcomes, typed_mls) = match request {
-        SelfAuthoritySubmitRequestBody::Event(submission) => (submission, Vec::new(), false),
+    let (submission, welcomes, typed_mls, material) = match request {
+        SelfAuthoritySubmitRequestBody::Event(submission) => {
+            let material = submission.mls_group_state_material.clone();
+            (submission, Vec::new(), false, material)
+        }
         SelfAuthoritySubmitRequestBody::MlsCommit(submission) => (
             arkret_wire::EventAdmissionSubmission::new(submission.commit_event),
             submission.welcomes,
             true,
+            submission.mls_group_state_material,
         ),
         _ => {
             return Err(ServiceError::UnsupportedEventKind(
@@ -99,6 +103,7 @@ async fn submit_inner(
     // complete stored original may recover its prior outcome before producer
     // or business current is rejudged; no new write follows this return.
     if let Some(original) = unit::exact_replay(state, event).await? {
+        super::authority_forward::verify_genesis_replay(event, material.as_ref())?;
         let original = SelfAuthoritySubmitResponseBody::Ordinary(original);
         return match native_mls.as_ref() {
             Some(context) => match context.replay(state).await? {
@@ -178,7 +183,7 @@ async fn submit_inner(
             state,
             event,
             &welcomes,
-            None,
+            material.as_ref(),
             unit::AdmittedProducer::Local(Box::new(guard)),
             &producer_key,
             None,

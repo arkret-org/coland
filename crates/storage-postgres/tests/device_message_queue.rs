@@ -1799,13 +1799,8 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
                 "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
             )
             .unwrap(),
-            group_info_ref: arkret_wire::BlobRef::new(format!("ak:blob:sha256:{}", "3".repeat(64)))
-                .unwrap(),
-            ratchet_tree_ref: arkret_wire::BlobRef::new(format!(
-                "ak:blob:sha256:{}",
-                "4".repeat(64)
-            ))
-            .unwrap(),
+            group_info_ref: arkret_wire::BlobRef::from_bytes(b"group-info"),
+            ratchet_tree_ref: arkret_wire::BlobRef::from_bytes(b"ratchet-tree"),
             creator_leaf_authority,
             governance_binding: arkret_models_crypto::MlsGovernanceBindingPayload::realm(
                 realm_id.clone(),
@@ -1834,7 +1829,13 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             public_state: b"public-state-0".to_vec(),
             member_principals: Default::default(),
             consumed_proposals: Vec::new(),
-            public_blobs: Vec::new(),
+            public_blobs: [b"group-info".as_slice(), b"ratchet-tree".as_slice()]
+                .into_iter()
+                .map(|bytes| coland_storage::MlsPublicBlob {
+                    blob_ref: arkret_wire::BlobRef::from_bytes(bytes),
+                    bytes: bytes.to_vec(),
+                })
+                .collect(),
         });
         genesis.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
             genesis.authority_commit.event.clone(),

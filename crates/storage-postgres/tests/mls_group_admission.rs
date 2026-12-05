@@ -214,7 +214,10 @@ async fn assert_zero_write_refusal(
                 .await
                 .unwrap()
                 .map(|row| row.storage_key);
-            public_blobs_before.push((blob.blob_ref.clone(), before));
+            let bytes = coland_storage::BlobStore::mls_public_bytes(&blobs, blob.blob_ref.as_str())
+                .await
+                .unwrap();
+            public_blobs_before.push((blob.blob_ref.clone(), before, bytes));
         }
     }
     let error = uow.commit_event(request.clone()).await.unwrap_err();
@@ -229,12 +232,19 @@ async fn assert_zero_write_refusal(
     assert_eq!(groups.current(scope).await.unwrap(), before);
     assert_eq!(welcome_count(pool).await, welcomes);
     assert_eq!(provenance_count(pool).await, provenance);
-    for (reference, before) in public_blobs_before {
+    for (reference, before, bytes) in public_blobs_before {
         let after = coland_storage::BlobStore::get(&blobs, reference.as_str())
             .await
             .unwrap()
             .map(|row| row.storage_key);
         assert_eq!(after, before, "refusal must not register public Blob rows");
+        assert_eq!(
+            coland_storage::BlobStore::mls_public_bytes(&blobs, reference.as_str())
+                .await
+                .unwrap(),
+            bytes,
+            "refusal must not publish bytes"
+        );
     }
 }
 
@@ -288,7 +298,14 @@ async fn mls_genesis_and_commit_install_the_group_at_their_commits() {
             .await
             .unwrap()
             .expect("the actual publication is stored with the Genesis Commit");
-        assert_eq!(stored.storage_key, blob.storage_key);
+        assert_eq!(stored.storage_key, blob.storage_key());
+        assert_eq!(
+            coland_storage::BlobStore::mls_public_bytes(&blobs, blob.blob_ref.as_str())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(blob.bytes.as_slice())
+        );
         assert_eq!(stored.realm_id.as_deref(), Some(realm_id.as_str()));
     }
     let genesis_ref = genesis.authority_commit.event.event_id.clone();
@@ -393,7 +410,7 @@ async fn mls_genesis_and_commit_install_the_group_at_their_commits() {
         .await
         .unwrap()
         .expect("the post-Commit tree row is committed with the current cut");
-    assert_eq!(stored_tree.storage_key, tree.storage_key);
+    assert_eq!(stored_tree.storage_key, tree.storage_key());
     assert_eq!(stored_tree.realm_id.as_deref(), Some(realm_id.as_str()));
     assert_eq!(
         advanced.value.current_mls_commit_event_ref,
@@ -3018,7 +3035,17 @@ fn mls_complete_retry_record(
     use arkret_models_collaboration::authority_commit::{
         SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
     };
+    let blobs = &request
+        .authority_commit
+        .mls_state
+        .as_ref()
+        .unwrap()
+        .public_blobs;
     let submission = arkret_wire::MlsCommitSubmission {
+        mls_group_state_material: Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
+            &blobs[0].bytes,
+            &blobs[1].bytes,
+        )),
         commit_event: request.authority_commit.event.clone(),
         welcomes: request
             .authority_commit

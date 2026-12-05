@@ -144,6 +144,7 @@ pub(crate) async fn commit_sidecar_ensure_unit(
             events: commands,
             realm_organization_proof: None,
             event_approvals: None,
+            mimi_mapping: None,
             applet_authoring_preview: None,
             agent_membership_cascade: None,
         })

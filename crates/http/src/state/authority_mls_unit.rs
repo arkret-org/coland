@@ -152,6 +152,7 @@ async fn admit_mls_event_inner(
         return ordinary_retry_outcome(original);
     }
     if let Some(outcome) = super::authority_self_event_unit::exact_replay(state, event).await? {
+        super::authority_forward::verify_genesis_replay(event, group_state_material)?;
         return match native_request.as_ref() {
             Some(context) => match context.replay(state).await? {
                 Some(original) => ordinary_retry_outcome(original),
@@ -207,12 +208,22 @@ async fn admit_mls_event_inner(
         EventKind::MlsCommit => {
             let payload: MlsCommitPayload = payload(event)?;
             let recovery_source = if let Some(source) = forwarded_recovery {
-                if !matches!(producer, AdmittedProducer::Forwarded(_))
+                let endpoint_matches = matches!(
+                    (&producer, &source.attestation.replacement.endpoint),
+                    (
+                        AdmittedProducer::Forwarded(_),
+                        MlsWelcomeRecipientEndpoint::Device { .. }
+                    ) | (
+                        AdmittedProducer::ForwardedAgent(_),
+                        MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+                    )
+                );
+                if !endpoint_matches
                     || !welcomes.is_empty()
                     || !matches!(event.scope_ref, ScopeRef::Realm { .. })
                 {
                     return Err(failed_precondition(
-                        "foreign recovery requires its authenticated Human origin",
+                        "foreign recovery requires evidence for the exact replacement endpoint",
                     ));
                 }
                 source.validate_submission_binding(event).map_err(schema)?;
@@ -318,6 +329,7 @@ async fn admit_mls_event_inner(
     let outcome = super::authority_self_event_unit::commit_event_unit(
         state,
         &EventAdmissionSubmission {
+            mls_group_state_material: None,
             mls_join_admission_receipt: None,
             membership_compensation_delegation: None,
             event: event.clone(),
@@ -328,6 +340,7 @@ async fn admit_mls_event_inner(
         },
         producer,
         SelfEventUnitEffects {
+            mimi_mapping: None,
             owner_transfer_successor: None,
             mls: Some(MlsUnitInstallation {
                 state: installation,
@@ -490,25 +503,7 @@ async fn verify_genesis(
         ));
     }
     let group_id = payload.mls_group_id().map_err(schema)?;
-    let (group_info, tree) = match genesis_material {
-        Some(material) => {
-            let (group_info, tree) = material.decode().map_err(|error| {
-                ServiceError::protocol(
-                    error
-                        .error_code()
-                        .unwrap_or(arkret_wire::ErrorCode::SchemaViolation),
-                    error,
-                )
-            })?;
-            carried_blob_addresses(&payload.group_info_ref, &group_info)?;
-            carried_blob_addresses(&payload.ratchet_tree_ref, &tree)?;
-            (group_info, tree)
-        }
-        None => (
-            public_blob(state, payload.group_info_ref.as_str()).await?,
-            public_blob(state, payload.ratchet_tree_ref.as_str()).await?,
-        ),
-    };
+    let (group_info, tree) = inline_public_material(genesis_material, event)?;
     let tracker = MlsPublicGroupTracker::from_external(&group_info, &tree, group_id.as_str(), 0)
         .map_err(|error| schema(format!("MLS Genesis public state is invalid: {error}")))?;
     tracker
@@ -549,13 +544,10 @@ async fn verify_genesis(
     let public_state = tracker
         .export_state()
         .map_err(|error| ServiceError::Internal(error.to_string()))?;
-    let public_blobs = match genesis_material {
-        Some(_) => vec![
-            stage_mls_public_blob(state, &payload.group_info_ref, group_info).await?,
-            stage_mls_public_blob(state, &payload.ratchet_tree_ref, tree).await?,
-        ],
-        None => Vec::new(),
-    };
+    let public_blobs = vec![
+        mls_public_blob(&payload.group_info_ref, group_info),
+        mls_public_blob(&payload.ratchet_tree_ref, tree),
+    ];
     Ok(MlsStateInstallation {
         recovery_source: None,
         effective_scope: event.scope_ref.clone(),
@@ -570,6 +562,7 @@ async fn verify_genesis(
 
 /// §5.1.2: public bytes address their signed ref under the ref's own digest
 /// suite, or the forward is `digest_mismatch`.
+#[cfg(test)]
 fn carried_blob_addresses(blob_ref: &arkret_wire::BlobRef, bytes: &[u8]) -> ServiceResult<()> {
     let digest = blob_ref
         .as_str()
@@ -626,36 +619,11 @@ pub(super) async fn verify_agent_pcr_genesis_controller(
 
 /// Put verified carried or post-transition public bytes into the object store
 /// ahead of the accepting transaction, which writes the Blob row serving it.
-async fn stage_mls_public_blob(
-    state: &AppState,
-    blob_ref: &arkret_wire::BlobRef,
-    bytes: Vec<u8>,
-) -> ServiceResult<MlsPublicBlob> {
-    carried_blob_addresses(blob_ref, &bytes)?;
-    let sha256 = arkret_canonical::sha256_digest(&bytes)
-        .strip_prefix("sha256:")
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| ServiceError::Internal("SHA-256 digest has no suite prefix".to_owned()))?;
-    let deliveries = state.deliveries();
-    let storage_key = deliveries.object_key_for_sha256(&sha256);
-    let size_bytes = i64::try_from(bytes.len())
-        .map_err(|_| ServiceError::Internal("MLS public Blob size exceeds BIGINT".to_owned()))?;
-    deliveries
-        .put_object(&storage_key, bytes)
-        .await
-        .map_err(|error| {
-            ServiceError::Conflict(format!(
-                "{}: MLS public Blob object store: {error}",
-                ConflictCode::TemporarilyUnavailable
-            ))
-        })?;
-    Ok(MlsPublicBlob {
-        blob_ref: blob_ref.clone(),
-        sha256,
-        size_bytes,
-        storage_backend: deliveries.object_storage_backend_name(),
-        storage_key,
-    })
+fn mls_public_blob(reference: &arkret_wire::BlobRef, bytes: Vec<u8>) -> MlsPublicBlob {
+    MlsPublicBlob {
+        blob_ref: reference.clone(),
+        bytes,
+    }
 }
 
 /// §2.2 and §2.5: one member-sent public Commit processed against the
@@ -670,8 +638,9 @@ enum PreparedCommit {
 async fn verify_commit(
     state: &AppState,
     event: &Event,
+    material: &MlsGroupStateMaterial,
 ) -> ServiceResult<(MlsStateInstallation, Vec<MlsVerifiedAddProposalLeaf>)> {
-    match prepare_commit(state, event, None, None).await? {
+    match prepare_commit(state, event, Some(material), None).await? {
         PreparedCommit::Ready(installation, leaves) => Ok((*installation, leaves)),
         PreparedCommit::KeyAccessRefused(_) => Err(binding_mismatch(
             "the Commit does not cover the current key-access revision",
@@ -823,6 +792,8 @@ async fn prepare_commit(
             "the Commit is not sent by the Event actor's own member leaf",
         ));
     }
+    let (info, tree) = inline_public_material(material, event)?;
+    tracker.verify_publication(&info, &tree).map_err(schema)?;
     let extension = tracker
         .governance_binding()
         .map_err(|error| binding_mismatch(error.to_string()))?;
@@ -924,24 +895,9 @@ async fn prepare_commit(
             target_after: proposal.target_after.map(installed_leaf),
         })
         .collect();
-    let (info, tree) = match material {
-        Some(material) => material.decode_for_event(event).map_err(|error| {
-            ServiceError::protocol(
-                error
-                    .error_code()
-                    .unwrap_or(arkret_wire::ErrorCode::SchemaViolation),
-                error.to_string(),
-            )
-        })?,
-        None => (
-            public_blob(state, payload.group_info_ref().as_str()).await?,
-            public_blob(state, payload.ratchet_tree_ref().as_str()).await?,
-        ),
-    };
-    tracker.verify_publication(&info, &tree).map_err(schema)?;
     let public_blobs = vec![
-        stage_mls_public_blob(state, payload.group_info_ref(), info).await?,
-        stage_mls_public_blob(state, payload.ratchet_tree_ref(), tree).await?,
+        mls_public_blob(payload.group_info_ref(), info),
+        mls_public_blob(payload.ratchet_tree_ref(), tree),
     ];
     Ok(PreparedCommit::Ready(
         Box::new(MlsStateInstallation {
@@ -1339,25 +1295,21 @@ fn ciphersuite_is_active(canonical_id: &str) -> bool {
         .any(|suite| suite.canonical_id == canonical_id && suite.status == "active")
 }
 
-/// Read one public MLS Blob and prove it is the exact content its ref
-/// addresses.
-async fn public_blob(state: &AppState, blob_ref: &str) -> ServiceResult<Vec<u8>> {
-    let bytes = crate::routing::mls::load_mls_public_blob(
-        state,
-        blob_ref,
-        arkret_models_collaboration::authority_commit::MLS_GROUP_STATE_MATERIAL_MAX_BLOB_BYTES,
-    )
-    .await
-    .map_err(|_| failed_precondition(format!("MLS public Blob {blob_ref} is unavailable")))?;
-    let digest = blob_ref
-        .strip_prefix("ak:blob:")
-        .ok_or_else(|| schema("MLS public Blob ref is not an ak:blob ref"))?;
-    arkret_canonical::verify_digest(&bytes, digest).map_err(|_| {
-        schema(format!(
-            "MLS public Blob {blob_ref} does not address its bytes"
-        ))
-    })?;
-    Ok(bytes)
+fn inline_public_material(
+    material: Option<&MlsGroupStateMaterial>,
+    event: &Event,
+) -> ServiceResult<(Vec<u8>, Vec<u8>)> {
+    material
+        .ok_or_else(|| schema("MLS admission requires inline group state material"))?
+        .decode_for_event(event)
+        .map_err(|error| {
+            ServiceError::protocol(
+                error
+                    .error_code()
+                    .unwrap_or(arkret_wire::ErrorCode::SchemaViolation),
+                error,
+            )
+        })
 }
 
 /// Resolver evidence for a real native recipient. Storage independently checks
@@ -1518,12 +1470,11 @@ mod tests {
 
     /// The creator adds the member under `binding`; the returned payload is
     /// the exact `ak.mls.commit` payload a client submits.
-    async fn add_member(
-        state: &AppState,
+    fn add_member(
         group: &mut ArkretMlsGroup,
         base: &EventId,
         binding: &MlsGovernanceBindingPayload,
-    ) -> MlsCommitPayload {
+    ) -> (MlsCommitPayload, MlsGroupStateMaterial) {
         let mut keypackage = identity(MEMBER, "ak:device:01904100-0000-7000-8000-000000000082")
             .key_package_record()
             .unwrap();
@@ -1536,40 +1487,7 @@ mod tests {
         let (info, tree) = group
             .pending_public_group_state_bytes(&added.commit, binding)
             .unwrap();
-        for bytes in [&info, &tree] {
-            let sha256 = arkret_canonical::sha256_hex(bytes);
-            let reference = format!("ak:blob:sha256:{sha256}");
-            let storage_key = state.deliveries().object_key_for_sha256(&sha256);
-            state
-                .deliveries()
-                .put_object(&storage_key, bytes.to_vec())
-                .await
-                .unwrap();
-            state
-                .deliveries()
-                .store_blob(
-                    &reference,
-                    coland_services::delivery::BlobState {
-                        sha256,
-                        size_bytes: bytes.len() as i64,
-                        storage_backend: state.deliveries().object_storage_backend_name(),
-                        storage_key,
-                        media_type: "application/octet-stream".into(),
-                        filename: None,
-                        realm_id: None,
-                        encryption: None,
-                        legal_hold: false,
-                        redacted: false,
-                        visibility:
-                            arkret_models_collaboration::objects::blob::BlobVisibility::Public,
-                        uploaded_by: CREATOR.into(),
-                        created_at: chrono::Utc::now(),
-                    },
-                )
-                .await
-                .unwrap();
-        }
-        MlsCommitPayload::new(
+        let payload = MlsCommitPayload::new(
             base.clone(),
             binding.key_access_revision(),
             &added.commit,
@@ -1585,7 +1503,8 @@ mod tests {
             ))
             .unwrap(),
         )
-        .unwrap()
+        .unwrap();
+        (payload, MlsGroupStateMaterial::from_bytes(&info, &tree))
     }
 
     #[tokio::test]
@@ -1600,10 +1519,11 @@ mod tests {
             0,
         )
         .unwrap();
-        let payload = add_member(&state, &mut group, &genesis, &binding).await;
-        let (installation, added) = verify_commit(&state, &commit_event(actor(CREATOR), &payload))
-            .await
-            .unwrap();
+        let (payload, material) = add_member(&mut group, &genesis, &binding);
+        let (installation, added) =
+            verify_commit(&state, &commit_event(actor(CREATOR), &payload), &material)
+                .await
+                .unwrap();
         assert_eq!(installation.epoch, 1);
         assert_eq!(
             installation.base,
@@ -1629,11 +1549,7 @@ mod tests {
         let blob = &installation.public_blobs[1];
         assert_eq!(&blob.blob_ref, payload.ratchet_tree_ref());
         carried_blob_addresses(&blob.blob_ref, &tree).unwrap();
-        assert_eq!(blob.size_bytes, tree.len() as i64);
-        assert_eq!(
-            format!("sha256:{}", blob.sha256),
-            arkret_canonical::sha256_digest(&tree)
-        );
+        assert_eq!(blob.bytes, tree);
         let previous = state
             .mls_groups()
             .current(&installation.effective_scope)
@@ -1642,7 +1558,7 @@ mod tests {
             .unwrap();
         assert_ne!(blob.blob_ref, previous.value.public_tree_ref);
 
-        let error = verify_commit(&state, &commit_event(actor(MEMBER), &payload))
+        let error = verify_commit(&state, &commit_event(actor(MEMBER), &payload), &material)
             .await
             .unwrap_err();
         assert_eq!(error.conflict_code(), Some(ConflictCode::CapabilityDenied));
@@ -1673,9 +1589,9 @@ mod tests {
         let (mut group, genesis) =
             accepted_genesis_in_scope(&state, scope.clone(), binding_for(None, 0, 0)).await;
         let binding = binding_for(Some(genesis.clone()), 0, 1);
-        let payload = add_member(&state, &mut group, &genesis, &binding).await;
+        let (payload, material) = add_member(&mut group, &genesis, &binding);
         let event = commit_event(actor(CREATOR), &payload);
-        let (installation, added) = verify_commit(&state, &event).await.unwrap();
+        let (installation, added) = verify_commit(&state, &event, &material).await.unwrap();
         assert_eq!(installation.effective_scope, scope);
         assert_eq!(installation.epoch, 1);
         assert_eq!(added[0].actor_id, actor(MEMBER));
@@ -1695,13 +1611,15 @@ mod tests {
         let mut wrong_binding = event.clone();
         wrong_binding.payload.get_mut("governance_binding").unwrap()["participant_authority_digest"] =
             serde_json::json!(arkret_canonical::sha256_digest([0x83]));
-        let error = verify_commit(&state, &wrong_binding).await.unwrap_err();
+        let error = verify_commit(&state, &wrong_binding, &material)
+            .await
+            .unwrap_err();
         assert_eq!(
             error.conflict_code(),
             Some(ConflictCode::GovernanceBindingMismatch)
         );
 
-        let error = verify_commit(&state, &commit_event(actor(MEMBER), &payload))
+        let error = verify_commit(&state, &commit_event(actor(MEMBER), &payload), &material)
             .await
             .unwrap_err();
         assert_eq!(error.conflict_code(), Some(ConflictCode::CapabilityDenied));
@@ -1712,7 +1630,7 @@ mod tests {
             "commit_base64url".to_owned(),
             serde_json::json!(arkret_canonical::base64url_encode(&bytes)),
         );
-        assert!(verify_commit(&state, &corrupted).await.is_err());
+        assert!(verify_commit(&state, &corrupted, &material).await.is_err());
         let current = state.mls_groups().current(&scope).await.unwrap().unwrap();
         assert_eq!(current.value.epoch, 0);
         assert_eq!(current.value.current_mls_commit_event_ref, genesis);
@@ -1730,9 +1648,11 @@ mod tests {
             3,
         )
         .unwrap();
-        let payload = add_member(&state, &mut group, &genesis, &stale_revision).await;
+        let (payload, material) = add_member(&mut group, &genesis, &stale_revision);
         let event = commit_event(actor(CREATOR), &payload);
-        let prepared = prepare_commit(&state, &event, None, None).await.unwrap();
+        let prepared = prepare_commit(&state, &event, Some(&material), None)
+            .await
+            .unwrap();
         let PreparedCommit::KeyAccessRefused(leaves) = prepared else {
             panic!("a revision mismatch must not produce an installable state");
         };
@@ -1752,11 +1672,11 @@ mod tests {
             .get_mut("governance_binding")
             .unwrap()["key_access_revision"] = serde_json::json!(4);
         assert!(
-            prepare_commit(&state, &inconsistent_payload, None, None)
+            prepare_commit(&state, &inconsistent_payload, Some(&material), None)
                 .await
                 .is_err()
         );
-        let error = verify_commit(&state, &event).await.unwrap_err();
+        let error = verify_commit(&state, &event, &material).await.unwrap_err();
         assert_eq!(
             error.conflict_code(),
             Some(ConflictCode::GovernanceBindingMismatch),

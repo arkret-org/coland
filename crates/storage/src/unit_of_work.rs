@@ -277,6 +277,7 @@ pub struct EventBatchCommitRequest {
     pub events: Vec<EventCommitRequest>,
     pub realm_organization_proof: Option<RealmOrganizationProofCommit>,
     pub event_approvals: Option<crate::EventApprovalCommit>,
+    pub mimi_mapping: Option<crate::MimiMappingCommit>,
     pub applet_authoring_preview: Option<AppletAuthoringPreviewCommit>,
     pub agent_membership_cascade: Option<crate::AgentMembershipCascadeCommit>,
 }

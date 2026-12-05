@@ -53,6 +53,7 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
             != (ScopeRef::RealmControl {
                 realm_id: actor.realm_id.clone(),
             })
+        || candidate.expires_at > event.created_at + chrono::Duration::minutes(5)
         || event.actor_id != ActorId::service(candidate.service_id.clone())
         || event.applet_id.as_ref() != Some(&candidate.applet_id)
         || event.authorization_ref.as_deref() != Some(candidate.creation_authorization_ref.as_str())
@@ -306,11 +307,43 @@ pub(crate) async fn admit_creation(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &RealmCommit,
+    review: Option<&crate::agent_management_review::ReviewAdmission>,
 ) -> PersistenceResult<()> {
     let Some(candidate) = creation(event)? else {
         return Ok(());
     };
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, commit.committed_at)
+    // The parent Realm lock serializes the empty-stream case and all uniqueness keys.
+    let occupied = sql_query("SELECT to_jsonb(applet_id=$3 AND request_id=$4) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND (actor_id=$2 OR (applet_id=$3 AND request_id=$4) OR ($5::jsonb IS NOT NULL AND applet_id=$3 AND external_ref=$5)) ORDER BY (applet_id=$3 AND request_id=$4) DESC LIMIT 1")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
+        .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
+        .bind::<Nullable<Jsonb>,_>(candidate.external_ref.as_ref().map(|value| json!(value)))
+        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if let Some(row) = occupied {
+        if row.value == true {
+            return Err(PersistenceError::Conflict(
+                "duplicate_conflict: Realm actor request is bound to another candidate".into(),
+            ));
+        }
+        return Err(denied(
+            "Realm actor identity or external mapping is already occupied",
+        ));
+    }
+    if commit.committed_at >= candidate.expires_at
+        && !review.is_some_and(|approval| approval.applies_to(event))
+    {
+        return Err(denied(
+            "Realm actor candidate expired before acceptance or review registration",
+        ));
+    }
+    if candidate.external_ref.is_none() && review.is_none() {
+        crate::agent_management_review::applet::require_creation_preview(
+            conn,
+            &candidate,
+            candidate.control_signature.created_at,
+        )
+        .await?;
+    }
+    arkret_identity::verify_realm_actor_creation_identity(&candidate, commit.committed_at)
         .map_err(denied)?;
     let genesis = sql_query("SELECT e.envelope->'payload'->'object' AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
         .bind::<Text,_>(event.realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -334,17 +367,6 @@ pub(crate) async fn admit_creation(
             "creation registration instance is no longer current",
         ));
     }
-    // The parent Realm lock serializes the empty-stream case and all uniqueness keys.
-    let occupied = sql_query("SELECT to_jsonb(c) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND (actor_id=$2 OR (applet_id=$3 AND request_id=$4) OR ($5::jsonb IS NOT NULL AND applet_id=$3 AND external_ref=$5)) LIMIT 1")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
-        .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(&candidate.request_id)
-        .bind::<Nullable<Jsonb>,_>(candidate.external_ref.as_ref().map(|value| json!(value)))
-        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if occupied.is_some() {
-        return Err(denied(
-            "Realm actor identity, request or external mapping is already occupied",
-        ));
-    }
     Ok(())
 }
 
@@ -361,7 +383,7 @@ pub(crate) async fn commit_creation(
         .map_err(denied)?;
     sql_query("INSERT INTO realm_actor_creations(realm_id,actor_id,applet_id,request_id,candidate_bytes,external_ref,event_id,commit_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Jsonb,_>(json!(candidate.actor_id))
-        .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(&candidate.request_id)
+        .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(candidate.request_id.as_str())
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(&candidate).map_err(denied)?)
         .bind::<Nullable<Jsonb>,_>(candidate.external_ref.as_ref().map(|value| json!(value)))
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())

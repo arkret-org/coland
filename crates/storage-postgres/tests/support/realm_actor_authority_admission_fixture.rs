@@ -1,7 +1,7 @@
 // Included in realm_native_fixture. Every candidate retains its real native
 // inception, control signature and Service-authored outer Event.
 
-fn authority_admission_candidate(
+async fn authority_admission_candidate(
     package: &AppletPackage,
     fixture: &Fixture,
     registration: &EventId,
@@ -16,7 +16,9 @@ fn authority_admission_candidate(
         grant,
         manager_archive,
     );
-    candidate.request_id = uuid::Uuid::now_v7().simple().to_string();
+    candidate.request_id = arkret_wire::new_prefixed_uuid7("ak:request:")
+        .parse()
+        .unwrap();
     if bot {
         candidate.actor_role = RealmActorCreatePayloadActorRole::Bot;
         candidate.external_ref = None;
@@ -33,7 +35,90 @@ fn authority_admission_candidate(
     )
     .unwrap();
     arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now()).unwrap();
+    retain_candidate_preview(fixture, package, &candidate).await;
     (candidate, signer)
+}
+
+/// These authority fixtures exercise grants selected independently of the installed
+/// default preview route. Issue their exact preview with the fixture governor key.
+async fn retain_candidate_preview(
+    fixture: &Fixture,
+    package: &AppletPackage,
+    candidate: &RealmActorCreatePayload,
+) {
+    use arkret_models_integration::{
+        AppletBotAuthoringRequestBasis as Bot, AppletGhostAuthoringRequestBasis as Ghost,
+        AppletManagedActorAuthoringRequest as Preview,
+    };
+    use coland_storage::{AppletAuthoringPreviewRecord, AppletStore};
+    let governor = fixture.state.service_core_id();
+    let issued_at = candidate.control_signature.created_at;
+    let signer = Ed25519PayloadSigner::new(
+        fixture.state.notary_signing_key().as_ref().clone(),
+        fixture.state.service_did(),
+        fixture
+            .state
+            .service_verification_method("notary-key")
+            .unwrap(),
+    );
+    let mut basis = json!({"target_station_id":governor, "applet_id":candidate.applet_id, "service_id":candidate.service_id,
+        "effective_scope":candidate.creation_scope, "registration_event_ref":candidate.registration_ref, "authorization_ref":candidate.creation_authorization_ref,
+        "registration_epoch_evidence":applet_registration_epoch_evidence(package), "package_digest":package.package_digest});
+    let (subject_key, preview) = if let Some(external) = &candidate.external_ref {
+        basis["purpose"] = json!("provision_ghost");
+        basis["schema"] = json!(Ghost::SCHEMA);
+        basis["external_ref"] = json!(external);
+        (
+            coland_storage::ghost_preview_subject_key(
+                &candidate.applet_id,
+                &candidate.creation_scope,
+                external,
+            )
+            .unwrap(),
+            Preview::sign_ghost(
+                serde_json::from_value(basis).unwrap(),
+                governor,
+                issued_at,
+                candidate.expires_at,
+                &signer,
+            )
+            .unwrap(),
+        )
+    } else {
+        basis["purpose"] = json!("provision_bot");
+        basis["schema"] = json!(Bot::SCHEMA);
+        basis["request_id"] = json!(candidate.request_id);
+        (
+            coland_storage::bot_preview_subject_key(
+                &candidate.applet_id,
+                &candidate.creation_scope,
+                &candidate.request_id,
+            )
+            .unwrap(),
+            Preview::sign_bot(
+                serde_json::from_value(basis).unwrap(),
+                governor,
+                issued_at,
+                candidate.expires_at,
+                &signer,
+            )
+            .unwrap(),
+        )
+    };
+    let record = AppletAuthoringPreviewRecord {
+        subject_key,
+        basis_digest: arkret_canonical::canonical_sha256(&json!({"schema":preview.schema,"purpose":preview.purpose,"basis":preview.basis,"governance_station_id":preview.governance_station_id})).unwrap(),
+        request_digest: preview.canonical_digest().unwrap().to_string(),
+        signed_request: json!(preview),
+        issued_at,
+        expires_at: preview.expires_at,
+    };
+    PgAppletStore {
+        pool: fixture.pool.clone(),
+    }
+    .issue_authoring_preview(record)
+    .await
+    .unwrap();
 }
 
 fn authority_admission_create(
@@ -122,7 +207,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
             &bot_grant,
             true,
             &native.archive,
-        );
+        )
+        .await;
         let request = authority_admission_create(&candidate, &signer);
         let (status, value) =
             boxed_step(|| authority_admission_send(&factory.fixture, package, &request)).await;
@@ -180,7 +266,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         &ghost_grant,
         false,
         &native.archive,
-    );
+    )
+    .await;
     let request = authority_admission_create(&outside, &signer);
     let (status, value) =
         boxed_step(|| authority_admission_send(&factory.fixture, package, &request)).await;
@@ -239,7 +326,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         &ghost_grant,
         false,
         &native.archive,
-    );
+    )
+    .await;
     let accepted = authority_admission_create(&accepted_candidate, &signer);
     let (status, value) =
         boxed_step(|| authority_admission_send(&factory.fixture, package, &accepted)).await;
@@ -255,7 +343,8 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         &ghost_grant,
         false,
         &native.archive,
-    );
+    )
+    .await;
     let fresh = authority_admission_create(&fresh, &signer);
     let rows = factory
         .fixture

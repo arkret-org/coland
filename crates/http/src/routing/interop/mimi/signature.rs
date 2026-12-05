@@ -12,7 +12,7 @@ pub(super) async fn verify_mimi_source_service_signature(
     req: &mut Request,
     room_uri: Option<&str>,
 ) -> Result<String, AppError> {
-    verify_mimi_provider_signature(state, req, room_uri, false).await
+    verify_mimi_provider_signature(state, req, room_uri, false, false).await
 }
 
 pub(super) async fn verify_mimi_key_material_source_signature(
@@ -20,7 +20,15 @@ pub(super) async fn verify_mimi_key_material_source_signature(
     req: &mut Request,
     room_uri: &str,
 ) -> Result<String, AppError> {
-    verify_mimi_provider_signature(state, req, Some(room_uri), true).await
+    verify_mimi_provider_signature(state, req, Some(room_uri), true, true).await
+}
+
+pub(super) async fn verify_mimi_message_source_signature(
+    state: &AppState,
+    req: &mut Request,
+    room_uri: &str,
+) -> Result<String, AppError> {
+    verify_mimi_provider_signature(state, req, Some(room_uri), false, true).await
 }
 
 async fn verify_mimi_provider_signature(
@@ -28,6 +36,7 @@ async fn verify_mimi_provider_signature(
     req: &mut Request,
     room_uri: Option<&str>,
     native_claim: bool,
+    station_provider: bool,
 ) -> Result<String, AppError> {
     let signature_present =
         req.headers().get("signature").is_some() && req.headers().get("signature-input").is_some();
@@ -54,7 +63,7 @@ async fn verify_mimi_provider_signature(
         ));
     }
     let provider_id = mimi_required_header(req, "provider-id")?;
-    if if native_claim {
+    if if station_provider {
         provider_id != source_id.as_str()
     } else {
         !provider_id.starts_with("mimi://")
@@ -98,7 +107,30 @@ async fn verify_mimi_provider_signature(
         &applicable_conditionals,
     )
     .map_err(|error| mimi_verification_error(HttpMessageVerificationError::Policy(error)))?;
-    let verifying_key = mimi_resolve_verifying_key(state, &verification_method)?;
+    let verifying_key = if station_provider && !native_claim {
+        let key = crate::routing::federation::verifying_key_for_service_id(
+            state,
+            source_id.as_str(),
+            &verification_method,
+            false,
+        )
+        .await
+        .map_err(|_| mimi_signature_error_invalid("MIMI provider has no current assertion key"))?;
+        let did = arkret_identity::verification_method_did(&verification_method)
+            .map_err(|_| mimi_signature_error_invalid("invalid MIMI provider DID"))?;
+        let method = arkret_wire::DidUrl::new(verification_method.clone())
+            .map_err(|_| mimi_signature_error_invalid("invalid MIMI provider method"))?;
+        crate::test_material_admission::enforce_ed25519_admission(
+            &key,
+            &did,
+            &method,
+            Some(&state.config().trust_domain),
+        )
+        .map_err(|_| mimi_signature_error_invalid("MIMI provider key refused"))?;
+        key
+    } else {
+        mimi_resolve_verifying_key(state, &verification_method)?
+    };
     http_signature::verify_signed_canonical_json_request(
         req,
         &target_uri,

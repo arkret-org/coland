@@ -1182,9 +1182,7 @@ pub(crate) async fn bind_claim_welcome_in_connection(
     Ok(())
 }
 
-/// Publish verified Genesis artifacts or the post-Commit tree together with
-/// the accepted current. Public bytes are immutable and content-addressed;
-/// updating current never rewrites the original Genesis artifacts.
+/// Publish the verified GroupInfo and ratchet tree in the accepting transaction.
 async fn store_public_blobs(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
@@ -1192,25 +1190,40 @@ async fn store_public_blobs(
     commit: &arkret_wire::RealmCommit,
 ) -> PersistenceResult<()> {
     for blob in blobs {
-        sql_query(
+        if !blob.blob_ref.matches_bytes(&blob.bytes) {
+            return Err(PersistenceError::Conflict(
+                "digest_mismatch: MLS public Blob differs from its signed ref".into(),
+            ));
+        }
+        let written = sql_query(
             "INSERT INTO blobs \
              (id,sha256,media_type,filename,uploaded_by,realm_id,size_bytes, \
-              storage_backend,storage_key,payload,legal_hold,redacted,visibility,created_at) \
-             VALUES ($1,$2,'application/octet-stream',NULL,$3,$4,$5,$6,$7, \
+              storage_backend,storage_key,mls_public_bytes,payload,legal_hold,redacted,visibility,created_at) \
+             VALUES ($1,$2,'application/octet-stream',NULL,$3,$4,$5,$6,$7,$9, \
                      '{\"encryption\":null}'::jsonb,FALSE,FALSE,'realm_bound',$8) \
-             ON CONFLICT (id) DO NOTHING",
+             ON CONFLICT (id) DO UPDATE SET mls_public_bytes = EXCLUDED.mls_public_bytes \
+             WHERE NOT blobs.redacted AND blobs.storage_backend <> 'recovery_inventory' \
+                 AND NULLIF(blobs.payload->'encryption','null'::jsonb) IS NULL \
+                 AND blobs.sha256 = EXCLUDED.sha256 AND blobs.size_bytes = EXCLUDED.size_bytes \
+                 AND (blobs.mls_public_bytes IS NULL OR blobs.mls_public_bytes = EXCLUDED.mls_public_bytes)",
         )
         .bind::<Text, _>(blob.blob_ref.as_str())
-        .bind::<Text, _>(&blob.sha256)
+        .bind::<Text, _>(arkret_canonical::sha256_hex(&blob.bytes))
         .bind::<Text, _>(event.actor_id.signing_principal_id().as_str())
         .bind::<Text, _>(event.realm_id.as_str())
-        .bind::<BigInt, _>(blob.size_bytes)
-        .bind::<Text, _>(&blob.storage_backend)
-        .bind::<Text, _>(&blob.storage_key)
+        .bind::<BigInt, _>(blob.bytes.len() as i64)
+        .bind::<Text, _>(coland_storage::MLS_PUBLIC_STORAGE_BACKEND)
+        .bind::<Text, _>(blob.storage_key())
         .bind::<Timestamptz, _>(commit.committed_at)
+        .bind::<Binary, _>(&blob.bytes)
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
+        if written != 1 {
+            return Err(failed_precondition(
+                "existing Blob cannot hold the signed MLS publication",
+            ));
+        }
     }
     Ok(())
 }

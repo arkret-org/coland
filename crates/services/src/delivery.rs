@@ -99,6 +99,7 @@ pub use coland_storage::{
 
 #[async_trait]
 pub trait BlobPort: Send + Sync {
+    async fn mls_public_bytes(&self, blob_ref: &str) -> ServiceResult<Option<Vec<u8>>>;
     async fn blob(&self, blob_ref: &str) -> ServiceResult<Option<BlobState>>;
     async fn store_blob(&self, blob_ref: &str, blob: BlobState) -> ServiceResult<()>;
     async fn store_blob_if_absent(&self, blob_ref: &str, blob: BlobState) -> ServiceResult<bool>;
@@ -256,7 +257,22 @@ impl DeliveryService {
         self.object_storage.put_file(key, file_path).await
     }
 
+    pub async fn accepted_mls_public_bytes(
+        &self,
+        reference: &str,
+    ) -> ServiceResult<Option<Vec<u8>>> {
+        self.blobs.mls_public_bytes(reference).await
+    }
+
     pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, String> {
+        if let Some(reference) = key.strip_prefix(coland_storage::MLS_PUBLIC_STORAGE_PREFIX) {
+            return self
+                .blobs
+                .mls_public_bytes(reference)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "accepted MLS public bytes are unavailable".to_owned());
+        }
         self.object_storage.get(key).await
     }
 
@@ -265,6 +281,18 @@ impl DeliveryService {
         key: &str,
         range: std::ops::Range<u64>,
     ) -> Result<BoxStream<'static, Result<Bytes, String>>, String> {
+        if key.starts_with(coland_storage::MLS_PUBLIC_STORAGE_PREFIX) {
+            let bytes = Bytes::from(self.get_object(key).await?);
+            let start = usize::try_from(range.start).map_err(|e| e.to_string())?;
+            let end = usize::try_from(range.end).map_err(|e| e.to_string())?;
+            if start > end || end > bytes.len() {
+                return Err("invalid MLS public byte range".into());
+            }
+            let slice = bytes.slice(start..end);
+            return Ok(Box::pin(futures_util::stream::once(
+                async move { Ok(slice) },
+            )));
+        }
         self.object_storage.get_range_stream(key, range).await
     }
 
@@ -521,6 +549,9 @@ mod tests {
 
     #[async_trait]
     impl BlobPort for NoBlobs {
+        async fn mls_public_bytes(&self, _: &str) -> ServiceResult<Option<Vec<u8>>> {
+            Ok(None)
+        }
         async fn blob(&self, _blob_ref: &str) -> ServiceResult<Option<BlobState>> {
             Ok(None)
         }

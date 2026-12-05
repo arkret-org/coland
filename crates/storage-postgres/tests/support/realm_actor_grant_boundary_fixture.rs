@@ -14,7 +14,7 @@ pub(super) async fn grant_boundary_send(
                 applet_id: package.applet_id.clone(),
                 source_id: package.service_id.clone(),
                 events: vec![event.clone()],
-                committed_events: vec![],
+
                 signals: vec![],
             }),
             &format!("grant-boundary-{}", uuid::Uuid::now_v7()),

@@ -6159,9 +6159,3 @@ CREATE TABLE realm_invite_link_current_states (
 );
 
 -- Transactional publication of successful business outcomes to the local issuer.
-CREATE TABLE session_budget_outbox (
-    event_id text PRIMARY KEY,
-    operation jsonb NOT NULL,
-    next_attempt_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX session_budget_outbox_due ON session_budget_outbox(next_attempt_at,event_id);

@@ -113,7 +113,7 @@ async fn health_and_describe_work_body() {
     );
     assert_eq!(
         describe["limits"]["registries"]["source"],
-        "arkret-spec generated Rust descriptors"
+        "arkret generated Rust descriptors"
     );
     assert_eq!(
         describe["limits"]["plaintext_visible_service_capability"]["supported"],

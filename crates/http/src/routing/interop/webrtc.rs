@@ -343,7 +343,7 @@ fn sign_ice_config_outcome(
     Ok(())
 }
 
-// ── AKP-0010 (R3 spec-sync 2026-05-27, arkret-spec b47ff6ec) — media
+// ── AKP-0010 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — media
 // token exchange. Issues a backend_token + ParticipantBinding for a
 // caller that already has a committed `ak.component.call.focus.v1` value.
 //

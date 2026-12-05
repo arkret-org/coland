@@ -21,7 +21,7 @@ struct Backend {
 fn native_actor() -> ActorId {
     let fixture: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../arkret-spec/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json"
+        "/../../../arkret/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json"
     )))
     .unwrap();
     serde_json::from_value(fixture["native_packet"]["actor_id"].clone()).unwrap()

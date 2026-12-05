@@ -2762,6 +2762,7 @@ async fn commit_one_inner(
         })?;
     }
 
+    let mut sessionless_business = None;
     let mut prepared_service = None;
     let mut service_approvals = Vec::new();
     if let Some(guard) = request.applet_producer_guard.as_ref() {
@@ -2812,6 +2813,11 @@ async fn commit_one_inner(
                 )
             })
             .await?;
+            sessionless_business = Some(
+                crate::managed_forward_admission::VerifiedSessionlessBusiness::for_source(
+                    source, event,
+                )?,
+            );
         } else {
             crate::applet_device_admission::require_installation_source(
                 conn,
@@ -2849,7 +2855,7 @@ async fn commit_one_inner(
         .await?;
     }
 
-    Box::pin(commit_prepared_event(
+    let write = Box::pin(commit_prepared_event(
         conn,
         request,
         realm_organization_proof,
@@ -2860,8 +2866,11 @@ async fn commit_one_inner(
         service_approvals,
         audit_unit,
         mls_checks,
-    ))
-    .await
+    ));
+    match sessionless_business {
+        Some(business) => business.scope(write).await,
+        None => write.await,
+    }
 }
 
 #[expect(
@@ -3402,14 +3411,6 @@ async fn commit_prepared_event_effects(
             )
         })
         .await?;
-
-        if request.self_producer_guard.is_some()
-            && let Some(binding) =
-                coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
-            && binding.operation.qualifies_as_activity()
-        {
-            crate::session_budget::enqueue(conn, &binding.operation).await?;
-        }
 
         if !matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
             && !matches!(

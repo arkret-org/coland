@@ -147,7 +147,7 @@ pub(crate) async fn load_current_grants(
         .await
         .map_err(PersistenceError::database)?;
     let mut grants = BTreeMap::new();
-    for row in rows {
+    for row in rows.into_iter().filter(|row| !row.retired()) {
         let record = decode_row(row)?;
         grants.insert(record.grant_id, record.value);
     }

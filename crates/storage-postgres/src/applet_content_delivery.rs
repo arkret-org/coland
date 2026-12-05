@@ -217,7 +217,8 @@ impl ReadProof {
                 Ok(sources) => sources,
                 Err(
                     arkret_policy::grant_authority::AuthorityError::Closed
-                    | arkret_policy::grant_authority::AuthorityError::UnprovedPath,
+                    | arkret_policy::grant_authority::AuthorityError::UnprovedPath
+                    | arkret_policy::grant_authority::AuthorityError::PathMismatch,
                 ) => continue,
                 Err(error) => return Err(PersistenceError::Conflict(error.to_string())),
             };
@@ -734,6 +735,9 @@ async fn operation_context(
         .bind::<Text,_>(scope.realm_id().as_str()).get_results::<CapabilityGrantCurrentStateReadRow>(conn).await.map_err(PersistenceError::database)?;
     let mut grants = BTreeMap::new();
     for row in rows {
+        if row.retired() {
+            continue;
+        }
         let row = decode_row(row)?;
         grants.insert(row.grant_id, row.value);
     }

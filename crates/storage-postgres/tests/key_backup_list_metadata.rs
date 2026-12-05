@@ -49,7 +49,7 @@ async fn test_pool() -> PgPool {
 }
 
 fn registry() -> ProtocolSchemaRegistry {
-    let artifacts = default_spec_artifacts_dir().expect("arkret-spec artifacts checkout");
+    let artifacts = default_spec_artifacts_dir().expect("arkret artifacts checkout");
     let mut registry = schema_registry_from_spec_artifacts(&artifacts).unwrap();
     let schema: Value = serde_json::from_slice(
         &fs::read(artifacts.join("schemas/keys-operations.schema.json")).unwrap(),

@@ -43,8 +43,8 @@ runs:
     - name: Checkout Arkret Spec
       uses: actions/checkout@v6
       with:
-        repository: ${{ github.repository_owner }}/arkret-spec
-        path: arkret-org/arkret-spec
+        repository: ${{ github.repository_owner }}/arkret
+        path: arkret-org/arkret
         ref: ${{ steps.revisions.outputs.spec }}
         token: ${{ inputs.token }}
     - name: Checkout Garth

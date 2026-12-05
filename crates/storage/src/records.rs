@@ -120,10 +120,10 @@ pub struct AccountLifecycleRecord {
     pub changed_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// REC-1 (R3 spec-sync 2026-05-27, arkret-spec b47ff6ec) — accepted
+/// REC-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — accepted
 /// recovery policy snapshot persisted by `RecoveryPolicyStore`.
 ///
-/// Spec: `arkret-spec/spec/v1/artifacts/schemas/recovery-policy.schema.json`.
+/// Spec: `arkret/spec/v1/artifacts/schemas/recovery-policy.schema.json`.
 #[derive(Clone, Debug)]
 pub struct RecoveryPolicyRecord {
     pub policy_id: String,

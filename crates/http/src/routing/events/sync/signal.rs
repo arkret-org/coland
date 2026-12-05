@@ -76,6 +76,53 @@ pub(super) async fn submit_signal(
 
     let scope_authority = verify_signal_scope_authority(state, &envelope, &sender_actor).await?;
 
+    coland_http::result::json_ok(publish_admitted_signal(state, &envelope, &scope_authority).await?)
+}
+
+/// Applet transport is not a bearer identity or a peer Station. The independent
+/// producer still proves its own current device/key and accepted scope basis.
+pub(crate) async fn submit_applet_signal(
+    state: &AppState,
+    envelope: &SignalEnvelope,
+) -> Result<(), AppError> {
+    envelope.validate_structural().map_err(structural_error)?;
+    if envelope.expires_at <= chrono::Utc::now() {
+        return Err(signal_invalid("signal envelope is already expired"));
+    }
+    let actor = &envelope.sender_actor_id;
+    let account = actor.as_account_id().ok_or_else(|| {
+        signal_proof_invalid("Signal requires a registered ordinary or Agent sender carrier")
+    })?;
+    let authority = verify_signal_scope_authority(state, envelope, actor).await?;
+    match envelope.sender_device_id.as_ref() {
+        Some(_) if account.station_id == state.service_core_id() => {
+            verify_signal_device_proof(state, envelope, actor).await?;
+        }
+        Some(_) => {
+            let recipient = authority
+                .recipient_actors
+                .iter()
+                .filter_map(|actor| actor.as_account_id())
+                .find(|recipient| recipient.station_id == state.service_core_id())
+                .ok_or_else(|| {
+                    signal_rail_unavailable(
+                        "resolve a local recipient for remote producer verification",
+                    )
+                })?;
+            resolve_signal_delivery_device_key(state, recipient, envelope).await?;
+        }
+        None => verify_signal_agent_current_authority(state, envelope, actor, None).await?,
+    }
+    publish_admitted_signal(state, envelope, &authority).await?;
+    Ok(())
+}
+
+async fn publish_admitted_signal(
+    state: &AppState,
+    envelope: &SignalEnvelope,
+    scope_authority: &coland_storage::SignalScopeAuthority,
+) -> Result<SignalSubmitResponseBody, AppError> {
+    let sender_actor = &envelope.sender_actor_id;
     let envelope_digest = envelope
         .envelope_digest()
         .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?
@@ -114,17 +161,23 @@ pub(super) async fn submit_signal(
             scope_authority
                 .recipient_actors
                 .iter()
-                .filter(|actor| *actor != &sender_actor)
+                .filter(|actor| *actor != sender_actor)
                 .count() as u64,
         );
         let _ = state.publish_event_notification(EventNotification::signal(
             realm_id.as_str().to_owned(),
             envelope.signal_class,
         ));
-        relay_signal_to_remote_services(state, &envelope, &scope_authority.recipient_actors).await;
+        if sender_actor
+            .as_account_id()
+            .is_some_and(|account| account.station_id == state.service_core_id())
+        {
+            relay_signal_to_remote_services(state, envelope, &scope_authority.recipient_actors)
+                .await;
+        }
     }
 
-    coland_http::result::json_ok(SignalSubmitResponseBody {
+    Ok(SignalSubmitResponseBody {
         accepted: true,
         realm_id,
         envelope_digest: arkret_wire::Hash::new(envelope_digest)

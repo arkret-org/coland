@@ -1,7 +1,7 @@
 # Agent 子系统设计(coland)
 
 本文记录 Coland 当前 Agent participation、治理策略和通知子系统的实现边界。规范真源是
-`arkret-spec/spec/v1`；本文只说明服务端内部结构。
+`arkret/spec/v1`；本文只说明服务端内部结构。
 
 设计原则：controller selection、Realm/Strand policy、capability 与生命周期是四个独立权威；
 在执行动作时求交并逐项校验，不互相复制或物化。数据库直接采用当前 schema，不保留兼容层。

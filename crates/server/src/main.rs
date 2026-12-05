@@ -390,7 +390,6 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         .resolution_commitment
         .clone()
         .ok_or_else(|| anyhow::anyhow!("serving service identity has no resolution commitment"))?;
-    let budget_outbox_pool = db.pool.clone();
     let mut state = crate::runtime::build_app_state(
         config.clone(),
         db,
@@ -429,33 +428,6 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         );
     }
 
-    if state.config().internal_authority_channel.is_some()
-        && let Some(pool) = budget_outbox_pool
-    {
-        let worker_state = state.clone();
-        tokio::spawn(async move {
-            loop {
-                match coland_storage_postgres::session_budget::claim(&pool).await {
-                    Ok(Some(operation)) => {
-                        if coland_http::routing::confirm_budget_operation(&worker_state, &operation)
-                            .await
-                            && let Err(error) =
-                                coland_storage_postgres::session_budget::finish(&pool, &operation)
-                                    .await
-                        {
-                            tracing::warn!(%error,"could not acknowledge session activity delivery");
-                        }
-                    }
-                    result => {
-                        if let Err(error) = result {
-                            tracing::warn!(%error,"could not claim session activity");
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    }
-                }
-            }
-        });
-    }
     let _consent_effect_publication_worker =
         coland_http::routing::spawn_effect_publication_worker(state.clone());
     let _account_erasure_worker = coland_http::account_erasure_worker::spawn(state.clone());

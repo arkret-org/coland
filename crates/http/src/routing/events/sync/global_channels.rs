@@ -62,6 +62,30 @@ pub(super) fn pending_intents_allowed(has_agent_session: bool, has_account_bindi
     !has_agent_session && has_account_binding
 }
 
+pub(super) async fn expire_pending_intents(
+    state: &AppState,
+    session: &SessionIdentityState,
+) -> Result<(), GlobalReadError> {
+    if !pending_intents_allowed(
+        session.agent_session().is_some(),
+        session.account_pk.is_some(),
+    ) {
+        return Ok(());
+    }
+    let actor =
+        crate::routing::identity::session_actor::session_actor_from_credential(state, session)
+            .map_err(|_| "invalid account actor".to_owned())?;
+    let account = actor
+        .as_account_id()
+        .ok_or_else(|| "pending intent holder is not an Account".to_owned())?;
+    state
+        .persistence()
+        .expire_agent_draft_pending_intents(account, chrono::Utc::now())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn global_baseline_complete(progress: &GlobalProgress, pending_allowed: bool) -> bool {
     global_baseline_complete_channels(&progress.completed, pending_allowed)
 }

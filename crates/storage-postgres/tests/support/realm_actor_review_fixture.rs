@@ -132,11 +132,15 @@ async fn realm_review_open_and_approve(
     {
         use diesel_async::SimpleAsyncConnection;
         let mut conn = fixture.pool.get().await.unwrap();
-        conn.batch_execute("UPDATE policy_current_states SET updated_at=now();
+        conn.batch_execute(
+            "UPDATE policy_current_states SET updated_at=now();
             UPDATE member_state_current_states SET updated_at=now();
             UPDATE capability_grant_current_states SET updated_at=now();
             UPDATE realm_authority_root_current_states SET updated_at=now();
-            UPDATE realm_policy_bundle_current_states SET updated_at=now();").await.unwrap();
+            UPDATE realm_policy_bundle_current_states SET updated_at=now();",
+        )
+        .await
+        .unwrap();
     }
     (request, vote)
 }
@@ -1597,7 +1601,7 @@ async fn realm_review_message_grants(
         applet_id: context.package.applet_id.clone(),
         source_id: context.package.service_id.clone(),
         events: vec![event.clone()],
-        committed_events: vec![],
+
         signals: vec![],
     };
     let before = boxed_step(|| realm_review_footprint(fixture)).await;

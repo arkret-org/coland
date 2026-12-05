@@ -195,6 +195,47 @@ async fn verified_replicated_welcomes(
     Ok(verified)
 }
 
+/// Install the existing hosted reader's current projection when available.
+/// Acquisition is best effort so temporary unavailability cannot reject the
+/// accepted replication. The native delivery gate still checks the local cut.
+async fn refresh_welcome_baseline(
+    state: &AppState,
+    commit: &arkret_wire::RealmCommit,
+    welcomes: &[VerifiedMlsWelcome],
+    authority: &LocatedRealmAuthority,
+) {
+    if !welcomes.iter().any(|welcome| {
+        matches!(
+            welcome.delivery.recipient_endpoint,
+            arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+        )
+    }) || !matches!(
+        arkret_wire::GenesisGovernance::from_genesis(&authority.bundle.genesis_event),
+        Ok(arkret_wire::GenesisGovernance::Collaboration)
+    ) {
+        return;
+    }
+    if let Ok(Some(head)) = state
+        .authority_commits()
+        .replica_authorization_head(&commit.stream_ref)
+        .await
+        && (head.stream_position > commit.stream_position
+            || (head.stream_position == commit.stream_position
+                && head.commit_id == commit.commit_id))
+    {
+        return;
+    }
+    if crate::boxed_future(|| super::replica_anchor::refresh_current_baseline(state, commit, None))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            stage = "replicated_welcome_baseline_pending",
+            "verified Welcome awaits local current"
+        );
+    }
+}
+
 async fn prepare_or_replicate_one(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
@@ -293,7 +334,8 @@ async fn prepare_or_replicate_one(
             // A replay may retain exact Genesis provenance or queue outstanding
             // Welcomes only after re-proving this authenticated peer's origin.
             if receipt.is_none() && item.join_admission_receipt_digest.is_none() {
-                return state
+                refresh_welcome_baseline(state, commit, &welcomes, located).await;
+                let outcome = state
                     .authority_commits()
                     .queue_replicated_welcomes(
                         event,
@@ -302,8 +344,9 @@ async fn prepare_or_replicate_one(
                         &welcomes,
                         crate::wire::now(),
                     )
-                    .await
-                    .map(|outcome| (outcome, false));
+                    .await?;
+                refresh_welcome_baseline(state, commit, &welcomes, located).await;
+                return Ok((outcome, false));
             }
         } else {
             return Err(ServiceError::Conflict(format!(
@@ -399,10 +442,16 @@ async fn prepare_or_replicate_one(
         deferred.push(replica);
         return Ok((CommittedReplicaOutcome::Stored, false));
     }
+    // A covering snapshot installs independently of the accepted originals.
+    // With a healthy governor the queue can therefore first become visible at
+    // the correct cut. If a pending cut needs the physical Add, retry after
+    // storing it. A preceding acquisition never substitutes for this write.
+    refresh_welcome_baseline(state, commit, &replica.welcomes, located).await;
     let (outcome, fresh) = state
         .authority_commits()
         .install_committed_peer_replica(&replica, receipt)
         .await?;
+    refresh_welcome_baseline(state, commit, &replica.welcomes, located).await;
     if fresh {
         crate::routing::events::notify::dispatch_committed_event_notifications(state, event).await;
     }

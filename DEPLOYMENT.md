@@ -150,7 +150,7 @@ identity bootstrap for them.
 
 `ak.profile.organization.v1` and every higher profile MUST NOT bootstrap the
 service identity from the embedded (local) provider. The spec witness
-baseline (arkret-spec `spec/v1/zh/identity/identity-did.md` §3.4.2) requires
+baseline (arkret `spec/v1/zh/identity/identity-did.md` §3.4.2) requires
 at least 2 valid witness proofs from at least 2 distinct controlling
 organizations for those profiles, and forbids host self-witnessing as the
 sole basis for high-risk control decisions. coland's local/embedded provider
@@ -553,7 +553,7 @@ guard, but it is not a distributed budget.
 ## 8. Local supply-chain artifacts
 
 The CI, release and local image builds use the same dependency layout:
-`arkret-org/{coland,arkret-rust-sdk,arkret-spec,floria,garth,bridges}`.
+`arkret-org/{coland,arkret-rust-sdk,arkret,floria,garth,bridges}`.
 Cargo paths are checked out in that layout; image builds provide the five
 dependency repositories as named BuildKit contexts.
 
@@ -632,19 +632,14 @@ Event for a new observation.
 
 ### Session budgets for local Realm submissions
 
-The same-operator authority channel also authenticates two private Coauth POST
-operations. Their origin is the configured Account Authority origin. A Station
-sends the non-secret issuer grant reference, audience, presenting account and
-exact Event identity to `/_coauth/internal/session-budgets/check`. Coauth returns
-the original issuance and confirmed activity anchors for this request. Coland
-applies each matching Realm grant's own duration and effects at admission.
-
-After a qualifying local Event commits, the Station delivers the same binding
-to `/_coauth/internal/session-budgets/confirm` from its transactional outbox.
-The worker resumes on startup. Coauth authenticates the registered Station,
-checks current grant status and records each Event once per original session.
-Keep both endpoints restricted to the registered channel. A grant with missing
-issuer history cannot establish a positive session budget.
+Coland uses the configured same-operator authority channel to look up the
+original session start for one authenticated Realm operation. It sends the
+non-secret grant reference, audience, presenting account and Event identity to
+`/_coauth/internal/session-budgets/check`. Coauth checks the live credential
+and returns the immutable start, check time and expiration. Coland applies
+each matching grant's duration at admission. Missing history cannot establish
+a positive session budget. Writes, reads, retries and credential refresh leave
+the original start unchanged.
 
 For Agent issuance, Coauth supplies the reserved session ID and time anchors
 on the existing private Agent session authority read. During refresh it uses

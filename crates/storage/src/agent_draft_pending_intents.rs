@@ -68,6 +68,14 @@ pub struct AgentDraftPendingIntentCommit {
 /// baseline/delta channel.
 #[async_trait]
 pub trait AgentDraftPendingIntentStore: Send + Sync {
+    /// Materialize elapsed available intents before freezing an account cut.
+    /// This updates only the exact controller's private projection.
+    async fn expire_for_controller(
+        &self,
+        controller_account_id: &arkret_wire::AccountId,
+        protocol_time: DateTime<Utc>,
+    ) -> PersistenceResult<()>;
+
     async fn get_by_source_event(
         &self,
         controller_account_id: &arkret_wire::AccountId,

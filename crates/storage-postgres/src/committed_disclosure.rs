@@ -113,6 +113,63 @@ pub(crate) async fn full_event_for_member_in_connection(
     caller: &arkret_wire::ActorId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<bool> {
+    full_event_for_member(conn, row, caller, at, MemberReadSite::Local).await
+}
+
+pub(crate) async fn full_welcome_event_for_member_in_connection(
+    conn: &mut AsyncPgConnection,
+    row: &CommittedEventFullView,
+    caller: &arkret_wire::ActorId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<bool> {
+    if row.event.kind != arkret_wire::EventKind::MlsCommit {
+        return Ok(false);
+    }
+    full_event_for_member(conn, row, caller, at, MemberReadSite::ReplicaMls).await
+}
+
+/// The Account Station authorizes public material for the exact accepted MLS
+/// target before forwarding the member request to current governance. Both
+/// Stations independently enforce target disclosure, retention and redaction.
+pub(crate) async fn mls_target_visible(
+    conn: &mut AsyncPgConnection,
+    row: &CommittedEventFullView,
+    caller: &arkret_wire::ActorId,
+    source_peer: Option<&arkret_wire::DidCoreId>,
+) -> PersistenceResult<bool> {
+    if !matches!(
+        row.event.kind,
+        arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
+    ) || !withheld_commit_ids_in_connection(conn, &[row.commit.commit_id.to_string()])
+        .await?
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    let site = match source_peer {
+        Some(peer) if caller.fixed_route_service_id() == Some(peer) => {
+            MemberReadSite::GoverningMlsPeer(peer)
+        }
+        Some(_) => return Ok(false),
+        None => MemberReadSite::ReplicaMls,
+    };
+    full_event_for_member(conn, row, caller, chrono::Utc::now(), site).await
+}
+
+#[derive(Clone, Copy)]
+enum MemberReadSite<'a> {
+    Local,
+    ReplicaMls,
+    GoverningMlsPeer(&'a arkret_wire::DidCoreId),
+}
+
+async fn full_event_for_member(
+    conn: &mut AsyncPgConnection,
+    row: &CommittedEventFullView,
+    caller: &arkret_wire::ActorId,
+    at: chrono::DateTime<chrono::Utc>,
+    site: MemberReadSite<'_>,
+) -> PersistenceResult<bool> {
     if matches!(
         row.commit.stream_ref,
         arkret_wire::CommitStreamRef::RealmControl { .. }
@@ -128,7 +185,13 @@ pub(crate) async fn full_event_for_member_in_connection(
                 caller,
                 at,
             )
-            .await?
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "owned_controller",
+                    "member disclosure check unavailable"
+                )
+            })?
     {
         let agent = caller.as_account_id().ok_or_else(|| {
             PersistenceError::Conflict("failed_precondition: Agent account unavailable".into())
@@ -137,8 +200,20 @@ pub(crate) async fn full_event_for_member_in_connection(
             PersistenceError::Conflict("failed_precondition: controller account unavailable".into())
         })?;
         let resources = crate::agent_management_admission::event_content_resources(&row.event)?;
-        crate::agent_management_admission::require_content_snapshot_in_connection(
-            conn,
+        let policy_snapshot = if matches!(site, MemberReadSite::ReplicaMls) {
+            crate::policy_current_states::read_replicated_mls_management_policies(
+                conn,
+                &row.event.realm_id,
+                owner,
+            )
+            .await
+        } else {
+            crate::policy_current_states::read_scoped_agent_management_policy_snapshot_in_connection(conn, &row.event.realm_id).await
+        };
+        policy_snapshot
+            .and_then(|policies| {
+                crate::agent_management_admission::require_content_policy(
+            &policies,
             &row.event.realm_id,
             owner,
             agent,
@@ -147,7 +222,13 @@ pub(crate) async fn full_event_for_member_in_connection(
             &resources,
             at,
         )
-        .await?;
+            })
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "content_policy",
+                    "member disclosure check unavailable"
+                )
+            })?;
         if matches!(
             row.commit.stream_ref,
             arkret_wire::CommitStreamRef::Realm { .. }
@@ -157,7 +238,13 @@ pub(crate) async fn full_event_for_member_in_connection(
                 &row.event.realm_id,
                 &controller,
             )
-            .await?
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "controller_history_floor",
+                    "member disclosure check unavailable"
+                )
+            })?
             else {
                 return Ok(false);
             };
@@ -165,20 +252,69 @@ pub(crate) async fn full_event_for_member_in_connection(
                 return Ok(false);
             }
         }
+        // Only the authenticated Account Station can request this exact MLS
+        // target. Governance owns both current project joins; the Account
+        // Station owns the foreign controller PCR and the endpoint session.
+        let remote_source = if let MemberReadSite::GoverningMlsPeer(peer) = site {
+            let pair = crate::realm_authorization_cut::foreign_project_read_pair(
+                conn,
+                &row.event.realm_id,
+                caller,
+                at,
+            )
+            .await?;
+            Some(
+                governing_mls_source(peer, owner, agent, &row.commit, pair.as_ref()).ok_or_else(
+                    || {
+                        PersistenceError::Conflict(
+                            "revision_unavailable: MLS peer member joins do not match the target"
+                                .into(),
+                        )
+                    },
+                )?,
+            )
+        } else {
+            None
+        };
         for recipient in [caller, &controller] {
-            crate::realm_authorization_cut::RealmAuthorizationCut::read(
+            let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
                 conn,
                 &row.event.realm_id,
                 recipient,
             )
-            .await?
-            .require_membership_read_constraints_in_connection(conn, &row.event, at)
-            .await?;
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "membership_cut",
+                    "member disclosure check unavailable"
+                )
+            })?;
+            let checked = match &remote_source {
+                Some(source) if recipient == caller => {
+                    cut.require_membership_read_constraints(&row.event, at, Some(source.clone()))
+                }
+                _ => {
+                    cut.require_membership_read_constraints_in_connection(conn, &row.event, at)
+                        .await
+                }
+            };
+            checked.inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "membership_constraints",
+                    "member disclosure check unavailable"
+                )
+            })?;
         }
         // Membership-derived visibility is intersected on the same bytes,
         // not replaced with an explicit event.read capability requirement.
         if !crate::boxed_future(|| member_event_visible_in_connection(conn, row, &controller, at))
-            .await?
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    disclosure_check = "controller_visibility",
+                    "member disclosure check unavailable"
+                )
+            })?
         {
             return Ok(false);
         }
@@ -198,7 +334,55 @@ pub(crate) async fn full_event_for_member_in_connection(
             return Err(error);
         }
     }
-    crate::boxed_future(|| member_event_visible_in_connection(conn, row, caller, at)).await
+    crate::boxed_future(|| member_event_visible_in_connection(conn, row, caller, at))
+        .await
+        .inspect_err(|_| {
+            tracing::warn!(
+                disclosure_check = "member_visibility",
+                "member disclosure check unavailable"
+            )
+        })
+}
+
+fn governing_mls_source(
+    peer: &arkret_wire::DidCoreId,
+    owner: &arkret_wire::AccountId,
+    agent: &arkret_wire::AccountId,
+    target: &arkret_wire::RealmCommit,
+    pair: Option<&crate::agent_interaction_current_states::GovernedJoinPair>,
+) -> Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef> {
+    use arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef;
+    let pair = pair?;
+    if target.stream_ref
+        != (arkret_wire::CommitStreamRef::Realm {
+            realm_id: target.realm_id.clone(),
+        })
+        || &agent.station_id != peer
+        || &owner.station_id != peer
+        || agent == owner
+        || owner != &pair.controller
+        || pair.agent_commit.event_ref == pair.controller_commit.event_ref
+        || [&pair.controller_commit, &pair.agent_commit]
+            .iter()
+            .any(|join| {
+                join.realm_id != target.realm_id
+                    || join.stream_ref
+                        != (arkret_wire::CommitStreamRef::Realm {
+                            realm_id: target.realm_id.clone(),
+                        })
+                    || join.governance_generation != target.governance_generation
+                    || join.authority_ref != target.authority_ref
+                    || join.stream_position > target.stream_position
+            })
+    {
+        return None;
+    }
+    Some(IssuerAuthorityRef::OwnedAgent {
+        realm_id: target.realm_id.clone(),
+        controller_account_id: owner.clone(),
+        controller_join_event_id: pair.controller_commit.event_ref.clone(),
+        agent_join_event_id: pair.agent_commit.event_ref.clone(),
+    })
 }
 
 pub(crate) fn ordinary_agent_read_ceiling(
@@ -380,6 +564,42 @@ mod tests {
     use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
 
     use super::ordinary_agent_read_ceiling;
+
+    #[test]
+    fn governing_peer_mls_requires_both_current_joins_on_the_target_cut() {
+        use arkret_wire::{AccountId, RealmCommit};
+
+        use crate::agent_interaction_current_states::GovernedJoinPair;
+        let fixture = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/security-transaction-resilience-fixture.json",
+        )
+        .unwrap();
+        let rows = &fixture["single_submit_recovery_kat"]["native_commits"];
+        let owner: AccountId = serde_json::from_value(serde_json::json!({
+            "principal_id":"ak:did_core:web:controller.example", "station_id":"ak:did_core:web:home.example"
+        })).unwrap();
+        let mut agent = owner.clone();
+        agent.principal_id = "ak:did_core:web:agent.example".parse().unwrap();
+        let controller_commit: RealmCommit = serde_json::from_value(rows[0].clone()).unwrap();
+        let agent_commit: RealmCommit = serde_json::from_value(rows[1].clone()).unwrap();
+        let target = agent_commit.clone();
+        let mut pair = GovernedJoinPair {
+            controller: owner.clone(),
+            controller_commit,
+            agent_commit,
+        };
+        let source = |peer, pair: Option<&GovernedJoinPair>| {
+            super::governing_mls_source(peer, &owner, &agent, &target, pair)
+        };
+        assert!(source(&owner.station_id, Some(&pair)).is_some());
+        assert!(source(&owner.station_id, None).is_none());
+        assert!(source(&agent.principal_id, Some(&pair)).is_none());
+        pair.agent_commit.governance_generation += 1;
+        assert!(source(&owner.station_id, Some(&pair)).is_none());
+        pair.agent_commit = target.clone();
+        pair.controller_commit = target.clone();
+        assert!(source(&owner.station_id, Some(&pair)).is_none());
+    }
 
     #[test]
     fn collaboration_and_unknown_roles_do_not_bypass_agent_read_ceiling() {

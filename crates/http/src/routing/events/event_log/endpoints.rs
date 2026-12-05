@@ -48,8 +48,7 @@ async fn get_committed_event(
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
         && raw.event.kind == arkret_wire::EventKind::SidecarCreate
-    {
-        if let Some(reader) = super::super::pcr_history::owner_reader(
+        && let Some(reader) = super::super::pcr_history::owner_reader(
             state,
             &session,
             caller
@@ -58,29 +57,28 @@ async fn get_committed_event(
             &raw.event.realm_id,
         )
         .await?
-        {
-            super::super::require_agent_session_scope(
-                &session,
-                arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
-            )?;
-            let hidden = || AppError::not_found("committed event not found");
-            let (mut originals, guard) = state
-                .authority_commits()
-                .private_sidecar_originals(
-                    &reader,
-                    &raw.event.realm_id,
-                    std::slice::from_ref(&event_id),
-                    &[],
-                    &state.service_core_id(),
-                )
-                .await
-                .map_err(|_| hidden())?
-                .ok_or_else(hidden)?;
-            return coland_http::result::guarded_json_ok(
-                CommittedEventView::Full(originals.pop().ok_or_else(hidden)?.0),
-                Some(guard),
-            );
-        }
+    {
+        super::super::require_agent_session_scope(
+            &session,
+            arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
+        )?;
+        let hidden = || AppError::not_found("committed event not found");
+        let (mut originals, guard) = state
+            .authority_commits()
+            .private_sidecar_originals(
+                &reader,
+                &raw.event.realm_id,
+                std::slice::from_ref(&event_id),
+                &[],
+                &state.service_core_id(),
+            )
+            .await
+            .map_err(|_| hidden())?
+            .ok_or_else(hidden)?;
+        return coland_http::result::guarded_json_ok(
+            CommittedEventView::Full(originals.pop().ok_or_else(hidden)?.0),
+            Some(guard),
+        );
     }
     // An ordinary Realm's Realm stream is read from this Station's typed
     // current, governing or held as an anchored replica (`federation.md`
@@ -89,17 +87,8 @@ async fn get_committed_event(
         .authority_commits()
         .committed_event_for_member(&event_id, &caller, &state.service_core_id())
         .await
-        .map_err(|error| {
-            if error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied) {
-                // The disclosure reader applies the current Owned Agent and
-                // management ceiling before returning canonical bytes. A
-                // registered refusal is not a storage failure, and its private
-                // controller basis must not escape in the public Problem.
-                AppError::capability_denied("current content read is unavailable")
-            } else {
-                AppError::internal(format!("committed Event read failed: {error}"))
-            }
-        })? {
+        .map_err(committed_event_read_error)?
+    {
         MemberCommittedEventRead::Read(view) => *view,
         MemberCommittedEventRead::NotVisible => {
             return Err(AppError::not_found("committed event not found"));
@@ -120,6 +109,19 @@ async fn get_committed_event(
     let input = coland_storage::AccountContentDeliveryInput::committed(std::slice::from_ref(&view));
     let guard = super::super::sync::content_delivery_guard(state, &session, &input).await?;
     coland_http::result::guarded_json_ok(view, guard)
+}
+
+fn committed_event_read_error(error: coland_services::ServiceError) -> AppError {
+    match error.conflict_code() {
+        Some(coland_storage::ConflictCode::CapabilityDenied) => {
+            AppError::capability_denied("current content read is unavailable")
+        }
+        Some(coland_storage::ConflictCode::TemporarilyUnavailable) => crate::app_error!(
+            TemporarilyUnavailable,
+            "the accepted content authorization cut is temporarily unavailable",
+        ),
+        _ => AppError::internal(format!("committed Event read failed: {error}")),
+    }
 }
 
 /// The actual authenticated Account reads through the ordinary history and
@@ -308,4 +310,33 @@ async fn caller_can_read_delivery_target_service(
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod committed_read_error_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_cut_is_retryable_without_disclosing_private_basis() {
+        let error = committed_event_read_error(coland_services::ServiceError::Conflict(
+            "temporarily_unavailable: private replica authorization evidence".into(),
+        ));
+        assert_eq!(error.code, ErrorCode::TemporarilyUnavailable);
+        assert_eq!(
+            error_http_status(error.code),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn disclosure_refusal_and_storage_failure_remain_distinct() {
+        let denied = committed_event_read_error(coland_services::ServiceError::Conflict(
+            "capability_denied: private controller basis".into(),
+        ));
+        assert_eq!(denied.code, ErrorCode::CapabilityDenied);
+        let broken = committed_event_read_error(coland_services::ServiceError::Internal(
+            "temporarily_unavailable in unrelated diagnostics".into(),
+        ));
+        assert_eq!(broken.code, ErrorCode::InternalError);
+    }
 }

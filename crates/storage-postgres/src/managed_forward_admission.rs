@@ -51,3 +51,37 @@ impl<'a> Source<'a> {
         Ok(())
     }
 }
+
+// The ordinary writer evaluates the same operation again after the native
+// Device gate. Carry only that accepted business operation across this call.
+pub(crate) struct VerifiedSessionlessBusiness {
+    event: arkret_wire::EventId,
+    actor: ActorId,
+    action: arkret_wire::CapabilityActionId,
+}
+tokio::task_local! {
+    static BUSINESS: VerifiedSessionlessBusiness;
+}
+impl VerifiedSessionlessBusiness {
+    pub(crate) fn for_source(source: Source<'_>, event: &Event) -> PersistenceResult<Self> {
+        Ok(Self {
+            event: event.event_id.clone(),
+            actor: source.actor().clone(),
+            action: crate::applet_device_admission::business_action(event)?,
+        })
+    }
+    pub(crate) async fn scope<F: Future>(self, future: F) -> F::Output {
+        BUSINESS.scope(self, future).await
+    }
+    pub(crate) fn action(event: &Event) -> Option<arkret_wire::CapabilityActionId> {
+        BUSINESS
+            .try_with(|proof| {
+                (proof.event == event.event_id
+                    && proof.actor == event.actor_id
+                    && event.executed_by.is_none())
+                .then_some(proof.action)
+            })
+            .ok()
+            .flatten()
+    }
+}

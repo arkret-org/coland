@@ -48,6 +48,9 @@ async fn current_permission(
     let mut grants = std::collections::BTreeMap::new();
     let mut revisions = std::collections::BTreeMap::new();
     for row in rows {
+        if row.retired() {
+            continue;
+        }
         let record = decode_row(row)?;
         revisions.insert(record.grant_id.clone(), record.revision);
         grants.insert(record.grant_id, record.value);

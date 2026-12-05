@@ -46,10 +46,9 @@ impl HumanFixture {
         diesel::sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING")
             .bind::<Text,_>(pcr.history.account.station_id.as_str()).execute(&mut *conn).await.unwrap();
         drop(conn);
-        let guard = pcr
-            .admit_founding_device(&PgPersistenceStore::new(pool.clone()))
-            .await
-            .unwrap();
+        let persistence = PgPersistenceStore::new(pool.clone());
+        pcr.register_private_owner(&persistence).await.unwrap();
+        let guard = pcr.admit_founding_device(&persistence).await.unwrap();
         let mut unit = ordinary_realm::bootstrap_unit_for_account(
             &format!("human-history-{}", uuid::Uuid::now_v7()),
             &pcr.history.account,

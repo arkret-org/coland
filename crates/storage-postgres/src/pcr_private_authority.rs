@@ -7,11 +7,47 @@ use diesel::sql_types::{BigInt, Bool, Jsonb, Text};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
 
+/// Transaction-local evidence. Never retain this cut beyond the authority
+/// transaction or use it on another connection. Mutable device and Consent
+/// inputs must still be read at their own consumption point.
 pub(crate) struct PrivateAuthorityCut {
+    holder: AccountId,
+    governance: arkret_wire::GenesisGovernance,
     pub realm_id: RealmId,
     pub generation: u64,
     pub service_id: DidCoreId,
     pub head: CommitStreamHead,
+}
+
+impl PrivateAuthorityCut {
+    pub(crate) fn holder(&self) -> &AccountId {
+        &self.holder
+    }
+
+    pub(crate) fn governance_for(
+        &self,
+        holder: &AccountId,
+        realm: &RealmId,
+    ) -> PersistenceResult<&arkret_wire::GenesisGovernance> {
+        if holder != &self.holder || realm != &self.realm_id {
+            return Err(refused(
+                "private authority cut belongs to another holder or Realm",
+            ));
+        }
+        Ok(&self.governance)
+    }
+
+    pub(crate) fn require_acceptor(
+        &self,
+        holder: &AccountId,
+        acceptor: &DidCoreId,
+    ) -> PersistenceResult<()> {
+        self.governance_for(holder, &self.realm_id)?;
+        if acceptor != &self.service_id {
+            return Err(unavailable("is governed by another Station"));
+        }
+        Ok(())
+    }
 }
 
 /// Read the immutable accepted origin, including the complete Human unit and
@@ -336,6 +372,8 @@ async fn lock_holder_mode(
         return Err(unavailable("head belongs to another stream"));
     }
     Ok(PrivateAuthorityCut {
+        holder: holder.clone(),
+        governance,
         realm_id,
         generation: u64::try_from(authority.generation).map_err(unavailable)?,
         service_id,

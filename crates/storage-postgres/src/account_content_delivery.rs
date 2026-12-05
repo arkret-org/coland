@@ -1366,9 +1366,11 @@ async fn acquire_realm_actor_material(
         account,
         station,
         input,
-        target.clone(),
-        coland_storage::OperationFacts::default(),
-        CapabilityActionId::RealmActorAudit,
+        PrivateDeliveryOperation {
+            target: target.clone(),
+            facts: coland_storage::OperationFacts::default(),
+            action: CapabilityActionId::RealmActorAudit,
+        },
         credential_expiry,
     )
     .await?;
@@ -1469,16 +1471,25 @@ pub(crate) async fn private_agent_clock(
     })
 }
 
+pub(crate) struct PrivateDeliveryOperation {
+    target: arkret_wire::WireResourceSelector,
+    facts: coland_storage::OperationFacts,
+    action: CapabilityActionId,
+}
+
 pub(crate) async fn validate_private_delivery_credentials(
     held: &mut DeliveryGuard,
     account: &AccountId,
     station: &DidCoreId,
     input: &coland_storage::AccountContentDeliveryInput,
-    target: arkret_wire::WireResourceSelector,
-    facts: coland_storage::OperationFacts,
-    action: CapabilityActionId,
+    operation: PrivateDeliveryOperation,
     expires_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    let PrivateDeliveryOperation {
+        target,
+        facts,
+        action,
+    } = operation;
     use diesel::sql_types::BigInt;
     if let Some(endpoint) = &input.agent_endpoint {
         held.clock = Some(
@@ -1743,15 +1754,17 @@ async fn acquire_remote_watch_delivery(
         account,
         station,
         input,
-        arkret_wire::WireResourceSelector::strand(
-            request.realm_id.clone(),
-            request.strand_id.clone(),
-        ),
-        facts,
-        if audited.is_some() {
-            CapabilityActionId::RealmNotificationAudit
-        } else {
-            CapabilityActionId::ObjectRead
+        PrivateDeliveryOperation {
+            target: arkret_wire::WireResourceSelector::strand(
+                request.realm_id.clone(),
+                request.strand_id.clone(),
+            ),
+            facts,
+            action: if audited.is_some() {
+                CapabilityActionId::RealmNotificationAudit
+            } else {
+                CapabilityActionId::ObjectRead
+            },
         },
         expires_at,
     )
@@ -2883,7 +2896,7 @@ async fn revalidate_content_inputs_in_connection(
         .ok_or_else(|| unavailable("future material has no accepted producer"))?;
         if full.event.realm_id != welcome.realm_id
             || full.event.scope_ref != welcome.effective_scope
-            || !crate::committed_disclosure::full_event_for_member_in_connection(
+            || !crate::committed_disclosure::full_welcome_event_for_member_in_connection(
                 &mut *conn, &full, &actor, at,
             )
             .await
@@ -2917,17 +2930,24 @@ async fn revalidate_content_inputs_in_connection(
             .ok_or_else(|| unavailable("controller is not an Account"))?;
         let resources = crate::agent_management_admission::event_content_resources(&full.event)?;
 
-        Box::pin(require_delivery_policy_in_connection(
-            &mut *conn,
-            &welcome.realm_id,
-            owner,
-            account,
-            AgentPolicyOperation::Deliver,
-            CapabilityActionId::EventRead,
-            &resources,
-            at,
-        ))
-        .await?;
+        if !direct_delivery_in_connection(conn, &welcome.realm_id).await? {
+            let policies = crate::policy_current_states::read_replicated_mls_management_policies(
+                conn,
+                &welcome.realm_id,
+                owner,
+            )
+            .await?;
+            crate::agent_management_admission::require_content_policy(
+                &policies,
+                &welcome.realm_id,
+                owner,
+                account,
+                AgentPolicyOperation::Deliver,
+                CapabilityActionId::EventRead,
+                &resources,
+                at,
+            )?;
+        }
     }
     Box::pin(revalidate_committed_events_in_connection(
         &mut *conn,
@@ -3059,6 +3079,102 @@ async fn acquire_with_native_reply(
     .await
 }
 
+/// A member Station may output the exact Agent Welcome installed by committed
+/// replication. All other project reads retain the governing handoff barrier.
+fn require_replicated_welcome_cut<'a>(
+    conn: &'a mut AsyncPgConnection,
+    account: &'a AccountId,
+    station: &'a DidCoreId,
+    realm: &'a arkret_wire::RealmId,
+    input: &'a coland_storage::AccountContentDeliveryInput,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
+    Box::pin(async move {
+        use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
+        use arkret_wire::{CommitStreamRef, MlsWelcomeRecipientEndpoint, ScopeRef};
+        let denied = || unavailable("no authenticated current governing delivery barrier");
+        if !input.agent_welcome_queue_page
+            || &account.station_id != station
+            || crate::account_stream_scan::realm_purpose(conn, realm).await?
+                != Some(RealmPurpose::Collaboration)
+        {
+            return Err(denied());
+        }
+        let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
+        let physical = MlsWelcomeRecipientEndpoint::AgentRuntime {
+            verification_method: endpoint.verification_method.clone(),
+        };
+        let actor = ActorId::account(account.clone());
+        let stream = CommitStreamRef::Realm {
+            realm_id: realm.clone(),
+        };
+        let verified_position = crate::replica_authorization::verified_head(conn, &stream)
+            .await?
+            .ok_or_else(denied)?
+            .stream_position;
+        let controller = delivery_reader_in_connection(conn, realm, &actor, chrono::Utc::now())
+            .await?
+            .ok_or_else(denied)?;
+        let mut membership_floor = 0;
+        for member in [actor.clone(), controller] {
+            let join =
+                crate::replica_authorization::current_actor_join_commit(conn, realm, &member)
+                    .await?
+                    .ok_or_else(denied)?;
+            membership_floor = membership_floor.max(join.stream_position);
+        }
+        let scope = ScopeRef::Realm {
+            realm_id: realm.clone(),
+        };
+        let matching_positions: Vec<usize> = input
+            .future_materials
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| (&item.realm_id == realm).then_some(index))
+            .collect();
+        if matching_positions.is_empty() {
+            return Err(denied());
+        }
+        for index in matching_positions {
+            let welcome = &input.future_materials[index];
+            if welcome.recipient_actor_id != actor
+                || welcome.recipient_endpoint != physical
+                || welcome.effective_scope != scope
+            {
+                return Err(denied());
+            }
+            let queued = sql_query(
+                "SELECT EXISTS(SELECT 1 FROM mls_welcome_deliveries WHERE welcome_id=$1 \
+                 AND state='queued' AND delivery_json=$2 AND recipient_endpoint_kind='agent_runtime' \
+                 AND recipient_verification_method=$3 AND recipient_authorization_event_ref=$4) AS present",
+            )
+            .bind::<Text, _>(welcome.welcome_id.as_str())
+            .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(welcome))
+            .bind::<Text, _>(endpoint.verification_method.as_str())
+            .bind::<Text, _>(endpoint.authorization_ref.event_id.as_str())
+            .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?.present;
+            if !queued {
+                return Err(denied());
+            }
+            let full = crate::committed_disclosure::accepted_full_event_in_connection(
+                conn,
+                &welcome.commit_event_ref,
+            )
+            .await?
+            .ok_or_else(denied)?;
+            if full.commit.stream_ref != stream
+                || full.event.scope_ref != scope
+                || full.event.kind != arkret_wire::EventKind::MlsCommit
+                || !(membership_floor..=verified_position).contains(&full.commit.stream_position)
+            {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    })
+}
+
 async fn acquire_owned_delivery_guard(
     mut guard: Box<DeliveryGuard>,
     account: &AccountId,
@@ -3094,9 +3210,13 @@ async fn acquire_owned_delivery_guard(
             .await
             .map_err(PersistenceError::database)?;
         if governor.service_id != station.as_str() {
-            return Err(unavailable(
-                "no authenticated current governing delivery barrier",
-            ));
+            if reply.is_some() {
+                return Err(unavailable(
+                    "no authenticated current governing delivery barrier",
+                ));
+            }
+            require_replicated_welcome_cut(guard.connection(), account, station, realm, &input)
+                .await?;
         }
     }
     let actor = ActorId::account(account.clone());
@@ -3498,11 +3618,13 @@ async fn acquire_owned_delivery_guard(
             (actor.clone(), Some(source)),
             (ActorId::account(controller_account_id.clone()), None),
         ] {
-            let cut = Box::pin(crate::realm_authorization_cut::RealmAuthorizationCut::read(
-                guard.connection(),
-                realm,
-                &recipient,
-            ))
+            let cut = Box::pin(
+                crate::realm_authorization_cut::RealmAuthorizationCut::read_accepted(
+                    guard.connection(),
+                    realm,
+                    &recipient,
+                ),
+            )
             .await?;
             if recipient == actor {
                 if input

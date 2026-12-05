@@ -914,6 +914,13 @@ impl RealmAuthorizationCut {
                         Some(serde_json::from_value(value).map_err(PersistenceError::database)?);
                 }
                 arkret_wire::CurrentSelector::CapabilityGrant { grant_id } => {
+                    if arkret_models_collaboration::governance::grant_constraint::has_retired_session_constraint(
+                        &value,
+                    ) {
+                        cut.grants.remove(&grant_id);
+                        cut.revisions.remove(&grant_id);
+                        continue;
+                    }
                     let grant: CapabilityGrant =
                         serde_json::from_value(value).map_err(PersistenceError::database)?;
                     if grant.id != grant_id || grant.realm_id.as_ref() != Some(realm_id) {
@@ -984,6 +991,9 @@ impl RealmAuthorizationCut {
         let mut grants = BTreeMap::new();
         let mut revisions = BTreeMap::new();
         for row in stored {
+            if row.retired() {
+                continue;
+            }
             let record = decode_row(row)?;
             revisions.insert(record.grant_id.clone(), record.revision);
             grants.insert(record.grant_id, record.value);
@@ -1217,8 +1227,16 @@ impl RealmAuthorizationCut {
                 "source operation actor differs from its cut",
             ));
         }
-        let authorization =
-            self.actor_authorization_with_owned_source(operation.at, owned_source)?;
+        // Evaluation derives its terminals from the complete typed cut per
+        // action and target. Building a display list here would first require
+        // proving unrelated sources and could mask an independent permission.
+        let authorization = ActorRealmAuthorization::from_source_cut(
+            self.actor.clone(),
+            operation.at,
+            self.grant_source_cut()?,
+            Vec::new(),
+            owned_source,
+        )?;
         self.rebind_evaluation(authorization.evaluate_with_approvals_checked(
             operation.actions,
             operation.target,
@@ -1403,6 +1421,12 @@ impl RealmAuthorizationCut {
         for row in observed {
             let selector: arkret_wire::CurrentSelector =
                 serde_json::from_value(row.selector).map_err(PersistenceError::database)?;
+            if arkret_models_collaboration::governance::grant_constraint::has_retired_session_constraint(&row.value) {
+                if let arkret_wire::CurrentSelector::CapabilityGrant { grant_id } = selector {
+                    self.grants.remove(&grant_id);
+                }
+                continue;
+            }
             let grant: CapabilityGrant =
                 serde_json::from_value(row.value).map_err(PersistenceError::database)?;
             if selector
@@ -1843,6 +1867,7 @@ impl RealmAuthorizationCut {
         owned_source: Option<IssuerAuthorityRef>,
     ) -> PersistenceResult<impl Iterator<Item = (&GrantId, &CapabilityGrant)> + '_> {
         let mut effective = Vec::new();
+        let mut missing = false;
         let Some(root) = self.root.as_ref() else {
             return Ok(effective.into_iter());
         };
@@ -1904,6 +1929,16 @@ impl RealmAuthorizationCut {
                 ) {
                     Ok(_) => effective.push((grant_id, grant)),
                     Err(arkret_policy::grant_authority::AuthorityError::Closed) => {}
+                    Err(arkret_policy::grant_authority::AuthorityError::UnprovedPath)
+                        if arkret_policy::grant_authority::known_sources_are_positive_only(
+                            grant,
+                            action.as_str(),
+                            target,
+                            &self.grants,
+                        ) =>
+                    {
+                        missing = true
+                    }
                     Err(error) => return Err(current_authority_error(error)),
                 }
             } else if crate::capability_grant_current_states::accepted_grant_is_current(
@@ -1915,6 +1950,11 @@ impl RealmAuthorizationCut {
             )? {
                 effective.push((grant_id, grant));
             }
+        }
+        if missing && effective.is_empty() {
+            return Err(current_authority_error(
+                arkret_policy::grant_authority::AuthorityError::UnprovedPath,
+            ));
         }
         Ok(effective.into_iter())
     }
@@ -3937,6 +3977,12 @@ impl RealmAuthorizationCut {
         event: &arkret_wire::Event,
         facts: &mut OperationFacts,
     ) -> PersistenceResult<()> {
+        if let Some(action) =
+            crate::managed_forward_admission::VerifiedSessionlessBusiness::action(event)
+        {
+            let (target, _) = self.event_operation(event);
+            facts.sessionless_operation = Some((event.actor_id.clone(), action, target));
+        }
         facts.session_budget =
             coland_storage::session_budget::SessionBudgetAdmission::for_event(event)
                 .and_then(|binding| binding.observation);

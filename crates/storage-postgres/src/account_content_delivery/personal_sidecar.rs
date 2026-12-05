@@ -131,9 +131,11 @@ pub(super) async fn acquire(
         account,
         station,
         input,
-        arkret_wire::WireResourceSelector::realm(home),
-        Default::default(),
-        CapabilityActionId::EventRead,
+        PrivateDeliveryOperation {
+            target: arkret_wire::WireResourceSelector::realm(home),
+            facts: Default::default(),
+            action: CapabilityActionId::EventRead,
+        },
         expiry,
     )
     .await?;

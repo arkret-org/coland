@@ -1,4 +1,4 @@
-//! MIU-SOL-1 (R3.2, arkret-spec @ b56cab1) — `ak.member.identity.update`
+//! MIU-SOL-1 (R3.2, arkret @ b56cab1) — `ak.member.identity.update`
 //! payload deny check for the removed handle fields.
 //!
 //! `MemberIdentity` no longer carries handle lifecycle: `primary_handle`

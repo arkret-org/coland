@@ -15,6 +15,8 @@ use super::{ExistingCurrent, malformed, position};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct DisclosureCut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_id: Option<arkret_wire::RealmSnapshotId>,
     reader: AccountId,
     realm: RealmId,
     generation: u64,
@@ -29,6 +31,7 @@ impl DisclosureCut {
 
     pub(crate) fn from_snapshot(reader: &AccountId, snapshot: &RealmStateSnapshot) -> Self {
         Self {
+            snapshot_id: Some(snapshot.snapshot_id.clone()),
             reader: reader.clone(),
             realm: snapshot.realm_id.clone(),
             generation: snapshot.governance_generation,
@@ -39,6 +42,7 @@ impl DisclosureCut {
 
     pub(crate) fn from_material(reader: &AccountId, material: &RealmStateSnapshotMaterial) -> Self {
         Self {
+            snapshot_id: None,
             reader: reader.clone(),
             realm: material.realm_id.clone(),
             generation: material.governance_generation,
@@ -258,6 +262,7 @@ mod tests {
             stream_position: prior.stream_position,
         };
         let cut = DisclosureCut {
+            snapshot_id: None,
             reader: reader.clone(),
             realm: realm.clone(),
             generation: 0,

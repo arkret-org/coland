@@ -405,19 +405,27 @@ async fn read_with_authority(
         commit: target.clone(),
         event: target_event,
     };
-    if authority == ScopeReadAuthority::Member
-        && !matches!(
-            crate::committed_disclosure::disclose_to_member_in_connection(
-                conn,
-                vec![target_full],
-                caller,
+    if authority == ScopeReadAuthority::Member {
+        let visible = if tenure.service_id != issuer.as_str()
+            || (source_peer.is_some() && caller.as_account_id().is_some())
+        {
+            crate::committed_disclosure::mls_target_visible(conn, &target_full, caller, source_peer)
+                .await?
+        } else {
+            matches!(
+                crate::committed_disclosure::disclose_to_member_in_connection(
+                    conn,
+                    vec![target_full],
+                    caller
+                )
+                .await?
+                .as_slice(),
+                [CommittedEventView::Full(_)]
             )
-            .await?
-            .as_slice(),
-            [CommittedEventView::Full(_)]
-        )
-    {
-        return Ok(Read::NotFound);
+        };
+        if !visible {
+            return Ok(Read::NotFound);
+        }
     }
     if source_peer.is_none() && tenure.service_id != issuer.as_str() {
         // A since-join Account replica has no prejoin Genesis or governance

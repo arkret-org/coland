@@ -212,3 +212,9 @@ async fn native_bridge_epoch_restart_recovers_unacknowledged_a_without_duplicate
     })
     .await;
 }
+
+#[tokio::test]
+async fn bot_native_device_delivery_and_management_destination_are_independent() {
+    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    Box::pin(applet_authoring::realm_bot_delivery_audit(database.pool())).await;
+}

@@ -393,6 +393,7 @@ impl ActorRealmAuthorization {
             return Err(unbound());
         }
         let mut candidates = Vec::new();
+        let mut missing = false;
         for id in &self.terminal_ids {
             let grant = self.source_cut.grants.get(id).ok_or_else(|| {
                 PersistenceError::Conflict(
@@ -424,8 +425,23 @@ impl ActorRealmAuthorization {
             ) {
                 Ok(_) => candidates.push(grant),
                 Err(arkret_policy::grant_authority::AuthorityError::Closed) => {}
+                Err(arkret_policy::grant_authority::AuthorityError::UnprovedPath)
+                    if arkret_policy::grant_authority::known_sources_are_positive_only(
+                        grant,
+                        action,
+                        target,
+                        &self.source_cut.grants,
+                    ) =>
+                {
+                    missing = true
+                }
                 Err(error) => return Err(Self::source_error(error)),
             }
+        }
+        if candidates.is_empty() && missing {
+            return Err(Self::source_error(
+                arkret_policy::grant_authority::AuthorityError::UnprovedPath,
+            ));
         }
         Ok(candidates)
     }
@@ -461,7 +477,8 @@ impl ActorRealmAuthorization {
                 Ok(_) => positive.push(*grant),
                 Err(
                     arkret_policy::grant_authority::AuthorityError::Closed
-                    | arkret_policy::grant_authority::AuthorityError::UnprovedPath,
+                    | arkret_policy::grant_authority::AuthorityError::UnprovedPath
+                    | arkret_policy::grant_authority::AuthorityError::PathMismatch,
                 ) => {}
                 Err(error) => return Err(Self::source_error(error)),
             }

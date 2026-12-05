@@ -93,6 +93,27 @@ pub(crate) async fn confirmed_pcr_device_status_cut_in_connection(
         .map(Some)
 }
 
+/// Read mutable device inputs at the consumption point while reusing the
+/// exact origin already verified on this authority transaction connection.
+pub(crate) async fn confirmed_pcr_device_status_at_private_authority(
+    conn: &mut AsyncPgConnection,
+    cut: &crate::pcr_private_authority::PrivateAuthorityCut,
+    device_id: &DeviceId,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<ConfirmedPcrDeviceStatusCut>, PgTransactionError> {
+    let Some(authority) =
+        crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_at_private_authority(
+            conn, cut, device_id,
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    confirmed_pcr_device_status_from_authority(conn, cut.holder(), device_id, authority, now)
+        .await
+        .map(Some)
+}
+
 /// Fold a cut already read on this connection, without querying a second
 /// authorization. The caller must preserve the same snapshot or writer lock.
 pub(crate) async fn confirmed_pcr_device_status_from_authority(

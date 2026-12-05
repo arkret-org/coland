@@ -503,7 +503,7 @@ fn apply_applet_discovery_dispatch(
     s.apply_applet_discovery(op, op.created_at)
 }
 
-// REDU-1 (R3 spec-sync 2026-05-27, arkret-spec b47ff6ec) — transition-state model
+// REDU-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — transition-state model
 // dispatch for `ak.agent.{pause,resume,deactivate}`. Bottom = `Reject`;
 // `Deactivated` is terminal (no transition out, no resume after).
 fn apply_agent_pause_dispatch(
@@ -576,7 +576,7 @@ fn apply_agent_key_revoke_dispatch(
     s.apply_agent_key_revoke(op)
 }
 
-/// MID-1..6 (R3.1/R3.2, arkret-spec @ b56cab1) — reducer-side dispatch for
+/// MID-1..6 (R3.1/R3.2, arkret @ b56cab1) — reducer-side dispatch for
 /// `ak.member.identity.update`. The full ordered-log projection +
 /// per-actor effective-set / `member_display_state_digest` materialization
 /// happens on `AppState::member_identity` (see
@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn member_identity_dispatch_preserves_the_complete_actor() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../arkret-spec/spec/v1/artifacts/fixtures/content-history-fixture.json"
+            "../../../../../arkret/spec/v1/artifacts/fixtures/content-history-fixture.json"
         ))
         .unwrap();
         let realm_id = arkret_identifiers::RealmId::new(

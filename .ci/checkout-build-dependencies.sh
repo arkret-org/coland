@@ -43,7 +43,7 @@ revision_for() {
 const fs = require('node:fs');
 const [filename, name] = process.argv.slice(2);
 const sources = JSON.parse(fs.readFileSync(filename, 'utf8'));
-const aliases = {'arkret-rust-sdk': 'sdk', 'arkret-spec': 'spec'};
+const aliases = {'arkret-rust-sdk': 'sdk', 'arkret': 'spec'};
 const revision = sources[name] ?? sources[aliases[name]];
 if (typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) {
   throw new Error(`No immutable source registered for ${name}`);
@@ -52,6 +52,6 @@ process.stdout.write(revision);
 JS
 }
 
-for repository in arkret-rust-sdk floria arkret-spec garth bridges; do
+for repository in arkret-rust-sdk floria arkret garth bridges; do
   checkout_exact "$repository" "$workspace/$repository" "$(revision_for "$repository")"
 done

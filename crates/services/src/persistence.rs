@@ -34,6 +34,17 @@ pub struct PersistenceHandle {
 }
 
 impl PersistenceHandle {
+    pub async fn expire_agent_draft_pending_intents(
+        &self,
+        account: &arkret_wire::AccountId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<()> {
+        self.persistence
+            .agent_draft_pending_intents()
+            .expire_for_controller(account, at)
+            .await
+    }
+
     pub async fn require_private_account_owner(
         &self,
         account: &arkret_wire::AccountId,

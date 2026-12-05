@@ -12,7 +12,7 @@ ENV CARGO_TARGET_DIR=/workspace/cargo-target
 WORKDIR /workspace/arkret-org
 
 COPY --from=arkret-rust-sdk . ./arkret-rust-sdk
-COPY --from=arkret-spec . ./arkret-spec
+COPY --from=arkret-spec . ./arkret
 COPY --from=floria . ./floria
 COPY --from=garth . ./garth
 COPY --from=bridges . ./bridges

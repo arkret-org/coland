@@ -148,6 +148,7 @@ async fn install_preview_endpoint(
     let session_actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
     let basis = &preview.authoring_request_basis;
+    require_current_install_purpose(basis)?;
     if basis.target_station_id.as_str() != state.service_id()
         || basis.install_actor_id != session_actor
         || basis.applet_id != preview.applet_package.applet_id
@@ -173,7 +174,7 @@ async fn install_preview_endpoint(
         validate_admin_install_events(&preview.applet_package, basis, &session_actor)?;
     let registration_epoch_evidence =
         registration_epoch_evidence_from_event(&basis.registration_event)?;
-    validate_applet_package(state, &preview.applet_package, &registration_epoch_evidence)?;
+    validate_applet_package(state, &preview.applet_package, &registration_epoch_evidence).await?;
     let approved_scopes = validated_admin.approved_scopes;
     let plan = build_install_plan(
         state,
@@ -229,13 +230,16 @@ async fn install_endpoint(
         res.status_code(StatusCode::OK);
         return json_ok(existing.install_response);
     }
+    require_current_install_purpose(basis)?;
     let registration_epoch_evidence =
         registration_epoch_evidence_from_event(&basis.registration_event)?;
-    validate_applet_package(state, &commit.applet_package, &registration_epoch_evidence)?;
-    super::install::registration_epoch_producer_signing_key(
-        state,
+    let service_document =
+        validate_applet_package(state, &commit.applet_package, &registration_epoch_evidence)
+            .await?;
+    super::install::registration_epoch_signing_key_from_document(
         &commit.applet_package,
         &registration_epoch_evidence,
+        &service_document,
     )?;
     let session_actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
@@ -271,13 +275,27 @@ async fn install_endpoint(
         state,
         &session,
         commit,
-        recomputed_plan,
+        super::install::VerifiedInstallPlan {
+            plan: recomputed_plan,
+            service_document,
+        },
         idempotency_key,
         body_digest,
         res,
     )
     .await?;
     json_ok(response)
+}
+
+fn require_current_install_purpose(
+    basis: &arkret_models_integration::AppletInstallAuthoringRequestBasis,
+) -> Result<(), AppError> {
+    if basis.purpose != arkret_models_integration::AppletManagedActorPurpose::InstallService {
+        return Err(AppError::param_invalid(
+            "a new Applet install requires purpose install_applet",
+        ));
+    }
+    Ok(())
 }
 
 fn require_exact_successful_install_replay(
@@ -305,13 +323,7 @@ pub(super) fn applet_authoring_preview_subject_key(
     request: &AppletManagedActorAuthoringRequest,
 ) -> Result<String, AppError> {
     let subject = if let Some(basis) = request.basis.bot() {
-        json!({
-            "purpose": "provision_bot",
-            "request_id": basis.request_id,
-            "effective_scope": basis.effective_scope,
-            "applet_id": basis.applet_id,
-            "target_station_id": basis.target_station_id,
-        })
+        return bot_preview_subject_key(basis);
     } else if let Some(basis) = request.basis.ghost() {
         json!({
             "purpose": "provision_ghost",
@@ -328,7 +340,19 @@ pub(super) fn applet_authoring_preview_subject_key(
     crate::util::canonical_digest(&subject)
 }
 
-fn applet_authoring_preview_basis_digest(
+pub(super) fn bot_preview_subject_key(
+    basis: &arkret_models_integration::AppletBotAuthoringRequestBasis,
+) -> Result<String, AppError> {
+    crate::util::canonical_digest(&json!({
+        "purpose": "provision_bot",
+        "request_id": basis.request_id,
+        "effective_scope": basis.effective_scope,
+        "applet_id": basis.applet_id,
+        "target_station_id": basis.target_station_id,
+    }))
+}
+
+pub(super) fn applet_authoring_preview_basis_digest(
     request: &AppletManagedActorAuthoringRequest,
 ) -> Result<String, AppError> {
     crate::util::canonical_digest(&json!({
@@ -367,6 +391,12 @@ pub(super) async fn issue_applet_authoring_preview(
             tracing::error!(%error, "failed to persist Applet authoring preview winner");
             AppError::internal("failed to persist Applet authoring preview winner")
         })?;
+    verified_preview_record(&stored)
+}
+
+pub(super) fn verified_preview_record(
+    stored: &coland_services::events::AppletAuthoringPreviewState,
+) -> Result<AppletManagedActorAuthoringRequest, AppError> {
     let stored_request: AppletManagedActorAuthoringRequest =
         serde_json::from_value(stored.signed_request.clone()).map_err(|error| {
             AppError::internal(format!(
@@ -385,6 +415,8 @@ pub(super) async fn issue_applet_authoring_preview(
     if applet_authoring_preview_subject_key(&stored_request)? != stored.subject_key
         || applet_authoring_preview_basis_digest(&stored_request)? != stored.basis_digest
         || stored_request_digest != stored.request_digest
+        || stored_request.issued_at != stored.issued_at
+        || stored_request.expires_at != stored.expires_at
     {
         return Err(AppError::internal(
             "stored Applet authoring preview winner metadata does not match its exact request",
@@ -1693,11 +1725,9 @@ async fn transaction_endpoint(
             "managed Actor authoring completion is allowed only from Station to Applet",
         ));
     };
-    if transaction.events.is_empty() {
-        return Err(AppError::param_invalid(
-            "events must contain at least one event",
-        ));
-    }
+    transaction
+        .validate()
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
     // The route hoop verifies the per-delivery RFC 9421 source signature
     // against the raw canonical body before this typed extractor or any event
     // processing runs. A successful verification is consumed exactly once.

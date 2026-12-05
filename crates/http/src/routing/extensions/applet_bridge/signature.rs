@@ -515,7 +515,13 @@ async fn verify_inbound_applet_service_signature(
     let transaction: arkret_models_integration::applet_models::AppletEventTransactionRequestBody =
         serde_json::from_value(request_body.clone())
             .map_err(|error| AppError::schema_violation(error.to_string()))?;
-    let realm = signed_transaction_realm(&transaction.events)?;
+    transaction
+        .validate()
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
+    let realm = transaction
+        .owning_realm()
+        .map_err(|error| applet_signature_error_invalid(error.to_string()))?
+        .clone();
 
     // The freshness window is a self-contained property of Signature-Input.
     // Evaluate it before registration lookup so an expired signed delivery is
@@ -539,7 +545,6 @@ async fn verify_inbound_applet_service_signature(
 
     let native_only = !transaction.events.is_empty()
         && transaction.signals.is_empty()
-        && transaction.committed_events.is_empty()
         && transaction
             .events
             .iter()
@@ -649,7 +654,7 @@ async fn verify_inbound_applet_service_signature(
                 .await
                 .map_err(|error| AppError::capability_denied(error.to_string()))?;
         }
-    } else {
+    } else if !transaction.events.is_empty() {
         state
             .authority_commits()
             .preflight_applet_transaction(
@@ -671,6 +676,15 @@ async fn verify_inbound_applet_service_signature(
             .await
             .map_err(super::configuration::service_error)?;
     }
+    for signal in &transaction.signals {
+        super::transaction::require_signal_installation(
+            state,
+            &transaction.applet_id,
+            &transaction.source_id,
+            &signal.scope_ref,
+        )
+        .await?;
+    }
     Ok(VerifiedAppletServiceSignature {
         request_digest,
         delivery_authentication_record,
@@ -678,22 +692,6 @@ async fn verify_inbound_applet_service_signature(
         native_maintenance,
         authenticated_document,
     })
-}
-
-fn signed_transaction_realm(
-    events: &[arkret_wire::Event],
-) -> Result<arkret_wire::RealmId, AppError> {
-    let first = events.first().ok_or_else(|| {
-        applet_signature_error_invalid("signed Applet transaction requires an Event")
-    })?;
-    if events.iter().any(|event| {
-        event.realm_id != first.realm_id || event.scope_ref.realm_id_opt() != Some(&first.realm_id)
-    }) {
-        return Err(applet_signature_error_invalid(
-            "one signed Applet transaction requires one common Realm",
-        ));
-    }
-    Ok(first.realm_id.clone())
 }
 
 fn signed_preview_scope(body: &serde_json::Value) -> Result<arkret_wire::ScopeRef, AppError> {
@@ -899,38 +897,6 @@ mod tests {
         .await
         .expect_err("current-pair identity mismatch cannot derive any development fallback key");
         assert_eq!(error.wire_code(), "http_signature_invalid");
-    }
-
-    #[test]
-    fn transaction_authentication_uses_common_realm_not_effect_scope() {
-        let realm =
-            arkret_wire::RealmId::new("ak:realm:AXTOWXiR0H0NRFksL2Dt7uYvlaNckYIqkzsoMPPxW5MH")
-                .unwrap();
-        let mut first=crate::test_event::raw_event(arkret_wire::EventKind::MessageCreate.as_str(),
-            arkret_wire::ScopeRef::realm(realm.clone()),
-            arkret_wire::DidCoreId::new("ak:did_core:web:applet.example").unwrap(),1,
-            arkret_wire::Hlc::new("01970e589d21-0001-a13f9c2e").unwrap(),
-            serde_json::json!({"strand_id":"ak:strand:AQ9vwMrZNs64XfX4CVfhG2FPvja_JU2XLAIWCbvWK5kG","content":{"kind":"ak.content.text","body":"hello"}})).unwrap();
-        let second = first.clone();
-        assert_eq!(
-            signed_transaction_realm(&[first.clone(), second.clone()]).unwrap(),
-            realm
-        );
-        first.realm_id =
-            arkret_wire::RealmId::new("ak:realm:AQpwDm7ZXVTjUWCnaqcmxxZ49Y8CpzFJ-vLzmvCjBXfw")
-                .unwrap();
-        assert!(signed_transaction_realm(&[first, second]).is_err());
-        assert!(signed_transaction_realm(&[]).is_err());
-        let mut genesis=crate::test_event::raw_event(arkret_wire::EventKind::MessageCreate.as_str(),
-            arkret_wire::ScopeRef::realm(realm.clone()),
-            arkret_wire::DidCoreId::new("ak:did_core:web:applet.example").unwrap(),1,
-            arkret_wire::Hlc::new("01970e589d21-0001-a13f9c2e").unwrap(),
-            serde_json::json!({"strand_id":"ak:strand:AQ9vwMrZNs64XfX4CVfhG2FPvja_JU2XLAIWCbvWK5kG","content":{"kind":"ak.content.text","body":"hello"}})).unwrap();
-        genesis.scope_ref = arkret_wire::ScopeRef::RealmGenesis;
-        assert!(
-            signed_transaction_realm(&[genesis]).is_err(),
-            "untrusted Genesis scope must fail closed without panicking"
-        );
     }
 
     #[test]

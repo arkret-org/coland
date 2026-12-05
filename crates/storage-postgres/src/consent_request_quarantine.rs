@@ -1,5 +1,5 @@
-//! One holder-private Consent request admission cut. The public route remains
-//! closed until this cut has a verified caller and post-commit device fanout.
+//! One holder-private Consent request admission cut, shared by the independent
+//! entry and commands that already hold the exact holder authority transaction.
 
 use arkret_models_collaboration::governance::holder_quarantine::{
     HolderQuarantine, HolderQuarantineEntry, HolderQuarantineSurface,
@@ -91,10 +91,10 @@ impl ConsentRequestQuarantineStore for PgConsentRequestQuarantineStore {
     }
 }
 
-pub(crate) async fn admit_in_connection(
+async fn holder_present(
     conn: &mut diesel_async::AsyncPgConnection,
     input: &ConsentRequestQuarantineInput,
-) -> PersistenceResult<ConsentRequestQuarantineOutcome> {
+) -> PersistenceResult<bool> {
     #[derive(diesel::QueryableByName)]
     struct Present {
         #[diesel(sql_type=Bool)]
@@ -108,7 +108,14 @@ pub(crate) async fn admit_in_connection(
     .get_result::<Present>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    if !present.present {
+    Ok(present.present)
+}
+
+async fn admit_in_connection(
+    conn: &mut diesel_async::AsyncPgConnection,
+    input: &ConsentRequestQuarantineInput,
+) -> PersistenceResult<ConsentRequestQuarantineOutcome> {
+    if !holder_present(conn, input).await? {
         return Ok(ConsentRequestQuarantineOutcome::Dropped);
     }
     let authority = crate::pcr_private_authority::lock_holder(
@@ -117,6 +124,27 @@ pub(crate) async fn admit_in_connection(
         Some(&input.acceptor_service_id),
     )
     .await?;
+    admit_under_authority(conn, input, &authority).await
+}
+
+/// The caller holds this exact holder authority on this transaction connection.
+pub(crate) async fn admit_at_authority(
+    conn: &mut diesel_async::AsyncPgConnection,
+    input: &ConsentRequestQuarantineInput,
+    authority: &crate::pcr_private_authority::PrivateAuthorityCut,
+) -> PersistenceResult<ConsentRequestQuarantineOutcome> {
+    authority.require_acceptor(&input.holder, &input.acceptor_service_id)?;
+    if !holder_present(conn, input).await? {
+        return Ok(ConsentRequestQuarantineOutcome::Dropped);
+    }
+    admit_under_authority(conn, input, authority).await
+}
+
+async fn admit_under_authority(
+    conn: &mut diesel_async::AsyncPgConnection,
+    input: &ConsentRequestQuarantineInput,
+    authority: &crate::pcr_private_authority::PrivateAuthorityCut,
+) -> PersistenceResult<ConsentRequestQuarantineOutcome> {
     // Quota and first-source writes are serialized by this complete-holder
     // ledger lock. Reading the Account needs SHARE, not an exclusive upgrade.
     if !crate::pcr_private_authority::is_active_human_account(conn, &input.holder).await? {

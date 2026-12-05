@@ -134,3 +134,65 @@ async fn consent_full_holder_current_and_call_cut_keep_exact_peers_empty_and_ind
         .is_none()
     );
 }
+
+#[tokio::test]
+async fn next_holder_cut_rejects_corrupt_receipt_and_missing_current_device_projection() {
+    use diesel::sql_types::{Jsonb, Text};
+    use diesel_async::RunQueryDsl as _;
+    #[derive(diesel::QueryableByName)]
+    struct Receipt {
+        #[diesel(sql_type = Jsonb)]
+        result_json: serde_json::Value,
+    }
+    let db = TestDatabase::lease().await;
+    let pool = db.pool();
+    let f = support::fixture(&pool).await;
+    let store = PgConsentCurrentStore { pool: pool.clone() };
+    let holder = &f.history.account;
+    let device = &f.history.founding_device_id;
+    let peer = ConsentPeer::Actor {
+        actor_id: ActorId::account(holder.clone()),
+    };
+    let cut = store.read_cut(holder, &peer, Some(device)).await.unwrap();
+    assert!(cut.device_admitted);
+    assert!(cut.records.is_empty());
+    let mut conn = pool.get().await.unwrap();
+    let receipt = diesel::sql_query("SELECT result_json FROM pcr_genesis_units WHERE realm_id=$1")
+        .bind::<Text, _>(cut.realm_id.as_str())
+        .get_result::<Receipt>(&mut *conn)
+        .await
+        .unwrap();
+    diesel::sql_query("UPDATE pcr_genesis_units SET result_json='{}'::jsonb WHERE realm_id=$1")
+        .bind::<Text, _>(cut.realm_id.as_str())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+    assert!(store.read_cut(holder, &peer, Some(device)).await.is_err());
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query("UPDATE pcr_genesis_units SET result_json=$2 WHERE realm_id=$1")
+        .bind::<Text, _>(cut.realm_id.as_str())
+        .bind::<Jsonb, _>(&receipt.result_json)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+    assert!(
+        store
+            .read_cut(holder, &peer, Some(device))
+            .await
+            .unwrap()
+            .device_admitted
+    );
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query(
+        "DELETE FROM pcr_device_authorization_current_states WHERE realm_id=$1 AND device_id=$2",
+    )
+    .bind::<Text, _>(cut.realm_id.as_str())
+    .bind::<Text, _>(device.as_str())
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    assert!(store.read_cut(holder, &peer, Some(device)).await.is_err());
+}

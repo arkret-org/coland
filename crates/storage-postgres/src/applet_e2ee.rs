@@ -205,6 +205,9 @@ pub(crate) async fn current_consent(
         .await.map_err(PersistenceError::database)?;
     let mut grants = BTreeMap::new();
     for row in rows {
+        if row.retired() {
+            continue;
+        }
         let row = crate::capability_grant_current_states::decode_row(row)?;
         grants.insert(row.grant_id, row.value);
     }

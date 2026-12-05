@@ -105,7 +105,7 @@ impl Fixture {
             })
             .collect::<Vec<_>>();
         let basis:AppletInstallAuthoringRequestBasis=serde_json::from_value(json!({
-            "schema":AppletInstallAuthoringRequestBasis::SCHEMA,"purpose":"install_service","target_station_id":self.state.service_core_id(),
+            "schema":AppletInstallAuthoringRequestBasis::SCHEMA,"purpose":"install_applet","target_station_id":self.state.service_core_id(),
             "install_actor_id":registration.actor_id,"applet_id":package.applet_id,"service_id":package.service_id,"package_digest":package.package_digest,
             "effective_scope":{"kind":"realm","realm_id":self.realm},"approval_request":{"approve_actions":actions,
                 "ghost_actor_mode":if ghost {"policy_declared"} else {"disallowed"},"delegated_native_actors_allowed":false,"e2ee_join_allowed":false,"widget_allowed":true},

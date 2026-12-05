@@ -18,7 +18,7 @@ use super::ErrorCode;
 /// every registered `http_status_by_context` value.
 fn registry_statuses() -> BTreeMap<String, (u16, BTreeSet<u16>)> {
     let artifacts = arkret_schema_conformance::default_spec_artifacts_dir()
-        .expect("arkret-spec artifacts checkout is required for the error status gate");
+        .expect("arkret artifacts checkout is required for the error status gate");
     let path = artifacts.join("registry/error-code-registry.json");
     let registry: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display())),

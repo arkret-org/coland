@@ -1068,7 +1068,7 @@ pub(crate) async fn guard_frame(
                 .map_err(|_| undisclosable("invalid retained snapshot"))?;
             retained(held.connection(), reader, &old, issuer).await?;
             let signed = old.history_basis.as_ref().ok_or_else(rejected)?;
-            if &signed.stream_ref != &window.stream_ref
+            if signed.stream_ref != window.stream_ref
                 || signed.anchor_position != basis.anchor_position
                 || signed.anchor_commit_ref != basis.anchor_commit_ref
                 || basis.governance_generation != old.governance_generation
@@ -1087,14 +1087,13 @@ pub(crate) async fn guard_frame(
     {
         return Err(rejected());
     }
-    if let (Some(base), Some(current)) = (&detail.baseline, current) {
-        if base.complete
+    if let (Some(base), Some(current)) = (&detail.baseline, current)
+        && (base.complete
             || base.coverage.complete_for_authorized_streams
             || base.coverage.realm_id != *realm
-            || base.coverage.stream_heads != current.stream_heads
-        {
-            return Err(rejected());
-        }
+            || base.coverage.stream_heads != current.stream_heads)
+    {
+        return Err(rejected());
     }
     let delivered = detail.committed_events.as_deref().ok_or_else(rejected)?;
     let mut remaining = delivered;

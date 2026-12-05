@@ -1,4 +1,6 @@
 //! Same-cut semantic checks and RealmCommit-bound Policy current writers.
+mod welcome_coverage;
+
 use arkret_models_collaboration::events_payloads::{PolicyActionStatePayload, PolicyActionSubject};
 use arkret_models_collaboration::governance::operation_wire::{
     PolicySetStatePayload, PolicySetValue,
@@ -275,6 +277,10 @@ async fn require_complete_policy_stream(
     .bind::<diesel::sql_types::Nullable<Text>,_>(head.map(|h| h.commit_id.as_str()))
     .get_result::<Present>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if !complete {
+        tracing::warn!(
+            disclosure_check = "incomplete_management_history",
+            "member disclosure check unavailable"
+        );
         return Err(refused(
             "complete Agent management governance history is unavailable",
         ));
@@ -295,7 +301,7 @@ async fn read_scoped_agent_management_policies_at_cut(
     lock: bool,
 ) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
     Ok(
-        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Agent)
+        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Agent, None)
             .await?
             .into_iter()
             .map(|(policy, _)| policy)
@@ -315,7 +321,7 @@ pub(crate) async fn read_agent_management_authorization_domains_in_connection(
         CommitStreamRef,
     )>,
 > {
-    read_management_policy_domains_at_cut(conn, realm, true, &PolicyKind::Agent).await
+    read_management_policy_domains_at_cut(conn, realm, true, &PolicyKind::Agent, None).await
 }
 
 pub(crate) async fn read_scoped_applet_management_policies_in_connection(
@@ -347,7 +353,7 @@ async fn read_scoped_applet_management_policies_at_cut(
     lock: bool,
 ) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
     Ok(
-        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Applet)
+        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Applet, None)
             .await
             .map_err(|error| match error {
                 PersistenceError::Conflict(detail) => {
@@ -361,11 +367,30 @@ async fn read_scoped_applet_management_policies_at_cut(
     )
 }
 
+pub(crate) async fn read_replicated_mls_management_policies(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    controller: &arkret_wire::AccountId,
+) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
+    Ok(read_management_policy_domains_at_cut(
+        conn,
+        realm,
+        false,
+        &PolicyKind::Agent,
+        Some(controller),
+    )
+    .await?
+    .into_iter()
+    .map(|(policy, _)| policy)
+    .collect())
+}
+
 async fn read_management_policy_domains_at_cut(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     lock: bool,
     kind: &PolicyKind,
+    replica_policy_reader: Option<&arkret_wire::AccountId>,
 ) -> PersistenceResult<
     Vec<(
         arkret_models_collaboration::governance::operation_wire::Policy,
@@ -389,7 +414,11 @@ async fn read_management_policy_domains_at_cut(
     let realm_source = CommitStreamRef::Realm {
         realm_id: realm.clone(),
     };
-    require_complete_policy_stream(conn, realm, &realm_source, None).await?;
+    if let Some(controller) = replica_policy_reader {
+        welcome_coverage::require_policy_history(conn, realm, controller, &realm_source).await?;
+    } else {
+        require_complete_policy_stream(conn, realm, &realm_source, None).await?;
+    }
     let history = sql_query(format!(
         "{MANAGEMENT_HISTORY_SELECT} AND e.envelope->'payload'->>'policy_id' IN \
          (SELECT pe.envelope->'payload'->>'policy_id' FROM realm_commits pc \

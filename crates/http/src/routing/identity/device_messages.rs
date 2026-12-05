@@ -988,6 +988,9 @@ async fn get_device_messages(
             .iter()
             .map(|welcome| welcome.realm_id.clone())
             .collect(),
+        agent_welcome_queue_page: session.agent_session().is_some()
+            && !future_materials.is_empty()
+            && future_materials.len() == page.len(),
         future_materials,
         ..Default::default()
     };

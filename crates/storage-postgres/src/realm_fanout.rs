@@ -11,6 +11,8 @@
 //! `(realm_id, member_id, membership_event_ref)` bases that authorized it kept
 //! in the sender's outbox metadata. The Event's acceptance, the complete
 //! target set and every intent therefore commit or roll back together.
+//! Outbox row IDs are opaque public target IDs. The separate peer/idempotency
+//! key uniqueness constraint deduplicates identical intent insertions.
 //!
 //! A remote Station enters the target set only when one of its members may
 //! hold the Event's complete canonical bytes: a plaintext Message body is
@@ -895,7 +897,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             arkret_canonical::canonical_json_bytes(&request).map_err(PersistenceError::database)?,
         )
         .map_err(internal)?;
-        let id = format!("{idempotency_key}:{station}");
+        let id = uuid::Uuid::now_v7().to_string();
         let peer_url = crate::service_route::cached_station_base_in_connection(
             conn,
             &station,
@@ -1002,7 +1004,7 @@ pub(crate) async fn plan_audit_pair_in_connection(
                 witnesses.push(witness.clone());
             }
         }
-        let id = format!("{idempotency_key}:{station}");
+        let id = uuid::Uuid::now_v7().to_string();
         let peer_url = crate::service_route::cached_station_base_in_connection(
             conn,
             station,

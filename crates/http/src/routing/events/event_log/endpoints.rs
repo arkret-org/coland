@@ -1,13 +1,14 @@
-use arkret_models_collaboration::event_query::{
-    EventDeliveryStatusRequestBody, EventDeliveryStatusResponseBody,
-};
+use arkret_models_collaboration::event_query::EventDeliveryStatusResponseBody;
 use coland_storage::MemberCommittedEventRead;
 
 use super::*;
 
 pub(in crate::routing::events) fn router() -> Router {
     Router::new()
-        .push(Router::with_path("events/delivery-status").query(event_delivery_status))
+        .push(
+            Router::with_path("committed-events/{event_id}/delivery-status")
+                .get(event_delivery_status),
+        )
         .push(
             Router::with_path("committed-events/subscribe")
                 .get(super::super::sync::events_subscribe),
@@ -203,25 +204,27 @@ async fn principal_control_or_scoped_event(
     }))
 }
 
-#[handler]
+#[salvo::oapi::endpoint(operation_id = "ak.self.events.read.delivery_status", tags("events"))]
 #[tracing::instrument(skip_all, fields(op = "ak.self.events.read.delivery_status.v1"))]
 async fn event_delivery_status(
     aa: AuthArgs,
-    body: JsonBody<EventDeliveryStatusRequestBody>,
+    event_id: PathParam<String>,
     depot: &mut Depot,
     req: &mut Request,
+    res: &mut Response,
 ) -> JsonResult<EventDeliveryStatusResponseBody> {
+    crate::routing::authority_commit::no_store(res);
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     super::super::require_agent_session_scope(
         &session,
         arkret_wire::ServiceOperationId::SELF_EVENTS_READ_DELIVERY_STATUS_V1,
     )?;
-    let body = body.into_inner();
-    let event_id = body.event_id.as_str();
+    let event_id =
+        EventId::new(event_id.into_inner()).map_err(|_| AppError::not_found("event not found"))?;
     let record = state
         .event_queries()
-        .canonical_event(event_id)
+        .canonical_event(event_id.as_str())
         .await
         .ok()
         .flatten()
@@ -231,7 +234,7 @@ async fn event_delivery_status(
     }
     let deliveries = state
         .federation()
-        .deliveries_for_event(event_id)
+        .deliveries_for_event(event_id.as_str())
         .await
         .map_err(|error| {
             AppError::internal(format!("Event delivery status unavailable: {error}"))
@@ -239,7 +242,7 @@ async fn event_delivery_status(
     let mut targets = BTreeMap::new();
     for delivery in deliveries {
         let Some(mut target) =
-            coland_services::federation::event_delivery_target_status(&delivery, event_id)
+            coland_services::federation::event_delivery_target_status(&delivery, event_id.as_str())
                 .map_err(|error| AppError::internal(error.to_string()))?
         else {
             continue;
@@ -265,10 +268,7 @@ async fn event_delivery_status(
         }
     }
     let targets = targets.into_values().collect::<Vec<_>>();
-    let outcome = EventDeliveryStatusResponseBody {
-        event_id: body.event_id,
-        targets,
-    };
+    let outcome = EventDeliveryStatusResponseBody { event_id, targets };
     outcome
         .validate()
         .map_err(|error| AppError::internal(format!("invalid Event delivery status: {error}")))?;

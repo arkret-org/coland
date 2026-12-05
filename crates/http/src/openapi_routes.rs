@@ -105,7 +105,6 @@ fn method_name_to_method(method: &str) -> Option<Method> {
         "patch" => Method::PATCH,
         "head" => Method::HEAD,
         "options" => Method::OPTIONS,
-        "query" => Method::QUERY,
         // TRACE is not part of the Arkret HTTP binding; exclude it so it
         // doesn't pollute the `Allow` header.
         "trace" => return None,
@@ -159,7 +158,6 @@ pub(crate) fn is_registered_route(method: &Method, path: &str) -> bool {
 /// the spec example uses (`Allow: POST, GET, ...`) so produced headers
 /// are stable across runs and easy to diff in tests.
 const METHOD_HEADER_ORDER: &[Method] = &[
-    Method::QUERY,
     Method::GET,
     Method::HEAD,
     Method::POST,

@@ -67,14 +67,13 @@ fn generate_openapi_doc(router: &Router, artifact_registry_summary: Value) -> Va
             "authz_constraint_kinds": ["allowed_object_facets"],
         }),
     );
-    install_generated_query_operations(router, &mut doc);
     install_operation_selector_parameters(&mut doc);
     crate::routing::system::extract::install_session_grant_security_scheme(&mut doc);
     doc
 }
 
 const OPENAPI_METHODS: &[&str] = &[
-    "get", "head", "post", "put", "patch", "delete", "options", "query", "trace",
+    "get", "head", "post", "put", "patch", "delete", "options", "trace",
 ];
 
 fn install_operation_selector_parameters(doc: &mut Value) {
@@ -143,52 +142,6 @@ fn stable_endpoint_operation_id(operation_id: &str) -> &str {
             !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit())
         })
         .map_or(operation_id, |(endpoint_id, _)| endpoint_id)
-}
-
-/// salvo-oapi can emit an OpenAPI 3.2 document, while its typed `PathItemType`
-/// still predates the 3.2 `query` member. The spec code generator therefore
-/// emits only the canonical QUERY Operation Objects and their referenced local
-/// components as Rust expressions. We merge an operation only when the live
-/// router exposes the same path with QUERY, and reject any live QUERY route
-/// absent from that generated catalog.
-fn install_generated_query_operations(router: &Router, doc: &mut Value) {
-    let registered = collect_registered_routes(router)
-        .unwrap_or_else(|error| panic!("failed to walk router for QUERY OpenAPI: {error:#}"));
-    let mut operations = arkret_schema::openapi_query_operations()
-        .into_iter()
-        .collect::<BTreeMap<_, _>>();
-    for (path, methods) in &registered {
-        if !methods.contains("query") {
-            continue;
-        }
-        let operation = operations.remove(path.as_str()).unwrap_or_else(|| {
-            panic!("live QUERY route {path} has no generated canonical OpenAPI operation")
-        });
-        doc["paths"][path]["query"] = operation;
-    }
-
-    let generated_components = doc["components"]
-        .as_object_mut()
-        .expect("generated OpenAPI components must be an object");
-    let supplement = arkret_schema::openapi_query_components();
-    for (section_name, section) in supplement
-        .as_object()
-        .expect("generated QUERY OpenAPI components must be an object")
-    {
-        let destination = generated_components
-            .entry(section_name.clone())
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("generated OpenAPI component section must be an object");
-        for (name, component) in section
-            .as_object()
-            .expect("generated QUERY OpenAPI component section must be an object")
-        {
-            destination
-                .entry(name.clone())
-                .or_insert_with(|| component.clone());
-        }
-    }
 }
 
 /// Walk the live salvo router and collect every registered `path -> methods`
@@ -319,7 +272,6 @@ pub fn product_openapi_surface_doc() -> Value {
         .merge_router(&router);
     let mut document = serde_json::to_value(generated)
         .unwrap_or_else(|error| panic!("failed to serialize product OpenAPI surface: {error:#}"));
-    install_generated_query_operations(&router, &mut document);
     install_operation_selector_parameters(&mut document);
     crate::routing::system::extract::install_session_grant_security_scheme(&mut document);
     document

@@ -92,14 +92,6 @@ impl TestClient {
         )
     }
 
-    pub(crate) fn query(url: impl AsRef<str>) -> salvo::test::RequestBuilder {
-        Self::select(
-            salvo::http::Method::QUERY,
-            url.as_ref(),
-            salvo::test::TestClient::query(url.as_ref()),
-        )
-    }
-
     pub(crate) fn delete(url: impl AsRef<str>) -> salvo::test::RequestBuilder {
         Self::select(
             salvo::http::Method::DELETE,

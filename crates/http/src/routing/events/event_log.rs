@@ -1,13 +1,10 @@
 //! Signed Event Envelope ingestion + read API (`/_arkret/self/events/*`).
 //!
 //! Surfaces:
-//! - `QUERY /_arkret/self/events/describe` — declare the active event registry, schema/reducer
-//!   profiles, and limits.
-//! - `POST /_arkret/self/events`           — submit one canonical Event Envelope or an `events[]`
-//!   account-client batch.
+//! - `POST /_arkret/self/events` — submit one canonical Event Envelope.
 //! - `GET  /_arkret/self/committed-events/{event_id}` — fetch the committed Event/Commit pair.
-//! - `GET /_arkret/self/committed-events/{event_id}` — one committed Event view.
-//! - `GET  /_arkret/self/events`            — paginated list (filtered by actor / realm).
+//! - `GET /_arkret/self/committed-events/{event_id}/delivery-status` — read its frozen fanout
+//!   targets.
 //!
 //! The validator block (`validate_event_envelope` + helpers) lives in the
 //! `validation` submodule.
@@ -39,7 +36,7 @@ use coland_http::result::{JsonResult, json_ok};
 use coland_services::events::AcceptedEvent;
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use salvo::http::StatusCode;
-use salvo::oapi::extract::{JsonBody, PathParam};
+use salvo::oapi::extract::PathParam;
 use salvo::prelude::*;
 use serde_json::Value;
 #[cfg(test)]

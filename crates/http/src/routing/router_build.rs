@@ -541,7 +541,6 @@ pub(crate) fn cors_handler_for_origin_spec(raw: &str) -> CorsHandler {
     let base = Cors::new()
         .allow_methods(vec![
             Method::GET,
-            Method::QUERY,
             Method::POST,
             Method::PUT,
             Method::PATCH,
@@ -692,13 +691,14 @@ mod tests {
             crate::config::AppConfig::test_default(),
             Db { pool: None },
         ));
-        let mut response = TestClient::query("http://server/_arkret/self/events/delivery-status")
+        let mut response = TestClient::get(
+            "http://server/_arkret/self/committed-events/ak:event:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0/delivery-status",
+        )
             .add_header(
                 "Arkret-Operation",
                 arkret_wire::ServiceOperationId::SELF_EVENTS_READ_DELIVERY_STATUS_V1,
                 true,
             )
-            .json(&serde_json::json!({"event_id": "ak:event:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0"}))
             .send(&service)
             .await;
         let body: serde_json::Value = response.take_json().await.expect("problem body");

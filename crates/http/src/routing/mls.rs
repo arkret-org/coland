@@ -704,7 +704,6 @@ pub(crate) async fn serve_group_state_material(
 > {
     use arkret_models_collaboration::mls_group_state_material::{
         MLS_GROUP_STATE_MATERIAL_MAX_RESPONSE_BYTES, MlsGroupStateMaterialResponseBody,
-        material_digest_from_ref,
     };
     let unavailable_material = || {
         if request.caller_actor_id.is_some() {
@@ -755,26 +754,6 @@ pub(crate) async fn serve_group_state_material(
         || tree_ref != request.ratchet_tree_ref
     {
         return Err(mls_group_state_material_not_found());
-    }
-
-    let realm_digest_suite = state
-        .projections()
-        .realm_digest_suite(request.realm_id.as_str());
-    for (field, blob_ref) in [
-        ("group_info_ref", &request.group_info_ref),
-        ("ratchet_tree_ref", &request.ratchet_tree_ref),
-    ] {
-        let suite = material_digest_from_ref(blob_ref)
-            .map_err(|error| mls_group_state_material_schema_violation(error.to_string()))?
-            .digest_suite()
-            .map_err(|error| mls_group_state_material_schema_violation(error.to_string()))?;
-        if suite != realm_digest_suite {
-            return Err(mls_group_state_material_schema_violation(format!(
-                "{field} digest suite {} does not match Realm digest_algorithm {}",
-                suite.as_str(),
-                realm_digest_suite.as_str()
-            )));
-        }
     }
 
     let limit = request

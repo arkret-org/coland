@@ -94,6 +94,18 @@ pub fn evaluate(
     }
 }
 
+/// Preflight for the authenticated subject using the same snapshot as its grants.
+pub fn evaluate_check(
+    authorization: &ActorRealmAuthorization,
+    action: &str,
+    target: &WireResourceSelector,
+) -> CapabilityVerdict {
+    if action == CapabilityActionId::MESSAGE_CREATE && !authorization.message_create_gate_open {
+        return CapabilityVerdict::Denied;
+    }
+    evaluate(authorization, &[action], target, &OperationFacts::default())
+}
+
 #[cfg(test)]
 mod tests {
     use arkret_models_collaboration::governance::grant_constraint::CapabilityGrant;
@@ -200,6 +212,27 @@ mod tests {
 
     fn realm() -> WireResourceSelector {
         WireResourceSelector::realm(REALM_ID.parse().unwrap())
+    }
+
+    #[test]
+    fn message_check_requires_both_the_governed_member_gate_and_a_capability_source() {
+        let action = CapabilityActionId::MESSAGE_CREATE;
+        let mut explicit = authorization(false, vec![grant(&[action])]);
+        let mut owner = authorization(true, Vec::new());
+        for source in [&mut explicit, &mut owner] {
+            assert!(matches!(
+                evaluate_check(source, action, &realm()),
+                CapabilityVerdict::Denied
+            ));
+            source.message_create_gate_open = true;
+            assert!(evaluate_check(source, action, &realm()).allowed());
+        }
+        let mut no_source = authorization(false, Vec::new());
+        no_source.message_create_gate_open = true;
+        assert!(!evaluate_check(&no_source, action, &realm()).allowed());
+        let read = CapabilityActionId::EVENT_READ;
+        let reader = authorization(false, vec![grant(&[read])]);
+        assert!(evaluate_check(&reader, read, &realm()).allowed());
     }
 
     #[test]

@@ -322,7 +322,7 @@ async fn real_signed_bootstrap_approval_mismatches_are_zero_write_rejections() {
     ))
     .unwrap();
     resign_approval(&mut wrong, 1, |vote| {
-        vote.input.approval_target = ApprovalTarget::Operation;
+        vote.input.approval_target = ApprovalTarget::Operation {};
         vote.input.request_canonical_digest = Hash::new(fragment_digest).unwrap();
     });
     cases.push((
@@ -357,7 +357,7 @@ async fn operation_approval_binds_the_entire_bootstrap_and_replays_after_restart
     approvals(&mut unit, 1);
     let digest = original_bootstrap_digest(&unit);
     resign_approval(&mut unit, 1, |vote| {
-        vote.input.approval_target = arkret_wire::ApprovalTarget::Operation;
+        vote.input.approval_target = arkret_wire::ApprovalTarget::Operation {};
         vote.input.action = arkret_wire::CapabilityActionId::RealmOwner;
         vote.input.request_canonical_digest = digest;
     });

@@ -1,10 +1,8 @@
 //! `ak.self.actor_private_events.command.submit.v1`
 //! (`POST /_arkret/self/actor-private-events`, actor-private-effects.md §2.1).
 //!
-//! The one submit operation for the caller-signed actor-private kinds without
-//! a dedicated operation: `ak.device.push_route`, `ak.agent.action_request`,
-//! `ak.agent.action_reject` and `ak.agent.draft.propose`. The authenticated
-//! caller is the Event's signing actor, the kind's
+//! This operation accepts all six caller-signed actor-private Event kinds.
+//! The authenticated caller is the Event's signing actor, and the kind's
 //! `storage_owner.account_id_source` selects an AccountId of this Station,
 //! and the registered private effect is written with the exact-retry ledger
 //! in one private transaction. No RealmCommit is produced or returned.
@@ -62,6 +60,18 @@ pub(super) async fn submit_actor_private_event(
         .validate()
         .map_err(|error| AppError::schema_violation(format!("invalid event: {error}")))?;
     let event = request.event;
+    match event.kind {
+        EventKind::AccountDataSet => {
+            return json_ok(
+                crate::routing::identity::account_data::submit_account_data(state, &session, &event)
+                    .await?,
+            );
+        }
+        EventKind::ReadCursorAdvance => {
+            return json_ok(super::read_cursor::submit_read_cursor(state, &session, event).await?);
+        }
+        _ => {}
+    }
     let decoded = decode_effect(&event)?;
     let owner = decoded.owner(&event)?;
     // actor-private-effects.md §2.1: the selected owner's Station stores the
@@ -108,7 +118,7 @@ pub(super) async fn submit_actor_private_event(
     }
 }
 
-/// The typed payload of one of the four admitted kinds.
+/// Payloads for the push-route and Agent private transaction.
 enum DecodedEffect {
     PushRoute(DevicePushRoutePayload),
     ActionRequest(AgentActionRequestPayload),

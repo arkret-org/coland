@@ -11,13 +11,12 @@
 //! and (where applicable) encryption.
 
 use arkret_models_identity::account::{
-    AccountDataDeleteRequestBody, AccountDataDeleteResponseBody, AccountDataEntry, AccountDataList,
-    AccountDataReplaceRequestBody, AccountDataRevisionProblemExtensions,
+    AccountDataEntry, AccountDataList, AccountDataRevisionProblemExtensions,
 };
 use coland_http::error::AppError;
 use coland_services::identity::{AccountDataState, FindAgentControllerQuery, IdentityService};
 use salvo::oapi::endpoint;
-use salvo::oapi::extract::{JsonBody, PathParam};
+use salvo::oapi::extract::PathParam;
 use salvo::prelude::*;
 use serde_json::Value;
 
@@ -136,7 +135,7 @@ fn validate_registered_account_data_key(account_data_key: &str) -> Result<(), Ap
 /// Resource reads cover both holder-authored encrypted cells and the two
 /// registry-declared plaintext inboxes written by the Station.  The
 /// write validator above deliberately remains narrower: a holder must never
-/// gain PUT/DELETE authority over a `station_cas` cell merely because
+/// gain write authority over a `station_cas` cell merely because
 /// it is readable through the actor-private account-data resource.
 fn validate_readable_account_data_key(account_data_key: &str) -> Result<(), AppError> {
     let is_plaintext_service_cas = is_station_cas_account_data_key(account_data_key);
@@ -184,10 +183,7 @@ pub(super) fn router() -> Router {
     Router::with_path("account-data")
         .get(list_account_data)
         .push(
-            Router::with_path("{account_data_key}")
-                .get(get_account_data)
-                .put(put_account_data)
-                .delete(delete_account_data),
+            Router::with_path("{account_data_key}").get(get_account_data),
         )
 }
 
@@ -297,105 +293,6 @@ async fn session_is_agent_context(
     session_actor_is_agent_runtime(state.identities(), &session.actor).await
 }
 
-/// Admit the holder-signed `ak.account_data.set` the caller submitted.
-///
-/// The holder signs; the service never authors this Event. This function
-/// checks the Event says what the endpoint promised and then admits the
-/// caller's exact bytes as an actor-private Event whose only effect is the
-/// holder's account-data register.
-///
-/// Returns the accepted revision.
-async fn admit_caller_signed_account_data_set(
-    state: &AppState,
-    session: &coland_services::identity::SessionIdentityState,
-    account_data_key: &str,
-    submission: arkret_wire::EventAdmissionSubmission,
-    expect_tombstone: bool,
-) -> Result<u64, AppError> {
-    submission.validate().map_err(|error| {
-        AppError::schema_violation(format!("invalid account data submission: {error}"))
-    })?;
-    let set_event = submission.event;
-    let event = &set_event;
-    let session_actor = super::session_actor::session_actor_from_credential(state, session)?;
-    validate_account_data_holder(event, &session_actor)?;
-    let account_key = session_actor.to_string();
-    if event.kind != arkret_wire::EventKind::AccountDataSet {
-        return Err(crate::app_error!(
-            SchemaViolation,
-            format!(
-                "set_event.kind must be {}",
-                arkret_wire::EventKind::AccountDataSet
-            ),
-        ));
-    }
-    let payload_str = |field: &str| -> Option<String> {
-        event
-            .payload
-            .get(field)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    if payload_str("key").as_deref() != Some(account_data_key) {
-        return Err(crate::app_error!(
-            SchemaViolation,
-            "set_event payload.key must equal the path account_data_key",
-        ));
-    }
-    let has_tombstone = event
-        .payload
-        .get("tombstone")
-        .is_some_and(|value| value != &Value::Bool(false));
-    if expect_tombstone != has_tombstone {
-        return Err(crate::app_error!(
-            SchemaViolation,
-            if expect_tombstone {
-                "set_event payload must carry tombstone on this endpoint"
-            } else {
-                "set_event payload must not carry tombstone; use the delete endpoint"
-            },
-        ));
-    }
-    let expected_revision = event
-        .payload
-        .get("expected_server_revision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            crate::app_error!(
-                SchemaViolation,
-                "set_event payload.expected_server_revision is required",
-            )
-        })?;
-
-    // The store judges the CAS after exact retry, so a byte-identical retry of
-    // an accepted write returns its revision instead of a conflict.
-    let revision = expected_revision.checked_add(1).ok_or_else(|| {
-        crate::app_error!(
-            CasConflict,
-            "account data revision high-water mark is exhausted",
-        )
-    })?;
-
-    // The caller's exact signed bytes are admitted as an actor-private Event:
-    // no RealmCommit covers them (actor-private-effects.md section 1).
-    match crate::state::admit_account_data_set(state, session, &set_event).await {
-        Ok(_) => {}
-        Err(error) if error.conflict_code() == Some(coland_storage::ConflictCode::CasConflict) => {
-            let current = state
-                .account_data()
-                .entry(&account_key, account_data_key)
-                .await
-                .map_err(|error| AppError::internal(error.to_string()))?;
-            return Err(account_data_cas_conflict(
-                account_data_key,
-                current.as_ref(),
-            ));
-        }
-        Err(error) => return Err(crate::state::actor_private_refusal(error)),
-    }
-    Ok(revision)
-}
-
 fn validate_account_data_holder(
     event: &arkret_wire::Event,
     authenticated_actor: &arkret_wire::ActorId,
@@ -409,114 +306,81 @@ fn validate_account_data_holder(
     Ok(())
 }
 
-#[endpoint(
-    operation_id = "ak.self.account_data.resource.replace",
-    summary = "Replace an account-data entry",
-    tags("account_data")
-)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.account_data.resource.replace.v1"))]
-async fn put_account_data(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    account_data_key: PathParam<String>,
-    body: JsonBody<AccountDataReplaceRequestBody>,
-) -> JsonResult<AccountDataEntry> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let account_data_key = account_data_key.into_inner();
-    validate_account_data_key(&account_data_key)?;
-    if is_service_internal_account_data_key(&account_data_key) {
-        return Err(AppError::not_found("not found"));
-    }
-    validate_registered_account_data_key(&account_data_key)?;
-
-    // AKP-0008 / AKP-0009: registered agent account-data types are
-    // controller-private; Agent principals cannot write them directly,
-    // and neither can an agent-granted session that presents the controller
-    // as its actor.
-    if let Some(spec) = registered_account_data_key_spec(&account_data_key)
-        && spec.controller_private
-        && session_is_agent_context(state, &session).await?
-    {
-        return Err(AppError::capability_denied(format!(
-            "{} is controller-private; agent runtimes cannot write it",
-            spec.account_data_key
-        )));
-    }
-
-    let body = body.into_inner();
-    let account_actor = super::session_actor::session_actor_from_credential(state, &session)?;
-    validate_account_data_holder(&body.set_event.event, &account_actor)?;
-    let account_key = account_actor.to_string();
-    let content = body
-        .set_event
-        .event
-        .payload
-        .get("body")
-        .or_else(|| body.set_event.event.payload.get("encrypted_payload"))
-        .cloned()
-        .ok_or_else(|| {
-            crate::app_error!(
-                SchemaViolation,
-                "set_event payload must carry body or encrypted_payload",
-            )
-        })?;
-    validate_private_account_data_content_for_actor(&account_actor, &account_data_key, &content)?;
-    // Server-side guard against runaway payloads. Canonical serialisation is
-    // the client's job; we just cap the wire size to keep one bad client from
-    // filling the row with megabytes of base64.
-    if serde_json::to_vec(&content)
-        .map(|bytes| bytes.len())
-        .unwrap_or(usize::MAX)
-        > MAX_PAYLOAD_BYTES
-    {
-        return Err(crate::app_error!(
-            PayloadTooLarge,
-            "account_data payload exceeds 64 KiB",
-        ));
-    }
-
-    // The accepted row is the signed write itself, so an exact retry answers
-    // with the value it wrote even after a later revision replaced it.
-    let updated_at = body
-        .set_event
-        .event
-        .payload
-        .get("updated_at")
-        .cloned()
-        .map(serde_json::from_value::<chrono::DateTime<chrono::Utc>>)
-        .transpose()
-        .map_err(|error| {
-            AppError::schema_violation(format!("set_event payload.updated_at: {error}"))
-        })?
-        .unwrap_or(body.set_event.event.created_at);
-    let revision = admit_caller_signed_account_data_set(
-        state,
-        &session,
-        &account_data_key,
-        body.set_event,
-        false,
+/// Submit the holder's original Account Data value or physical tombstone.
+pub(crate) async fn submit_account_data(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    event: &arkret_wire::Event,
+) -> Result<arkret_wire::ActorPrivateEventSubmitResponseBody, AppError> {
+    use arkret_models_collaboration::events_payloads::account_data::AccountDataSetPayload;
+    let payload: AccountDataSetPayload = serde_json::from_value(
+        serde_json::to_value(&event.payload).map_err(|error| AppError::schema_violation(error.to_string()))?,
     )
-    .await?;
-    let record = AccountDataState {
-        actor_id: account_key,
-        account_data_key: account_data_key.clone(),
-        revision,
-        payload: content,
-        tombstone: false,
-        updated_at,
+    .map_err(|error| AppError::schema_violation(error.to_string()))?;
+    let owner = event.actor_id.as_account_id().ok_or_else(|| {
+        AppError::capability_denied("Account Data requires a holder Account")
+    })?;
+    if owner.station_id != state.service_core_id() {
+        return Err(AppError::param_invalid("the actor-private owner AccountId belongs to another Station"));
+    }
+    let actor = super::session_actor::session_actor_from_credential(state, session)?;
+    validate_account_data_holder(event, &actor)?;
+    let key = payload.key.as_str();
+    validate_account_data_key(key)?;
+    if is_service_internal_account_data_key(key) {
+        return Err(AppError::capability_denied("the Account Data key is service private"));
+    }
+    if is_station_cas_account_data_key(key) {
+        return Err(AppError::capability_denied("the Account Data key requires a Station writer"));
+    }
+    validate_registered_account_data_key(key)?;
+    let descriptor = arkret_schema::account_data_pattern(key)
+        .expect("registered holder Account Data key was validated");
+    if is_controller_private_account_data_key(key) && session_is_agent_context(state, session).await? {
+        return Err(AppError::capability_denied(format!("{key} is controller-private")));
+    }
+    if payload.tombstone && descriptor.deletion_mode != "physical_delete" {
+        return Err(crate::app_error!(
+            FailedPrecondition,
+            "this account data type requires an in-value tombstone"
+        )
+        .with_internal_reason("physical_delete_forbidden"));
+    }
+    let action = if payload.tombstone { "delete" } else { "put" };
+    if !descriptor.holder_self_operations.contains(&action) {
+        return Err(AppError::capability_denied(format!("holder {action} is forbidden for {key}")));
+    }
+
+    let content = if payload.tombstone {
+        Value::Null
+    } else {
+        let content = match (payload.body.as_value(), payload.encrypted_payload.as_ref()) {
+            (Some(value), None) => value.clone(),
+            (None, Some(value)) => serde_json::to_value(value)
+                .map_err(|error| AppError::schema_violation(error.to_string()))?,
+            _ => return Err(AppError::schema_violation("Account Data requires one value")),
+        };
+        validate_private_account_data_content_for_actor(&actor, key, &content)?;
+        if serde_json::to_vec(&content).map_or(usize::MAX, |bytes| bytes.len()) > MAX_PAYLOAD_BYTES {
+            return Err(crate::app_error!(PayloadTooLarge, "account_data payload exceeds 64 KiB"));
+        }
+        content
     };
 
-    super::append_audit_log(
-        state,
-        Some(&session.actor),
-        "account_data.set",
-        serde_json::json!({"account_data_key": account_data_key}),
-        "accepted",
-    )
-    .await;
-    json_ok(entry_from(record))
+    let revision = payload.expected_server_revision.checked_add(1);
+    if let Some(revision) = revision {
+        match crate::state::admit_account_data_set(state, session, event, &payload, content, revision).await {
+            Ok(response) => return Ok(response),
+            Err(error) if error.conflict_code() == Some(coland_storage::ConflictCode::CasConflict) => {}
+            Err(error) => return Err(crate::state::actor_private_refusal(error)),
+        }
+    }
+    let current = state
+        .account_data()
+        .entry(&actor.to_string(), key)
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Err(account_data_cas_conflict(key, current.as_ref()))
 }
 
 #[endpoint(
@@ -613,67 +477,6 @@ async fn list_account_data(
 /// data and must never cross a holder or Agent read/sync boundary.
 pub(crate) fn is_service_internal_account_data_key(key: &str) -> bool {
     key.starts_with("ak.internal.")
-}
-
-#[endpoint(
-    operation_id = "ak.self.account_data.resource.delete",
-    summary = "Delete an account-data entry",
-    tags("account_data")
-)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.account_data.resource.delete.v1"))]
-async fn delete_account_data(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    account_data_key: PathParam<String>,
-    body: JsonBody<AccountDataDeleteRequestBody>,
-) -> JsonResult<AccountDataDeleteResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let account_data_key = account_data_key.into_inner();
-    validate_account_data_key(&account_data_key)?;
-    if is_service_internal_account_data_key(&account_data_key) {
-        return Err(AppError::not_found("not found"));
-    }
-    validate_registered_account_data_key(&account_data_key)?;
-    if is_controller_private_account_data_key(&account_data_key)
-        && session_is_agent_context(state, &session).await?
-    {
-        return Err(AppError::capability_denied(format!(
-            "{account_data_key} is controller-private; agent runtimes cannot delete it"
-        )));
-    }
-    if arkret_schema::account_data_pattern(&account_data_key)
-        .is_some_and(|descriptor| descriptor.deletion_mode == "value_tombstone")
-    {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "this account data type requires an in-value tombstone",
-        )
-        .with_internal_reason("physical_delete_forbidden"));
-    }
-
-    let revision = admit_caller_signed_account_data_set(
-        state,
-        &session,
-        &account_data_key,
-        body.into_inner().set_event,
-        true,
-    )
-    .await?;
-
-    super::append_audit_log(
-        state,
-        Some(&session.actor),
-        "account_data.delete",
-        serde_json::json!({"account_data_key": account_data_key}),
-        "accepted",
-    )
-    .await;
-    json_ok(AccountDataDeleteResponseBody {
-        account_data_key,
-        revision,
-    })
 }
 
 #[cfg(test)]

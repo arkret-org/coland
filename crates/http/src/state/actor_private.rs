@@ -8,7 +8,7 @@
 //! accepted value as an actor-private DeviceMessage update.
 
 use arkret_models_collaboration::events_payloads::account_data::AccountDataSetPayload;
-use arkret_wire::Event;
+use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event};
 use coland_http::error::AppError;
 use coland_services::identity::SessionIdentityState;
 use coland_services::{ServiceError, ServiceResult};
@@ -41,59 +41,25 @@ pub(crate) async fn admit_account_data_set(
     state: &AppState,
     session: &SessionIdentityState,
     event: &Event,
-) -> ServiceResult<ActorPrivateAccountDataOutcome> {
-    if event.kind != arkret_wire::EventKind::AccountDataSet {
-        return Err(ServiceError::SchemaViolation(
-            "set_event.kind must be ak.account_data.set".to_owned(),
-        ));
-    }
+    payload: &AccountDataSetPayload,
+    value: serde_json::Value,
+    revision: u64,
+) -> ServiceResult<ActorPrivateEventSubmitResponseBody> {
     let producer_guard =
         super::authority_producer_validation::verify_self_event_producer(state, session, event)
             .await?;
-    let owner = event
-        .actor_id
-        .as_account_id()
-        .ok_or_else(|| ServiceError::Conflict("account data is owned by an Account".to_owned()))?;
-    if owner.station_id != state.service_core_id() {
-        return Err(ServiceError::Conflict(
-            "account data is stored only at its owner's Station".to_owned(),
-        ));
-    }
-    let payload = serde_json::to_value(&event.payload)
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let typed: AccountDataSetPayload = serde_json::from_value(payload.clone())
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let revision = typed
-        .expected_server_revision
-        .checked_add(1)
-        .ok_or_else(|| {
-            ServiceError::Conflict(
-                "cas_conflict: account data revision high-water mark is exhausted".to_owned(),
-            )
-        })?;
-    let value = if typed.tombstone {
-        serde_json::Value::Null
-    } else {
-        payload
-            .get("body")
-            .or_else(|| payload.get("encrypted_payload"))
-            .cloned()
-            .ok_or_else(|| {
-                ServiceError::SchemaViolation("account data Event carries no value".to_owned())
-            })?
-    };
     let admission = ActorPrivateAccountDataAdmission {
         canonical_event_digest: canonical_event_digest(event)?,
         cas: AccountDataCasCommit {
             record: AccountDataRecord {
                 actor: event.actor_id.to_string(),
-                account_data_key: typed.key.as_str().to_owned(),
+                account_data_key: payload.key.as_str().to_owned(),
                 revision,
                 payload: value,
-                tombstone: typed.tombstone,
-                updated_at: typed.updated_at.unwrap_or(event.created_at),
+                tombstone: payload.tombstone,
+                updated_at: payload.updated_at.unwrap_or(event.created_at),
             },
-            expected_revision: typed.expected_server_revision,
+            expected_revision: payload.expected_server_revision,
             conflict_code: "cas_conflict".to_owned(),
         },
         event: event.clone(),
@@ -106,8 +72,22 @@ pub(crate) async fn admit_account_data_set(
         .await?;
     if outcome == ActorPrivateAccountDataOutcome::Applied {
         fanout_account_data(state, session, &admission.cas.record).await;
+        crate::routing::append_audit_log(
+            state,
+            Some(&session.actor),
+            if payload.tombstone { "account_data.delete" } else { "account_data.set" },
+            serde_json::json!({"account_data_key": payload.key.as_str()}),
+            "accepted",
+        )
+        .await;
     }
-    Ok(outcome)
+    // Account Data acknowledgement fields are fixed by the signed Event that
+    // the ledger preserves. A replay never consults the current register.
+    Ok(ActorPrivateEventSubmitResponseBody::AccountDataSet {
+        accepted_event_id: event.event_id.clone(),
+        revision,
+        updated_at: admission.cas.record.updated_at,
+    })
 }
 
 /// Sibling devices of the holder observe the accepted value; the authoring

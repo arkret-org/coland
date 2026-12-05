@@ -19,9 +19,7 @@ pub fn protocol_router() -> Router {
         // Spec `read_cursor` group (`ak.self.read_cursor.*`), canonical path
         // `/_arkret/self/read-cursors`.
         .push(
-            Router::with_path("read-cursors")
-                .post(read_cursor::set_read_cursor)
-                .get(read_cursor::get_read_cursors),
+            Router::with_path("read-cursors").get(read_cursor::get_read_cursors),
         )
         // `ak.self.actor_private_events.command.submit.v1`.
         .push(

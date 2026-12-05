@@ -603,7 +603,6 @@ pub fn describe(
             let mut bundles = vec![
             // Caller-signed actor-private Events without a dedicated operation
             // (actor-private-effects.md §2.1).
-            arkret_wire::OperationBundleDescriptor::STATION_ACTOR_PRIVATE_EVENTS_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_AGENT_PAIRING_HANDOFF_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_AGENT_RUNTIME_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_MANAGEMENT_REVIEW_V1.to_owned(),
@@ -1035,7 +1034,7 @@ mod tests {
         let bundles = value["supported_operation_bundles"]
             .as_array()
             .expect("operation bundle ids are present");
-        assert!(bundles.contains(&json!(
+        assert!(!bundles.contains(&json!(
             "ak.operation_bundle.station.actor_private_events.v1"
         )));
         assert!(bundles.contains(&json!("ak.operation_bundle.station.describe.v1")));

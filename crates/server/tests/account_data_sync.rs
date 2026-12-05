@@ -19,6 +19,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod ordinary_realm;
 
 const ACCOUNT_DATA_PATH: &str = "/_arkret/self/account-data/ak.push_rules";
+const PRIVATE_EVENT_PATH: &str = "/_arkret/self/actor-private-events";
+const PRIVATE_EVENT_OPERATION: &str = arkret_wire::ServiceOperationId::SELF_ACTOR_PRIVATE_EVENTS_COMMAND_SUBMIT_V1;
 const INTROSPECTION_PATH: &str = "/_coauth/internal/session-grants/introspect";
 
 fn test_config() -> AppConfig {
@@ -228,13 +230,11 @@ async fn account_grant_session_at(
     let device_id = fixture.history.founding_device_id.clone();
     let scopes = {
         let mut scopes = vec![
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_REPLACE_V1,
+            PRIVATE_EVENT_OPERATION,
             arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_GET_V1,
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_DELETE_V1,
             arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_READ_LIST_V1,
             arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
             arkret_wire::ServiceOperationId::SELF_REALM_LINK_READ_LIST_V1,
-            "ak.self.read_cursor.command.advance.v1",
             "ak.self.read_cursor.read.list.v1",
         ];
         scopes.sort();
@@ -364,14 +364,14 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
             .unwrap();
     }
     let event = signed_account_data_event(&session.state, &fixture, "ak.push_rules");
-    let (status, _) = session
+    let (status, outcome) = session
         .request(
-            "PUT",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_REPLACE_V1,
-            Some(json!({"set_event":arkret_wire::EventAdmissionSubmission::new(event.clone())})),
+            "POST",
+            PRIVATE_EVENT_OPERATION,
+            Some(json!({"event":event.clone()})),
         )
         .await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::OK, "{outcome}");
     let position = persistence
         .account_data()
         .latest_change_position(&holder)
@@ -434,8 +434,11 @@ impl GrantSession {
         operation: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        self.request_path(method, ACCOUNT_DATA_PATH, operation, body)
-            .await
+        let path = match operation {
+            PRIVATE_EVENT_OPERATION => PRIVATE_EVENT_PATH,
+            _ => ACCOUNT_DATA_PATH,
+        };
+        self.request_path(method, path, operation, body).await
     }
 
     async fn request_path(
@@ -497,43 +500,40 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
     let key = arkret_wire::AccountDataKey::PUSH_RULES;
     let set = signed_account_data_event(&session.state, &fixture, key);
     let body = serde_json::to_value(
-        arkret_models_identity::account::AccountDataReplaceRequestBody {
-            set_event: arkret_wire::EventAdmissionSubmission::new(set.clone()),
-        },
+        arkret_wire::ActorPrivateEventSubmitRequestBody::new(set.clone()),
     )
     .unwrap();
     let (status, created) = session
         .request(
-            "PUT",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_REPLACE_V1,
+            "POST",
+            PRIVATE_EVENT_OPERATION,
             Some(body.clone()),
         )
         .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(status, StatusCode::OK, "{created}");
     assert_eq!(created["revision"], 1, "{created}");
-    assert_eq!(created["content"], set.payload["body"], "{created}");
+    assert_eq!(created["event_kind"], "ak.account_data.set", "{created}");
+    assert_eq!(created["accepted_event_id"], set.event_id.as_str(), "{created}");
+    assert!(created.get("content").is_none(), "{created}");
 
     let (status, replay) = session
         .request(
-            "PUT",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_REPLACE_V1,
-            Some(body),
+            "POST",
+            PRIVATE_EVENT_OPERATION,
+            Some(body.clone()),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{replay}");
-    assert_eq!(replay["revision"], 1, "{replay}");
-    assert_eq!(replay["content"], created["content"], "{replay}");
+    assert_eq!(replay, created);
 
     let stale = signed_account_data_event(&session.state, &fixture, key);
     let (status, conflict) = session
         .request(
-            "PUT",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_REPLACE_V1,
+            "POST",
+            PRIVATE_EVENT_OPERATION,
             Some(
                 serde_json::to_value(
-                    arkret_models_identity::account::AccountDataReplaceRequestBody {
-                        set_event: arkret_wire::EventAdmissionSubmission::new(stale),
-                    },
+                    arkret_wire::ActorPrivateEventSubmitRequestBody::new(stale),
                 )
                 .unwrap(),
             ),
@@ -555,18 +555,19 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         .await;
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(read["revision"], 1, "{read}");
-    assert_eq!(read["content"], created["content"], "{read}");
+    assert_eq!(read["content"], set.payload["body"], "{read}");
+    assert_eq!(conflict["account_data_key"], key, "{conflict}");
+    assert_eq!(conflict["current_revision"], 1, "{conflict}");
+    assert_eq!(conflict["current_entry"], read, "{conflict}");
 
     let tombstone = signed_account_data_tombstone(&session.state, &fixture, key, 1);
     let (status, deleted) = session
         .request(
-            "DELETE",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_DELETE_V1,
+            "POST",
+            PRIVATE_EVENT_OPERATION,
             Some(
                 serde_json::to_value(
-                    arkret_models_identity::account::AccountDataDeleteRequestBody {
-                        set_event: arkret_wire::EventAdmissionSubmission::new(tombstone),
-                    },
+                    arkret_wire::ActorPrivateEventSubmitRequestBody::new(tombstone),
                 )
                 .unwrap(),
             ),
@@ -584,6 +585,12 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
     assert_eq!(missing["current_revision"], 2, "{missing}");
+    let (status, replay_after_delete) = session
+        .request("POST", PRIVATE_EVENT_OPERATION, Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{replay_after_delete}");
+    assert_eq!(replay_after_delete, created);
+
 }
 
 #[tokio::test]
@@ -682,19 +689,17 @@ async fn development_bearer_session_cannot_produce_account_data_events() {
     let app = service(state.clone());
     let key = arkret_wire::AccountDataKey::PUSH_RULES;
     let event = signed_account_data_event(&state, &fixture, key);
-    let mut response = TestClient::put(format!("http://server/_arkret/self/account-data/{key}"))
+    let mut response = TestClient::post(format!("http://server{PRIVATE_EVENT_PATH}"))
         .add_header("authorization", format!("Bearer {token}"), true)
         .add_header(
             "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_REPLACE_V1,
+            PRIVATE_EVENT_OPERATION,
             true,
         )
         .add_header("content-type", "application/json", true)
         .body(
             arkret_canonical::canonical_json_bytes(
-                &arkret_models_identity::account::AccountDataReplaceRequestBody {
-                    set_event: arkret_wire::EventAdmissionSubmission::new(event),
-                },
+                &arkret_wire::ActorPrivateEventSubmitRequestBody::new(event),
             )
             .unwrap(),
         )
@@ -734,13 +739,11 @@ async fn account_data_write_rejects_another_actors_signed_event() {
     let event = signed_account_data_event(&session.state, &other, key);
     let (status, body) = session
         .request(
-            "PUT",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_RESOURCE_REPLACE_V1,
+            "POST",
+            PRIVATE_EVENT_OPERATION,
             Some(
                 serde_json::to_value(
-                    arkret_models_identity::account::AccountDataReplaceRequestBody {
-                        set_event: arkret_wire::EventAdmissionSubmission::new(event),
-                    },
+                    arkret_wire::ActorPrivateEventSubmitRequestBody::new(event),
                 )
                 .unwrap(),
             ),
@@ -874,29 +877,29 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
     );
     let advance_id = event.event_id.clone();
     let created_at = arkret_canonical::format_timestamp_canonical(event.created_at);
-    let body = arkret_models_collaboration::objects::read_receipts::ReadCursorAdvanceRequestBody {
-        advance_event: arkret_wire::EventAdmissionSubmission::new(event),
-    };
+    let body = arkret_wire::ActorPrivateEventSubmitRequestBody::new(event);
     let body = serde_json::to_value(body).unwrap();
     let (status, first) = session
         .request_path(
             "POST",
-            "/_arkret/self/read-cursors",
-            "ak.self.read_cursor.command.advance.v1",
+            PRIVATE_EVENT_PATH,
+            PRIVATE_EVENT_OPERATION,
             Some(body.clone()),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(
-        first["position"]["event_id"],
+        first["marker"]["position"]["event_id"],
         initial.event.event_id.as_str()
     );
-    assert_eq!(first["updated_at"], created_at);
+    assert_eq!(first["event_kind"], "ak.read_cursor.advance");
+    assert_eq!(first["accepted_event_id"], advance_id.as_str());
+    assert_eq!(first["marker"]["updated_at"], created_at);
     let (status, replay) = session
         .request_path(
             "POST",
-            "/_arkret/self/read-cursors",
-            "ak.self.read_cursor.command.advance.v1",
+            PRIVATE_EVENT_PATH,
+            PRIVATE_EVENT_OPERATION,
             Some(body),
         )
         .await;
@@ -911,7 +914,7 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(list["markers"], json!([first]));
+    assert_eq!(list["markers"], json!([first["marker"]]));
     let stream = arkret_wire::CommitStreamRef::Realm { realm_id };
     assert_eq!(
         persistence

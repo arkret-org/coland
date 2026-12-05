@@ -7,13 +7,13 @@
 //! protocol surface at `/_arkret/self/read-cursors*`.
 
 use arkret_models_collaboration::objects::read_receipts::{
-    ReadCursor, ReadCursorAdvanceRequestBody, ReadCursorList, ReadMarkerResponseBody,
+    ReadCursor, ReadCursorList, ReadMarkerResponseBody,
 };
-use arkret_wire::{Event, ReadCursorScope, ReadScopeKind};
+use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event, ReadCursorScope, ReadScopeKind};
 use coland_http::error::AppError;
 use coland_storage::{ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal};
 use salvo::oapi::endpoint;
-use salvo::oapi::extract::{JsonBody, QueryParam};
+use salvo::oapi::extract::QueryParam;
 use salvo::prelude::*;
 
 use super::AuthArgs;
@@ -24,42 +24,25 @@ use crate::routing::identity::device_messages::{
 use crate::state::AppState;
 use crate::{JsonResult, json_ok};
 
-#[endpoint(
-    operation_id = "ak.self.read_cursor.command.advance",
-    summary = "Advance a read cursor",
-    tags("read_cursor")
-)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.read_cursor.command.advance.v1"))]
-pub(super) async fn set_read_cursor(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-    body: JsonBody<ReadCursorAdvanceRequestBody>,
-) -> JsonResult<ReadMarkerResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
+pub(super) async fn submit_read_cursor(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    event: Event,
+) -> Result<ActorPrivateEventSubmitResponseBody, AppError> {
     let actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    let submission = body.into_inner().advance_event;
-    submission.validate().map_err(|error| {
-        AppError::schema_violation(format!("invalid advance_event submission: {error}"))
-    })?;
-    let event = submission.event;
+        crate::routing::identity::session_actor::session_actor_from_credential(state, session)?;
     let cursor =
         validate_caller_signed_read_cursor(&actor, session.require_human_device_id(), &event)?;
-    let owner = actor
+    let owner = cursor
+        .actor_id
         .as_account_id()
         .cloned()
         .ok_or_else(|| AppError::capability_denied("a read cursor is owned by an Account"))?;
-    // The owner is `payload.actor_id.account_id`, stored at that Account's own
-    // Station (actor-private-effects.md §1); a session of another Station's
-    // Account never reaches here.
     if owner.station_id != state.service_core_id() {
-        return Err(AppError::capability_denied(
-            "a read cursor is stored only at its owner's Station",
-        ));
+        return Err(AppError::param_invalid("the actor-private owner AccountId belongs to another Station"));
     }
-    let producer_guard = crate::state::verify_self_event_producer(state, &session, &event)
+    let accepted_event_id = event.event_id.clone();
+    let producer_guard = crate::state::verify_self_event_producer(state, session, &event)
         .await
         .map_err(crate::state::actor_private_refusal)?;
     let canonical_event_digest = crate::state::canonical_event_digest(&event)
@@ -84,7 +67,7 @@ pub(super) async fn set_read_cursor(
             candidate_won,
         } => {
             if candidate_won {
-                fanout_read_cursor_winner(state, &session, &marker).await?;
+                fanout_read_cursor_winner(state, session, &marker).await?;
             }
             marker
         }
@@ -92,7 +75,7 @@ pub(super) async fn set_read_cursor(
         ReadCursorAdvanceOutcome::Replayed(marker) => marker,
         ReadCursorAdvanceOutcome::Refused(refusal) => return Err(advance_refusal(refusal)),
     };
-    json_ok(marker)
+    Ok(ActorPrivateEventSubmitResponseBody::ReadCursorAdvance { accepted_event_id, marker })
 }
 
 /// Sibling devices observe a new winner as the `ak.read_cursor.update`
@@ -169,12 +152,12 @@ fn validate_caller_signed_read_cursor(
 ) -> Result<ReadCursor, AppError> {
     if event.kind != arkret_wire::EventKind::ReadCursorAdvance {
         return Err(AppError::param_invalid(
-            "advance_event.event.kind must be ak.read_cursor.advance",
+            "event.kind must be ak.read_cursor.advance",
         ));
     }
     if &event.actor_id != actor {
         return Err(AppError::param_invalid(
-            "advance_event.event.actor_id must be the authenticated caller",
+            "event.actor_id must be the authenticated caller",
         ));
     }
     let cursor: ReadCursor = serde_json::from_value(
@@ -184,17 +167,17 @@ fn validate_caller_signed_read_cursor(
     .map_err(|error| AppError::param_invalid(format!("cursor payload: {error}")))?;
     if cursor.actor_id != event.actor_id {
         return Err(AppError::param_invalid(
-            "advance_event payload.actor_id must equal event.actor_id",
+            "event.payload.actor_id must equal event.actor_id",
         ));
     }
     if cursor.realm_id != event.realm_id {
         return Err(AppError::param_invalid(
-            "advance_event payload.realm_id must equal event.realm_id",
+            "event.payload.realm_id must equal event.realm_id",
         ));
     }
     if cursor.device_id.as_str() != session_device_id {
         return Err(AppError::param_invalid(
-            "advance_event payload.device_id must equal the authenticated session device",
+            "event.payload.device_id must equal the authenticated session device",
         ));
     }
     // No payload/envelope timestamp comparison: the cursor object carries no

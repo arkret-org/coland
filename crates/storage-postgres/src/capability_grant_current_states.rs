@@ -1806,9 +1806,14 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
                 conn, realm_id, actor,
             )
             .await?;
-            Ok(cut
+            let mut authorization = cut
                 .bounded_actor_authorization_in_connection(conn, at)
-                .await?)
+                .await?;
+            authorization.message_create_gate_open = cut.require_open_business_mutation().is_ok()
+                && cut
+                    .require_governed_member(&arkret_wire::EventKind::MessageCreate)
+                    .is_ok();
+            Ok(authorization)
         })
         .await
         .map_err(PgTransactionError::into_persistence)

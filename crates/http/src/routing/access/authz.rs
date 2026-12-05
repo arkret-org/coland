@@ -74,11 +74,10 @@ async fn authz_check(
                 let authorization =
                     crate::authz::actor_realm_authorization(state, realm_id, &body.actor_id, now)
                         .await?;
-                Some(coland_services::authorization::evaluate(
+                Some(coland_services::authorization::evaluate_check(
                     &authorization,
-                    &[body.action.as_str()],
+                    &body.action,
                     target,
-                    &coland_storage::OperationFacts::default(),
                 ))
             }
             None => None,

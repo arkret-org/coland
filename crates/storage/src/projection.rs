@@ -244,6 +244,9 @@ pub struct ActorRealmAuthorization {
     pub actor: arkret_wire::ActorId,
     pub evaluated_at: chrono::DateTime<chrono::Utc>,
     pub grants: Vec<EffectiveActorGrant>,
+    /// The diagnostic may consider MessageCreate grants only after the owning Realm
+    /// has confirmed current membership and an open lifecycle at this same cut.
+    pub message_create_gate_open: bool,
     source_cut: std::sync::Arc<GrantAuthorityCut>,
     owned_source:
         Option<arkret_models_collaboration::governance::grant_constraint::IssuerAuthorityRef>,
@@ -316,6 +319,7 @@ impl ActorRealmAuthorization {
             source_cut,
             owned_source,
             terminal_ids,
+            message_create_gate_open: false,
             agent_ceiling: None,
         })
     }

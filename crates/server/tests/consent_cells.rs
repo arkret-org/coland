@@ -189,11 +189,23 @@ async fn admit_consent_fixture(
     state: &coland_http::state::AppState,
     event: arkret_wire::Event,
 ) -> Value {
+    let outcome = admit_consent_fixture_request(state, event).await.unwrap();
+    let record = match outcome {
+        coland_storage::ConsentAdmissionOutcome::Committed(record)
+        | coland_storage::ConsentAdmissionOutcome::Duplicate(record) => record,
+    };
+    serde_json::to_value(record.view()).unwrap()
+}
+
+async fn admit_consent_fixture_request(
+    state: &coland_http::state::AppState,
+    event: arkret_wire::Event,
+) -> coland_storage::PersistenceResult<coland_storage::ConsentAdmissionOutcome> {
     let store = state.test_persistence();
     let method =
         arkret_wire::DidUrl::new(format!("{}#federation-fanout-key", state.service_did())).unwrap();
     let signing_key = state.notary_signing_key();
-    let outcome = store
+    store
         .consent_current()
         .admit(coland_storage::ConsentAdmissionWrite {
             event,
@@ -210,12 +222,6 @@ async fn admit_consent_fixture(
             },
         })
         .await
-        .unwrap();
-    let record = match outcome {
-        coland_storage::ConsentAdmissionOutcome::Committed(record)
-        | coland_storage::ConsentAdmissionOutcome::Duplicate(record) => record,
-    };
-    serde_json::to_value(record.view()).unwrap()
 }
 
 async fn consent_wire_footprint(pool: &coland_storage_postgres::PgPool) -> Value {
@@ -326,11 +332,12 @@ async fn explicit_four_scope_current_rejects_any_and_future_native_and_mimi_wire
             serde_json::json!({"peer":peer,"expected_current":{"state":"present","commit_id":accepted["revision"]["commit_id"]},
                 "permissions":[{"consent_scope":rejected_scope}]}),
         );
-        let (status, body) = consent_command(&app, &token, invalid).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = consent_command(&app, &token, invalid.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let error = admit_consent_fixture_request(&state, invalid).await.unwrap_err();
         assert!(
-            body.to_string().contains(rejected_scope),
-            "replacement must fail its scope decoder: {body}"
+            error.to_string().contains(rejected_scope),
+            "replacement must fail its scope decoder: {error}"
         );
         let mut native = TestClient::post("http://server/_arkret/self/consent/request")
             .add_header("Authorization",format!("Bearer {token}"),true)

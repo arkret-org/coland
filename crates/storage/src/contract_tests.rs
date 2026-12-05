@@ -21,7 +21,7 @@ use super::{
     AccountStatusReplicaConflictKind, AccountStatusReplicaStore, AccountStore, AppletStore,
     AuthorityCommitStore, AuthorityCommitTransaction, AuthorityCommitWriteOutcome,
     CanonicalEventRecord, ContactProjectionCommit, ContactRecord, ContactStore,
-    CurrentRealmAuthority, DeviceInventoryStore, DeviceKeyStore, DeviceMessageBatchCommitOutcome,
+    CurrentRealmAuthority, DeviceInventoryStore, DeviceMessageBatchCommitOutcome,
     DeviceMessageBatchInspection, DeviceMessageBatchItemRecord, DeviceMessageBatchRecord,
     DeviceMessageIntentRecord, DeviceMessageRecord, DeviceMessageStore,
     DeviceMessageTargetSnapshotGuard, DeviceRevocationGateSelector, EventBatchCommitRequest,
@@ -31,7 +31,7 @@ use super::{
     FederationOutboxTransition, IdempotencyRecord, IdempotencyStore, InviteReceivePolicyStore,
     MessageRecord, MessageStore, MimiConsentCorrelationRecord, MimiConsentCorrelationStore,
     MimiConsentSourceClass, MlsKeyPackageClaim, MlsKeyPackageClaimTarget, MlsKeyPackageRow,
-    MlsKeyPackageStore, OneTimeKeyStore, OrganizationRegistrationEnsureCommit,
+    MlsKeyPackageStore, OrganizationRegistrationEnsureCommit,
     OrganizationRegistrationLifecycleCommit, OrganizationRegistrationRefreshCommit,
     OrganizationRegistrationStore, OrganizationRegistrationTerminalReason,
     PeerClaimTerminalTransition, PeerKeyPackageClaimAttempt, PeerKeyPackageClaimAttemptResult,
@@ -4181,110 +4181,6 @@ pub async fn assert_message_store_contract(store: &dyn MessageStore, namespace: 
             .await
             .expect("list realm messages after delete"),
         vec![second]
-    );
-}
-
-pub async fn assert_device_key_store_contract(
-    store: &dyn DeviceKeyStore,
-    authorization: &DeviceRevocationGateSelector,
-) {
-    let actor = authorization.principal_id.to_string();
-    let device_id = authorization.device_id.clone();
-    let bundle = serde_json::json!({
-        "device_id": device_id,
-        "one_time_keys": {"curve25519:aaa": {"key": "aaa"}},
-        "fallback_keys": {},
-    });
-    store
-        .put(authorization, bundle.clone())
-        .await
-        .expect("write device key bundle");
-    assert_eq!(
-        store
-            .get(&actor, &device_id)
-            .await
-            .expect("read device key bundle"),
-        Some(bundle)
-    );
-    assert_eq!(
-        store
-            .get(&actor, "ak:device:01904100-0000-7000-8000-000000000099")
-            .await
-            .expect("read missing device key bundle"),
-        None
-    );
-
-    let rotated = serde_json::json!({"device_id": device_id, "rotated": true});
-    store
-        .put(authorization, rotated.clone())
-        .await
-        .expect("overwrite device key bundle");
-    assert_eq!(
-        store
-            .get(&actor, &device_id)
-            .await
-            .expect("read rotated device key bundle"),
-        Some(rotated),
-        "bundle upload must upsert in place"
-    );
-}
-
-pub async fn assert_one_time_key_store_contract(
-    store: &dyn OneTimeKeyStore,
-    namespace: &str,
-    authorization: &DeviceRevocationGateSelector,
-) {
-    let actor = authorization.principal_id.to_string();
-    let device_id = authorization.device_id.clone();
-    let key_a = serde_json::json!({"key_id": format!("curve25519:{namespace}-a"), "key": "a"});
-    let key_b = serde_json::json!({"key_id": format!("curve25519:{namespace}-b"), "key": "b"});
-    store
-        .put(authorization, vec![key_a.clone(), key_b.clone()])
-        .await
-        .expect("seed one-time key pool");
-    assert_eq!(
-        store
-            .claim(&actor, &device_id)
-            .await
-            .expect("claim first key"),
-        Some(key_b),
-        "claim pops the most recently pooled key exactly once"
-    );
-    assert_eq!(
-        store
-            .claim(&actor, &device_id)
-            .await
-            .expect("claim second key"),
-        Some(key_a)
-    );
-    assert_eq!(
-        store
-            .claim(&actor, &device_id)
-            .await
-            .expect("claim drained pool"),
-        None,
-        "a drained pool stays drained"
-    );
-
-    let key_c = serde_json::json!({"key_id": format!("curve25519:{namespace}-c"), "key": "c"});
-    store
-        .put(authorization, vec![key_c.clone()])
-        .await
-        .expect("replace one-time key pool");
-    assert_eq!(
-        store
-            .claim(&actor, &device_id)
-            .await
-            .expect("claim replaced key"),
-        Some(key_c),
-        "put replaces the pool left by earlier claims"
-    );
-    assert_eq!(
-        store
-            .claim(&actor, &device_id)
-            .await
-            .expect("claim drained again"),
-        None
     );
 }
 

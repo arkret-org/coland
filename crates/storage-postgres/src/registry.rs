@@ -69,8 +69,6 @@ pub struct PgPersistenceStore {
     projection_events: PgProjectionEventStore,
     applets: PgAppletStore,
     device_messages: PgDeviceMessageStore,
-    device_keys: PgDeviceKeyStore,
-    one_time_keys: PgOneTimeKeyStore,
     member_identity: PgMemberIdentityStore,
     mls_key_packages: PgMlsKeyPackageStore,
     mls_groups: crate::mls_group_current_states::PgMlsGroupCurrentStore,
@@ -157,8 +155,6 @@ impl PgPersistenceStore {
             projection_events: PgProjectionEventStore { pool: pool.clone() },
             applets: PgAppletStore { pool: pool.clone() },
             device_messages: PgDeviceMessageStore { pool: pool.clone() },
-            device_keys: PgDeviceKeyStore { pool: pool.clone() },
-            one_time_keys: PgOneTimeKeyStore { pool: pool.clone() },
             member_identity: PgMemberIdentityStore { pool: pool.clone() },
             mls_key_packages: PgMlsKeyPackageStore { pool: pool.clone() },
             mls_groups: crate::mls_group_current_states::PgMlsGroupCurrentStore {
@@ -392,14 +388,6 @@ impl EventProjectionStoreRegistry for PgPersistenceStore {
 
     fn device_messages(&self) -> &dyn DeviceMessageStore {
         &self.device_messages
-    }
-
-    fn device_keys(&self) -> &dyn DeviceKeyStore {
-        &self.device_keys
-    }
-
-    fn one_time_keys(&self) -> &dyn OneTimeKeyStore {
-        &self.one_time_keys
     }
 
     fn key_backups(&self) -> &dyn KeyBackupStore {

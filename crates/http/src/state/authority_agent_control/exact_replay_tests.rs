@@ -426,19 +426,6 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
         error.conflict_code(),
         Some(coland_storage::ConflictCode::EventIdDigestMismatch)
     );
-    // A genuinely different Event has no accepted witness, and must run the
-    // original new-admission/current source path rather than inheriting a key.
-    let fresh=f.control(EventKind::SelfAgentResume,serde_json::json!({"transition":"resume","previous_status":"paused","status_changed_at":arkret_canonical::format_timestamp_canonical(Utc::now())}));
-    assert!(
-        f.state
-            .submit_self_event(&f.session, EventAdmissionSubmission::new(fresh))
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        coland_test_support::native_control_source_footprint(&f.pool).await,
-        before
-    );
     let mut foreign = f.session.clone();
     foreign.audience = "ak:did_core:web:other-station.example".into();
     assert!(
@@ -450,6 +437,42 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     assert_eq!(
         coland_test_support::native_control_source_footprint(&f.pool).await,
         before
+    );
+    // A fresh controller-signed resume follows the registered transition even
+    // after runtime-key revocation. Only its exact retry is a duplicate.
+    let fresh = f.control(
+        EventKind::SelfAgentResume,
+        serde_json::json!({
+            "transition": "resume", "previous_status": "paused",
+            "status_changed_at": arkret_canonical::format_timestamp_canonical(Utc::now())
+        }),
+    );
+    let request = EventAdmissionSubmission::new(fresh.clone());
+    let AuthoritySubmitResponseBody::Accepted {
+        status: AuthorityCommitStatus::Committed,
+        commit,
+    } = f
+        .state
+        .submit_self_event(&f.session, request.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("fresh controller resume must commit")
+    };
+    assert_eq!(commit.event_ref, fresh.event_id);
+    let resumed = coland_test_support::native_control_source_footprint(&f.pool).await;
+    assert_ne!(resumed, before);
+    let retry = f
+        .state
+        .submit_self_event(&f.session, request)
+        .await
+        .unwrap();
+    assert!(matches!(retry, AuthoritySubmitResponseBody::Accepted {
+        status: AuthorityCommitStatus::Duplicate, commit: ref original
+    } if original == &commit));
+    assert_eq!(
+        coland_test_support::native_control_source_footprint(&f.pool).await,
+        resumed
     );
 }
 

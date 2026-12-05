@@ -1,31 +1,17 @@
-//! E2EE key surfaces.
-//!
-//! Surfaces:
-//! - `POST /_arkret/self/keys/upload` - upload one-time / fallback prekeys with the current device
-//!   signature.
-//! - `POST /_arkret/self/keys/query` - fetch device key bundles for a peer set.
-//! - `POST /_arkret/self/keys/claim` - claim one-time keys, draining the per-device pool.
-
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use coland_services::identity::{DeviceIdentity, SaveDeviceCommand};
-use ed25519_dalek::Signature;
 use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::now;
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 use crate::wire::{
     AuthorizedDeviceSigningKey, DeviceKeyView, DeviceSigningKeyDirectoryQueryRequestBody,
-    DeviceSigningKeyDirectoryView, DeviceStatus, KeysClaimRequestBody, KeysClaimResponseBody,
-    KeysQueryRequestBody, KeysQueryResponseBody, KeysUploadFields, KeysUploadRequestBody,
-    KeysUploadResponseBody, PeerDeviceKeyView,
+    DeviceSigningKeyDirectoryView, DeviceStatus, KeysQueryRequestBody, KeysQueryResponseBody,
+    PeerDeviceKeyView,
 };
 
 mod owner_transfer;
@@ -42,149 +28,12 @@ pub(crate) fn peer_router() -> Router {
 }
 
 pub(super) fn router() -> Router {
-    Router::new()
-        .push(Router::with_path("keys/upload").post(keys_upload))
-        .push(Router::with_path("keys/query").post(keys_query))
-        .push(Router::with_path("keys/claim").post(keys_claim))
+    Router::new().push(Router::with_path("keys/query").post(keys_query))
 }
 
 /// Deployment-local device signing-key directory for authorized readers.
 pub(super) fn product_router() -> Router {
     Router::with_path("gate/account/device-signing-keys/query").post(device_signing_keys_query)
-}
-
-#[salvo::oapi::endpoint(operation_id = "ak.self.keys.upload.create", tags("identity"))]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.upload.create.v1"))]
-async fn keys_upload(
-    aa: AuthArgs,
-    body: JsonBody<KeysUploadRequestBody>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<KeysUploadResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    // Session admission already required the device to be `active` at the
-    // PCR status cut; the device mirror is not a revocation authority.
-    let session = aa.authenticated_session(state, req).await?;
-
-    let body = body.into_inner();
-    let unsigned = body.unsigned();
-    let device_id = body.device_id.as_str().to_owned();
-    if device_id.as_str() != session.require_human_device_id() {
-        return Err(AppError::capability_denied(
-            "session device does not match upload device",
-        ));
-    }
-    let current_device =
-        super::device_signing::current_device_identity(state, &session.actor, &device_id)
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?;
-    let current_facet =
-        crate::routing::identity::device_signing::resolve_device_signing_directory_facet(
-            state,
-            &session.actor,
-            &device_id,
-        )
-        .await;
-    if !matches!(current_facet.status, DeviceStatus::Active) {
-        return Err(crate::app_error!(
-            DeviceGenerationFenced,
-            "device is revoked, unverified, or fenced by the current generation",
-        ));
-    }
-    verify_keys_upload_device_signature(
-        &session.actor,
-        current_device.as_ref(),
-        &unsigned,
-        &body.device_signature,
-    )?;
-
-    let original_device = current_device
-        .as_ref()
-        .ok_or_else(|| AppError::capability_denied("device authorization unavailable"))?;
-    let (authorization_event_id, _generation) =
-        super::device_generation::verified_device_authorization_binding(original_device)
-            .map_err(|error| AppError::internal(error.to_string()))?
-            .ok_or_else(|| AppError::capability_denied("device authorization unavailable"))?;
-    // Freeze the accepted authorization instance whose key verified this
-    // upload. Storage rechecks its Commit ref under the device lock.
-    let authorization = super::device_generation::active_device_revocation_gate_selector(
-        state,
-        &session.actor,
-        &device_id,
-    )
-    .await
-    .map_err(|error| AppError::capability_denied(error.to_string()))?;
-    if authorization.authorization_ref.event_id != authorization_event_id {
-        return Err(AppError::capability_denied(
-            "device authorization changed during key upload",
-        ));
-    }
-
-    let one_time_key_count = body.one_time_keys.len() as u64;
-    let mut one_time_key_alg_counts = BTreeMap::new();
-    for key_id in body.one_time_keys.keys() {
-        let algorithm = key_id.as_str().split(':').next().unwrap_or(key_id.as_str());
-        *one_time_key_alg_counts
-            .entry(
-                arkret_wire::NonEmptyString::new(algorithm.to_owned()).map_err(|error| {
-                    AppError::param_invalid(format!("one-time key algorithm is invalid: {error}"))
-                })?,
-            )
-            .or_insert(0) += 1;
-    }
-    let one_time_keys = body.one_time_keys;
-    let fallback_keys = body.fallback_keys;
-    let key_payload = json!({
-        "device_id": device_id.clone(),
-        "one_time_keys": one_time_keys.clone(),
-        "fallback_keys": fallback_keys.clone(),
-        "device_signature": body.device_signature.clone(),
-        "updated_at": now(),
-    });
-    state
-        .key_material()
-        .save_bundle(&authorization, key_payload)
-        .await
-        .map_err(|error| AppError::internal(format!("persist device keys: {error}")))?;
-
-    let updated_at = now();
-    let mut device = original_device.clone();
-    device.updated_at = updated_at;
-    if let Some(payload) = device.payload.as_object_mut() {
-        payload.insert("last_key_upload_at".into(), json!(updated_at));
-    }
-    state
-        .identities()
-        .save_device(SaveDeviceCommand {
-            actor_id: session.actor.clone(),
-            device_id: device_id.clone(),
-            display_name: device.display_name.clone(),
-            device,
-        })
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-
-    state
-        .key_material()
-        .save_one_time_keys(
-            &authorization,
-            one_time_keys
-                .into_values()
-                .map(serde_json::to_value)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| AppError::internal(format!("serialize one-time key: {error}")))?,
-        )
-        .await
-        .map_err(|error| AppError::internal(format!("persist one-time keys: {error}")))?;
-
-    one_time_key_alg_counts.insert(
-        arkret_wire::NonEmptyString::new("total").expect("total is non-empty"),
-        one_time_key_count,
-    );
-    json_ok(KeysUploadResponseBody {
-        one_time_key_counts: one_time_key_alg_counts,
-        fallback_keys,
-    })
 }
 
 fn directory_evidence_service_error(error: coland_services::ServiceError) -> AppError {
@@ -218,7 +67,6 @@ pub(crate) async fn attested_device_record(
     account_id: &arkret_wire::AccountId,
     device_id: &arkret_wire::DeviceId,
     facet: crate::routing::identity::device_signing::DeviceSigningDirectoryFacet,
-    algorithms: arkret_models_crypto::AlgorithmPrekeys,
 ) -> Result<Option<PeerDeviceKeyView>, AppError> {
     use arkret_wire::NonEmptyString;
 
@@ -238,7 +86,6 @@ pub(crate) async fn attested_device_record(
         .map_err(|error| AppError::internal(error.to_string()))?;
     Ok(Some(PeerDeviceKeyView {
         signer_evidence_ref,
-        algorithms,
         trust_algorithms,
         device_projection_attestation: evidence.device_projection_attestation,
     }))
@@ -506,24 +353,6 @@ async fn keys_query(
         }
         let mut actor_keys = BTreeMap::new();
         for device_id in devices {
-            // Carry the opaque uploaded prekey blob under `algorithms`. The demo
-            // upload stores one payload object per device, so it is surfaced as a
-            // single `algorithms` map (key→value) rather than per-algorithm
-            // key_records; the directory facet below is the real signing-key data.
-            let algorithms = match state
-                .key_material()
-                .bundle(actor_core.as_str(), device_id.as_str())
-                .await
-            {
-                Ok(Some(value)) => value
-                    .get("one_time_keys")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default(),
-                _ => BTreeMap::new(),
-            };
-            // Signing material comes from the exact accepted PCR authorization;
-            // optional inventory metadata cannot hide a recovered device.
             let facet =
                 crate::routing::identity::device_signing::resolve_device_signing_directory_facet(
                     state,
@@ -531,14 +360,8 @@ async fn keys_query(
                     device_id.as_str(),
                 )
                 .await;
-            // `device-lifecycle.md` §8.2: a row is complete and attested or it
-            // is not returned. A revoked, unverified or fenced
-            // device is omitted entirely rather than degraded into a partial
-            // row, so its prekey bundle is never surfaced, no signing key
-            // leaks, and a caller can never mistake an incomplete row for a
-            // usable one.
             let Some(record) =
-                attested_device_record(state, &account_id, &device_id, facet, algorithms).await?
+                attested_device_record(state, &account_id, &device_id, facet).await?
             else {
                 continue;
             };
@@ -858,7 +681,7 @@ pub(crate) async fn current_device_projection_for_signer(
             device.as_str(),
         )
         .await;
-        let record = attested_device_record(state, account, device, facet, BTreeMap::new())
+        let record = attested_device_record(state, account, device, facet)
             .await
             .ok()??;
         let generation = super::device_generation::current_device_generation(
@@ -1022,7 +845,6 @@ async fn peer_keys_query(
                         core.device_id.clone(),
                         PeerDeviceKeyView {
                             signer_evidence_ref: reference,
-                            algorithms: BTreeMap::new(),
                             trust_algorithms,
                             device_projection_attestation: evidence.device_projection_attestation,
                         },
@@ -1057,18 +879,6 @@ async fn peer_keys_query(
         }
         let mut rows = BTreeMap::new();
         for device_id in &selector.device_ids {
-            let algorithms = state
-                .key_material()
-                .bundle(
-                    selector.account_id.principal_id.as_str(),
-                    device_id.as_str(),
-                )
-                .await
-                .ok()
-                .flatten()
-                .and_then(|value| value.get("one_time_keys").cloned())
-                .and_then(|value| serde_json::from_value(value).ok())
-                .unwrap_or_default();
             let facet =
                 crate::routing::identity::device_signing::resolve_device_signing_directory_facet(
                     state,
@@ -1077,8 +887,7 @@ async fn peer_keys_query(
                 )
                 .await;
             if let Some(record) =
-                attested_device_record(state, &selector.account_id, device_id, facet, algorithms)
-                    .await?
+                attested_device_record(state, &selector.account_id, device_id, facet).await?
             {
                 rows.insert(device_id.clone(), record);
             }
@@ -1202,131 +1011,6 @@ pub(crate) fn device_signature_kid_points_to_device_key(
         || arkret_wire::Did::new(verification_method_controller(kid).to_owned())
             .and_then(|controller| arkret_wire::project_did_to_core_id(&controller))
             .is_ok_and(|controller| controller.as_str() == actor)
-}
-
-fn verify_keys_upload_device_signature(
-    actor: &str,
-    current_device: Option<&DeviceIdentity>,
-    unsigned: &KeysUploadFields,
-    device_signature: &arkret_models_crypto::artifacts_keys::KeyOperationSignature,
-) -> Result<(), AppError> {
-    let record = current_device.ok_or_else(|| {
-        AppError::param_invalid("keys/upload requires an authorized device_public_key")
-    })?;
-    if record.verification_state != "verified" || record.revoked_at.is_some() {
-        return Err(AppError::param_invalid(
-            "keys/upload requires a verified, non-revoked device",
-        ));
-    }
-    let device_public_key = record
-        .payload
-        .get("device_public_key_did")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            AppError::param_invalid("keys/upload requires authoritative device_public_key")
-        })?;
-    let signature_algorithm = device_signature
-        .signature_algorithm
-        .as_ref()
-        .map(arkret_wire::NonEmptyString::as_str)
-        .unwrap_or_default();
-    if signature_algorithm != "Ed25519" {
-        return Err(AppError::param_invalid(
-            "keys/upload device_signature.signature_algorithm must be Ed25519",
-        ));
-    }
-    let kid = device_signature.kid.as_str();
-    if !device_signature_kid_points_to_device_key(kid, actor, device_public_key) {
-        return Err(AppError::param_invalid(
-            "keys/upload device_signature.kid does not point to the authorized device key",
-        ));
-    }
-    let signing_input = arkret_models_crypto::keys_upload_signing_input(unsigned)
-        .map_err(|error| AppError::param_invalid(format!("keys/upload canonicalize: {error}")))?;
-    let signature_bytes = URL_SAFE_NO_PAD
-        .decode(device_signature.signature.as_bytes())
-        .map_err(|_| AppError::param_invalid("keys/upload signature is not base64url"))?;
-    let signature = Signature::from_slice(&signature_bytes)
-        .map_err(|_| AppError::param_invalid("keys/upload signature must be 64 bytes"))?;
-    let verifying_key = crate::routing::identity::device_signing::decode_ed25519_key(
-        device_public_key,
-        "multibase",
-    )
-    .map_err(|error| AppError::param_invalid(format!("device signing key is invalid: {error}")))?;
-    use ed25519_dalek::Verifier as _;
-    verifying_key
-        .verify(&signing_input, &signature)
-        .map_err(|_| AppError::param_invalid("keys/upload signature verification failed"))
-}
-
-#[salvo::oapi::endpoint(operation_id = "ak.self.keys.command.claim", tags("identity"))]
-#[tracing::instrument(skip_all, fields(op = "ak.self.keys.command.claim.v1"))]
-async fn keys_claim(
-    aa: AuthArgs,
-    body: JsonBody<KeysClaimRequestBody>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<KeysClaimResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let requester = super::session_actor::validated_session_actor(state, &session).await?;
-
-    let body = body.into_inner();
-    let mut claimed = Vec::new();
-    for entry in body.one_time_keys {
-        let account_id = entry.account_id;
-        if account_id.station_id != state.service_core_id() {
-            continue;
-        }
-        let actor_core = &account_id.principal_id;
-        let devices = entry.device_algorithms;
-        if state
-            .identities()
-            .account(&account_id)
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?
-            .is_none()
-        {
-            continue;
-        }
-        let target = arkret_wire::ActorId::account(account_id.clone());
-        if !keys_query_actor_visible_to_requester(state, &requester, &target).await? {
-            continue;
-        }
-        let mut device_map = BTreeMap::new();
-        for (device_id, algorithm) in devices {
-            let facet =
-                crate::routing::identity::device_signing::resolve_device_signing_directory_facet(
-                    state,
-                    actor_core.as_str(),
-                    device_id.as_str(),
-                )
-                .await;
-            if !matches!(facet.status, DeviceStatus::Active) {
-                continue;
-            }
-            if let Ok(Some(key)) = state
-                .key_material()
-                .claim_one_time_key(actor_core.as_str(), device_id.as_str())
-                .await
-            {
-                let key = serde_json::from_value(key).map_err(|error| {
-                    AppError::internal(format!("stored one-time key is invalid: {error}"))
-                })?;
-                device_map.insert(device_id, BTreeMap::from([(algorithm, key)]));
-            }
-        }
-        claimed.push(arkret_models_crypto::AccountDeviceKeyEntry {
-            account_id,
-            device_keys: device_map,
-        });
-    }
-    json_ok(KeysClaimResponseBody {
-        one_time_keys: claimed,
-        failures: Vec::new(),
-    })
 }
 
 #[salvo::oapi::endpoint(

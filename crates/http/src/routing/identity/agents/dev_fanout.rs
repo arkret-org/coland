@@ -5,9 +5,7 @@
 //! signed Event fail closed instead of asking Coland to impersonate a
 //! controller or writing a development-only proof shape into durable history.
 
-use arkret_wire::Event;
 use coland_http::error::AppError;
-use serde_json::Value;
 
 use super::SessionRecord;
 use crate::state::AppState;
@@ -182,70 +180,6 @@ pub(super) async fn submit_provision_event(
     Ok(event_id)
 }
 
-/// AKP-0008 §4.11 — submit a durable lifecycle transition event
-/// (`ak.self.agent.{pause,resume,deactivate}`) driving the transition reducer.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_durable_agent_lifecycle(
-    session: &SessionRecord,
-    realm_id: &str,
-    agent_id: &str,
-    authorization_ref: &str,
-    event_kind: &str,
-    previous_status: &str,
-    reason: Option<&str>,
-    event: &Event,
-) -> Result<(), AppError> {
-    let transition = match event_kind {
-        arkret_wire::event_kind_str::SELF_AGENT_PAUSE => "pause",
-        arkret_wire::event_kind_str::SELF_AGENT_RESUME => "resume",
-        arkret_wire::event_kind_str::SELF_AGENT_DEACTIVATE => "deactivate",
-        _ => {
-            return Err(AppError::param_invalid(
-                "unsupported Agent lifecycle Event kind",
-            ));
-        }
-    };
-    let agent_account = event.actor_id.as_account_id().ok_or_else(|| {
-        AppError::capability_denied("lifecycle_event Agent actor must be an Account")
-    })?;
-    let executing_account = event
-        .executed_by
-        .as_ref()
-        .and_then(arkret_wire::ActorId::as_account_id)
-        .ok_or_else(|| {
-            AppError::capability_denied("lifecycle_event controller must be an Account")
-        })?;
-    if event.kind.as_str() != event_kind
-        || event.realm_id.as_str() != realm_id
-        || agent_account.principal_id.as_str() != agent_id
-        || executing_account.principal_id.as_str() != session.actor.as_str()
-        || agent_account.station_id != executing_account.station_id
-        || event.authorization_ref.as_deref() != Some(authorization_ref)
-    {
-        return Err(AppError::capability_denied(
-            "lifecycle_event does not match the Agent controller binding",
-        ));
-    }
-    if event.producer_proof.is_none() {
-        return Err(
-            AppError::param_invalid("lifecycle_event must carry a controller proof")
-                .with_wire_code("controller_signed_event_required"),
-        );
-    }
-    let payload_reason = event.payload.get("reason").and_then(Value::as_str);
-    if event.payload.get("transition").and_then(Value::as_str) != Some(transition)
-        || event.payload.get("previous_status").and_then(Value::as_str) != Some(previous_status)
-        || payload_reason != reason
-    {
-        return Err(AppError::param_invalid(
-            "lifecycle_event payload does not match the requested transition",
-        ));
-    }
-    // The accepted registry contract derives the lifecycle transition from this
-    // exact signed Event. Ordinary admission validates that registered contract.
-    Ok(())
-}
-
 /// Admit an already validated, controller-signed Agent PCR control Event
 /// (`ak.agent.key.*`, `ak.self.agent.*`) through the Agent control unit: the
 /// unit decides the provision binding, the controller device, accountability
@@ -348,33 +282,6 @@ fn agent_control_admission_error(
         }
         other => crate::routing::identity::account::profile_admission_error(other, detail),
     }
-}
-
-/// AKP-0008 §4.11 — submit a durable lifecycle transition event
-/// (`ak.self.agent.{pause,resume,deactivate}`) driving the transition reducer.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn submit_durable_agent_lifecycle(
-    state: &AppState,
-    session: &SessionRecord,
-    realm_id: &str,
-    agent_id: &str,
-    authorization_ref: &str,
-    event_kind: &str,
-    previous_status: &str,
-    reason: Option<&str>,
-    submission: arkret_wire::EventAdmissionSubmission,
-) -> Result<String, AppError> {
-    validate_durable_agent_lifecycle(
-        session,
-        realm_id,
-        agent_id,
-        authorization_ref,
-        event_kind,
-        previous_status,
-        reason,
-        &submission.event,
-    )?;
-    submit_signed_agent_event(state, session, submission).await
 }
 
 #[cfg(test)]

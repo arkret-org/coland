@@ -220,7 +220,7 @@ async fn issue_ice_config(
         signature: MediaIceConfigurationSignature {
             kid: format!("{}#notary-key", state.service_did()),
             signature_algorithm: MediaIceSignatureAlgorithm::Ed25519,
-            signature: String::new(),
+            signature: "A".repeat(86),
         },
         extensions: XExtensionMap::default(),
     };
@@ -704,7 +704,7 @@ async fn handle_rtc_token_with_original(
         participant_binding: CallMediaParticipantBinding {
             expires_at,
             issuer_kid,
-            signature: String::new(),
+            signature: "A".repeat(86),
         },
         expires_at,
         realm_id,

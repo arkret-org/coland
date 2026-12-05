@@ -48,7 +48,7 @@ fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
     };
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request: KeyPackagesClaimRequestBody = serde_json::from_value(json!({
-        "claim_request_id": arkret_canonical::base64url_encode(uuid::Uuid::now_v7().as_bytes()),
+        "claim_request_id": arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
         "target_account_id": history.account,
         "target_device_ids": [history.founding_device_id],
         "requester_account_id": history.account,
@@ -1797,44 +1797,6 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
     assert_eq!(recovered["verification_state"], "verified");
     assert_eq!(recovered["verification_source"], "recovery");
 
-    let unsigned = KeysUploadFields {
-        device_id: payload.device_id.clone(),
-        one_time_keys: Default::default(),
-        fallback_keys: Default::default(),
-    };
-    let signing_input = keys_upload_signing_input(&unsigned).unwrap();
-    for (seed, expected_status) in [
-        ([95; 32], salvo::http::StatusCode::BAD_REQUEST),
-        (REPLACEMENT_SIGNING_SEED, salvo::http::StatusCode::OK),
-    ] {
-        let upload = unsigned.clone().into_signed(KeyOperationSignature {
-            kid: NonEmptyString::new(payload.device_public_key_did.to_string()).unwrap(),
-            signature_algorithm: Some(NonEmptyString::new("Ed25519").unwrap()),
-            signature: signature(seed, &signing_input),
-        });
-        let mut response = http_common::TestClient::post("http://server/_arkret/self/keys/upload")
-            .add_header("authorization", format!("Bearer {token}"), true)
-            .add_header("content-type", "application/json", true)
-            .body(arkret_canonical::canonical_json_bytes(&upload).unwrap())
-            .send(&http_common::app_from_state(fixture.state.clone()))
-            .await;
-        let body: Value = response.take_json().await.unwrap();
-        assert_eq!(response.status_code, Some(expected_status), "{body}");
-        let bundle = store
-            .device_keys()
-            .get(account.principal_id.as_str(), payload.device_id.as_str())
-            .await
-            .unwrap();
-        if expected_status == salvo::http::StatusCode::BAD_REQUEST {
-            assert!(
-                bundle.is_none(),
-                "wrong signer must not persist any key material"
-            );
-        } else {
-            assert_eq!(bundle.unwrap()["device_id"], payload.device_id.as_str());
-        }
-    }
-    // A metadata write by keys/upload must not replace the native authority.
     let mut reopened = http_common::TestClient::post("http://server/_arkret/self/keys/query")
         .add_header("authorization", format!("Bearer {token}"), true)
         .json(&request)

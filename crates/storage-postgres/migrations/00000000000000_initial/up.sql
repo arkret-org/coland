@@ -4097,27 +4097,6 @@ CREATE INDEX messages_realm_idx ON public.messages USING btree (realm_id, pk DES
 
 CREATE INDEX messages_thread_idx ON public.messages USING btree (thread_id, pk);
 
--- Device key bundles uploaded via keys/upload (`identity/keys.rs`).
-CREATE TABLE public.device_keys (
-    actor_id text NOT NULL,
-    device_id text NOT NULL,
-    device_authorization jsonb NOT NULL,
-    payload jsonb NOT NULL,
-    updated_at timestamp with time zone NOT NULL DEFAULT now(),
-    PRIMARY KEY (actor_id, device_id)
-);
-
--- One-time prekey pool. `put` replaces the whole (actor, device) pool;
--- `claim` atomically pops the highest-`position` row.
-CREATE TABLE public.one_time_keys (
-    actor_id text NOT NULL,
-    device_id text NOT NULL,
-    device_authorization jsonb NOT NULL,
-    position integer NOT NULL,
-    key jsonb NOT NULL,
-    created_at timestamp with time zone NOT NULL DEFAULT now(),
-    PRIMARY KEY (actor_id, device_id, position)
-);
 
 -- Accepted whole-value Applet registration and its covering Commit.
 -- Local provenance of accepted registration instances. Equal consecutive

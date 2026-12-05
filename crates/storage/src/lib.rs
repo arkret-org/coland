@@ -409,11 +409,13 @@ pub enum ConflictCode {
     AgentGrantExceedsRequestedScope,
     /// The Agent scope lacks qualified accepted-at private evidence.
     AgentRequestedScopeCommitmentInvalid,
+    AgentPaused,
+    AgentDeactivated,
 }
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 94] = [
+    pub const ALL: [Self; 96] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -508,11 +510,15 @@ impl ConflictCode {
         Self::AgentPcrGenesisDeclarationMissing,
         Self::AgentGrantExceedsRequestedScope,
         Self::AgentRequestedScopeCommitmentInvalid,
+        Self::AgentPaused,
+        Self::AgentDeactivated,
     ];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::AgentPaused => arkret_wire::ReasonCode::AGENT_PAUSED,
+            Self::AgentDeactivated => arkret_wire::ReasonCode::AGENT_DEACTIVATED,
             Self::AgentGrantExceedsRequestedScope => {
                 arkret_wire::ReasonCode::AGENT_GRANT_EXCEEDS_REQUESTED_SCOPE
             }
@@ -755,8 +761,6 @@ pub trait EventProjectionStoreRegistry: Send + Sync {
     fn projection_events(&self) -> &dyn ProjectionEventStore;
     fn applets(&self) -> &dyn AppletStore;
     fn device_messages(&self) -> &dyn DeviceMessageStore;
-    fn device_keys(&self) -> &dyn DeviceKeyStore;
-    fn one_time_keys(&self) -> &dyn OneTimeKeyStore;
     fn key_backups(&self) -> &dyn KeyBackupStore;
     fn object_current_snapshot(&self) -> &dyn ObjectCurrentSnapshotStore;
     fn relation_current_states(&self) -> &dyn RelationCurrentStateStore;

@@ -347,8 +347,6 @@ DROP TABLE IF EXISTS public.direct_conversation_group_states;
 DROP TABLE IF EXISTS public.direct_conversation_founding_slots;
 DROP TABLE IF EXISTS public.realm_meta CASCADE;
 DROP TABLE IF EXISTS public.messages CASCADE;
-DROP TABLE IF EXISTS public.device_keys CASCADE;
-DROP TABLE IF EXISTS public.one_time_keys CASCADE;
 DROP TABLE IF EXISTS public.applet_registration_current_states CASCADE;
 DROP TABLE IF EXISTS public.applet_registration_instances CASCADE;
 DROP TABLE IF EXISTS public.member_identity_updates_current_states CASCADE;

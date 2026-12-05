@@ -578,16 +578,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    device_keys (actor_id, device_id) {
-        actor_id -> Text,
-        device_id -> Text,
-        device_authorization -> Jsonb,
-        payload -> Jsonb,
-        updated_at -> Timestamptz,
-    }
-}
-
-diesel::table! {
     device_revocation_linearization_heads (principal_id, station_id, device_id) {
         principal_id -> Text,
         station_id -> Text,
@@ -851,17 +841,6 @@ diesel::table! {
         projection_data -> Nullable<Jsonb>,
         projection_position -> Int8,
         updated_at -> Nullable<Timestamptz>,
-    }
-}
-
-diesel::table! {
-    one_time_keys (actor_id, device_id, position) {
-        actor_id -> Text,
-        device_id -> Text,
-        device_authorization -> Jsonb,
-        position -> Int4,
-        key -> Jsonb,
-        created_at -> Timestamptz,
     }
 }
 
@@ -1378,7 +1357,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_revocation_linearization_heads,
     device_revocation_targets,
     devices,
-    device_keys,
     event_collision_variants,
     event_federation_outbox,
     federation_operations,
@@ -1392,7 +1370,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     messages,
     mls_key_packages,
     notifications,
-    one_time_keys,
     organizations,
     keypackage_claim_attempts,
     peer_keypackage_claims,

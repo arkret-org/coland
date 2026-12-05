@@ -11,9 +11,7 @@ pub use arkret_models_collaboration::session_grants::{
     SessionGrantValidationResponseBody,
 };
 pub use arkret_models_crypto::{
-    DeviceKeyView, DeviceStatus, KeysClaimRequestBody, KeysClaimResponseBody, KeysQueryRequestBody,
-    KeysQueryResponseBody, KeysUploadFields, KeysUploadRequestBody, KeysUploadResponseBody,
-    PeerDeviceKeyView,
+    DeviceKeyView, DeviceStatus, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
 };
 pub use arkret_models_discovery::ops::HardeningStatus;
 use arkret_models_discovery::{
@@ -202,11 +200,8 @@ pub struct LocalAccountView {
 // `agent_projection`; the `agent_key_pair` outcome is
 // `{ok, authorized_event_ref}`; grant attach/detach outcomes are
 // `{ok, grant_id}` / `{ok, revoked_at}`; Sidecar ensure carries the typed
-// event-derived `sidecar_id` and native `source_context_ref`. The lifecycle
-// outcome (`agent_lifecycle_state` = `operation_status_view` =
-// `{ok: true, status}`) has no struct mirror in the SDK and is emitted as a
-// spec-exact JSON object by the agents handler. `AgentProvisionRequestBody` /
-// `AgentProvisionResponseBody` were already SDK-backed.
+// event-derived `sidecar_id` and native `source_context_ref`. Lifecycle Events
+// use the single-Event authority submit response and its covering RealmCommit.
 // ── AKP-0010 (R3 spec-sync 2026-05-27, arkret b47ff6ec) — media
 // token exchange wire shapes. Both the request body and the response types
 // come straight from the SDK (`CallMediaTokenExchangeRequestBody` carries
@@ -215,8 +210,8 @@ pub struct LocalAccountView {
 // / `CallMediaParticipantBinding` are shared SDK wire types),
 // so coland no longer mints private mirrors that can drift from the spec DTOs.
 pub use arkret_models_collaboration::agent_operations::{
-    AgentDeactivateRequestBody, AgentKeyPairRequestBody, AgentKeyPairResponseBody, AgentPage,
-    AgentPauseRequestBody, AgentResumeRequestBody, AgentSidecarPage, AgentSidecarView, AgentView,
+    AgentKeyPairRequestBody, AgentKeyPairResponseBody, AgentPage, AgentSidecarPage,
+    AgentSidecarView, AgentView,
 };
 pub use arkret_models_collaboration::objects::media::{
     CallMediaParticipantBinding, CallMediaTokenExchangeRequestBody,

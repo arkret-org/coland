@@ -1,6 +1,5 @@
-//! Restart-semantics integration tests for the four data planes that used to
-//! be memory-only in production (realm_meta, messages, device_keys and
-//! one_time_keys). Each case writes through one connection
+//! Restart-semantics integration tests for the data planes that used to
+//! be memory-only in production (realm_meta and messages). Each case writes through one connection
 //! pool, drops it, reconnects with a fresh pool (equivalent to a process
 //! restart) and verifies the rows survive.
 //!
@@ -12,51 +11,10 @@
 mod support;
 
 use coland_storage::contract_tests::{
-    assert_device_key_store_contract, assert_message_store_contract,
-    assert_one_time_key_store_contract, assert_realm_meta_store_contract,
+    assert_message_store_contract, assert_realm_meta_store_contract,
 };
-use coland_storage::{
-    DeviceKeyStore, MessageRecord, MessageStore, OneTimeKeyStore, RealmMetaRecord, RealmMetaStore,
-};
-use coland_storage_postgres::{
-    Db, PgDeviceKeyStore, PgMessageStore, PgOneTimeKeyStore, PgPool, PgRealmMetaStore,
-};
-
-#[path = "../../test-support/src/device_authorization_history.rs"]
-#[allow(dead_code)]
-mod device_authorization_history;
-#[path = "../../test-support/src/pcr_genesis.rs"]
-#[allow(dead_code)]
-mod pcr_genesis;
-
-/// The founding device of a genuinely signed PCR genesis the Station admitted
-/// through its registered unit. Storage admission here does not stand in for
-/// HTTP admission coverage.
-async fn device_authority(pool: &PgPool) -> coland_storage::DeviceRevocationGateSelector {
-    use diesel::sql_query;
-    use diesel::sql_types::Text;
-    use diesel_async::RunQueryDsl;
-    #[derive(diesel::QueryableByName)]
-    struct Station {
-        #[diesel(sql_type=Text)]
-        station_id: String,
-    }
-    let mut conn = pool.get().await.unwrap();
-    sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,'ak:did_core:web:device-restart.example') ON CONFLICT DO NOTHING").execute(&mut *conn).await.unwrap();
-    let station = sql_query("SELECT station_id FROM device_inventory_station WHERE singleton")
-        .get_result::<Station>(&mut *conn)
-        .await
-        .unwrap();
-    drop(conn);
-    pcr_genesis::PcrGenesisFixture::new(device_authorization_history::did_web_station(
-        &station.station_id.parse().unwrap(),
-    ))
-    .admit_founding_device(&coland_storage_postgres::PgPersistenceStore::new(
-        pool.clone(),
-    ))
-    .await
-    .expect("accepted PCR genesis")
-}
+use coland_storage::{MessageRecord, MessageStore, RealmMetaRecord, RealmMetaStore};
+use coland_storage_postgres::{Db, PgMessageStore, PgPool, PgRealmMetaStore};
 
 /// Build a fresh pool against the configured database. Migrations are
 /// idempotent, so a second `Db::connect` behaves like a restarted process
@@ -172,67 +130,4 @@ async fn postgres_messages_survive_restart_and_dedup() {
         .await
         .expect("list realm messages after replay");
     assert_eq!(after_replay, listed, "idempotency dedup survives restart");
-}
-
-#[tokio::test]
-async fn postgres_device_keys_survive_restart() {
-    let _db_guard = DB_GUARD.lock().await;
-    let pool = fresh_pool().await;
-    let store = PgDeviceKeyStore { pool: pool.clone() };
-    let authorization = device_authority(&pool).await;
-    assert_device_key_store_contract(&store, &authorization).await;
-    drop(pool);
-
-    let restarted_pool = fresh_pool().await;
-    let restarted = PgDeviceKeyStore {
-        pool: restarted_pool,
-    };
-    let actor = authorization.principal_id.to_string();
-    let device_id = authorization.device_id.clone();
-    let bundle = restarted
-        .get(&actor, &device_id)
-        .await
-        .expect("read device key bundle after restart")
-        .expect("uploaded device key bundle survives restart");
-    assert_eq!(bundle["rotated"], serde_json::json!(true));
-}
-
-#[tokio::test]
-async fn postgres_one_time_keys_claim_survives_restart() {
-    let _db_guard = DB_GUARD.lock().await;
-    let pool = fresh_pool().await;
-    let store = PgOneTimeKeyStore { pool: pool.clone() };
-    let namespace = format!("postgres-one-time-keys-{}", uuid::Uuid::now_v7());
-    let authorization = device_authority(&pool).await;
-    assert_one_time_key_store_contract(&store, &namespace, &authorization).await;
-
-    let actor = authorization.principal_id.to_string();
-    let device_id = authorization.device_id.clone();
-    let pooled =
-        serde_json::json!({"key_id": format!("curve25519:{namespace}-restart"), "key": "restart"});
-    store
-        .put(&authorization, vec![pooled.clone()])
-        .await
-        .expect("pool one-time key before restart");
-    drop(pool);
-
-    let restarted_pool = fresh_pool().await;
-    let restarted = PgOneTimeKeyStore {
-        pool: restarted_pool,
-    };
-    assert_eq!(
-        restarted
-            .claim(&actor, &device_id)
-            .await
-            .expect("claim one-time key after restart"),
-        Some(pooled),
-        "claim must return a key from the pre-restart pool"
-    );
-    assert_eq!(
-        restarted
-            .claim(&actor, &device_id)
-            .await
-            .expect("claim drained pool after restart"),
-        None
-    );
 }

@@ -1,4 +1,4 @@
-//! Controller-signed Agent key renewals, revocations and Actor Profile writes.
+//! Controller-signed writes to the Agent PCR, including its lifecycle transitions.
 //!
 //! The authenticated controller acts under the accepted native delegation.
 //! The Agent control unit freezes the Agent PCR, controller device and
@@ -23,6 +23,9 @@ pub(super) async fn submit_self_agent_controller_event(
         event.kind,
         arkret_wire::EventKind::AgentKeyAuthorize
             | arkret_wire::EventKind::AgentKeyRevoke
+            | arkret_wire::EventKind::SelfAgentPause
+            | arkret_wire::EventKind::SelfAgentResume
+            | arkret_wire::EventKind::SelfAgentDeactivate
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
             | arkret_wire::EventKind::KeyBackupActiveSeries
@@ -34,9 +37,14 @@ pub(super) async fn submit_self_agent_controller_event(
     }
     arkret_event_draft::validate_event_for_submit(event)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    if request.approval_signatures.is_some() {
+    if request.approval_signatures.is_some()
+        || request.mls_join_admission_receipt.is_some()
+        || request.membership_compensation_delegation.is_some()
+        || request.mls_group_state_material.is_some()
+    {
         return Err(ServiceError::SchemaViolation(
-            "an Agent controller Event carries no approval signatures".to_owned(),
+            "an Agent controller Event requires a single signed Event without additional evidence"
+                .to_owned(),
         ));
     }
     let controller =
@@ -85,14 +93,6 @@ pub(super) async fn submit_self_agent_controller_event(
             committed_at,
         )
         .await?;
-    let profile = matches!(
-        event.kind,
-        arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate
-    );
-    if !profile && event.kind != arkret_wire::EventKind::AgentKeyAuthorize {
-        super::authority_forward::stage_control_source(state, &transaction, origin_source.clone())
-            .await?;
-    }
     let write = AgentControlAdmissionWrite {
         commit: transaction,
         queued_at: committed_at,
@@ -105,10 +105,7 @@ pub(super) async fn submit_self_agent_controller_event(
     } else {
         state
             .persistence()
-            .admit_agent_control_event_with_origin(
-                write,
-                if profile { origin_source } else { None },
-            )
+            .admit_agent_control_event_with_origin(write, origin_source)
             .await?
     };
     Ok(match outcome {

@@ -5,11 +5,10 @@ pub(crate) use queue_authority::enqueue_mls_welcome_in_connection;
 
 use super::{
     AsyncConnection, AsyncPgConnection, BTreeMap, BTreeSet, BigInt, Bool, DeviceInventoryRecord,
-    DeviceInventoryStore, DeviceKeyStore, DeviceMessageBatchCommitOutcome,
-    DeviceMessageBatchInspection, DeviceMessageBatchRecord, DeviceMessageIntentRecord,
-    DeviceMessageRecord, DeviceMessageStore, DeviceRevocationGateSelector,
-    DeviceRevocationGateStatus, Integer, JsonPayloadRow, Jsonb, Nullable, OneTimeKeyStore,
-    OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
+    DeviceInventoryStore, DeviceMessageBatchCommitOutcome, DeviceMessageBatchInspection,
+    DeviceMessageBatchRecord, DeviceMessageIntentRecord, DeviceMessageRecord, DeviceMessageStore,
+    DeviceRevocationGateSelector, DeviceRevocationGateStatus, JsonPayloadRow, Jsonb,
+    Nullable, OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
     QueryableByName, RecipientDeliveryRecord, RecipientQueueSelector, RunQueryDsl, Text,
     Timestamptz, Utc, Uuid, Value, async_trait, fresh_device_message_ack_token, pg_conn, sql_query,
     sql_types,
@@ -715,10 +714,6 @@ impl From<DeviceRow> for DeviceInventoryRecord {
         }
     }
 }
-
-/// PostgreSQL-backed device key bundle store (`keys/upload`).
-mod key_material;
-pub use key_material::{PgDeviceKeyStore, PgOneTimeKeyStore};
 
 /// Inventory presentation rows use the immutable local Station assignment;
 /// the principal alone is never used to select a foreign Account barrier.

@@ -5,7 +5,7 @@ use super::{
     DeviceInventoryRecord, DeviceMessageBatchCommitOutcome, DeviceMessageBatchInspection,
     DeviceMessageBatchRecord, DeviceMessageIntentRecord, DeviceMessageRecord,
     DeviceRevocationGateSelector, PersistenceResult, RecipientDeliveryRecord,
-    RecipientQueueSelector, Utc, Uuid, Value, async_trait,
+    RecipientQueueSelector, Utc, Uuid, async_trait,
 };
 /// Local presentation/activity fields. Protocol authorization is deliberately
 /// absent: only authenticated history may install it.
@@ -148,26 +148,6 @@ pub trait DeviceMessageStore: Send + Sync {
         selector: &RecipientQueueSelector,
         acknowledgement_token: &str,
     ) -> PersistenceResult<Option<usize>>;
-}
-/// Long-term device key bundles (one per `(actor, device_id)`).
-#[async_trait]
-pub trait DeviceKeyStore: Send + Sync {
-    async fn put(
-        &self,
-        authorization: &DeviceRevocationGateSelector,
-        payload: Value,
-    ) -> PersistenceResult<()>;
-    async fn get(&self, actor: &str, device_id: &str) -> PersistenceResult<Option<Value>>;
-}
-/// One-time prekey pool. Calls to `claim` pop a single key.
-#[async_trait]
-pub trait OneTimeKeyStore: Send + Sync {
-    async fn put(
-        &self,
-        authorization: &DeviceRevocationGateSelector,
-        keys: Vec<Value>,
-    ) -> PersistenceResult<()>;
-    async fn claim(&self, actor: &str, device_id: &str) -> PersistenceResult<Option<Value>>;
 }
 #[derive(Clone)]
 #[doc(hidden)]

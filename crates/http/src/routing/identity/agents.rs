@@ -12,10 +12,6 @@
 //!   `ak.self.agent.command.provision.v1`
 //! - `GET    /_arkret/self/agents`                             — `ak.self.agent.read.list.v1`
 //! - `GET    /_arkret/self/agents/{id}`                        — `ak.self.agent.resource.get.v1`
-//! - `POST   /_arkret/self/agents/{id}/pause`                  — `ak.self.agent.command.pause.v1`
-//! - `POST   /_arkret/self/agents/{id}/resume`                 — `ak.self.agent.command.resume.v1`
-//! - `POST   /_arkret/self/agents/{id}/deactivate`             —
-//!   `ak.self.agent.command.deactivate.v1`
 //! - `POST   /_arkret/self/agent-sidecars:ensure`              —
 //!   `ak.self.agent.sidecar.command.ensure.v1`
 //! - `GET    /_arkret/self/agent-sidecars[/{sidecar_id}]`      — dedicated reads
@@ -31,16 +27,15 @@ use std::collections::BTreeSet;
 use arkret_identifiers::Did;
 use arkret_identifiers::{BlobRef, DidCoreId, EventId, Hash, RealmId};
 use arkret_models_collaboration::agent_operations::{
-    AgentDeactivateRequestBody, AgentKeyPairActivationState, AgentKeyPairRequestBody,
-    AgentKeyPairResponseBody, AgentLifecycleState, AgentOperationStatusView, AgentPage,
-    AgentPairingBootstrap, AgentPairingResolveRequestBody, AgentPauseRequestBody, AgentPresence,
-    AgentPresenceState, AgentProjection, AgentProvisionAwaitingControllerEvent,
+    AgentKeyPairActivationState, AgentKeyPairRequestBody, AgentKeyPairResponseBody,
+    AgentLifecycleState, AgentPage, AgentPairingBootstrap, AgentPairingResolveRequestBody,
+    AgentPresence, AgentPresenceState, AgentProjection, AgentProvisionAwaitingControllerEvent,
     AgentProvisionAwaitingControllerEventStatus, AgentProvisionAwaitingDidBinding,
     AgentProvisionAwaitingDidBindingStatus, AgentProvisionAwaitingPcrGenesis,
     AgentProvisionAwaitingPcrGenesisStatus, AgentProvisionComplete, AgentProvisionCompleteStatus,
     AgentProvisionPreparePhase, AgentProvisionRequestBody, AgentProvisionResponseBody,
     AgentReadiness, AgentReadinessBlocker, AgentReadinessState, AgentRenewPairingRequestBody,
-    AgentRenewPairingResponseBody, AgentResumeRequestBody, AgentRuntimeApprovalResponseBody,
+    AgentRenewPairingResponseBody, AgentRuntimeApprovalResponseBody,
     AgentRuntimeApprovalStatusRequestBody, AgentRuntimeApprovalStatusResponseBody,
     AgentRuntimeState, AgentView, KeyState,
 };
@@ -71,10 +66,7 @@ use crate::ids;
 use crate::state::AppState;
 
 mod dev_fanout;
-use dev_fanout::{
-    require_controller_principal_control_realm, submit_durable_agent_lifecycle,
-    submit_provision_event,
-};
+use dev_fanout::{require_controller_principal_control_realm, submit_provision_event};
 
 mod common;
 pub(crate) use common::agent_grant_within_requested_scope;
@@ -216,9 +208,6 @@ pub(super) fn protocol_router() -> Router {
                 .get(list_agents)
                 .push(Router::with_path("{agent_id}").get(get_agent))
                 .push(Router::with_path("{agent_id}/renew-pairing").post(renew_agent_pairing))
-                .push(Router::with_path("{agent_id}/pause").post(pause_agent))
-                .push(Router::with_path("{agent_id}/resume").post(resume_agent))
-                .push(Router::with_path("{agent_id}/deactivate").post(deactivate_agent))
                 .push(
                     Router::with_path("{agent_id}/participation")
                         .get(get_agent_participation)

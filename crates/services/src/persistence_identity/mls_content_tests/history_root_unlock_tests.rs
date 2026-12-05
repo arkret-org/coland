@@ -51,7 +51,7 @@ fn proof(challenge: &KeysBackupsUnlockChallenge, fixture: &RootFixture) -> KeyBa
         signature_proof: KeyBackupUnlockSignatureProof {
             verification_method: fixture.pcr.history.device_verification_method.clone(),
             signature_algorithm: KeyBackupSignatureAlgorithm::Ed25519,
-            signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
+            signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
         },
         subject_actor_id: challenge.subject_actor_id.clone(),
         custody_authorization_ref: challenge.custody_authorization_ref.clone(),

@@ -2301,7 +2301,7 @@ fn signed_claim_batch(
         Some(outcome) => outcome,
         None => {
             let mut claim_request: PeerKeyPackagesClaimFields = serde_json::from_value(serde_json::json!({
-        "claim_request_id": uuid::Uuid::now_v7().simple().to_string(),
+        "claim_request_id": arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
         "intended_realm_id": delivery.realm_id,
         "effective_scope": delivery.effective_scope,
         "mls_group_id": delivery.effective_scope.canonical_mls_group_id().unwrap(),

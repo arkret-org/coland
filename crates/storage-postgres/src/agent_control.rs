@@ -551,6 +551,24 @@ async fn admit_agent_control_in_connection(
     }
 
     let lifecycle = accepted_lifecycle(conn, &event.realm_id, &event.actor_id).await?;
+    match (&event.kind, lifecycle.as_deref()) {
+        (EventKind::SelfAgentPause, Some("paused")) => {
+            return Err(rejected(
+                ConflictCode::AgentPaused,
+                "Agent is already paused",
+            ));
+        }
+        (
+            EventKind::SelfAgentPause | EventKind::SelfAgentResume | EventKind::SelfAgentDeactivate,
+            Some("deactivated"),
+        ) => {
+            return Err(rejected(
+                ConflictCode::AgentDeactivated,
+                "Agent is permanently deactivated",
+            ));
+        }
+        _ => {}
+    }
     let non_terminal = matches!(lifecycle.as_deref(), Some("active" | "paused"));
     let payload_value = Value::Object(event.payload.clone().into_iter().collect());
     match event.kind {

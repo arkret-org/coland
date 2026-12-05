@@ -589,12 +589,6 @@ impl coland_storage::EventProjectionStoreRegistry for FaultInjectingStore {
     fn device_messages(&self) -> &dyn coland_storage::DeviceMessageStore {
         self.inner.device_messages()
     }
-    fn device_keys(&self) -> &dyn coland_storage::DeviceKeyStore {
-        self.inner.device_keys()
-    }
-    fn one_time_keys(&self) -> &dyn coland_storage::OneTimeKeyStore {
-        self.inner.one_time_keys()
-    }
     fn key_backups(&self) -> &dyn coland_storage::KeyBackupStore {
         self.inner.key_backups()
     }

@@ -97,7 +97,6 @@ fn fixture() -> (KeyPackageClaimRecord, MlsClaimRemoteDeviceEvidence) {
                 "a".repeat(64)
             ))
             .unwrap(),
-            algorithms: Default::default(),
             trust_algorithms: vec![],
             device_projection_attestation: attestation,
         },

@@ -316,53 +316,8 @@ fn blob_ref(bytes: &[u8]) -> String {
     format!("ak:blob:{}", arkret_canonical::sha256_digest(bytes))
 }
 
-/// Store `bytes` in the object store and a Blob row naming them under
-/// `blob_ref`, the way a creator's `ak.self.blob.*` upload leaves them.
-async fn store_blob(state: &AppState, blob_ref: &str, bytes: &[u8]) {
-    let sha256 = arkret_canonical::sha256_hex(bytes);
-    let storage_key = state.deliveries().object_key_for_sha256(&sha256);
-    state
-        .deliveries()
-        .put_object(&storage_key, bytes.to_vec())
-        .await
-        .unwrap();
-    state
-        .deliveries()
-        .store_blob(
-            blob_ref,
-            coland_services::delivery::BlobState {
-                sha256,
-                size_bytes: bytes.len() as i64,
-                storage_backend: state.deliveries().object_storage_backend_name(),
-                storage_key,
-                media_type: "application/octet-stream".to_owned(),
-                filename: None,
-                realm_id: None,
-                encryption: None,
-                legal_hold: false,
-                redacted: false,
-                visibility: arkret_models_collaboration::objects::blob::BlobVisibility::Public,
-                uploaded_by: "ak:did_core:web:genesis-creator.example".to_owned(),
-                created_at: Utc::now(),
-            },
-        )
-        .await
-        .unwrap();
-}
-
-/// encryption-and-audit.md §5.1.2: the forwarding Station reads the two
-/// group-state Blobs from its own store and carries them only when it holds both
-/// and each addresses its ref; otherwise a bare `failed_precondition` stops
-/// the forward. Any other kind carries nothing.
-#[tokio::test]
-async fn a_forwarded_genesis_carries_its_local_blobs_only_when_they_address_their_refs() {
-    let state = AppState::new(
-        crate::config::AppConfig {
-            seed_demo_data: false,
-            ..crate::config::AppConfig::test_default()
-        },
-        coland_storage_postgres::Db { pool: None },
-    );
+#[test]
+fn forwarded_mls_publication_matches_signed_genesis_and_commit_references() {
     let realm_id = RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [0x5a; 32],
@@ -419,35 +374,18 @@ async fn a_forwarded_genesis_carries_its_local_blobs_only_when_they_address_thei
         at,
     )
     .unwrap();
-    let refused = |result: ServiceResult<Option<MlsGroupStateMaterial>>| {
-        result.unwrap_err().conflict_code() == Some(ConflictCode::FailedPrecondition)
-    };
-
+    let material = MlsGroupStateMaterial::from_bytes(&group_info, &tree);
     let mut ordinary = genesis.clone();
     ordinary.kind = arkret_wire::EventKind::RealmProfile;
+    assert!(verify_mls_public_material(&ordinary, &material).is_err());
     assert!(
-        forwarded_mls_public_material(&state, &ordinary)
-            .await
-            .unwrap()
-            .is_none()
+        verify_mls_public_material(
+            &genesis,
+            &MlsGroupStateMaterial::from_bytes(&group_info, b"wrong tree")
+        )
+        .is_err()
     );
-    assert!(refused(
-        forwarded_mls_public_material(&state, &genesis).await
-    ));
-    store_blob(&state, &blob_ref(&group_info), &group_info).await;
-    assert!(refused(
-        forwarded_mls_public_material(&state, &genesis).await
-    ));
-    store_blob(&state, &blob_ref(&tree), b"bytes another ref addresses").await;
-    assert!(refused(
-        forwarded_mls_public_material(&state, &genesis).await
-    ));
-    store_blob(&state, &blob_ref(&tree), &tree).await;
-    let material = forwarded_mls_public_material(&state, &genesis)
-        .await
-        .unwrap()
-        .expect("both Blobs address their refs");
-    assert_eq!(material.decode().unwrap(), (group_info, tree));
+    verify_mls_public_material(&genesis, &material).unwrap();
 
     let next_binding = arkret_models_crypto::MlsGovernanceBindingPayload::realm(
         genesis.realm_id.clone(),
@@ -480,19 +418,12 @@ async fn a_forwarded_genesis_carries_its_local_blobs_only_when_they_address_thei
         at,
     )
     .unwrap();
-    assert!(refused(
-        forwarded_mls_public_material(&state, &update_event).await
-    ));
-    store_blob(&state, &blob_ref(&next_info), &next_info).await;
-    assert!(refused(
-        forwarded_mls_public_material(&state, &update_event).await
-    ));
-    store_blob(&state, &blob_ref(&next_tree), &next_tree).await;
-    let material = forwarded_mls_public_material(&state, &update_event)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(material.decode().unwrap(), (next_info, next_tree));
+    assert!(verify_mls_public_material(&update_event, &material).is_err());
+    verify_mls_public_material(
+        &update_event,
+        &MlsGroupStateMaterial::from_bytes(&next_info, &next_tree),
+    )
+    .unwrap();
 }
 
 /// Exercise the actual Origin internal HTTP client. HTTP acceptance is never

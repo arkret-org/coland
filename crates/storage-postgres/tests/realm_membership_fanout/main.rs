@@ -5072,7 +5072,7 @@ async fn member_claim(
 ) -> coland_storage::MlsWelcomeClaimLedgerKey {
     let key = coland_storage::MlsWelcomeClaimLedgerKey {
         source_id: STATION.to_owned(),
-        claim_request_id: uuid::Uuid::now_v7().simple().to_string(),
+        claim_request_id: arkret_canonical::base64url_encode(rand::random::<[u8; 24]>()),
         request_digest: format!("sha256:{}", "6".repeat(64)),
     };
     let now = chrono::Utc::now();

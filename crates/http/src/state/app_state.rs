@@ -28,8 +28,8 @@ use coland_services::governance::{GovernanceService, RuntimeSettingsPort};
 use coland_services::hydration::HydrationProjectionAdapter;
 use coland_services::identity::{
     AccountDataService, AgentPairingService, AgentParticipationService, ConsentService,
-    ContactService, DidService, IdentityService, KeyBackupService, KeyMaterialService,
-    RecoveryPolicyService, RecoverySessionService, SecurityTransactionService, SessionService,
+    ContactService, DidService, IdentityService, KeyBackupService, RecoveryPolicyService,
+    RecoverySessionService, SecurityTransactionService, SessionService,
 };
 use coland_services::jobs::{JobsService, RuntimeHealthPort};
 use coland_services::organization_registration::OrganizationRegistrationService;
@@ -108,7 +108,6 @@ pub struct AppState {
     deliveries: DeliveryService,
     identities: IdentityService,
     account_data: AccountDataService,
-    key_material: KeyMaterialService,
     consents: ConsentService,
     pub(crate) call_invitations: Arc<
         Mutex<
@@ -1140,7 +1139,6 @@ impl AppState {
         let PersistenceIdentityServices {
             identity: identities,
             account_data,
-            key_material,
             consent: consents,
             contact: contacts,
             agent_pairing: agent_pairings,
@@ -1195,7 +1193,6 @@ impl AppState {
             deliveries,
             identities,
             account_data,
-            key_material,
             consents,
             contacts,
             agent_pairings,
@@ -1302,10 +1299,6 @@ impl AppState {
 
     pub(crate) fn account_data(&self) -> &AccountDataService {
         &self.account_data
-    }
-
-    pub(crate) fn key_material(&self) -> &KeyMaterialService {
-        &self.key_material
     }
 
     pub(crate) fn consents(&self) -> &ConsentService {

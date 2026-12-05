@@ -190,7 +190,7 @@ pub(crate) async fn successor_evidence(
         .find(|entry| &entry.account_id == account)
         .and_then(|entry| entry.device_keys.get(&device))
         .ok_or_else(missing)?;
-    if !row.algorithms.is_empty() || !super::attested_row_is_current(row, generation) {
+    if !super::attested_row_is_current(row, generation) {
         return Err(missing());
     }
     let service_resolution =

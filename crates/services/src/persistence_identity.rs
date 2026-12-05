@@ -8,8 +8,6 @@ use crate::identity::*;
 
 struct PersistenceAccountLookup(Arc<dyn PersistenceStore>);
 struct PersistenceAccountData(Arc<dyn PersistenceStore>);
-struct PersistenceDeviceKeys(Arc<dyn PersistenceStore>);
-struct PersistenceOneTimeKeys(Arc<dyn PersistenceStore>);
 struct PersistenceMimiConsentCorrelations(Arc<dyn PersistenceStore>);
 struct PersistenceContacts(Arc<dyn PersistenceStore>);
 struct PersistenceInviteReceivePolicies(Arc<dyn PersistenceStore>);
@@ -502,42 +500,6 @@ impl crate::identity::InviteReceivePolicyPort for PersistenceInviteReceivePolici
         )>,
     > {
         Ok(self.0.invite_receive_policies().snapshot_all().await?)
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::identity::DeviceKeyPort for PersistenceDeviceKeys {
-    async fn save_bundle(
-        &self,
-        authorization: &coland_storage::DeviceRevocationGateSelector,
-        payload: Value,
-    ) -> crate::ServiceResult<()> {
-        self.0.device_keys().put(authorization, payload).await?;
-        Ok(())
-    }
-
-    async fn bundle(&self, actor_id: &str, device_id: &str) -> crate::ServiceResult<Option<Value>> {
-        Ok(self.0.device_keys().get(actor_id, device_id).await?)
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::identity::OneTimeKeyPort for PersistenceOneTimeKeys {
-    async fn save_keys(
-        &self,
-        authorization: &coland_storage::DeviceRevocationGateSelector,
-        keys: Vec<Value>,
-    ) -> crate::ServiceResult<()> {
-        self.0.one_time_keys().put(authorization, keys).await?;
-        Ok(())
-    }
-
-    async fn claim_key(
-        &self,
-        actor_id: &str,
-        device_id: &str,
-    ) -> crate::ServiceResult<Option<Value>> {
-        Ok(self.0.one_time_keys().claim(actor_id, device_id).await?)
     }
 }
 
@@ -1858,7 +1820,6 @@ impl crate::identity::DidDocumentPort for PersistenceDidDocuments {
 pub struct PersistenceIdentityServices {
     pub identity: IdentityService,
     pub account_data: AccountDataService,
-    pub key_material: KeyMaterialService,
     pub consent: ConsentService,
     pub contact: ContactService,
     pub agent_pairing: AgentPairingService,
@@ -1890,10 +1851,6 @@ pub fn build_persistence_identity_services(
         account_data: AccountDataService::new(Arc::new(PersistenceAccountData(
             persistence.clone(),
         ))),
-        key_material: KeyMaterialService::new(
-            Arc::new(PersistenceDeviceKeys(persistence.clone())),
-            Arc::new(PersistenceOneTimeKeys(persistence.clone())),
-        ),
         consent: ConsentService::new(Arc::new(PersistenceMimiConsentCorrelations(
             persistence.clone(),
         ))),

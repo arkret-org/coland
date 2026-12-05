@@ -2205,6 +2205,10 @@ pub(super) async fn prepare_control_source(
     let transactional_origin = matches!(
         event.kind,
         arkret_wire::EventKind::AgentKeyAuthorize
+            | arkret_wire::EventKind::AgentKeyRevoke
+            | arkret_wire::EventKind::SelfAgentPause
+            | arkret_wire::EventKind::SelfAgentResume
+            | arkret_wire::EventKind::SelfAgentDeactivate
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
     );

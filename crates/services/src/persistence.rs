@@ -323,12 +323,13 @@ impl PersistenceHandle {
         acceptor: &arkret_wire::DidCoreId,
         quota: &arkret_wire::NewSourceQuotaConstraints,
         prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
+        retry: Option<(&coland_storage::IdempotencyRecord, &coland_storage::IdempotencyRecord)>,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
     > {
         self.persistence
             .consent_current()
-            .native_command(holder, context, command, acceptor, quota, prepared)
+            .native_command_with_retry(holder, context, command, acceptor, quota, prepared, retry)
             .await
     }
     pub async fn consent_private_command_prepared(

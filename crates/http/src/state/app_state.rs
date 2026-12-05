@@ -1739,6 +1739,16 @@ impl AppState {
             .realm_join_bootstrap_rate_limited(realm_id, applicant_account_id)
     }
 
+    pub fn consent_request_rate_limited(&self, actor: &arkret_wire::ActorId) -> bool {
+        let policy = &self.config().rate_limiter;
+        self.runtime_guards.consent_request_rate_limited(
+            actor,
+            policy.max_request_count,
+            chrono::Duration::from_std(policy.window)
+                .unwrap_or_else(|_| chrono::Duration::seconds(60)),
+        )
+    }
+
     pub fn peer_device_lookup_rate_limited(&self, keys: &[String]) -> bool {
         let policy = &self.config().rate_limiter;
         self.runtime_guards.peer_device_lookup_rate_limited(

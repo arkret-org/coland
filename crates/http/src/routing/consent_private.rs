@@ -1,7 +1,11 @@
 //! Hosting-side private PCR proxy. No credential crosses the Station boundary.
 
 use arkret_models_collaboration::consent_private::*;
-use arkret_wire::AccountId;
+use arkret_models_collaboration::consent_operations::{
+    ConsentRequestResponseBody, PeerConsentRequestBody,
+};
+use arkret_wire::{AccountId, ActorId, ServiceOperationId};
+use coland_storage::IdempotencyRecord;
 use coland_http::error::AppError;
 use coland_services::identity::SessionIdentityState;
 use salvo::prelude::*;
@@ -18,9 +22,143 @@ fn unavailable(error: impl std::fmt::Display) -> AppError {
 
 pub(super) fn peer_router() -> Router {
     Router::with_path("consent")
+        .push(Router::with_path("request").post(peer_request))
         .push(Router::with_path("proxy").post(peer_proxy))
         .push(Router::with_path("effects").post(peer_effects))
 }
+pub(in crate::routing) fn request_key(req: &Request) -> Result<String, AppError> {
+    let mut headers = req.headers().get_all("idempotency-key").iter();
+    let key = headers.next().and_then(|value| value.to_str().ok());
+    match key {
+        Some(key) if !key.is_empty() && key.len() <= 128 && headers.next().is_none() => {
+            Ok(key.to_owned())
+        }
+        _ => Err(invalid("exactly one Consent request Idempotency-Key is required")),
+    }
+}
+
+#[salvo::handler]
+#[tracing::instrument(skip_all, fields(op = "ak.peer.consent.command.request.v1"))]
+async fn peer_request(depot: &mut Depot, req: &mut Request) -> JsonResult<ConsentRequestResponseBody> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let peer = super::events::peer::authenticated_peer_context(state, req, true).await?;
+    let key = request_key(req)?;
+    let bytes = req.payload().await.map_err(invalid)?;
+    if bytes.len() > 65_536 {
+        return Err(invalid("Consent request exceeds 64 KiB"));
+    }
+    let body: PeerConsentRequestBody = serde_json::from_slice(bytes).map_err(invalid)?;
+    body.request().validate().map_err(invalid)?;
+    let requester = body.requester_actor_id.as_account_id();
+    if requester.is_none_or(|source| source.station_id != peer.source_service_id)
+        || body.holder_account_id.station_id != state.service_core_id()
+    {
+        return Err(AppError::capability_denied("Consent peer source or destination does not match"));
+    }
+    request(state, ServiceOperationId::PeerConsentCommandRequestV1, body, key).await
+}
+
+/// The exact sender's key is recorded before any side effects. A pending
+/// record allows an interrupted delivery to resume with the same stable key.
+pub(in crate::routing) async fn request(
+    state: &AppState,
+    operation_id: ServiceOperationId,
+    body: PeerConsentRequestBody,
+    idempotency_key: String,
+) -> JsonResult<ConsentRequestResponseBody> {
+    let request_bytes = arkret_canonical::canonical_json_bytes(&body).map_err(invalid)?;
+    let request_hash = arkret_canonical::sha256_digest(&request_bytes);
+    let actor = &body.requester_actor_id;
+    let operation = operation_id.as_str();
+    let store = state.persistence();
+    let accepted = ConsentRequestResponseBody::accepted();
+    let existing = store.scoped_idempotency_record(actor, operation, &idempotency_key)
+        .await.map_err(unavailable)?;
+    let pending = match existing {
+        Some(record) => record,
+        None => {
+            // Admit by the authenticated origin before creating durable rows
+            // or scheduling traffic. Existing identical retries spend no new quota.
+            if operation_id == ServiceOperationId::SelfConsentCommandRequestV1
+                && state.consent_request_rate_limited(actor)
+            {
+                return json_ok(accepted);
+            }
+            let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+            store.record_idempotency(&IdempotencyRecord {
+                authenticated_actor: actor.clone(),
+                operation_id: operation.to_owned(),
+                idempotency_key: idempotency_key.clone(),
+                request_hash: request_hash.clone(),
+                response_status: 202,
+                response_body: serde_json::to_value(accepted).map_err(invalid)?,
+                created_at: now,
+                expires_at: now + chrono::Duration::days(1),
+            }).await.map_err(unavailable)?;
+            store.scoped_idempotency_record(actor, operation, &idempotency_key)
+                .await.map_err(unavailable)?
+                .ok_or_else(|| unavailable("Consent retry record unavailable"))?
+        }
+    };
+    if pending.request_hash != request_hash {
+        return Err(AppError::conflict("Consent request key has another canonical intent")
+            .with_wire_code("duplicate_conflict"));
+    }
+    if pending.response_status == 200 {
+        return json_ok(accepted);
+    }
+    let completed = IdempotencyRecord { response_status: 200, ..pending.clone() };
+    let result = if body.holder_account_id.station_id == state.service_core_id() {
+        admit_local_request(state, body, &pending, &completed).await
+    } else {
+        let hop_key = arkret_canonical::canonical_sha256(&(actor, &idempotency_key)).map_err(invalid)?;
+        super::federation::outbox::enqueue_outbound_with_lane(
+            state,
+            None,
+            body.holder_account_id.station_id.as_str(),
+            "/_arkret/peer/consent/request",
+            &hop_key,
+            std::str::from_utf8(&request_bytes).map_err(invalid)?,
+            None,
+        ).await.map(|_| ()).map_err(unavailable)
+    };
+    if result.is_ok() {
+        store.complete_idempotency_reservation(&pending, &completed).await.map_err(unavailable)?;
+    } else {
+        tracing::debug!("Consent request admission deferred without disclosure");
+    }
+    json_ok(accepted)
+}
+
+async fn admit_local_request(
+    state: &AppState,
+    body: PeerConsentRequestBody,
+    pending: &IdempotencyRecord,
+    completed: &IdempotencyRecord,
+) -> Result<(), AppError> {
+    let request = body.request();
+    let origin = state.persistence()
+        .principal_resolution_by_account_id(&request.holder_account_id)
+        .await.map_err(unavailable)?;
+    if origin.is_none() {
+        return Ok(());
+    }
+    let holder = &request.holder_account_id;
+    let context = ConsentPrivateContext::Station(ConsentPrivateStationContext {
+        kind: ConsentPrivateStationContextKind::Station,
+        actor_id: ActorId::service(state.service_core_id()),
+    });
+    let command = ConsentPrivateCommand::Request(ConsentPrivateRequestCommand {
+        kind: ConsentPrivateRequestCommandKind::Request,
+        body: ConsentPrivateRequestBody {
+            requester_actor_id: body.requester_actor_id,
+            request: request.clone(),
+        },
+    });
+    execute_with_retry(state, holder, context, command, Some((pending, completed))).await?;
+    Ok(())
+}
+
 fn quota(state: &AppState) -> arkret_wire::NewSourceQuotaConstraints {
     state
         .config()
@@ -125,6 +263,16 @@ pub(crate) async fn execute(
     context: ConsentPrivateContext,
     command: ConsentPrivateCommand,
 ) -> Result<ConsentPrivateCommandResponseBody, AppError> {
+    execute_with_retry(state, holder, context, command, None).await
+}
+
+async fn execute_with_retry(
+    state: &AppState,
+    holder: &AccountId,
+    context: ConsentPrivateContext,
+    command: ConsentPrivateCommand,
+    retry: Option<(&IdempotencyRecord, &IdempotencyRecord)>,
+) -> Result<ConsentPrivateCommandResponseBody, AppError> {
     if holder.station_id != state.service_core_id() {
         return Err(invalid(
             "only the holder hosting Station may originate a private proxy",
@@ -151,6 +299,7 @@ pub(crate) async fn execute(
                 &state.service_core_id(),
                 &quota(state),
                 prepared.as_ref(),
+                retry,
             )
             .await
             .map_err(unavailable);

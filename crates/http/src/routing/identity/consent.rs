@@ -108,32 +108,21 @@ async fn request_consent(
             "Consent requester differs from its authenticated Account",
         ));
     }
-    // The self route is Station-local. Remote or unknown holders receive the
-    // same opaque result as quota, policy and successful queue admission.
-    if body.holder_account_id.station_id != state.service_core_id() {
-        return json_ok(ConsentRequestResponseBody::accepted());
+    if requester.station_id != state.service_core_id() {
+        return Err(AppError::unauthenticated("Consent requester is not hosted here"));
     }
-    use arkret_models_collaboration::consent_private::*;
-    let result = crate::routing::consent_private::execute(
+    let idempotency_key = crate::routing::consent_private::request_key(req)?;
+    crate::routing::consent_private::request(
         state,
-        &body.holder_account_id,
-        ConsentPrivateContext::Station(ConsentPrivateStationContext {
-            kind: ConsentPrivateStationContextKind::Station,
-            actor_id: arkret_wire::ActorId::service(state.service_core_id()),
-        }),
-        ConsentPrivateCommand::Request(ConsentPrivateRequestCommand {
-            kind: ConsentPrivateRequestCommandKind::Request,
-            body: ConsentPrivateRequestBody {
-                requester_actor_id: actor,
-                request: body.clone(),
-            },
-        }),
+        arkret_wire::ServiceOperationId::SelfConsentCommandRequestV1,
+        arkret_models_collaboration::consent_operations::PeerConsentRequestBody {
+            requester_actor_id: actor,
+            holder_account_id: body.holder_account_id,
+            consent_scope: body.consent_scope,
+        },
+        idempotency_key,
     )
-    .await;
-    if result.is_err() {
-        tracing::debug!("Consent request admission deferred without disclosure");
-    }
-    json_ok(ConsentRequestResponseBody::accepted())
+    .await
 }
 
 pub(crate) fn consent_error(error: coland_services::ServiceError) -> AppError {

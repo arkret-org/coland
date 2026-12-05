@@ -344,10 +344,19 @@ pub(crate) async fn execute_native(
     acceptor: &DidCoreId,
     quota: &NewSourceQuotaConstraints,
     prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
+    retry: Option<(&coland_storage::IdempotencyRecord, &coland_storage::IdempotencyRecord)>,
 ) -> Result<ConsentPrivateCommandResponseBody, PgTransactionError> {
     command
         .validate_context(holder, context, acceptor)
         .map_err(invalid)?;
+    if let Some((pending, completed)) = retry
+        && !crate::idempotency::complete_reservation_in_connection(conn, pending, completed).await?
+    {
+        return Ok(ConsentPrivateCommandResponseBody::Request(ConsentPrivateRequestResponseBody {
+            kind: ConsentPrivateRequestOutcomeKind::Request,
+            body: arkret_models_collaboration::consent_operations::ConsentRequestResponseBody::accepted(),
+        }));
+    }
     let cut = crate::pcr_private_authority::lock_holder(conn, holder, Some(acceptor)).await?;
     if !cut.governance_for(holder, &cut.realm_id)?.is_human() || holder.station_id != *acceptor {
         return Err(invalid("native Human command requires its account Station").into());

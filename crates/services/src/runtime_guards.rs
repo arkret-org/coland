@@ -40,6 +40,7 @@ struct RuntimeGuards {
     device_pairing_handoffs: Mutex<BTreeMap<String, WindowRecord>>,
     key_backup_downloads: Mutex<BTreeMap<String, WindowRecord>>,
     peer_device_lookups: Mutex<BTreeMap<String, WindowRecord>>,
+    consent_requests: Mutex<BTreeMap<String, WindowRecord>>,
 }
 
 #[derive(Clone, Copy)]
@@ -57,12 +58,20 @@ impl Default for RuntimeGuardService {
                 device_pairing_handoffs: Mutex::new(BTreeMap::new()),
                 key_backup_downloads: Mutex::new(BTreeMap::new()),
                 peer_device_lookups: Mutex::new(BTreeMap::new()),
+                consent_requests: Mutex::new(BTreeMap::new()),
             }),
         }
     }
 }
 
 impl RuntimeGuardService {
+    pub fn consent_request_rate_limited(&self, actor: &arkret_wire::ActorId, limit: u32, window: Duration) -> bool {
+        let now = Utc::now();
+        let mut records = self.inner.consent_requests.lock();
+        prune_window_records(&mut records, now - window);
+        record_window_attempt(&mut records, actor.to_string(), now, window, 32_768) > limit
+    }
+
     pub fn peer_device_lookup_rate_limited(
         &self,
         keys: &[String],

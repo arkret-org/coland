@@ -406,38 +406,8 @@ impl IdempotencyStore for PgIdempotencyStore {
         expected: &IdempotencyRecord,
         completed: &IdempotencyRecord,
     ) -> PersistenceResult<bool> {
-        if expected.authenticated_actor != completed.authenticated_actor
-            || expected.operation_id != completed.operation_id
-            || expected.idempotency_key != completed.idempotency_key
-        {
-            return Ok(false);
-        }
-        let mut conn = crate::pg_db(&self.pool);
-        let actor_key = actor_key(&expected.authenticated_actor)?;
-        sql_query(
-            "UPDATE idempotency_keys SET request_hash = $9, response_status = $10, \
-             response_body = $11, created_at = $12, expires_at = $13 \
-             WHERE actor_key = $1 AND operation_id = $2 AND idempotency_key = $3 \
-             AND request_hash = $4 AND response_status = $5 AND response_body = $6 \
-             AND created_at = $7 AND expires_at = $8",
-        )
-        .bind::<Text, _>(&actor_key)
-        .bind::<Text, _>(&expected.operation_id)
-        .bind::<Text, _>(&expected.idempotency_key)
-        .bind::<Text, _>(&expected.request_hash)
-        .bind::<Integer, _>(expected.response_status)
-        .bind::<Jsonb, _>(&expected.response_body)
-        .bind::<Timestamptz, _>(expected.created_at)
-        .bind::<Timestamptz, _>(expected.expires_at)
-        .bind::<Text, _>(&completed.request_hash)
-        .bind::<Integer, _>(completed.response_status)
-        .bind::<Jsonb, _>(&completed.response_body)
-        .bind::<Timestamptz, _>(completed.created_at)
-        .bind::<Timestamptz, _>(completed.expires_at)
-        .execute(&mut conn)
-        .await
-        .map(|affected| affected == 1)
-        .map_err(crate::persistence_query_error)
+        let mut conn = pg_conn(&self.pool).await?;
+        complete_reservation_in_connection(&mut conn, expected, completed).await
     }
 
     async fn prune_expired(&self, now: chrono::DateTime<Utc>) -> PersistenceResult<usize> {
@@ -448,6 +418,44 @@ impl IdempotencyStore for PgIdempotencyStore {
             .await
             .map_err(PersistenceError::database)
     }
+}
+
+pub(crate) async fn complete_reservation_in_connection(
+    conn: &mut diesel_async::AsyncPgConnection,
+    expected: &IdempotencyRecord,
+    completed: &IdempotencyRecord,
+) -> PersistenceResult<bool> {
+    if expected.authenticated_actor != completed.authenticated_actor
+        || expected.operation_id != completed.operation_id
+        || expected.idempotency_key != completed.idempotency_key
+    {
+        return Ok(false);
+    }
+    let actor_key = actor_key(&expected.authenticated_actor)?;
+    sql_query(
+        "UPDATE idempotency_keys SET request_hash = $9, response_status = $10, \
+         response_body = $11, created_at = $12, expires_at = $13 \
+         WHERE actor_key = $1 AND operation_id = $2 AND idempotency_key = $3 \
+         AND request_hash = $4 AND response_status = $5 AND response_body = $6 \
+         AND created_at = $7 AND expires_at = $8",
+    )
+    .bind::<Text, _>(&actor_key)
+    .bind::<Text, _>(&expected.operation_id)
+    .bind::<Text, _>(&expected.idempotency_key)
+    .bind::<Text, _>(&expected.request_hash)
+    .bind::<Integer, _>(expected.response_status)
+    .bind::<Jsonb, _>(&expected.response_body)
+    .bind::<Timestamptz, _>(expected.created_at)
+    .bind::<Timestamptz, _>(expected.expires_at)
+    .bind::<Text, _>(&completed.request_hash)
+    .bind::<Integer, _>(completed.response_status)
+    .bind::<Jsonb, _>(&completed.response_body)
+    .bind::<Timestamptz, _>(completed.created_at)
+    .bind::<Timestamptz, _>(completed.expires_at)
+    .execute(conn)
+    .await
+    .map(|affected| affected == 1)
+    .map_err(crate::persistence_query_error)
 }
 
 #[cfg(test)]

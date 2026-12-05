@@ -169,12 +169,26 @@ pub trait ConsentCurrentStore: Send + Sync {
     }
     async fn native_command(
         &self,
+        holder: &AccountId,
+        context: &arkret_models_collaboration::consent_private::ConsentPrivateContext,
+        command: &arkret_models_collaboration::consent_private::ConsentPrivateCommand,
+        acceptor: &arkret_wire::DidCoreId,
+        quota: &arkret_wire::NewSourceQuotaConstraints,
+        prepared: Option<&PreparedPrivateInviteDelivery>,
+    ) -> PersistenceResult<
+        arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
+    > {
+        self.native_command_with_retry(holder, context, command, acceptor, quota, prepared, None).await
+    }
+    async fn native_command_with_retry(
+        &self,
         _holder: &AccountId,
         _context: &arkret_models_collaboration::consent_private::ConsentPrivateContext,
         _command: &arkret_models_collaboration::consent_private::ConsentPrivateCommand,
         _acceptor: &arkret_wire::DidCoreId,
         _quota: &arkret_wire::NewSourceQuotaConstraints,
         _prepared: Option<&PreparedPrivateInviteDelivery>,
+        _retry: Option<(&crate::IdempotencyRecord, &crate::IdempotencyRecord)>,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
     > {

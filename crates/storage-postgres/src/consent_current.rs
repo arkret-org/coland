@@ -453,7 +453,7 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
     ) -> PersistenceResult<()> {
         crate::consent_private_cuts::observe(self, request, outcome).await
     }
-    async fn native_command(
+    async fn native_command_with_retry(
         &self,
         holder: &AccountId,
         context: &arkret_models_collaboration::consent_private::ConsentPrivateContext,
@@ -461,13 +461,14 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
         acceptor: &arkret_wire::DidCoreId,
         quota: &arkret_wire::NewSourceQuotaConstraints,
         prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
+        retry: Option<(&coland_storage::IdempotencyRecord, &coland_storage::IdempotencyRecord)>,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
     > {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::consent_private_commands::execute_native(
-                conn, holder, context, command, acceptor, quota, prepared,
+                conn, holder, context, command, acceptor, quota, prepared, retry,
             )
             .await
         })

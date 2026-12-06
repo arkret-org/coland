@@ -626,7 +626,6 @@ mod tests {
             TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
             ServiceKind::Station,
             vec![
-                "ak.operation_bundle.station.describe.v1".to_owned(),
                 "ak.operation_bundle.station.http_core_current.v1".to_owned(),
             ],
             vec![arkret_models_discovery::TransportBinding::HttpJson {
@@ -659,7 +658,6 @@ mod tests {
             TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
             ServiceKind::Station,
             vec![
-                "ak.operation_bundle.station.describe.v1".to_owned(),
                 "ak.operation_bundle.station.http_core_current.v1".to_owned(),
             ],
             vec![arkret_models_discovery::TransportBinding::HttpJson {

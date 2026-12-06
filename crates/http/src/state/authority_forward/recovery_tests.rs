@@ -1015,12 +1015,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         http_json_base_url: base,
         trust_domain: governor_state.config().trust_domain.clone(),
         protocol_version: arkret_wire::PROTOCOL_VERSION.into(),
-        supported_operation_bundles: vec![
-            arkret_wire::role_describe_bundle_descriptor(arkret_wire::ServiceKind::Station)
-                .unwrap()
-                .operation_bundle_id
-                .into(),
-        ],
+        supported_operation_bundles: Vec::new(),
     };
     origin.test_install_service_route_fetcher(Arc::new(VerifiedSourceRoute(
         VerifiedRouteCandidate {
@@ -1743,12 +1738,7 @@ async fn accepted_own_opening_join_without_anchor_uses_original_peer_fact_then_s
         http_json_base_url: base,
         trust_domain: governor_state.config().trust_domain.clone(),
         protocol_version: arkret_wire::PROTOCOL_VERSION.into(),
-        supported_operation_bundles: vec![
-            arkret_wire::role_describe_bundle_descriptor(arkret_wire::ServiceKind::Station)
-                .unwrap()
-                .operation_bundle_id
-                .into(),
-        ],
+        supported_operation_bundles: Vec::new(),
     };
     origin.test_install_service_route_fetcher(Arc::new(VerifiedSourceRoute(
         VerifiedRouteCandidate {
@@ -2655,12 +2645,7 @@ fn accepted_own_leave_scenario(
             http_json_base_url: base,
             trust_domain: governor_state.config().trust_domain.clone(),
             protocol_version: arkret_wire::PROTOCOL_VERSION.into(),
-            supported_operation_bundles: vec![
-                arkret_wire::role_describe_bundle_descriptor(arkret_wire::ServiceKind::Station)
-                    .unwrap()
-                    .operation_bundle_id
-                    .into(),
-            ],
+            supported_operation_bundles: Vec::new(),
         };
         origin.test_install_service_route_fetcher(Arc::new(VerifiedSourceRoute(
             VerifiedRouteCandidate {

@@ -104,12 +104,7 @@ async fn install_verified_route(sender: &AppState, recipient: &AppState) {
         http_json_base_url: recipient.config().public_base_url.clone(),
         trust_domain: recipient.config().trust_domain.clone(),
         protocol_version: arkret_wire::PROTOCOL_VERSION.into(),
-        supported_operation_bundles: vec![
-            arkret_wire::role_describe_bundle_descriptor(arkret_wire::ServiceKind::Station)
-                .unwrap()
-                .operation_bundle_id
-                .into(),
-        ],
+        supported_operation_bundles: Vec::new(),
     };
     sender.test_install_service_route_fetcher(Arc::new(VerifiedSourceRoute(
         VerifiedRouteCandidate {

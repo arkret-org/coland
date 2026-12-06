@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use super::*;
 
 pub(crate) const IDENTITY_REGISTRY_OPERATION_BUNDLES: &[&str] = &[
-    arkret_wire::OperationBundleDescriptor::IDENTITY_REGISTRY_DESCRIBE_V1,
     arkret_wire::OperationBundleDescriptor::IDENTITY_REGISTRY_HTTP_CORE_V1,
 ];
 
@@ -302,7 +301,7 @@ pub(crate) async fn identity_log(
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<IdentityLogListResponseBody> {
-    use super::super::collection_cursor;
+    use crate::routing::collection_cursor;
     #[derive(serde::Serialize, serde::Deserialize)]
     struct LogPosition {
         sequence: u64,
@@ -413,7 +412,7 @@ pub(crate) async fn identity_receipts(
     if validate_did(&did).is_err() {
         return Err(AppError::param_invalid("invalid did"));
     }
-    super::super::collection_cursor::limit(req)?;
+    crate::routing::collection_cursor::limit(req)?;
     if req
         .query::<String>("version_id")
         .is_some_and(|id| id.is_empty() || id.starts_with("ak:"))
@@ -422,7 +421,7 @@ pub(crate) async fn identity_receipts(
     }
     if let Some(cursor) = req.query::<String>("cursor") {
         arkret_server::CursorAuthority::decode_stream(&cursor)
-            .map_err(super::super::collection_cursor::cursor_error)?;
+            .map_err(crate::routing::collection_cursor::cursor_error)?;
         // This registry has no retained public witness receipts to issue a cursor for.
         return Err(crate::app_error!(
             CursorIntegrityInvalid,

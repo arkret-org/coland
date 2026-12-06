@@ -6,7 +6,7 @@
 //!   events. Powered by the exact durable accepted current rows and their original Events/Commits.
 use arkret_identifiers::RealmId;
 use arkret_models_collaboration::governance::realm_governance::{
-    RealmLinkList, RealmLinkListQuery,
+    RealmLinkList, RealmLinkListQuery, RealmLinkListQueryError, RealmLinkPage,
 };
 use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, guarded_json_ok};
@@ -35,17 +35,56 @@ pub(crate) async fn list_realm_links(
     realm_id: PathParam<String>,
     direction: QueryParam<String, false>,
     allowed_link_kinds: QueryParam<String, false>,
+    cursor: QueryParam<String, false>,
+    limit: QueryParam<u16, false>,
     depot: &mut Depot,
     req: &mut Request,
-) -> GuardedJsonResult<RealmLinkList> {
+) -> GuardedJsonResult<RealmLinkPage> {
     let session = {
         let state = depot.get_typed::<AppState>().expect("state injected");
         aa.authenticated_session(state, req).await?
     };
     // Extractors describe the HTTP parameters; validation retains all raw pairs.
-    let _ = (direction, allowed_link_kinds);
+    let _ = (direction, allowed_link_kinds, cursor, limit);
     let query = realm_link_query(req)?;
-    list_realm_links_impl(session, realm_id, query, depot).await
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let subject =
+        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
+    let realm = RealmId::new(realm_id.into_inner())
+        .map_err(|error| AppError::param_invalid(format!("realm_id: {error}")))?;
+    let allow = allowed_kinds(&query);
+    let page = super::navigation_page::NavigationPage::resolve(
+        state,
+        &session,
+        &subject,
+        &serde_json::json!({"operation":"ak.self.realm_link.read.list.v1","realm_id":realm,
+            "direction":query.direction,"allowed_link_kinds":allow}),
+        query.cursor.as_ref().map(arkret_wire::Cursor::as_str),
+        query.limit,
+    )
+    .await?;
+    let full = read_links(state, &realm, &subject, query.direction, allow.as_deref()).await?;
+    let (links, next_cursor) = page
+        .select(state, &session, full.links.clone(), |row| {
+            vec![
+                row.target_realm_id.to_string(),
+                row.link_kind.as_str().to_owned(),
+                row.realm_id.to_string(),
+            ]
+        })
+        .await?;
+    let output = RealmLinkPage {
+        realm_id: realm,
+        direction: full.direction,
+        links,
+        has_more: next_cursor.is_some(),
+        next_cursor,
+    };
+    output
+        .validate()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let guard = link_guard(state, &session, full, allow).await?;
+    guarded_json_ok(output, guard)
 }
 
 #[endpoint(
@@ -65,55 +104,75 @@ pub(crate) async fn admin_list_realm_links(
     let session = admin.session()?;
     let _ = (direction, allowed_link_kinds);
     let query = realm_link_query(req)?;
-    list_realm_links_impl(session, realm_id, query, depot).await
+    if query.cursor.is_some() || query.limit.is_some() {
+        return Err(crate::app_error!(
+            QueryInvalid,
+            "the administrative read does not accept pagination parameters"
+        ));
+    }
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let subject =
+        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
+    let realm = RealmId::new(realm_id.into_inner())
+        .map_err(|error| AppError::param_invalid(format!("realm_id: {error}")))?;
+    let allow = allowed_kinds(&query);
+    let result = read_links(state, &realm, &subject, query.direction, allow.as_deref()).await?;
+    let guard = link_guard(state, &session, result.clone(), allow).await?;
+    guarded_json_ok(result, guard)
 }
 
 fn realm_link_query(req: &Request) -> Result<RealmLinkListQuery, AppError> {
     RealmLinkListQuery::from_query_pairs(url::form_urlencoded::parse(
         req.uri().query().unwrap_or_default().as_bytes(),
     ))
-    .map_err(|error| crate::app_error!(QueryInvalid, error.to_string()))
+    .map_err(|error| match error {
+        RealmLinkListQueryError::InvalidCursor => AppError::param_invalid(error.to_string())
+            .with_reason_code(arkret_wire::ReasonCode::INVALID_CURSOR),
+        _ => crate::app_error!(QueryInvalid, error.to_string()),
+    })
 }
 
-/// Administrative role does not grant access to private Realm contents.
-async fn list_realm_links_impl(
-    session: coland_services::identity::SessionIdentityState,
-    realm_id: PathParam<String>,
-    query: RealmLinkListQuery,
-    depot: &mut Depot,
-) -> GuardedJsonResult<RealmLinkList> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let actor =
-        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
-    let realm_id = RealmId::new(realm_id.into_inner())
-        .map_err(|e| AppError::param_invalid(format!("realm_id: {e}")))?;
-    let allow: Option<Vec<String>> = query
-        .allowed_link_kinds
-        .as_ref()
-        .map(|kinds| kinds.iter().map(|kind| kind.as_str().to_owned()).collect());
+fn allowed_kinds(query: &RealmLinkListQuery) -> Option<Vec<String>> {
+    query.allowed_link_kinds.as_ref().map(|kinds| {
+        let mut names = kinds
+            .iter()
+            .map(|kind| kind.as_str().to_owned())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names.dedup();
+        names
+    })
+}
 
-    let list = state
+async fn read_links(
+    state: &AppState,
+    realm: &RealmId,
+    actor: &arkret_wire::ActorId,
+    direction: arkret_models_collaboration::governance::realm_governance::RealmLinkDirection,
+    allow: Option<&[String]>,
+) -> Result<RealmLinkList, AppError> {
+    state
         .persistence()
-        .accepted_realm_links(
-            &realm_id,
-            &actor,
-            &state.service_core_id(),
-            query.direction,
-            allow.as_deref(),
-        )
+        .accepted_realm_links(realm, actor, &state.service_core_id(), direction, allow)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| AppError::not_found("not found"))?;
+        .ok_or_else(|| AppError::not_found("not found"))
+}
+
+async fn link_guard(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    list: RealmLinkList,
+    allow: Option<Vec<String>>,
+) -> Result<Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>, AppError> {
     let input = coland_storage::AccountContentDeliveryInput {
-        realms: std::iter::once(realm_id)
+        realms: std::iter::once(list.realm_id.clone())
             .chain(list.links.iter().map(|link| link.realm_id.clone()))
             .collect(),
-        realm_link_reads: vec![(list.clone(), allow)],
+        realm_link_reads: vec![(list, allow)],
         ..Default::default()
     };
-    let guard =
-        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-    guarded_json_ok(list, guard)
+    crate::routing::events::sync::content_delivery_guard(state, session, &input).await
 }
 
 #[cfg(test)]

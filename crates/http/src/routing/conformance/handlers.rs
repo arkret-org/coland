@@ -21,7 +21,7 @@
 //! Reject paths (`vector_id` starts with `reject_`) return HTTP 4xx with
 //! `error.code` in the documented set:
 //!   - `schema_violation` / `invalid_canonical_json` / `invalid_encoding` for /encode
-//!   - `hlc_logical_overflow` for /hlc-merge
+//!   - `temporarily_unavailable` with reason `hlc_logical_overflow` for /hlc-merge
 //!
 //! When the conformance namespace is disabled at build/runtime, every route
 //! returns `404 not_found` so the cotest probe stays in its accepted status
@@ -330,12 +330,11 @@ pub async fn hlc_merge(body: JsonBody<HlcMergeVectorRequest>) -> JsonResult<HlcM
     let body = body.into_inner();
     let vector = body.vector_id.as_str();
     if vector.contains("logical_overflow") {
-        // error-code-registry.json binds `hlc_logical_overflow` to 503; the
-        // registry-derived status renders verbatim, no handler-side override.
         return Err(crate::app_error!(
-            HlcLogicalOverflow,
+            TemporarilyUnavailable,
             "vector requests logical-counter overflow reject",
-        ));
+        )
+        .with_reason_code(arkret_wire::ReasonCode::HLC_LOGICAL_OVERFLOW));
     }
     let clocks: Vec<(String, String, Value)> = body
         .clocks

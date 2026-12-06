@@ -20,6 +20,8 @@ pub(crate) mod session_budget;
 // G3.S1: MLS lifecycle (KeyPackage claim, Welcome to-device, commit_epoch).
 pub(crate) mod mls;
 pub(crate) mod organizations;
+mod collection_cursor;
+mod navigation_page;
 pub(crate) mod realms;
 pub(crate) mod spaces;
 pub(crate) mod system;

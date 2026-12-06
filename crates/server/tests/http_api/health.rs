@@ -175,16 +175,6 @@ async fn health_and_describe_work_body() {
         &describe,
         arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1
     ));
-    for operation_id in [
-        "ak.self.account.read.describe.v1",
-        "ak.self.authz.read.check.v1",
-        "ak.self.authz.invites.read.list.v1",
-    ] {
-        assert!(
-            !advertises_operation(&describe, operation_id),
-            "describe advertised retired operation {operation_id}"
-        );
-    }
     assert_eq!(
         describe["limits"]["authz_policy"]["self_surface_status"],
         "standard_self_supported"

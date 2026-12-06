@@ -163,7 +163,7 @@ pub(crate) async fn issue_native_unlock(
             let issued:RealmActorBackupUnlockChallenge=serde_json::from_value(existing.challenge).map_err(unavailable)?;
             issued.validate_at(chrono::Utc::now()).map_err(unavailable)?;
             let original_request=RealmActorBackupIssueUnlockChallengeRequestBody{
-                request_id:arkret_wire::Base64UrlString::new(issued.request_id.to_string()).map_err(unavailable)?,
+                request_id:issued.request_id.clone(),
                 kind:issued.kind.clone(),purpose:issued.purpose.clone(),realm_actor_id:issued.realm_actor_id.clone(),
                 effective_scope:issued.effective_scope.clone(),envelope_digest:issued.envelope_digest.clone(),
             };
@@ -184,7 +184,7 @@ pub(crate) async fn issue_native_unlock(
         let challenge=RealmActorBackupUnlockChallenge{
             challenge_id:random()?,challenge:random()?,operation:arkret_models_crypto::RealmActorBackupUnlockChallengeOperation::Value,
             backup_id:id.clone(),audience:arkret_wire::NonEmptyString::new(audience.to_owned()).map_err(unavailable)?,service_id:service_id.clone(),
-            request_id:arkret_wire::NonEmptyString::new(request.request_id.to_string()).map_err(unavailable)?,issued_at:now,expires_at:now+chrono::Duration::seconds(300),
+            request_id:request.request_id.clone(),issued_at:now,expires_at:now+chrono::Duration::seconds(300),
             series_id:backup.series_id,ciphertext_digest:backup.ciphertext_digest,kind:request.kind.clone(),purpose:request.purpose.clone(),
             realm_actor_id:request.realm_actor_id.clone(),effective_scope:request.effective_scope.clone(),manager_ref,recovery_ref,
             recipient_ref:source.admission.recipient_ref,requesting_device_id,device_authorize_event_id,device_generation,envelope_digest:request.envelope_digest.clone(),

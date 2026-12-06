@@ -285,6 +285,35 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         let withheld = client.committed_event_get(&changed.authority_commit.event.event_id).await.unwrap();
         assert!(matches!(withheld, arkret_wire::CommittedEventView::Withheld(_)));
         assert_eq!(withheld.commit().commit_id, changed.authority_commit.commit.commit_id);
+
+        // A bounded read retains the original authorized link set and binds
+        // continuation to the exact direction/filter of its first page.
+        let mirror = Box::pin(next(
+            &session, &fixture, &changed.authority_commit, EventKind::RealmLink,
+            json!({"target_realm_id":hidden,"link_kind":"mirror_of","status":"active"}),
+        )).await;
+        let _split = Box::pin(next(
+            &session, &fixture, &mirror.authority_commit, EventKind::RealmLink,
+            json!({"target_realm_id":hidden,"link_kind":"split_from","status":"active"}),
+        )).await;
+        let mut query = arkret_models_collaboration::governance::realm_governance::RealmLinkListQuery {
+            direction: RealmLinkDirection::Outbound,
+            limit: Some(1),
+            ..Default::default()
+        };
+        let first = client.realm_links_page(&realm, &query).await.unwrap();
+        assert!(first.has_more);
+        assert_eq!(first.links.len(), 1);
+        query.cursor = first.next_cursor;
+        let second = client.realm_links_page(&realm, &query).await.unwrap();
+        assert!(!second.has_more);
+        assert_eq!(second.links.len(), 1);
+        assert_ne!(first.links[0].link_kind, second.links[0].link_kind);
+        let assembled = client.realm_links_list(&realm, RealmLinkDirection::Outbound, None).await.unwrap();
+        assert_eq!(assembled.links, [first.links, second.links].concat());
+        query.direction = RealmLinkDirection::Both;
+        let mismatch = client.realm_links_page(&realm, &query).await.unwrap_err();
+        assert!(matches!(mismatch, arkret_http_client::Error::Api { error, .. } if error.code() == "cursor_integrity_invalid"));
         server.abort(); let _ = server.await;
     }).await;
 }

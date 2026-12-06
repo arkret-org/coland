@@ -758,7 +758,7 @@ impl ProjectionState {
                     .is_some_and(|algorithm| arkret_canonical::digest_suite(algorithm).is_ok());
                 if !supported {
                     return ProjectionEffect::Rejected {
-                        reason: arkret_wire::ErrorCode::UNSUPPORTED_DIGEST_ALGORITHM.to_owned(),
+                        reason: arkret_wire::ReasonCode::UNSUPPORTED_DIGEST_ALGORITHM.to_owned(),
                     };
                 }
             }

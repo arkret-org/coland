@@ -198,6 +198,8 @@ async fn list_space_container_projections(
     req: &mut Request,
     realm_id: PathParam<String>,
     include_terminal: QueryParam<bool, false>,
+    cursor: QueryParam<String, false>,
+    limit: QueryParam<u16, false>,
 ) -> GuardedJsonResult<SpacePage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
@@ -207,6 +209,11 @@ async fn list_space_container_projections(
     let realm_id =
         RealmId::new(realm_id).map_err(|_| AppError::param_invalid("invalid realm_id format"))?;
     let include_terminal = include_terminal.into_inner().unwrap_or(false);
+    let page = crate::routing::navigation_page::NavigationPage::resolve(
+        state, &session, &session_actor,
+        &serde_json::json!({"operation":"ak.self.space.read.list.v1","realm_id":realm_id,"include_terminal":include_terminal}),
+        cursor.into_inner().as_deref(), limit.into_inner(),
+    ).await?;
     let lists = state
         .authority_commits()
         .object_projection_delivery_for_actor(&realm_id, &session_actor, include_terminal)
@@ -219,9 +226,15 @@ async fn list_space_container_projections(
         projection_lists: vec![(realm_id, include_terminal, lists.0.clone(), lists.1)],
         ..Default::default()
     };
-    let guard =
-        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-    guarded_json_ok(lists.0, guard)
+    let mut output = lists.0;
+    let (rows, next) = page.select(state, &session, output.spaces,
+        |row| vec![row.space_id.to_string()]).await?;
+    output.spaces = rows;
+    output.has_more = next.is_some();
+    output.next_cursor = next;
+    output.validate().map_err(|error| AppError::internal(error.to_string()))?;
+    let guard = crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
+    guarded_json_ok(output, guard)
 }
 
 #[salvo::oapi::endpoint(operation_id = "ak.self.strand.read.list", tags("events"))]
@@ -232,6 +245,8 @@ async fn list_strand_projections(
     req: &mut Request,
     realm_id: PathParam<String>,
     include_terminal: QueryParam<bool, false>,
+    cursor: QueryParam<String, false>,
+    limit: QueryParam<u16, false>,
 ) -> GuardedJsonResult<StrandPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
@@ -241,6 +256,11 @@ async fn list_strand_projections(
     let realm_id =
         RealmId::new(realm_id).map_err(|_| AppError::param_invalid("invalid realm_id format"))?;
     let include_terminal = include_terminal.into_inner().unwrap_or(false);
+    let page = crate::routing::navigation_page::NavigationPage::resolve(
+        state, &session, &session_actor,
+        &serde_json::json!({"operation":"ak.self.strand.read.list.v1","realm_id":realm_id,"include_terminal":include_terminal}),
+        cursor.into_inner().as_deref(), limit.into_inner(),
+    ).await?;
     let lists = state
         .authority_commits()
         .object_projection_delivery_for_actor(&realm_id, &session_actor, include_terminal)
@@ -253,9 +273,15 @@ async fn list_strand_projections(
         projection_lists: vec![(realm_id, include_terminal, lists.0, lists.1.clone())],
         ..Default::default()
     };
-    let guard =
-        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
-    guarded_json_ok(lists.1, guard)
+    let mut output = lists.1;
+    let (rows, next) = page.select(state, &session, output.strands,
+        |row| vec![row.strand_id.to_string()]).await?;
+    output.strands = rows;
+    output.has_more = next.is_some();
+    output.next_cursor = next;
+    output.validate().map_err(|error| AppError::internal(error.to_string()))?;
+    let guard = crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
+    guarded_json_ok(output, guard)
 }
 
 /// One relation edge in the `org.arkret.coland.relations.list` response.

@@ -446,9 +446,6 @@ pub(super) async fn issue_key_backup_unlock_challenge(
     };
     let now = arkret_canonical::normalize_timestamp_canonical(Utc::now());
     let request_id = request.request_id;
-    if !(22..=128).contains(&request_id.as_str().len()) {
-        return Err(AppError::param_invalid("invalid unlock request_id"));
-    }
     let challenge = arkret_models_crypto::KeysBackupsUnlockChallenge {
         challenge_id: random(16),
         challenge: random(32),

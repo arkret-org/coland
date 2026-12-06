@@ -986,7 +986,7 @@ pub(super) async fn list_sidecars(
 ) -> JsonResult<AgentSidecarPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    use super::super::collection_cursor;
+    use crate::routing::collection_cursor;
     let controller_account_id =
         crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
             state, &session,

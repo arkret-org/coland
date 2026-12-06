@@ -45,6 +45,7 @@ fn reject(detail: impl Into<String>) -> PersistenceError {
     let detail = detail.into();
     let code = match detail.as_str() {
         "space_parent_mismatch" => Some(coland_storage::ConflictCode::SpaceParentMismatch),
+        "space_parent_cycle" => Some(coland_storage::ConflictCode::SpaceParentCycle),
         "space_parent_unreadable" => Some(coland_storage::ConflictCode::SpaceParentUnreadable),
         "space_realm_mismatch" => Some(coland_storage::ConflictCode::SpaceRealmMismatch),
         _ => None,

@@ -69,6 +69,69 @@ fn digest(value: &Value) -> String {
 }
 
 #[tokio::test]
+async fn disabled_discussion_refuses_message_without_a_commit() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let discussion = Box::pin(open_discussion(&pool, "disabled-discussion-refusal")).await;
+    let realm = discussion.realm_id();
+    let author = discussion
+        .head
+        .authority_commit
+        .event
+        .actor_id
+        .signing_principal_id();
+    let at = discussion.committed_at();
+    let first = Box::pin(ordinary_realm::source_request(
+        &pool,
+        discussion.message_after(
+            &discussion.head.authority_commit,
+            "Accepted before discussion closes",
+            at,
+        ),
+    ))
+    .await;
+    Box::pin(uow.commit_event(first.clone())).await.unwrap();
+    let disable = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &first.authority_commit,
+            arkret_wire::EventKind::StrandTracksUpdate,
+            author,
+            json!({"strand_id":discussion.strand_id,"patch":{
+                "tracks.discussion.enabled":{"$op":"set","value":false},
+                "tracks.discussion.is_primary":{"$op":"set","value":false},
+                "tracks.synthesis.enabled":{"$op":"set","value":true},
+                "tracks.synthesis.is_primary":{"$op":"set","value":true}
+            }}),
+            at,
+        ),
+    ))
+    .await;
+    Box::pin(uow.commit_event(disable.clone())).await.unwrap();
+    let baseline = current(&pool, &discussion.strand_id).await;
+    let counts = realm_counts(&pool, &realm).await;
+    let attempt = Box::pin(ordinary_realm::source_request(
+        &pool,
+        discussion.message_after(
+            &disable.authority_commit,
+            "Refused while discussion is disabled",
+            at,
+        ),
+    ))
+    .await;
+    let error = Box::pin(uow.commit_event(attempt)).await.unwrap_err();
+    assert!(
+        matches!(&error, coland_storage::PersistenceError::Conflict(detail)
+            if detail.split_once(": ").map(|(code, _)| code)
+                == Some(arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED)),
+        "{error}"
+    );
+    assert_eq!(current(&pool, &discussion.strand_id).await, baseline);
+    assert_eq!(realm_counts(&pool, &realm).await, counts);
+}
+
+#[tokio::test]
 async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_tracks_atomically()
 {
     let database = TestDatabase::lease().await;

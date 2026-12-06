@@ -994,7 +994,7 @@ pub(super) async fn list_agents(
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<AgentPage> {
-    use super::super::collection_cursor;
+    use crate::routing::collection_cursor;
     #[derive(serde::Serialize, serde::Deserialize)]
     struct AgentPosition {
         created_at: chrono::DateTime<chrono::Utc>,

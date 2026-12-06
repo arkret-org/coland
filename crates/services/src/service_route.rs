@@ -449,12 +449,7 @@ mod tests {
                     http_json_base_url: base_url.to_owned(),
                     trust_domain: TrustDomainId::new(trust_domain.to_owned()).unwrap(),
                     protocol_version: arkret_wire::PROTOCOL_VERSION.to_owned(),
-                    supported_operation_bundles: vec![
-                        arkret_wire::role_describe_bundle_descriptor(ServiceKind::Station)
-                            .unwrap()
-                            .operation_bundle_id
-                            .to_owned(),
-                    ],
+                    supported_operation_bundles: Vec::new(),
                 },
             },
         )

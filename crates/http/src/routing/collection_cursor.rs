@@ -1,8 +1,11 @@
 //! Bound collection continuations backed by the Station's durable cursor store.
-use crate::{error::AppError, state::AppState};
 use arkret_server::{CursorAuthority, CursorAuthorityError, CursorBindingContext};
 use salvo::Request;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::error::AppError;
+use crate::state::AppState;
 
 const CURSOR_TTL_MS: i64 = 60 * 60 * 1000;
 
@@ -21,23 +24,36 @@ pub(super) async fn position<T: DeserializeOwned>(
     request: &Request,
     context: &CursorBindingContext,
 ) -> Result<Option<(T, i64)>, AppError> {
-    let Some(token) = request.query::<String>("cursor") else {
+    let token = request.query::<String>("cursor");
+    resolve(state, token.as_deref(), context).await
+}
+
+pub(super) async fn resolve<T: DeserializeOwned>(
+    state: &AppState,
+    token: Option<&str>,
+    context: &CursorBindingContext,
+) -> Result<Option<(T, i64)>, AppError> {
+    let Some(token) = token else {
         return Ok(None);
     };
-    let cursor = CursorAuthority::decode_stream(&token).map_err(cursor_error)?;
+    let cursor = CursorAuthority::decode_stream(token).map_err(cursor_error)?;
     let stored = state
         .sync()
         .cursor(&cursor.h)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     let record = stored
-        .map(coland_http::util::cursor_binding_record_from_state)
+        .clone()
+        .map(crate::util::cursor_binding_record_from_state)
         .transpose()
         .map_err(cursor_error)?;
     let position =
         CursorAuthority::resolve_stream(&cursor, context, record.as_ref()).map_err(cursor_error)?;
-    let position =
-        serde_json::from_value(position).map_err(|error| AppError::internal(error.to_string()))?;
+    if let Some(stored) = &stored {
+        check_revocation(state, &cursor, stored).await?;
+    }
+    let position = serde_json::from_value(position)
+        .map_err(|_| crate::app_error!(CursorIntegrityInvalid, "invalid collection position"))?;
     Ok(Some((position, cursor.expires_at.timestamp_millis())))
 }
 
@@ -55,24 +71,49 @@ pub(super) async fn issue(
         None => CursorAuthority::mint_stream(context, position, CURSOR_TTL_MS),
     }
     .map_err(cursor_error)?;
+    let stored = coland_services::sync::CursorState {
+        handle: record.handle,
+        binding_subject: Some(record.context.binding_subject),
+        device_id: record.context.device_id,
+        session_id,
+        service_id: record.context.service_id,
+        filter_digest: Some(record.context.filter_digest),
+        purpose: "stream".to_owned(),
+        positions: Some(record.positions),
+        target: None,
+        issued_at_ms: record.issued_at_ms,
+        expires_at_ms: record.expires_at_ms,
+    };
+    let cursor = CursorAuthority::decode_stream(&token).map_err(cursor_error)?;
+    check_revocation(state, &cursor, &stored).await?;
     state
         .sync()
-        .upsert_cursor(&coland_services::sync::CursorState {
-            handle: record.handle,
-            binding_subject: Some(record.context.binding_subject),
-            device_id: record.context.device_id,
-            session_id,
-            service_id: record.context.service_id,
-            filter_digest: Some(record.context.filter_digest),
-            purpose: "stream".to_owned(),
-            positions: Some(record.positions),
-            target: None,
-            issued_at_ms: record.issued_at_ms,
-            expires_at_ms: record.expires_at_ms,
-        })
+        .upsert_cursor(&stored)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     Ok(token)
+}
+
+async fn check_revocation(
+    state: &AppState,
+    cursor: &arkret_hlc::Cursor,
+    record: &coland_services::sync::CursorState,
+) -> Result<(), AppError> {
+    if super::events::sync::cursor_authority_revoked(
+        state,
+        cursor,
+        record,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .map_err(super::events::sync::cursor_revoke_error)?
+    {
+        return Err(crate::app_error!(
+            CursorRevoked,
+            "cursor authority has been revoked"
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {

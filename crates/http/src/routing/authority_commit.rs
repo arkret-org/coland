@@ -242,6 +242,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             | ErrorCode::RevisionUnavailable
             | ErrorCode::UnsupportedProfilePatchPath
             | ErrorCode::AvatarBlobRefInvalid
+            | ErrorCode::TrackDisabled
             | ErrorCode::DiscussionTrackDisabled),
         ) = ErrorCode::from_wire(token)
         {
@@ -495,10 +496,12 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | coland_storage::ConflictCode::SpaceAlreadyTerminal
                 | coland_storage::ConflictCode::SpaceHasLiveDependents
                 | coland_storage::ConflictCode::SpaceParentMismatch
+                | coland_storage::ConflictCode::SpaceParentCycle
                 | coland_storage::ConflictCode::SpaceParentUnreadable
                 | coland_storage::ConflictCode::SpaceRealmMismatch
                 | coland_storage::ConflictCode::CrossRealmStructuralRelation
                 | coland_storage::ConflictCode::GrantExceedsIssuerAuthority
+                | coland_storage::ConflictCode::AuthorityRegrantDenied
                 | coland_storage::ConflictCode::AuthorityExpiryWidening
                 | coland_storage::ConflictCode::AccountabilityGrantMissing
                 | coland_storage::ConflictCode::AgentPaused

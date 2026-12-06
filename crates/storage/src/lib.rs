@@ -275,6 +275,8 @@ pub enum ConflictCode {
     SpaceHasLiveDependents,
     /// The signed parent pre-state differs from the current parent register.
     SpaceParentMismatch,
+    /// The proposed parent would make the Space graph cyclic.
+    SpaceParentCycle,
     /// The parent structural evidence is not readable at the operation cut.
     SpaceParentUnreadable,
     /// A readable canonical parent belongs to a different Realm.
@@ -372,6 +374,8 @@ pub enum ConflictCode {
     /// A Capability Grant names authority its issuer does not hold at the
     /// accepting cut (`capabilities.md` §3.2).
     GrantExceedsIssuerAuthority,
+    /// The parent grant only permits a terminal child.
+    AuthorityRegrantDenied,
     /// A child Capability Grant outlives its issuer's authority.
     AuthorityExpiryWidening,
     /// `ak.capability.relinquish` by an actor other than the grant subject.
@@ -415,7 +419,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 96] = [
+    pub const ALL: [Self; 98] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -450,6 +454,7 @@ impl ConflictCode {
         Self::SpaceAlreadyTerminal,
         Self::SpaceHasLiveDependents,
         Self::SpaceParentMismatch,
+        Self::SpaceParentCycle,
         Self::SpaceParentUnreadable,
         Self::SpaceRealmMismatch,
         Self::CrossRealmStructuralRelation,
@@ -493,6 +498,7 @@ impl ConflictCode {
         Self::InviteDirectedInviteeMismatch,
         Self::InviteAlreadyTerminal,
         Self::GrantExceedsIssuerAuthority,
+        Self::AuthorityRegrantDenied,
         Self::AuthorityExpiryWidening,
         Self::GrantRelinquishNotSubject,
         Self::DirectConversationFoundingUnitInvalid,
@@ -565,6 +571,7 @@ impl ConflictCode {
             Self::SpaceAlreadyTerminal => arkret_wire::ReasonCode::SPACE_ALREADY_TERMINAL,
             Self::SpaceHasLiveDependents => arkret_wire::ReasonCode::SPACE_HAS_LIVE_DEPENDENTS,
             Self::SpaceParentMismatch => arkret_wire::ReasonCode::SPACE_PARENT_MISMATCH,
+            Self::SpaceParentCycle => arkret_wire::ReasonCode::SPACE_PARENT_CYCLE,
             Self::SpaceParentUnreadable => arkret_wire::ReasonCode::SPACE_PARENT_UNREADABLE,
             Self::SpaceRealmMismatch => arkret_wire::ReasonCode::SPACE_REALM_MISMATCH,
             Self::CrossRealmStructuralRelation => {
@@ -622,6 +629,7 @@ impl ConflictCode {
             Self::GrantExceedsIssuerAuthority => {
                 arkret_wire::ReasonCode::GRANT_EXCEEDS_ISSUER_AUTHORITY
             }
+            Self::AuthorityRegrantDenied => arkret_wire::ReasonCode::AUTHORITY_REGRANT_DENIED,
             Self::AuthorityExpiryWidening => arkret_wire::ReasonCode::AUTHORITY_EXPIRY_WIDENING,
             Self::GrantRelinquishNotSubject => {
                 arkret_wire::ReasonCode::GRANT_RELINQUISH_NOT_SUBJECT

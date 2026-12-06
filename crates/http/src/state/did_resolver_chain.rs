@@ -1226,7 +1226,7 @@ mod tests {
             arkret_wire::Did::new("did:web:webvh-provider.example").unwrap(),
             arkret_wire::TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
             arkret_wire::ServiceKind::IdentityRegistry,
-            vec!["ak.operation_bundle.identity_registry.describe.v1".to_owned()],
+            Vec::new(),
             vec![arkret_models_discovery::TransportBinding::HttpJson {
                 base_url: "https://webvh-provider.example/".to_owned(),
                 extension_profile_required: (),

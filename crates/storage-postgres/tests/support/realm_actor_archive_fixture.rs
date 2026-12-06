@@ -1122,7 +1122,7 @@ async fn fixture_native_archived_head(
             );
             let item = &head.value().unwrap().items[0];
             let challenge=reader.client().issue_native_key_backup_unlock_challenge(&item.metadata.backup_id,&arkret_models_crypto::RealmActorBackupIssueUnlockChallengeRequestBody{
-                request_id:arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(rand::random::<[u8;32]>())).unwrap(),
+                request_id:arkret_wire::RequestId::new_v7_at(chrono::Utc::now().timestamp_millis().max(0) as u64),
                 kind:arkret_models_crypto::RealmActorBackupUnlockChallengeKind::RealmActorDevice,
                 purpose:arkret_models_crypto::RealmActorBackupUnlockChallengePurpose::SeriesPredecessor,
                 realm_actor_id:device.actor_id.as_realm_actor_id().unwrap().clone(),effective_scope:device.effective_scope().clone(),

@@ -541,7 +541,7 @@ async fn require_active_strand_track(
          WHERE s.realm_id=$1 AND s.strand_id=$2 \
            AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position \
            AND c.stream_ref=$4 \
-           AND e.state='committed' AND e.kind IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set') \
+           AND e.state='committed' AND e.kind IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.tracks.update') \
            AND created.kind='ak.strand.create' AND created.state='committed' \
            AND created.envelope #>> '{payload,object,scope_circle_id}' IS NULL AND creation.stream_ref=c.stream_ref \
            AND creation.stream_position<=c.stream_position \
@@ -609,7 +609,7 @@ async fn require_active_strand_track(
         "SELECT EXISTS (SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk \
          WHERE e.realm_id=$1 AND e.state='committed' AND c.stream_position>$2 \
            AND c.stream_ref=$3 \
-           AND ((e.kind LIKE 'ak.strand.%' AND e.kind NOT IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.watch.set','ak.strand.move','ak.strand.reorder')) OR e.kind='ak.redaction')) AS present",
+           AND ((e.kind LIKE 'ak.strand.%' AND e.kind NOT IN ('ak.strand.create','ak.strand.update','ak.strand.archive','ak.strand.restore','ak.strand.stage.set','ak.strand.tracks.update','ak.strand.watch.set','ak.strand.move','ak.strand.reorder')) OR e.kind='ak.redaction')) AS present",
     )
     .bind::<Text, _>(realm_id.as_str())
     .bind::<BigInt, _>(strand.current_stream_position)

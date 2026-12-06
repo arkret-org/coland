@@ -48,17 +48,14 @@ struct RosterCursor {
 impl RosterCursor {
     async fn resolve(
         state: &AppState,
-        caller: &arkret_wire::ActorId,
+        binding_subject: &impl serde::Serialize,
         device_id: Option<String>,
         session_id: Option<String>,
         selection: serde_json::Value,
         token: Option<&str>,
     ) -> Result<(Self, Option<String>), AppError> {
-        let subject = match caller.as_account_id() {
-            Some(account) => arkret_canonical::canonical_json_bytes(account),
-            None => arkret_canonical::canonical_json_bytes(caller),
-        }
-        .map_err(|_| unavailable())?;
+        let subject =
+            arkret_canonical::canonical_json_bytes(binding_subject).map_err(|_| unavailable())?;
         let context = CursorBindingContext::new(
             String::from_utf8(subject).map_err(|_| unavailable())?,
             device_id,
@@ -132,8 +129,10 @@ async fn governance_page(
     };
     let mut backend_request = request.clone();
     backend_request.cursor = None;
+    // A governing Station owns this continuation. The selector still binds the
+    // remote caller, and the governing read rechecks that caller's membership.
     let (cursor, marker) = RosterCursor::resolve(
-        state, &request.caller_actor_id, None, None,
+        state, source_peer.unwrap_or(&issuer), None, None,
         serde_json::json!({"operation":"ak.peer.mls.read.roster_authority.v1", "source_station":source_peer, "selector":backend_request}),
         request.cursor.as_deref(),
     ).await?;
@@ -358,11 +357,31 @@ pub(super) async fn resolve_self_mls_roster_authority(
         }
         (None, session.human_device_id().cloned(), Some(session.token_hash.clone()), None)
     };
-    let (cursor, governor_cursor) = RosterCursor::resolve(
-        state, &member_request.caller_actor_id, device_id, session_id,
-        serde_json::json!({"operation":"ak.self.mls.read.roster_authority.v1", "authorization":authorization, "selector":member_request}),
-        token.as_deref(),
-    ).await?;
+    let selection = serde_json::json!({"operation":"ak.self.mls.read.roster_authority.v1", "authorization":authorization, "selector":member_request});
+    let (cursor, governor_cursor) = match member_request.caller_actor_id.as_account_id() {
+        Some(account) => {
+            RosterCursor::resolve(
+                state,
+                account,
+                device_id,
+                session_id,
+                selection,
+                token.as_deref(),
+            )
+            .await?
+        }
+        None => {
+            RosterCursor::resolve(
+                state,
+                &member_request.caller_actor_id,
+                device_id,
+                session_id,
+                selection,
+                token.as_deref(),
+            )
+            .await?
+        }
+    };
     member_request.cursor = governor_cursor;
     let mut page = member_page(state, &member_request).await?;
     cursor.issue(state, &mut page.roster.next_cursor).await?;
@@ -815,10 +834,10 @@ mod cursor_tests {
             },
             coland_storage_postgres::Db { pool: None },
         );
-        let caller = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        let caller = arkret_wire::AccountId::new(
             DidCoreId::new("ak:did_core:web:roster-holder.example".to_owned()).unwrap(),
             state.service_core_id(),
-        ));
+        );
         let query = || serde_json::json!({"operation": "ak.self.mls.read.roster_authority.v1"});
         let device = Some("ak:device:01964137-0000-7000-8000-0000000000a1".to_owned());
         let (page, marker) =

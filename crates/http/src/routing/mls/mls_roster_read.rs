@@ -4,12 +4,14 @@ use arkret_models_collaboration::mls_roster_authority::{
     MlsMemberRosterAuthorityReadRequestBody, MlsRosterAuthorityReadRequestBody,
     MlsRosterAuthorityReadResponseBody,
 };
-use arkret_wire::DidCoreId;
+use arkret_server::CursorBindingContext;
+use arkret_wire::{DidCoreId, ErrorCode, ReasonCode};
 use coland_services::authority_commit::{
     MlsRosterAuthorityApplicationRead as Read, MlsRosterAuthorityPreflight as Preflight,
 };
 
 use super::*;
+use crate::routing::collection_cursor;
 
 const MAX_PEER_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
@@ -24,18 +26,74 @@ fn unavailable() -> AppError {
     )
 }
 
-fn cursor_invalid() -> AppError {
-    crate::app_error!(CursorInvalid, "invalid MLS roster cursor")
+fn invalid_cursor() -> AppError {
+    AppError::param_invalid("invalid MLS roster cursor")
+        .with_reason_code(ReasonCode::INVALID_CURSOR)
 }
 
-fn validate_request(request: &MlsRosterAuthorityReadRequestBody) -> Result<(), AppError> {
-    request.validate().map_err(|_| {
-        if request.cursor.is_some() {
-            cursor_invalid()
-        } else {
-            crate::app_error!(SchemaViolation, "invalid MLS roster selector")
+fn validate_cursor(cursor: Option<&str>) -> Result<(), AppError> {
+    if let Some(cursor) = cursor {
+        arkret_wire::cursor::validate_stream_cursor(cursor, "cursor")
+            .map_err(|_| invalid_cursor())?;
+    }
+    Ok(())
+}
+
+struct RosterCursor {
+    context: CursorBindingContext,
+    session_id: Option<String>,
+    expires_at_ms: Option<i64>,
+}
+
+impl RosterCursor {
+    async fn resolve(
+        state: &AppState,
+        caller: &arkret_wire::ActorId,
+        device_id: Option<String>,
+        session_id: Option<String>,
+        selection: serde_json::Value,
+        token: Option<&str>,
+    ) -> Result<(Self, Option<String>), AppError> {
+        let subject = match caller.as_account_id() {
+            Some(account) => arkret_canonical::canonical_json_bytes(account),
+            None => arkret_canonical::canonical_json_bytes(caller),
         }
-    })
+        .map_err(|_| unavailable())?;
+        let context = CursorBindingContext::new(
+            String::from_utf8(subject).map_err(|_| unavailable())?,
+            device_id,
+            state.service_core_id(),
+            arkret_server::cursor_filter_digest(&selection)
+                .map_err(collection_cursor::cursor_error)?,
+        );
+        let (inner, expires_at_ms) = collection_cursor::resolve(state, token, &context)
+            .await?
+            .map_or((None, None), |(inner, expiry)| (Some(inner), Some(expiry)));
+        Ok((
+            Self {
+                context,
+                session_id,
+                expires_at_ms,
+            },
+            inner,
+        ))
+    }
+
+    async fn issue(self, state: &AppState, next: &mut Option<String>) -> Result<(), AppError> {
+        if let Some(inner) = next.take() {
+            *next = Some(
+                collection_cursor::issue(
+                    state,
+                    self.context,
+                    inner,
+                    self.expires_at_ms,
+                    self.session_id,
+                )
+                .await?,
+            );
+        }
+        Ok(())
+    }
 }
 
 fn internal_read_error(_: coland_services::ServiceError) -> AppError {
@@ -45,7 +103,10 @@ fn internal_read_error(_: coland_services::ServiceError) -> AppError {
 fn read_page(outcome: Read) -> Result<MlsRosterAuthorityReadResponseBody, AppError> {
     match outcome {
         Read::NotFound => Err(not_found()),
-        Read::CursorInvalid => Err(cursor_invalid()),
+        Read::CursorInvalid => Err(crate::app_error!(
+            CursorIntegrityInvalid,
+            "MLS roster cursor does not bind the selected cut"
+        )),
         Read::RevisionUnavailable | Read::ForwardRequired => Err(unavailable()),
         Read::Page(page) => Ok(page),
     }
@@ -69,6 +130,14 @@ async fn governance_page(
             authority_head_commit_event_ref,
         } => authority_head_commit_event_ref,
     };
+    let mut backend_request = request.clone();
+    backend_request.cursor = None;
+    let (cursor, marker) = RosterCursor::resolve(
+        state, &request.caller_actor_id, None, None,
+        serde_json::json!({"operation":"ak.peer.mls.read.roster_authority.v1", "source_station":source_peer, "selector":backend_request}),
+        request.cursor.as_deref(),
+    ).await?;
+    backend_request.cursor = marker;
     let verification_method = state
         .service_verification_method("notary-key")
         .map_err(|_| unavailable())?;
@@ -76,7 +145,7 @@ async fn governance_page(
     let outcome = state
         .authority_commits()
         .mls_roster_authority_read(
-            request,
+            &backend_request,
             &issuer,
             source_peer,
             &head,
@@ -86,7 +155,9 @@ async fn governance_page(
         )
         .await
         .map_err(internal_read_error)?;
-    read_page(outcome)
+    let mut page = read_page(outcome)?;
+    cursor.issue(state, &mut page.next_cursor).await?;
+    Ok(page)
 }
 
 fn json_page(page: MlsRosterAuthorityReadResponseBody) -> JsonResult<serde_json::Value> {
@@ -247,14 +318,16 @@ pub(super) async fn resolve_self_mls_roster_authority(
     req: &mut Request,
 ) -> GuardedJsonResult<serde_json::Value> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let member_request = req
+    let mut member_request = req
         .parse_json::<MlsMemberRosterAuthorityReadRequestBody>()
         .await
         .map_err(|_| crate::app_error!(SchemaViolation, "invalid MLS roster request"))?;
+    let token = member_request.cursor.take();
+    validate_cursor(token.as_deref())?;
     member_request
         .validate()
         .map_err(|_| crate::app_error!(SchemaViolation, "invalid MLS member roster selector",))?;
-    let guard = if let Ok(device) = depot.get_typed::<
+    let (guard, device_id, session_id, authorization) = if let Ok(device) = depot.get_typed::<
         crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     >() {
         if device.operation != arkret_wire::ServiceOperationId::SelfMlsReadRosterAuthorityV1
@@ -265,7 +338,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
         {
             return Err(not_found());
         }
-        Some(crate::routing::identity::applet_managed_device::content_delivery_guard_for_input(
+        let guard = crate::routing::identity::applet_managed_device::content_delivery_guard_for_input(
             state,
             device,
             coland_storage::AccountContentDeliveryInput {
@@ -273,7 +346,8 @@ pub(super) async fn resolve_self_mls_roster_authority(
                 mls_roster_reads: vec![member_request.clone()],
                 ..Default::default()
             },
-        ).await?)
+        ).await?;
+        (Some(guard), Some(device.metadata.device_id.to_string()), None, Some(&device.metadata.authorization_event_id))
     } else {
         let session = aa.authenticated_session(state, req).await?;
         let caller = crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
@@ -282,9 +356,16 @@ pub(super) async fn resolve_self_mls_roster_authority(
         {
             return Err(not_found());
         }
-        None
+        (None, session.human_device_id().cloned(), Some(session.token_hash.clone()), None)
     };
-    let page = member_page(state, &member_request).await?;
+    let (cursor, governor_cursor) = RosterCursor::resolve(
+        state, &member_request.caller_actor_id, device_id, session_id,
+        serde_json::json!({"operation":"ak.self.mls.read.roster_authority.v1", "authorization":authorization, "selector":member_request}),
+        token.as_deref(),
+    ).await?;
+    member_request.cursor = governor_cursor;
+    let mut page = member_page(state, &member_request).await?;
+    cursor.issue(state, &mut page.roster.next_cursor).await?;
     guarded_json_ok(
         serde_json::to_value(page).map_err(|_| unavailable())?,
         guard,
@@ -376,7 +457,7 @@ async fn member_page(
     })?;
     match response.status {
         404 => return Err(not_found()),
-        400 => return Err(cursor_invalid()),
+        400 | 410 => return Err(governor_cursor_problem(response.status, &response.body)),
         503 => return Err(unavailable()),
         200 => {}
         _ => return Err(unavailable()),
@@ -398,11 +479,11 @@ async fn member_page(
         &resolution,
     )
     .map_err(|_| unavailable())?;
+    page.validate_continuation().map_err(|_| unavailable())?;
     if page.records.is_empty()
         || page.records.len() > 8
         || page.page_index >= page.manifest.page_count
         || page.has_more != (page.page_index + 1 < page.manifest.page_count)
-        || page.has_more != page.next_cursor.is_some()
     {
         return Err(unavailable());
     }
@@ -415,6 +496,34 @@ async fn member_page(
         &resolution,
         &recoveries,
     )
+}
+
+fn governor_cursor_problem(status: u16, body: &[u8]) -> AppError {
+    let Ok(problem) = serde_json::from_slice::<arkret_wire::Problem>(body) else {
+        return unavailable();
+    };
+    if problem.status != status {
+        return unavailable();
+    }
+    match (status, ErrorCode::from_wire(problem.code())) {
+        (400, Some(code @ ErrorCode::CursorIntegrityInvalid))
+        | (410, Some(code @ (ErrorCode::CursorExpired | ErrorCode::CursorRevoked))) => {
+            AppError::from_rejection(
+                code,
+                "governance Station refused the MLS roster continuation",
+            )
+        }
+        (400, Some(ErrorCode::ParamInvalid))
+            if problem
+                .extensions
+                .get("reason_code")
+                .and_then(serde_json::Value::as_str)
+                == Some(ReasonCode::INVALID_CURSOR) =>
+        {
+            invalid_cursor()
+        }
+        _ => unavailable(),
+    }
 }
 
 async fn complete_member_pages(
@@ -679,7 +788,10 @@ pub(super) async fn resolve_peer_mls_roster_authority(
         .parse_json::<MlsRosterAuthorityReadRequestBody>()
         .await
         .map_err(|_| crate::app_error!(SchemaViolation, "invalid MLS roster request"))?;
-    validate_request(&request)?;
+    validate_cursor(request.cursor.as_deref())?;
+    request
+        .validate()
+        .map_err(|_| crate::app_error!(SchemaViolation, "invalid MLS roster selector"))?;
     if crate::routing::actor_delivery_station(state, &request.caller_actor_id).await?
         != peer.source_service_id
     {
@@ -688,4 +800,45 @@ pub(super) async fn resolve_peer_mls_roster_authority(
     let page = governance_page(state, &request, Some(&peer.source_service_id)).await?;
     recovery_proofs(state, &page, &request, &state.service_core_id()).await?;
     json_page(page)
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn roster_cursor_keeps_the_governor_position_private_and_binds_the_holder() {
+        let state = AppState::new(
+            crate::config::AppConfig {
+                development_mode: true,
+                ..crate::config::AppConfig::test_default()
+            },
+            coland_storage_postgres::Db { pool: None },
+        );
+        let caller = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            DidCoreId::new("ak:did_core:web:roster-holder.example".to_owned()).unwrap(),
+            state.service_core_id(),
+        ));
+        let query = || serde_json::json!({"operation": "ak.self.mls.read.roster_authority.v1"});
+        let device = Some("ak:device:01964137-0000-7000-8000-0000000000a1".to_owned());
+        let (page, marker) =
+            RosterCursor::resolve(&state, &caller, device.clone(), None, query(), None)
+                .await
+                .unwrap();
+        assert!(marker.is_none());
+        let original = "retained governor continuation".to_owned();
+        let mut next = Some(original.clone());
+        page.issue(&state, &mut next).await.unwrap();
+        let wire = next.as_deref().unwrap();
+        arkret_server::CursorAuthority::decode_stream(wire).unwrap();
+        let (_, marker) = RosterCursor::resolve(&state, &caller, device, None, query(), Some(wire))
+            .await
+            .unwrap();
+        assert_eq!(marker, Some(original));
+        let refusal = RosterCursor::resolve(&state, &caller, None, None, query(), Some(wire))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, ErrorCode::CursorIntegrityInvalid);
+    }
 }

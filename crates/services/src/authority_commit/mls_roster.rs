@@ -47,8 +47,8 @@ pub enum MlsRosterAuthorityPreflight {
     },
 }
 
-/// Internal page marker. It is not an authorization token: every page reruns
-/// the full database authorization, history completeness and digest check.
+/// Private page marker retained behind the Station's public cursor handle.
+/// Every page reruns database authorization and checks its frozen history cut.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
@@ -81,6 +81,10 @@ fn cursor_request_digest(request: &MlsRosterAuthorityReadRequestBody) -> Service
 }
 
 fn decode_cursor(value: &str) -> Option<Cursor> {
+    let value = value.strip_prefix("ak:cursor:")?;
+    if value.len() > arkret_wire::CURSOR_MAX_SUFFIX_LEN {
+        return None;
+    }
     let bytes = arkret_canonical::base64url::base64url_decode(value.as_bytes()).ok()?;
     if arkret_canonical::base64url::base64url_encode(&bytes) != value {
         return None;
@@ -92,11 +96,15 @@ fn decode_cursor(value: &str) -> Option<Cursor> {
 fn encode_cursor(cursor: &Cursor) -> ServiceResult<String> {
     let bytes = arkret_canonical::canonical_json_bytes(cursor)
         .map_err(|error| internal(error.to_string()))?;
-    let value = arkret_canonical::base64url::base64url_encode(&bytes);
-    if value.is_empty() || value.len() > 1024 {
-        return Err(internal("MLS roster cursor exceeds its closed wire bound"));
+    if bytes.len() > arkret_wire::CURSOR_MAX_BODY_BYTES {
+        return Err(internal(
+            "MLS roster continuation exceeds its private byte bound",
+        ));
     }
-    Ok(value)
+    Ok(format!(
+        "ak:cursor:{}",
+        arkret_canonical::base64url::base64url_encode(&bytes)
+    ))
 }
 
 fn signing_method_belongs_to_issuer(method: &DidUrl, issuer: &DidCoreId) -> bool {

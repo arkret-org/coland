@@ -1126,7 +1126,7 @@ impl AppState {
         ));
 
         let authority_commits =
-            AuthorityCommitApplication::new(persistence.clone(), config.to_device_queue_capacity);
+            AuthorityCommitApplication::new(persistence.clone(), config.mls_welcome_queue_capacity);
         let PersistenceEventServices {
             events,
             queries: event_queries,

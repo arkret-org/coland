@@ -102,12 +102,6 @@ pub(crate) async fn require_grant_approvals(
     let source = GrantApprovalSource::Event {
         event,
         at: commit.committed_at,
-        registered_pair: prepared.is_some_and(|prepared| {
-            matches!(
-                prepared.carrier_binding,
-                Some(coland_storage::ApprovalCarrierBinding::AuditPair { .. })
-            )
-        }),
     };
     require_with_source(conn, &source, methods, grant, action, target, facts).await
 }
@@ -116,7 +110,6 @@ enum GrantApprovalSource<'a> {
     Event {
         event: &'a Event,
         at: chrono::DateTime<chrono::Utc>,
-        registered_pair: bool,
     },
 }
 impl GrantApprovalSource<'_> {
@@ -139,21 +132,9 @@ impl GrantApprovalSource<'_> {
         facts: &OperationFacts,
     ) -> PersistenceResult<Option<serde_json::Value>> {
         match self {
-            Self::Event {
-                event,
-                at,
-                registered_pair,
-            } => {
+            Self::Event { event, at } => {
                 crate::approval_admission::qualify_principal(
-                    conn,
-                    event,
-                    principal,
-                    action,
-                    target,
-                    facts,
-                    *at,
-                    false,
-                    *registered_pair,
+                    conn, event, principal, action, target, facts, *at, false,
                 )
                 .await
             }

@@ -52,7 +52,7 @@ pub(super) async fn acquire(
         || !input.exact_reads.is_empty()
         || !input.watch_reads.is_empty()
         || input.remote_watch_read.is_some()
-        || input.audited_watch_read.is_some()
+        || input.governed_exact_read.is_some()
         || !input.blobs.is_empty()
         || input.applet_endpoint.is_some()
         || !input.unresolved_content_realms.is_empty()

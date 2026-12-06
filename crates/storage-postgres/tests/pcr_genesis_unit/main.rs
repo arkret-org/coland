@@ -6664,7 +6664,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             kind,
             serde_json::json!({
                 "transition": transition,
-                "previous_status": previous,
+                "expected_status": previous,
                 "status_changed_at": arkret_canonical::format_timestamp_canonical(t0)
             }),
         )

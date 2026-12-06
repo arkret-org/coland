@@ -108,14 +108,14 @@ pub(super) fn peer_router() -> Router {
                 .post(super::identity::realm_actor_account_material::peer_read),
         )
         .push(Router::with_path("streams/scan").post(peer_scan_stream))
+        .push(
+            Router::with_path("current-state/exact")
+                .post(super::self_current_reads::peer_exact_current_state),
+        )
         .push(Router::with_path("realm-authority/handoff").post(peer_handoff))
         .push(
             Router::with_path("strands/watch/current")
                 .post(super::self_current_reads::peer_strand_watch_current),
-        )
-        .push(
-            Router::with_path("strands/watch/audit-read")
-                .post(super::self_current_reads::peer_strand_watch_audit_read),
         )
 }
 
@@ -234,12 +234,16 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
         );
     }
     if let ServiceError::Conflict(detail) = &error {
-        let (token, detail) = detail.split_once(": ").unwrap_or(("", ""));
+        let (token, detail) = detail
+            .split_once(": ")
+            .unwrap_or((detail.as_str(), detail.as_str()));
         if let Some(
             code @ (ErrorCode::DigestMismatch
             | ErrorCode::Unauthenticated
             | ErrorCode::CapabilityDenied
             | ErrorCode::RevisionUnavailable
+            | ErrorCode::RevisionStale
+            | ErrorCode::UnsupportedFeature
             | ErrorCode::UnsupportedProfilePatchPath
             | ErrorCode::AvatarBlobRefInvalid
             | ErrorCode::TrackDisabled
@@ -276,6 +280,45 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             );
         }
         match error.conflict_code() {
+            Some(coland_storage::ConflictCode::RealmAlreadyExists) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::CONFLICT,
+                    ErrorCode::CONFLICT,
+                    detail,
+                    arkret_wire::ReasonCode::REALM_ALREADY_EXISTS,
+                    None,
+                );
+            }
+            Some(
+                code @ (coland_storage::ConflictCode::RealmAuthorityRootMissing
+                | coland_storage::ConflictCode::RealmAuthorityControllerMismatch
+                | coland_storage::ConflictCode::PrimaryTrackRequired
+                | coland_storage::ConflictCode::WatchMustBeSelf),
+            ) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::CONFLICT,
+                    ErrorCode::FAILED_PRECONDITION,
+                    detail,
+                    code.as_str(),
+                    None,
+                );
+            }
+            Some(
+                code @ (coland_storage::ConflictCode::AuthorityScopeMismatch
+                | coland_storage::ConflictCode::AuthorityScopeCustomUnsupported
+                | coland_storage::ConflictCode::PatchAtomicConflict),
+            ) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::SCHEMA_VIOLATION,
+                    detail,
+                    code.as_str(),
+                    None,
+                );
+            }
             Some(
                 code @ (coland_storage::ConflictCode::RecoveryPolicyGenesisNotV1
                 | coland_storage::ConflictCode::RecoveryPolicySupersedesInvalid
@@ -506,7 +549,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | coland_storage::ConflictCode::AccountabilityGrantMissing
                 | coland_storage::ConflictCode::AgentPaused
                 | coland_storage::ConflictCode::AgentDeactivated
-                | coland_storage::ConflictCode::AgentGrantExceedsRequestedScope
+                | coland_storage::ConflictCode::AgentGrantExceedsKeyScope
                 | coland_storage::ConflictCode::AgentRequestedScopeCommitmentInvalid
                 | coland_storage::ConflictCode::AgentPcrGenesisDeclarationMissing
                 | coland_storage::ConflictCode::ReducerProjectionFailed),
@@ -718,7 +761,6 @@ pub(crate) async fn submit_self(req: &mut Request, depot: &Depot, res: &mut Resp
             SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(_) => "realm_bootstrap",
             SelfAuthoritySubmitRequestBody::DirectConversationFounding(_) => "direct_founding",
             SelfAuthoritySubmitRequestBody::MembershipCompensation(_) => "membership_compensation",
-            SelfAuthoritySubmitRequestBody::AuditPairedEvent(_) => "audit_paired_event",
         };
         let actor_class = if session.agent_session().is_some() {
             "agent"
@@ -2193,6 +2235,66 @@ mod tests {
     async fn precondition_refusals_render_their_registered_identities() {
         use coland_storage::ConflictCode;
         for (code, status, wire_code, reason_code) in [
+            (
+                ConflictCode::UnsupportedFeature,
+                crate::error::error_http_status(arkret_wire::ErrorCode::UnsupportedFeature),
+                "unsupported_feature",
+                None,
+            ),
+            (
+                ConflictCode::RealmAlreadyExists,
+                StatusCode::CONFLICT,
+                "conflict",
+                Some(arkret_wire::ReasonCode::REALM_ALREADY_EXISTS),
+            ),
+            (
+                ConflictCode::RealmAuthorityRootMissing,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::REALM_AUTHORITY_ROOT_MISSING),
+            ),
+            (
+                ConflictCode::RealmAuthorityControllerMismatch,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::REALM_AUTHORITY_CONTROLLER_MISMATCH),
+            ),
+            (
+                ConflictCode::PrimaryTrackRequired,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::PRIMARY_TRACK_REQUIRED),
+            ),
+            (
+                ConflictCode::WatchMustBeSelf,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::WATCH_MUST_BE_SELF),
+            ),
+            (
+                ConflictCode::AuthorityScopeMismatch,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                Some(arkret_wire::ReasonCode::AUTHORITY_SCOPE_MISMATCH),
+            ),
+            (
+                ConflictCode::AuthorityScopeCustomUnsupported,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                Some(arkret_wire::ReasonCode::AUTHORITY_SCOPE_CUSTOM_UNSUPPORTED),
+            ),
+            (
+                ConflictCode::PatchAtomicConflict,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                Some(arkret_wire::ReasonCode::PATCH_ATOMIC_CONFLICT),
+            ),
+            (
+                ConflictCode::RevisionStale,
+                StatusCode::CONFLICT,
+                "revision_stale",
+                None,
+            ),
             (
                 ConflictCode::MembershipCompensationConflict,
                 StatusCode::CONFLICT,

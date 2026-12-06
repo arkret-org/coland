@@ -405,8 +405,8 @@ mod tests {
     /// A corrupted projection row — `verified` without its accepted
     /// `device_authorize_event_id` — is a `device-lifecycle.md` §5 projection
     /// integrity failure. Login must neither repair, downgrade nor overwrite
-    /// it, and the revocation gate consuming that row MUST fail closed with a
-    /// schema violation rather than treating the row as authorized.
+    /// it. Native authorization is resolved from accepted PCR originals,
+    /// independently of this inventory mirror.
     #[test]
     fn session_login_does_not_repair_corrupted_verified_device_row() {
         let created_at = now() - Duration::hours(1);
@@ -441,14 +441,6 @@ mod tests {
                 .get("device_public_key_did")
                 .and_then(serde_json::Value::as_str),
             Some("z6Mkcorrupted")
-        );
-        let gate =
-            crate::routing::identity::device_generation::verified_device_authorization_binding(
-                &refreshed,
-            );
-        assert!(
-            matches!(gate, Err(coland_services::ServiceError::SchemaViolation(_))),
-            "gate must fail closed on the corrupted row: {gate:?}"
         );
     }
 }

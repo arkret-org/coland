@@ -18,9 +18,6 @@ use diesel::sql_types::{Array, BigInt, Binary, Bool, Jsonb, Nullable, Text, Time
 use diesel_async::{AsyncConnection, AsyncPgConnection};
 use horme::{OptionalExtension, RunQueryDsl};
 
-use crate::agent_draft_pending_intents::{
-    AgentDraftConsumptionLock, lock_agent_draft_consumption_source, mark_agent_draft_consumed,
-};
 use crate::authority_commit::{
     queue_event_in_connection, realm_state_snapshot_material_in_connection,
 };
@@ -55,13 +52,6 @@ struct AcceptedFlagRow {
 struct ContactMirrorCommitRow {
     #[diesel(sql_type = Text)]
     target_holder_principal_id: String,
-}
-
-#[cfg(test)]
-#[derive(diesel::QueryableByName)]
-struct CountRow {
-    #[diesel(sql_type = BigInt)]
-    count: i64,
 }
 
 const MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
@@ -1850,14 +1840,7 @@ pub(crate) async fn admit_actor_private_account_data_in_connection(
     .execute(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    match commit_actor_private_account_data(
-        conn,
-        admission.cas.clone(),
-        event,
-        admission.accepted_at,
-    )
-    .await?
-    {
+    match commit_actor_private_account_data(conn, admission.cas.clone(), event).await? {
         AccountDataCommitOutcome::Applied => {
             Ok(coland_storage::ActorPrivateAccountDataOutcome::Applied)
         }
@@ -1868,15 +1851,11 @@ pub(crate) async fn admit_actor_private_account_data_in_connection(
     }
 }
 
-/// Install one actor-private Account Data effect. Initial Agent draft creates
-/// additionally consume their Station-private proposal source under the same
-/// PostgreSQL transaction and row lock. Later revisions remain ordinary
-/// holder CAS writes and never consume the source again.
+/// Install the holder's ordinary actor-private Account Data CAS effect.
 async fn commit_actor_private_account_data(
     conn: &mut AsyncPgConnection,
     cas: coland_storage::AccountDataCasCommit,
     event: &arkret_wire::Event,
-    protocol_time: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AccountDataCommitOutcome> {
     if event.kind != arkret_wire::EventKind::AccountDataSet {
         return commit_account_data_cas(conn, cas, Some(&event.event_id)).await;
@@ -1906,60 +1885,7 @@ async fn commit_actor_private_account_data(
         ));
     }
 
-    let initial_agent_draft = payload.key.as_str().starts_with("ak.agent.draft.v1:")
-        && payload.expected_server_revision == 0;
-    if !initial_agent_draft {
-        return commit_account_data_cas(conn, cas, Some(&event.event_id)).await;
-    }
-    if !payload.body.is_absent() || payload.encrypted_payload.is_none() || payload.tombstone {
-        return Err(PersistenceError::SchemaViolation(
-            "initial Agent draft Account Data create must carry only encrypted_payload".to_owned(),
-        ));
-    }
-
-    let source_pending_event_id = payload.source_pending_event_id.as_ref().ok_or_else(|| {
-        PersistenceError::SchemaViolation(
-            "initial Agent draft Account Data create lacks source_pending_event_id".to_owned(),
-        )
-    })?;
-    let controller_account_id = event.actor_id.as_account_id().ok_or_else(|| {
-        PersistenceError::Conflict(
-            "failed_precondition: Agent draft Account Data owner must be an Account".to_owned(),
-        )
-    })?;
-    let source = lock_agent_draft_consumption_source(
-        conn,
-        controller_account_id,
-        source_pending_event_id,
-        &event.event_id,
-        payload.key.as_str(),
-        cas.record.revision,
-        protocol_time,
-    )
-    .await?;
-    let outcome = commit_account_data_cas(conn, cas, Some(&event.event_id)).await?;
-    match (source, outcome) {
-        (AgentDraftConsumptionLock::Available, AccountDataCommitOutcome::Applied) => {
-            mark_agent_draft_consumed(
-                conn,
-                controller_account_id,
-                source_pending_event_id,
-                &event.event_id,
-                payload.key.as_str(),
-                1,
-                protocol_time,
-            )
-            .await?;
-            Ok(AccountDataCommitOutcome::Applied)
-        }
-        (AgentDraftConsumptionLock::ExactReplay, AccountDataCommitOutcome::ExactReplay) => {
-            Ok(AccountDataCommitOutcome::ExactReplay)
-        }
-        _ => Err(PersistenceError::Conflict(
-            "duplicate_conflict: Agent draft Account Data and pending source outcomes diverged"
-                .to_owned(),
-        )),
-    }
+    commit_account_data_cas(conn, cas, Some(&event.event_id)).await
 }
 
 /// Read the controller's current join generation and its exact active Agent
@@ -2517,33 +2443,6 @@ async fn require_committed_mls_result(
     Ok(())
 }
 
-/// Install every write one accepted Event produces.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The transaction preserves the original commit and all independently prepared authority proofs."
-)]
-fn commit_one_in_connection<'a>(
-    conn: &'a mut AsyncPgConnection,
-    request: EventCommitRequest,
-    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
-    event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
-    outcome: &'a mut EventCommitOutcome,
-    audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
-    mls_checks: &'a mut MlsCommitChecks,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
-{
-    // Construct this state machine outside the batch caller's poll frame.
-    Box::pin(commit_one_inner(
-        conn,
-        request,
-        realm_organization_proof,
-        event_approvals,
-        outcome,
-        audit_unit,
-        mls_checks,
-    ))
-}
-
 fn managed_device_source(
     request: &EventCommitRequest,
 ) -> Option<crate::managed_forward_admission::Source<'_>> {
@@ -2555,354 +2454,6 @@ fn managed_device_source(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The transaction preserves the original commit and all independently prepared authority proofs."
-)]
-async fn commit_one_inner(
-    conn: &mut AsyncPgConnection,
-    request: EventCommitRequest,
-    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
-    event_approvals: Option<&coland_storage::EventApprovalCommit>,
-    outcome: &mut EventCommitOutcome,
-    audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
-    mls_checks: &mut MlsCommitChecks,
-) -> Result<(), PgTransactionError> {
-    if request.event.event_id != request.authority_commit.event.event_id.as_str() {
-        return Err(PersistenceError::SchemaViolation(
-            "canonical Event record does not match the authority transaction".to_owned(),
-        )
-        .into());
-    }
-    let event = &request.authority_commit.event;
-    if event.kind != arkret_wire::EventKind::RealmOwnerTransfer
-        && request.owner_transfer_successor.is_some()
-    {
-        return Err(PersistenceError::SchemaViolation(
-            "successor Device source is confined to owner transfer".into(),
-        )
-        .into());
-    }
-    if matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
-        && (!crate::realm_actor_governance::is_command(event)
-            || !request.projections.is_empty()
-            || !request.outbox.is_empty()
-            || request.realm_fanout_source.is_some())
-    {
-        return Err(PersistenceError::Conflict(
-            "private Realm control cannot enter member replication".into(),
-        )
-        .into());
-    }
-    let producer_guards = usize::from(request.self_producer_guard.is_some())
-        + usize::from(request.forwarded_producer_evidence.is_some())
-        + usize::from(request.forwarded_agent_producer.is_some())
-        + usize::from(request.applet_producer_guard.is_some());
-    if producer_guards > 1 {
-        return Err(PersistenceError::SchemaViolation(
-            "an Event producer is either local or forwarded, never both".to_owned(),
-        )
-        .into());
-    }
-
-    crate::agent_management_review::lock_candidate_current_realms_in_connection(
-        conn,
-        event,
-        event_approvals,
-        request.self_producer_guard.as_ref(),
-        &request.authority_commit.welcomes,
-    )
-    .await?;
-
-    if matches!(
-        event.scope_ref,
-        arkret_wire::ScopeRef::Realm { .. }
-            | arkret_wire::ScopeRef::RealmControl { .. }
-            | arkret_wire::ScopeRef::Sidecar { .. }
-    ) {
-        // Shared writes acquire the Realm cut before controller or Agent producer current.
-        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
-    }
-
-    // Only the full original accepted Event and Commit witness permits replay.
-    // Return its existing outcome before current producer or policy gates;
-    // do not replay projections, quotas, outbox or replace the original fact.
-    // The caller's outer transaction obligations and verified transport remain.
-    if crate::authority_commit::is_exact_accepted_event_replay(
-        conn,
-        event,
-        &request.authority_commit.commit,
-    )
-    .await?
-    {
-        if event.kind == arkret_wire::EventKind::MlsCommit
-            && let Some(record) = request.idempotency.as_ref()
-        {
-            require_committed_mls_result(conn, record, event).await?;
-        }
-        return Ok(());
-    }
-
-    let compensation =
-        arkret_models_collaboration::authority_commit::uses_compensation_delegation(event);
-    let prepared_human = if compensation {
-        let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(fact)) = &request.authority_commit.producer_signer_fact else {
-            return Err(PersistenceError::Conflict("membership_compensation_conflict: missing private admission".into()).into());
-        };
-        crate::authority_commit::membership_compensation::require_private_opening(
-            conn,
-            event,
-            &request.authority_commit.commit,
-            fact,
-        )
-        .await?;
-        None
-    } else if let Some(retained) = &request.forwarded_producer_evidence {
-        let core = &retained.evidence.device_projection_attestation.attestation;
-        let source = &core.event_authorization;
-        if crate::authority_commit::is_exact_accepted_event_replay(
-            conn,
-            event,
-            &request.authority_commit.commit,
-        )
-        .await?
-        {
-            None
-        } else {
-            if crate::agent_producer_signer_keys::native_control_target_in_connection(
-                conn,
-                &event.realm_id,
-            )
-            .await?
-            {
-                return Err(PersistenceError::Conflict(
-                    "ordinary Human source is forbidden for native control Realm".into(),
-                )
-                .into());
-            }
-            let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                &retained.evidence, event, &core.account_id.station_id,
-                &request.authority_commit.expected_authority.service_id, &source.forward_body_digest,
-                event.realm_id.digest_suite_code().digest_suite(), request.authority_commit.commit.committed_at,
-            ).map_err(|e| PersistenceError::Conflict(format!("forward original source failed acceptance: {e}")))?;
-            let fact = verified.into_fact();
-            if request
-                .authority_commit
-                .producer_signer_fact
-                .as_ref()
-                .and_then(|fact| fact.as_account_device())
-                != Some(&fact)
-                || retained.producer_signer_fact != fact
-            {
-                return Err(PersistenceError::Conflict(
-                    "forward source differs from signed candidate".into(),
-                )
-                .into());
-            }
-            crate::agent_producer_signer_keys::validate_account_device_fact_binding(
-                event,
-                &request.authority_commit.commit,
-                Some(&fact),
-            )?;
-            Some(fact)
-        }
-    } else {
-        Box::pin(
-            crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(
-                conn,
-                &request.authority_commit,
-            ),
-        )
-        .await?
-    };
-
-    if let Some(guard) = request.self_producer_guard.as_ref() {
-        Box::pin(
-            crate::authority_commit::check_self_producer_guard_in_connection(
-                conn,
-                event,
-                guard,
-                request.authority_commit.commit.committed_at,
-            ),
-        )
-        .await?;
-    }
-
-    if let Some(producer) = request.forwarded_agent_producer.as_ref() {
-        let verified = arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
-            event,
-            producer.evidence(),
-            &producer.account().station_id,
-            request.authority_commit.commit.committed_at,
-            None,
-        )
-        .map_err(|error| {
-            PersistenceError::Conflict(format!(
-                "{}: {error}",
-                error
-                    .error_code()
-                    .unwrap_or(arkret_wire::ErrorCode::SignatureInvalid)
-            ))
-        })?;
-        if let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(fact)) = request.authority_commit.producer_signer_fact.as_ref() {
-            let authority = verified.evidence().agent_authority_state_evidence.state.as_ref()
-                .ok_or_else(|| PersistenceError::Conflict("missing verified Agent authorization".into()))?;
-            let key = verified.key().ed25519_bytes().map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            if fact.authorization_event_ref != authority.key_authorization_event.event_id
-                || fact.verification_method != authority.authorization.verification_method
-                || fact.public_key_base64url != arkret_canonical::base64url_encode(key)
-                || fact.actor_id.as_account_id() != Some(verified.account()) {
-                return Err(PersistenceError::Conflict("Agent recovery differs from its verified original signer".into()).into());
-            }
-        }
-    }
-
-    let mut sessionless_business = None;
-    let mut prepared_service = None;
-    let mut service_approvals = Vec::new();
-    if let Some(guard) = request.applet_producer_guard.as_ref() {
-        if request.self_producer_guard.is_some() || request.forwarded_producer_evidence.is_some() {
-            return Err(PersistenceError::SchemaViolation(
-                "Applet Service and Human producer guards are exclusive".to_owned(),
-            )
-            .into());
-        }
-        let (fact, approvals) =
-            crate::managed_message_actor::require_applet_producer_in_connection(
-                conn,
-                event,
-                guard,
-                &request.authority_commit.commit,
-                event_approvals,
-            )
-            .await?;
-        service_approvals = approvals;
-        if request.authority_commit.producer_signer_fact.as_ref() != Some(&fact.clone()) {
-            return Err(PersistenceError::Conflict(
-                "Service signer source changed before acceptance".into(),
-            )
-            .into());
-        }
-        crate::agent_producer_signer_keys::validate_producer_fact_binding(
-            event,
-            &request.authority_commit.commit,
-            request.authority_commit.producer_signer_fact.as_ref(),
-        )?;
-        prepared_service = Some(fact);
-    } else if let Some(source) = managed_device_source(&request) {
-        if matches!(
-            event.kind,
-            arkret_wire::EventKind::MessageCreate
-                | arkret_wire::EventKind::MessageRedact
-                | arkret_wire::EventKind::StrandCreate
-                | arkret_wire::EventKind::MlsGenesis
-                | arkret_wire::EventKind::MlsCommit
-        ) {
-            service_approvals = crate::boxed_future(|| {
-                crate::applet_device_admission::require_business_source(
-                    conn,
-                    event,
-                    source,
-                    &request.authority_commit.commit,
-                    event_approvals,
-                )
-            })
-            .await?;
-            sessionless_business = Some(
-                crate::managed_forward_admission::VerifiedSessionlessBusiness::for_source(
-                    source, event,
-                )?,
-            );
-        } else {
-            crate::applet_device_admission::require_installation_source(
-                conn,
-                event,
-                source,
-                request.authority_commit.commit.committed_at,
-            )
-            .await?;
-        }
-    } else if event.applet_id.is_some() {
-        return Err(PersistenceError::Conflict(
-            "failed_precondition: Applet Event requires its exact accepted producer guard"
-                .to_owned(),
-        )
-        .into());
-    }
-
-    if let Some(gate) = request.widget_token_gate.as_ref() {
-        if request.self_producer_guard.is_none()
-            && request.applet_producer_guard.is_none()
-            && request.forwarded_producer_evidence.is_none()
-            && request.forwarded_agent_producer.is_none()
-        {
-            return Err(PersistenceError::Conflict(
-                "capability_denied: widget token cannot replace the original producer guard".into(),
-            )
-            .into());
-        }
-        crate::applet_widget_tokens::check_event(
-            conn,
-            event,
-            gate,
-            request.authority_commit.commit.committed_at,
-        )
-        .await?;
-    }
-
-    let write = Box::pin(commit_prepared_event(
-        conn,
-        request,
-        realm_organization_proof,
-        event_approvals,
-        outcome,
-        prepared_human,
-        prepared_service,
-        service_approvals,
-        audit_unit,
-        mls_checks,
-    ));
-    match sessionless_business {
-        Some(business) => business.scope(write).await,
-        None => write.await,
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Commit preparation retains distinct typed optional proofs within the same transaction."
-)]
-fn commit_prepared_event<'a>(
-    conn: &'a mut AsyncPgConnection,
-    request: EventCommitRequest,
-    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
-    event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
-    outcome: &'a mut EventCommitOutcome,
-    prepared_human: Option<
-        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
-    >,
-    prepared_service: Option<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    >,
-    service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
-    audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
-    mls_checks: &'a mut MlsCommitChecks,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
-{
-    Box::pin(commit_prepared_event_inner(
-        conn,
-        Box::new(request),
-        realm_organization_proof,
-        event_approvals,
-        outcome,
-        prepared_human,
-        prepared_service,
-        service_approvals,
-        audit_unit,
-        mls_checks,
-    ))
-}
-
 struct PreparedEventSources<'a> {
     realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
     event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
@@ -2911,53 +2462,6 @@ struct PreparedEventSources<'a> {
     prepared_service:
         Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
     service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
-    audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Atomic Event commit retains distinct typed optional proofs and mutable outcome."
-)]
-async fn commit_prepared_event_inner(
-    conn: &mut AsyncPgConnection,
-    mut request: Box<EventCommitRequest>,
-    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
-    event_approvals: Option<&coland_storage::EventApprovalCommit>,
-    outcome: &mut EventCommitOutcome,
-    prepared_human: Option<
-        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
-    >,
-    prepared_service: Option<
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
-    >,
-    service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
-    audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
-    mls_checks: &mut MlsCommitChecks,
-) -> Result<(), PgTransactionError> {
-    // Keep the request and its publication custody alive through both phases.
-    // Each phase uses the caller's unchanged transaction and held native cuts.
-    let sources = Box::new(PreparedEventSources {
-        realm_organization_proof,
-        event_approvals,
-        prepared_human,
-        prepared_service,
-        service_approvals,
-        audit_unit,
-    });
-    let authority_write =
-        crate::boxed_future(|| commit_prepared_event_authority(conn, &request, outcome, &sources))
-            .await?;
-    crate::boxed_future(|| {
-        commit_prepared_event_effects(
-            conn,
-            &mut request,
-            outcome,
-            &sources,
-            authority_write,
-            mls_checks,
-        )
-    })
-    .await
 }
 
 async fn commit_prepared_event_authority(
@@ -3390,7 +2894,7 @@ async fn commit_prepared_event_effects(
     let commit = &request.authority_commit.commit;
     let realm_organization_proof = sources.realm_organization_proof;
     let event_approvals = sources.event_approvals;
-    let audit_unit = sources.audit_unit;
+
     if matches!(authority_write, AuthorityCommitWriteOutcome::Committed) {
         crate::boxed_future(|| {
             commit_event_current_states_in_connection(
@@ -3398,18 +2902,12 @@ async fn commit_prepared_event_effects(
                 request,
                 realm_organization_proof,
                 event_approvals,
-                audit_unit,
                 mls_checks,
             )
         })
         .await?;
 
-        if !matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
-            && !matches!(
-                audit_unit,
-                Some(coland_storage::RegisteredAuditCommit::Pair { .. })
-            )
-        {
+        if !matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. }) {
             let fanout_welcomes = request
                 .authority_commit
                 .welcomes
@@ -3532,177 +3030,6 @@ async fn commit_prepared_event_effects(
 }
 
 // This phase stays inside the caller's transaction and preserves writer order.
-fn commit_event_current_states_in_connection<'a>(
-    conn: &'a mut AsyncPgConnection,
-    request: &'a EventCommitRequest,
-    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
-    event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
-    audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
-    mls_checks: &'a mut MlsCommitChecks,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
-{
-    Box::pin(commit_event_current_states_inner(
-        conn,
-        request,
-        realm_organization_proof,
-        event_approvals,
-        audit_unit,
-        mls_checks,
-    ))
-}
-
-async fn commit_event_current_states_inner(
-    conn: &mut AsyncPgConnection,
-    request: &EventCommitRequest,
-    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
-    event_approvals: Option<&coland_storage::EventApprovalCommit>,
-    audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
-    mls_checks: &mut MlsCommitChecks,
-) -> Result<(), PgTransactionError> {
-    Box::pin(commit_scope_current_states(
-        conn,
-        request,
-        realm_organization_proof,
-        audit_unit,
-        event_approvals,
-    ))
-    .await?;
-
-    Box::pin(commit_object_current_states(
-        conn,
-        request,
-        event_approvals,
-        mls_checks,
-    ))
-    .await?;
-
-    Box::pin(commit_content_current_states(
-        conn,
-        request,
-        event_approvals,
-    ))
-    .await?;
-    Ok(())
-}
-
-fn commit_scope_current_states<'a>(
-    conn: &'a mut AsyncPgConnection,
-    request: &'a EventCommitRequest,
-    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
-    audit_unit: Option<&'a coland_storage::RegisteredAuditCommit>,
-    prepared: Option<&'a coland_storage::EventApprovalCommit>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
-{
-    Box::pin(commit_scope_current_states_inner(
-        conn,
-        request,
-        realm_organization_proof,
-        audit_unit,
-        prepared,
-    ))
-}
-
-async fn commit_scope_current_states_inner(
-    conn: &mut AsyncPgConnection,
-    request: &EventCommitRequest,
-    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
-    audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
-    prepared: Option<&coland_storage::EventApprovalCommit>,
-) -> Result<(), PgTransactionError> {
-    let event = &request.authority_commit.event;
-    let commit = &request.authority_commit.commit;
-
-    Box::pin(commit_realm_authority_root_current_state_in_connection(
-        conn, event, commit,
-    ))
-    .await?;
-
-    Box::pin(crate::realm_bootstrap_current_states::commit_realm_join_rule_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-
-    Box::pin(crate::realm_bootstrap_current_states::commit_realm_history_access_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-    Box::pin(crate::realm_bootstrap_current_states::commit_plaintext_services_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-
-    Box::pin(crate::realm_bootstrap_current_states::commit_realm_profile_authority_current_state_in_connection(
-        conn, event, commit,
-     prepared)).await?;
-
-    Box::pin(crate::scope_read_receipt_policy_current_states::commit_read_receipt_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-    Box::pin(crate::realm_bootstrap_current_states::commit_preview_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-    Box::pin(crate::realm_bootstrap_current_states::commit_asset_privacy_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-
-    Box::pin(
-        crate::organization_moderation_gate::commit_realm_organization_current_state_in_connection(
-            conn,
-            event,
-            commit,
-            realm_organization_proof,
-            prepared,
-        ),
-    )
-    .await?;
-
-    crate::call_state_current_states::commit_in_connection(
-        conn,
-        event,
-        commit,
-        prepared,
-        request.verified_media_participant.as_ref(),
-    )
-    .await?;
-
-    Box::pin(
-        crate::strand_watch_current_states::commit_with_audit_in_connection(
-            conn, event, commit, audit_unit, prepared,
-        ),
-    )
-    .await?;
-
-    Box::pin(crate::agent_interaction_current_states::project_in_connection(conn, event, commit))
-        .await?;
-
-    Box::pin(crate::sidecar_current_states::commit_in_connection(
-        conn, event, commit,
-    ))
-    .await?;
-
-    Box::pin(crate::sidecar_exchange_controls::commit_in_connection(
-        conn, event, commit, true,
-    ))
-    .await?;
-
-    Box::pin(commit_relation_current_state_in_connection(
-        conn, event, commit, true, prepared,
-    ))
-    .await?;
-
-    Box::pin(crate::capability_grant_current_states::commit_qualified_capability_grant_current_state_in_connection(
-        conn, event, commit, request.agent_grant_scope_evidence.as_ref(),
-     prepared))
-    .await?;
-    // An accepted Invite decides its accepting actor's `leave -> join`
-    // edge against the member row before that row is written.
-
-    Box::pin(crate::realm_invite_links::commit_in_connection(
-        conn, event, commit, prepared,
-    ))
-    .await?;
-
-    Box::pin(
-        crate::invite_current_states::commit_invite_current_states_in_connection(
-            conn, event, commit, prepared,
-        ),
-    )
-    .await?;
-    if event.kind == arkret_wire::EventKind::RealmPolicyBundle {
-        Box::pin(
-            crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
-                conn, event, commit, prepared,
-            ),
-        )
-        .await?;
-    }
-    Ok(())
-}
 
 fn commit_object_current_states<'a>(
     conn: &'a mut AsyncPgConnection,
@@ -3947,21 +3274,12 @@ async fn commit_content_current_states_inner(
 
 pub(crate) async fn commit_batch_in_connection(
     conn: &mut AsyncPgConnection,
-    mut request: EventBatchCommitRequest,
+    request: EventBatchCommitRequest,
 ) -> Result<EventCommitOutcome, PgTransactionError> {
     if request.events.is_empty() {
         return Err(PersistenceError::SchemaViolation("empty event batch".to_owned()).into());
     }
-    crate::registered_audit::bind_approvals(&mut request)?;
-    let audit_unit = request.audit_unit.as_ref();
-    if let Some(original) =
-        crate::boxed_future(|| crate::registered_audit::begin_in_connection(conn, &request)).await?
-    {
-        return Ok(EventCommitOutcome {
-            audit_outcome: Some(original),
-            ..Default::default()
-        });
-    }
+
     let mut snapshot_contexts = std::collections::BTreeMap::new();
     for request in &request.events {
         snapshot_contexts.insert(
@@ -3999,27 +3317,9 @@ pub(crate) async fn commit_batch_in_connection(
     let mut outcome = EventCommitOutcome::default();
     let mut mls_checks = MlsCommitChecks::default();
     let mut fresh_owner_sources = Vec::new();
-    let audit_events = request
-        .events
-        .iter()
-        .map(|event| event.authority_commit.clone())
-        .collect::<Vec<_>>();
+
     for event in request.events {
-        let slot_approvals = match audit_unit {
-            Some(coland_storage::RegisteredAuditCommit::Pair { request, approvals }) => {
-                let slot = request
-                    .events
-                    .iter()
-                    .position(|slot| slot.event.event_id == event.authority_commit.event.event_id)
-                    .ok_or_else(|| {
-                        PersistenceError::SchemaViolation(
-                            "audit unit contains an unrelated Event".to_owned(),
-                        )
-                    })?;
-                approvals[slot].as_ref()
-            }
-            _ => request.event_approvals.as_ref(),
-        };
+        let slot_approvals = request.event_approvals.as_ref();
         let owner_candidate = (event.authority_commit.event.kind
             == arkret_wire::EventKind::RealmOwnerTransfer)
             .then(|| {
@@ -4042,7 +3342,6 @@ pub(crate) async fn commit_batch_in_connection(
             request.realm_organization_proof.as_ref(),
             slot_approvals,
             slot_outcome,
-            audit_unit,
             &mut mls_checks,
         ))
         .await?;
@@ -4061,7 +3360,6 @@ pub(crate) async fn commit_batch_in_connection(
             outcome.event_inserted |= owner_outcome.event_inserted;
             outcome.projections_inserted += owner_outcome.projections_inserted;
             outcome.outbox_inserted += owner_outcome.outbox_inserted;
-            outcome.audit_outcome = owner_outcome.audit_outcome.or(outcome.audit_outcome);
         }
     }
 
@@ -4091,14 +3389,7 @@ pub(crate) async fn commit_batch_in_connection(
         )
         .await?;
     }
-    if let Some(unit) = audit_unit {
-        outcome.audit_outcome = Some(
-            crate::boxed_future(|| {
-                crate::registered_audit::finish_in_connection(conn, unit, &audit_events)
-            })
-            .await?,
-        );
-    }
+
     crate::mls_group_current_states::require_live_claim_deadlines(
         conn,
         &mls_checks.claim_deadlines,
@@ -4252,7 +3543,6 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                     if votes.committed_at != original.committed_at
                         || votes.event_id != event.event_id
                         || votes.management_current.is_some()
-                        || votes.carrier_binding.is_some()
                     {
                         return Err(PersistenceError::SchemaViolation(
                             "MLS votes must originate from the exact prepared Event".into(),
@@ -4295,7 +3585,6 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
         request: EventCommitRequest,
     ) -> PersistenceResult<EventCommitOutcome> {
         self.commit_event_batch(EventBatchCommitRequest {
-            audit_unit: None,
             events: vec![request],
             realm_organization_proof: None,
             event_approvals: None,
@@ -4316,492 +3605,6 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
         })
         .await
         .map_err(PgTransactionError::into_persistence)
-    }
-}
-
-#[cfg(test)]
-mod agent_draft_consumption_tests {
-    use coland_storage::{
-        AccountDataRecord, AccountDataStore, AgentDraftPendingIntentCommit,
-        AgentDraftPendingIntentRecord, AgentDraftPendingIntentState, AgentDraftPendingIntentStore,
-        PersistenceError, SyncCursorStore,
-    };
-    use diesel::sql_types::{Binary, Jsonb, Text};
-    use diesel_async::AsyncConnection;
-
-    use super::*;
-    use crate::agent_draft_pending_intents::commit_agent_draft_pending_intent_in_connection;
-
-    fn hash(byte: char) -> arkret_wire::Hash {
-        arkret_wire::Hash::new(format!("sha256:{}", byte.to_string().repeat(64))).unwrap()
-    }
-
-    fn account(label: &str) -> arkret_wire::AccountId {
-        arkret_wire::AccountId::new(
-            arkret_wire::DidCoreId::new(format!("ak:did_core:web:{label}.example")).unwrap(),
-            arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-        )
-    }
-
-    fn pending(
-        controller: &arkret_wire::AccountId,
-        agent_id: &arkret_wire::DidCoreId,
-        draft_id: &str,
-        source: &arkret_wire::Event,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> AgentDraftPendingIntentCommit {
-        AgentDraftPendingIntentCommit {
-            record: AgentDraftPendingIntentRecord {
-                controller_account_id: controller.clone(),
-                agent_id: agent_id.clone(),
-                draft_id: draft_id.to_owned(),
-                proposed_action: "ak.message.create".to_owned(),
-                target: serde_json::json!({"kind":"realm","realm_id":"ak:realm:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV"}),
-                content_digest: hash('1'),
-                content_handoff: Some(serde_json::json!({
-                    "scheme":"ak.hpke_x25519_aead_chacha20poly1305.v1",
-                    "recipients":[{
-                        "recipient_device_id":"ak:device:01964137-0000-7000-8000-000000000001",
-                        "recipient_hpke_key_digest":hash('2'),
-                        "enc":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                        "ciphertext":"AAAAAAAAAAAAAAAAAAAAAA",
-                        "ciphertext_digest":hash('3')
-                    }]
-                })),
-                canonical_event_digest: arkret_wire::Hash::new(
-                    arkret_canonical::canonical_sha256(source).unwrap(),
-                )
-                .unwrap(),
-                accepted_event_id: source.event_id.clone(),
-                expires_at: now + chrono::TimeDelta::minutes(10),
-                created_at: now,
-                state: AgentDraftPendingIntentState::Available,
-                consumption: None,
-                expired_at: None,
-            },
-        }
-    }
-
-    /// The fixture principal-control Realm of `account`.
-    fn pcr_realm(account: &arkret_wire::AccountId) -> arkret_wire::RealmId {
-        arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
-            arkret_canonical::DigestSuite::Sha256,
-            arkret_canonical::sha256_bytes(format!("fixture-pcr:{account}").as_bytes()),
-        ))
-    }
-
-    /// Resolve `account` to its fixture principal-control Realm.
-    async fn seed_pcr(conn: &mut AsyncPgConnection, account: &arkret_wire::AccountId) {
-        sql_query(
-            "INSERT INTO principal_resolutions \
-             (principal_id, station_id, pcr_realm_id, genesis_event_id, current_event_id, projection, updated_at) \
-             VALUES ($1,$2,$3,'fixture-genesis','fixture-current','{}'::jsonb,now()) ON CONFLICT DO NOTHING",
-        )
-        .bind::<Text, _>(account.principal_id.as_str())
-        .bind::<Text, _>(account.station_id.as_str())
-        .bind::<Text, _>(pcr_realm(account).as_str())
-        .execute(conn)
-        .await
-        .unwrap();
-    }
-
-    fn account_data_event(
-        controller: &arkret_wire::AccountId,
-        key: &str,
-        source_event_id: &arkret_wire::EventId,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> (arkret_wire::Event, serde_json::Value) {
-        let encrypted_payload = serde_json::json!({
-            "schema":"ak.schema.account_data_encrypted_value.v1",
-            "ciphertext":"AAAAAAAAAAAAAAAAAAAAAA"
-        });
-        let event = arkret_wire::test_support::raw_event_at(
-            arkret_wire::EventKind::AccountDataSet.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: pcr_realm(controller),
-            },
-            controller.principal_id.clone(),
-            controller.station_id.clone(),
-            serde_json::json!({
-                "key": key,
-                "expected_server_revision": 0,
-                "encrypted_payload": encrypted_payload,
-                "source_pending_event_id": source_event_id,
-            }),
-            now,
-        )
-        .unwrap();
-        (event, encrypted_payload)
-    }
-
-    fn proposal_event(
-        controller: &arkret_wire::AccountId,
-        agent: &arkret_wire::DidCoreId,
-        draft: &str,
-        marker: &str,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> arkret_wire::Event {
-        let template = pending(
-            controller,
-            agent,
-            draft,
-            &arkret_wire::test_support::raw_event_at(
-                "ak.agent.draft.propose",
-                arkret_wire::ScopeRef::RealmGenesis,
-                agent.clone(),
-                controller.station_id.clone(),
-                serde_json::json!({}),
-                now,
-            )
-            .unwrap(),
-            now,
-        );
-        let record = template.record;
-        arkret_wire::test_support::raw_event_at(
-            arkret_wire::EventKind::AgentDraftPropose.as_str(), arkret_wire::ScopeRef::RealmGenesis,
-            agent.clone(), controller.station_id.clone(),
-            serde_json::json!({"draft_id":record.draft_id,"agent_id":record.agent_id,"controller_account_id":controller,
-                "proposed_action":record.proposed_action,"target":record.target,"content_digest":record.content_digest,
-                "content_handoff":record.content_handoff,"expires_at":arkret_canonical::format_timestamp_canonical(record.expires_at),
-                "created_at":arkret_canonical::format_timestamp_canonical(now),"summary":marker}), now,
-        ).unwrap()
-    }
-
-    fn cas(
-        event: &arkret_wire::Event,
-        key: &str,
-        encrypted_payload: serde_json::Value,
-    ) -> coland_storage::AccountDataCasCommit {
-        coland_storage::AccountDataCasCommit {
-            record: AccountDataRecord {
-                actor: event.actor_id.to_string(),
-                account_data_key: key.to_owned(),
-                revision: 1,
-                payload: encrypted_payload,
-                tombstone: false,
-                updated_at: event.created_at,
-            },
-            expected_revision: 0,
-            conflict_code: "cas_conflict".to_owned(),
-        }
-    }
-
-    async fn insert_private_source(
-        conn: &mut AsyncPgConnection,
-        event: &arkret_wire::Event,
-    ) -> Result<(), PersistenceError> {
-        let bytes =
-            arkret_canonical::canonical_json_bytes(event).map_err(PersistenceError::database)?;
-        let outcome = arkret_wire::ActorPrivateEventSubmitResponseBody::AgentDraftPropose {
-            accepted_event_id: event.event_id.clone(),
-        };
-        sql_query("INSERT INTO actor_private_events(id,event_id,actor_id,kind,canonical_event_digest,envelope,outcome,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind::<Binary,_>(event.event_id.token_bytes().to_vec()).bind::<Text,_>(event.event_id.as_str())
-            .bind::<Text,_>(event.actor_id.to_string()).bind::<Text,_>(event.kind.as_str())
-            .bind::<Binary,_>(arkret_canonical::sha256_bytes(&bytes).to_vec()).bind::<Jsonb,_>(serde_json::json!(event))
-            .bind::<Jsonb,_>(serde_json::json!(outcome)).bind::<Timestamptz,_>(event.created_at)
-            .execute(conn).await.map_err(PersistenceError::database)?;
-        Ok(())
-    }
-
-    /// Admit one account-data Event through the private actor-private
-    /// transaction the self operation uses, without a producer guard.
-    async fn apply_account_data_in_transaction(
-        conn: &mut AsyncPgConnection,
-        event: arkret_wire::Event,
-        mutation: coland_storage::AccountDataCasCommit,
-    ) -> Result<coland_storage::ActorPrivateAccountDataOutcome, PersistenceError> {
-        let admission = coland_storage::ActorPrivateAccountDataAdmission {
-            canonical_event_digest: arkret_canonical::sha256_bytes(
-                arkret_canonical::canonical_json_bytes(&event).unwrap(),
-            )
-            .to_vec(),
-            accepted_at: event.created_at,
-            event,
-            cas: mutation,
-            producer_guard: None,
-        };
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            admit_actor_private_account_data_in_connection(conn, &admission)
-                .await
-                .map_err(Into::into)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
-    #[tokio::test]
-    async fn revision_one_consumes_source_and_exact_replay_is_a_noop() {
-        let database = crate::test_database::TestDatabase::lease().await;
-        let pool = database.pool();
-        let now = "2026-09-20T01:00:00Z"
-            .parse::<chrono::DateTime<chrono::Utc>>()
-            .unwrap();
-        let controller = account("draft-consume");
-        let agent = arkret_wire::DidCoreId::new("ak:did_core:web:agent.example").unwrap();
-        let draft_id = "draft-001";
-        let proposal = proposal_event(&controller, &agent, "draft-001", "happy", now);
-        let source_event_id = proposal.event_id.clone();
-        let key = arkret_models_collaboration::events_payloads::account_data::agent_draft_account_data_key(
-            &agent,
-            draft_id,
-        )
-        .unwrap();
-        let mut conn = crate::pg_conn(&pool).await.unwrap();
-        seed_pcr(&mut conn, &controller).await;
-        insert_private_source(&mut conn, &proposal).await.unwrap();
-        commit_agent_draft_pending_intent_in_connection(
-            &mut conn,
-            &pending(&controller, &agent, draft_id, &proposal, now),
-        )
-        .await
-        .unwrap();
-        let (event, encrypted_payload) = account_data_event(
-            &controller,
-            &key,
-            &source_event_id,
-            now + chrono::TimeDelta::minutes(1),
-        );
-        let mutation = cas(&event, &key, encrypted_payload.clone());
-        let event_for_commit = event.clone();
-        apply_account_data_in_transaction(&mut conn, event_for_commit, mutation)
-            .await
-            .unwrap();
-
-        let pending_store = crate::PgAgentDraftPendingIntentStore { pool: pool.clone() };
-        let consumed = pending_store
-            .get_by_source_event(&controller, &source_event_id, event.created_at)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(consumed.state, AgentDraftPendingIntentState::Consumed);
-        assert!(consumed.content_handoff.is_none());
-        assert_eq!(
-            consumed
-                .consumption
-                .as_ref()
-                .unwrap()
-                .account_data_set_event_id,
-            event.event_id
-        );
-        assert_eq!(consumed.consumption.as_ref().unwrap().account_data_key, key);
-        assert_eq!(consumed.consumption.as_ref().unwrap().accepted_revision, 1);
-        let stored = crate::PgAccountDataStore { pool: pool.clone() }
-            .get(&event.actor_id.to_string(), &key)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored.revision, 1);
-        assert_eq!(stored.payload, encrypted_payload);
-
-        let sync = crate::PgSyncCursorStore { pool: pool.clone() };
-        let actor_key = event.actor_id.canonical_key().unwrap();
-        let cut = sync.account_global_watermark().await.unwrap();
-        assert_eq!(
-            sync.account_global_channel_position(&actor_key, "agent_draft_pending_intents", cut,)
-                .await
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            sync.account_global_channel_position(&actor_key, "account_data_events", cut)
-                .await
-                .unwrap(),
-            1
-        );
-
-        let before_replay = sync.account_global_watermark().await.unwrap();
-        let replay_event = event.clone();
-        let replay_mutation = cas(&replay_event, &key, stored.payload.clone());
-        assert_eq!(
-            apply_account_data_in_transaction(&mut conn, replay_event, replay_mutation)
-                .await
-                .expect("byte-identical replay returns the original outcome"),
-            coland_storage::ActorPrivateAccountDataOutcome::Replayed
-        );
-        assert_eq!(
-            sync.account_global_watermark().await.unwrap(),
-            before_replay
-        );
-
-        let (second_event, second_payload) = account_data_event(
-            &controller,
-            &key,
-            &source_event_id,
-            now + chrono::TimeDelta::minutes(2),
-        );
-        let second_id = second_event.event_id.clone();
-        let second_mutation = cas(&second_event, &key, second_payload);
-        let error = apply_account_data_in_transaction(&mut conn, second_event, second_mutation)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::DuplicateConflict)
-        );
-        let second_count =
-            sql_query("SELECT count(*)::bigint AS count FROM actor_private_events WHERE id=$1")
-                .bind::<Binary, _>(second_id.token_bytes().to_vec())
-                .get_result::<CountRow>(&mut conn)
-                .await
-                .unwrap();
-        assert_eq!(second_count.count, 0);
-        assert_eq!(
-            sync.account_global_watermark().await.unwrap(),
-            before_replay
-        );
-    }
-
-    #[tokio::test]
-    async fn cas_conflict_and_foreign_controller_roll_back_without_consuming() {
-        let database = crate::test_database::TestDatabase::lease().await;
-        let pool = database.pool();
-        let now = "2026-09-20T02:00:00Z"
-            .parse::<chrono::DateTime<chrono::Utc>>()
-            .unwrap();
-        let controller = account("draft-conflict");
-        let agent = arkret_wire::DidCoreId::new("ak:did_core:web:agent-conflict.example").unwrap();
-        let proposal = proposal_event(&controller, &agent, "draft-conflict", "conflict", now);
-        let source_event_id = proposal.event_id.clone();
-        let key = arkret_models_collaboration::events_payloads::account_data::agent_draft_account_data_key(
-            &agent,
-            "draft-conflict",
-        )
-        .unwrap();
-        let mut conn = crate::pg_conn(&pool).await.unwrap();
-        seed_pcr(&mut conn, &controller).await;
-        insert_private_source(&mut conn, &proposal).await.unwrap();
-        commit_agent_draft_pending_intent_in_connection(
-            &mut conn,
-            &pending(&controller, &agent, "draft-conflict", &proposal, now),
-        )
-        .await
-        .unwrap();
-        let (event, encrypted_payload) = account_data_event(
-            &controller,
-            &key,
-            &source_event_id,
-            now + chrono::TimeDelta::minutes(1),
-        );
-        let occupied = AccountDataRecord {
-            actor: event.actor_id.to_string(),
-            account_data_key: key.clone(),
-            revision: 1,
-            payload: serde_json::json!({"occupied":true}),
-            tombstone: false,
-            updated_at: now,
-        };
-        crate::PgAccountDataStore { pool: pool.clone() }
-            .compare_and_set(&occupied, 0)
-            .await
-            .unwrap();
-        let rejected_event_id = event.event_id.clone();
-        let rejected_event = event.clone();
-        let mutation = cas(&event, &key, encrypted_payload);
-        let error = apply_account_data_in_transaction(&mut conn, rejected_event, mutation)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::CasConflict)
-        );
-        let source = crate::PgAgentDraftPendingIntentStore { pool: pool.clone() }
-            .get_by_source_event(&controller, &source_event_id, event.created_at)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(source.state, AgentDraftPendingIntentState::Available);
-        assert!(source.content_handoff.is_some());
-        assert!(source.consumption.is_none());
-        let event_count =
-            sql_query("SELECT count(*)::bigint AS count FROM actor_private_events WHERE id=$1")
-                .bind::<Binary, _>(rejected_event_id.token_bytes().to_vec())
-                .get_result::<CountRow>(&mut conn)
-                .await
-                .unwrap();
-        assert_eq!(event_count.count, 0, "rejected source Event must roll back");
-        assert_eq!(
-            crate::PgAccountDataStore { pool: pool.clone() }
-                .get(&event.actor_id.to_string(), &key)
-                .await
-                .unwrap()
-                .unwrap()
-                .payload,
-            serde_json::json!({"occupied":true})
-        );
-
-        let foreign = account("draft-foreign");
-        seed_pcr(&mut conn, &foreign).await;
-        let (foreign_event, foreign_payload) = account_data_event(
-            &foreign,
-            &key,
-            &source_event_id,
-            now + chrono::TimeDelta::minutes(2),
-        );
-        let foreign_id = foreign_event.event_id.clone();
-        let foreign_actor = foreign_event.actor_id.to_string();
-        let foreign_mutation = cas(&foreign_event, &key, foreign_payload);
-        let error = apply_account_data_in_transaction(&mut conn, foreign_event, foreign_mutation)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::FailedPrecondition)
-        );
-        let foreign_count =
-            sql_query("SELECT count(*)::bigint AS count FROM actor_private_events WHERE id=$1")
-                .bind::<Binary, _>(foreign_id.token_bytes().to_vec())
-                .get_result::<CountRow>(&mut conn)
-                .await
-                .unwrap();
-        assert_eq!(foreign_count.count, 0);
-        assert!(
-            crate::PgAccountDataStore { pool: pool.clone() }
-                .get(&foreign_actor, &key)
-                .await
-                .unwrap()
-                .is_none()
-        );
-
-        let wrong_agent =
-            arkret_wire::DidCoreId::new("ak:did_core:web:wrong-agent.example").unwrap();
-        let wrong_key = arkret_models_collaboration::events_payloads::account_data::agent_draft_account_data_key(
-            &wrong_agent,
-            "draft-conflict",
-        )
-        .unwrap();
-        let (wrong_key_event, wrong_key_payload) = account_data_event(
-            &controller,
-            &wrong_key,
-            &source_event_id,
-            now + chrono::TimeDelta::minutes(3),
-        );
-        let wrong_key_id = wrong_key_event.event_id.clone();
-        let wrong_key_actor = wrong_key_event.actor_id.to_string();
-        let wrong_key_mutation = cas(&wrong_key_event, &wrong_key, wrong_key_payload);
-        let mut conn = crate::pg_conn(&pool).await.unwrap();
-        let error =
-            apply_account_data_in_transaction(&mut conn, wrong_key_event, wrong_key_mutation)
-                .await
-                .unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::FailedPrecondition)
-        );
-        let wrong_key_count =
-            sql_query("SELECT count(*)::bigint AS count FROM actor_private_events WHERE id=$1")
-                .bind::<Binary, _>(wrong_key_id.token_bytes().to_vec())
-                .get_result::<CountRow>(&mut conn)
-                .await
-                .unwrap();
-        assert_eq!(wrong_key_count.count, 0);
-        assert!(
-            crate::PgAccountDataStore { pool }
-                .get(&wrong_key_actor, &wrong_key)
-                .await
-                .unwrap()
-                .is_none()
-        );
     }
 }
 
@@ -4860,5 +3663,588 @@ pub(crate) async fn commit_schema_definition_in_connection(
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position)
         .bind::<Jsonb,_>(&document).bind::<Timestamptz,_>(commit.committed_at)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The transaction preserves the original commit and all independently prepared authority proofs."
+)]
+fn commit_one_in_connection<'a>(
+    conn: &'a mut AsyncPgConnection,
+    request: EventCommitRequest,
+    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
+    event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
+    outcome: &'a mut EventCommitOutcome,
+
+    mls_checks: &'a mut MlsCommitChecks,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
+{
+    // Construct this state machine outside the batch caller's poll frame.
+    Box::pin(commit_one_inner(
+        conn,
+        request,
+        realm_organization_proof,
+        event_approvals,
+        outcome,
+        mls_checks,
+    ))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The transaction preserves the original commit and all independently prepared authority proofs."
+)]
+async fn commit_one_inner(
+    conn: &mut AsyncPgConnection,
+    request: EventCommitRequest,
+    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
+    event_approvals: Option<&coland_storage::EventApprovalCommit>,
+    outcome: &mut EventCommitOutcome,
+
+    mls_checks: &mut MlsCommitChecks,
+) -> Result<(), PgTransactionError> {
+    if request.event.event_id != request.authority_commit.event.event_id.as_str() {
+        return Err(PersistenceError::SchemaViolation(
+            "canonical Event record does not match the authority transaction".to_owned(),
+        )
+        .into());
+    }
+    let event = &request.authority_commit.event;
+    if event.kind != arkret_wire::EventKind::RealmOwnerTransfer
+        && request.owner_transfer_successor.is_some()
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "successor Device source is confined to owner transfer".into(),
+        )
+        .into());
+    }
+    if matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
+        && (!crate::realm_actor_governance::is_command(event)
+            || !request.projections.is_empty()
+            || !request.outbox.is_empty()
+            || request.realm_fanout_source.is_some())
+    {
+        return Err(PersistenceError::Conflict(
+            "private Realm control cannot enter member replication".into(),
+        )
+        .into());
+    }
+    let producer_guards = usize::from(request.self_producer_guard.is_some())
+        + usize::from(request.forwarded_producer_evidence.is_some())
+        + usize::from(request.forwarded_agent_producer.is_some())
+        + usize::from(request.applet_producer_guard.is_some());
+    if producer_guards > 1 {
+        return Err(PersistenceError::SchemaViolation(
+            "an Event producer is either local or forwarded, never both".to_owned(),
+        )
+        .into());
+    }
+
+    crate::agent_management_review::lock_candidate_current_realms_in_connection(
+        conn,
+        event,
+        event_approvals,
+        request.self_producer_guard.as_ref(),
+        &request.authority_commit.welcomes,
+    )
+    .await?;
+
+    if matches!(
+        event.scope_ref,
+        arkret_wire::ScopeRef::Realm { .. }
+            | arkret_wire::ScopeRef::RealmControl { .. }
+            | arkret_wire::ScopeRef::Sidecar { .. }
+    ) {
+        // Shared writes acquire the Realm cut before controller or Agent producer current.
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
+    }
+
+    // Only the full original accepted Event and Commit witness permits replay.
+    // Return its existing outcome before current producer or policy gates;
+    // do not replay projections, quotas, outbox or replace the original fact.
+    // The caller's outer transaction obligations and verified transport remain.
+    if crate::authority_commit::is_exact_accepted_event_replay(
+        conn,
+        event,
+        &request.authority_commit.commit,
+    )
+    .await?
+    {
+        if event.kind == arkret_wire::EventKind::MlsCommit
+            && let Some(record) = request.idempotency.as_ref()
+        {
+            require_committed_mls_result(conn, record, event).await?;
+        }
+        return Ok(());
+    }
+
+    let compensation =
+        arkret_models_collaboration::authority_commit::uses_compensation_delegation(event);
+    let prepared_human = if compensation {
+        let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(fact)) = &request.authority_commit.producer_signer_fact else {
+            return Err(PersistenceError::Conflict("membership_compensation_conflict: missing private admission".into()).into());
+        };
+        crate::authority_commit::membership_compensation::require_private_opening(
+            conn,
+            event,
+            &request.authority_commit.commit,
+            fact,
+        )
+        .await?;
+        None
+    } else if let Some(retained) = &request.forwarded_producer_evidence {
+        let core = &retained.evidence.device_projection_attestation.attestation;
+        let source = &core.event_authorization;
+        if crate::authority_commit::is_exact_accepted_event_replay(
+            conn,
+            event,
+            &request.authority_commit.commit,
+        )
+        .await?
+        {
+            None
+        } else {
+            if crate::agent_producer_signer_keys::native_control_target_in_connection(
+                conn,
+                &event.realm_id,
+            )
+            .await?
+            {
+                return Err(PersistenceError::Conflict(
+                    "ordinary Human source is forbidden for native control Realm".into(),
+                )
+                .into());
+            }
+            let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
+                &retained.evidence, event, &core.account_id.station_id,
+                &request.authority_commit.expected_authority.service_id, &source.forward_body_digest,
+                event.realm_id.digest_suite_code().digest_suite(), request.authority_commit.commit.committed_at,
+            ).map_err(|e| PersistenceError::Conflict(format!("forward original source failed acceptance: {e}")))?;
+            let fact = verified.into_fact();
+            if request
+                .authority_commit
+                .producer_signer_fact
+                .as_ref()
+                .and_then(|fact| fact.as_account_device())
+                != Some(&fact)
+                || retained.producer_signer_fact != fact
+            {
+                return Err(PersistenceError::Conflict(
+                    "forward source differs from signed candidate".into(),
+                )
+                .into());
+            }
+            crate::agent_producer_signer_keys::validate_account_device_fact_binding(
+                event,
+                &request.authority_commit.commit,
+                Some(&fact),
+            )?;
+            Some(fact)
+        }
+    } else {
+        Box::pin(
+            crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(
+                conn,
+                &request.authority_commit,
+            ),
+        )
+        .await?
+    };
+
+    if let Some(guard) = request.self_producer_guard.as_ref() {
+        Box::pin(
+            crate::authority_commit::check_self_producer_guard_in_connection(
+                conn,
+                event,
+                guard,
+                request.authority_commit.commit.committed_at,
+            ),
+        )
+        .await?;
+    }
+
+    if let Some(producer) = request.forwarded_agent_producer.as_ref() {
+        let verified = arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
+            event,
+            producer.evidence(),
+            &producer.account().station_id,
+            request.authority_commit.commit.committed_at,
+            None,
+        )
+        .map_err(|error| {
+            PersistenceError::Conflict(format!(
+                "{}: {error}",
+                error
+                    .error_code()
+                    .unwrap_or(arkret_wire::ErrorCode::SignatureInvalid)
+            ))
+        })?;
+        if let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AgentRuntime(fact)) = request.authority_commit.producer_signer_fact.as_ref() {
+            let authority = verified.evidence().agent_authority_state_evidence.state.as_ref()
+                .ok_or_else(|| PersistenceError::Conflict("missing verified Agent authorization".into()))?;
+            let key = verified.key().ed25519_bytes().map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            if fact.authorization_event_ref != authority.key_authorization_event.event_id
+                || fact.verification_method != authority.authorization.verification_method
+                || fact.public_key_base64url != arkret_canonical::base64url_encode(key)
+                || fact.actor_id.as_account_id() != Some(verified.account()) {
+                return Err(PersistenceError::Conflict("Agent recovery differs from its verified original signer".into()).into());
+            }
+        }
+    }
+
+    let mut sessionless_business = None;
+    let mut prepared_service = None;
+    let mut service_approvals = Vec::new();
+    if let Some(guard) = request.applet_producer_guard.as_ref() {
+        if request.self_producer_guard.is_some() || request.forwarded_producer_evidence.is_some() {
+            return Err(PersistenceError::SchemaViolation(
+                "Applet Service and Human producer guards are exclusive".to_owned(),
+            )
+            .into());
+        }
+        let (fact, approvals) =
+            crate::managed_message_actor::require_applet_producer_in_connection(
+                conn,
+                event,
+                guard,
+                &request.authority_commit.commit,
+                event_approvals,
+            )
+            .await?;
+        service_approvals = approvals;
+        if request.authority_commit.producer_signer_fact.as_ref() != Some(&fact.clone()) {
+            return Err(PersistenceError::Conflict(
+                "Service signer source changed before acceptance".into(),
+            )
+            .into());
+        }
+        crate::agent_producer_signer_keys::validate_producer_fact_binding(
+            event,
+            &request.authority_commit.commit,
+            request.authority_commit.producer_signer_fact.as_ref(),
+        )?;
+        prepared_service = Some(fact);
+    } else if let Some(source) = managed_device_source(&request) {
+        if matches!(
+            event.kind,
+            arkret_wire::EventKind::MessageCreate
+                | arkret_wire::EventKind::MessageRedact
+                | arkret_wire::EventKind::StrandCreate
+                | arkret_wire::EventKind::MlsGenesis
+                | arkret_wire::EventKind::MlsCommit
+        ) {
+            service_approvals = crate::boxed_future(|| {
+                crate::applet_device_admission::require_business_source(
+                    conn,
+                    event,
+                    source,
+                    &request.authority_commit.commit,
+                    event_approvals,
+                )
+            })
+            .await?;
+            sessionless_business = Some(
+                crate::managed_forward_admission::VerifiedSessionlessBusiness::for_source(
+                    source, event,
+                )?,
+            );
+        } else {
+            crate::applet_device_admission::require_installation_source(
+                conn,
+                event,
+                source,
+                request.authority_commit.commit.committed_at,
+            )
+            .await?;
+        }
+    } else if event.applet_id.is_some() {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: Applet Event requires its exact accepted producer guard"
+                .to_owned(),
+        )
+        .into());
+    }
+
+    if let Some(gate) = request.widget_token_gate.as_ref() {
+        if request.self_producer_guard.is_none()
+            && request.applet_producer_guard.is_none()
+            && request.forwarded_producer_evidence.is_none()
+            && request.forwarded_agent_producer.is_none()
+        {
+            return Err(PersistenceError::Conflict(
+                "capability_denied: widget token cannot replace the original producer guard".into(),
+            )
+            .into());
+        }
+        crate::applet_widget_tokens::check_event(
+            conn,
+            event,
+            gate,
+            request.authority_commit.commit.committed_at,
+        )
+        .await?;
+    }
+
+    let write = Box::pin(commit_prepared_event(
+        conn,
+        request,
+        realm_organization_proof,
+        event_approvals,
+        outcome,
+        prepared_human,
+        prepared_service,
+        service_approvals,
+        mls_checks,
+    ));
+    match sessionless_business {
+        Some(business) => business.scope(write).await,
+        None => write.await,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Commit preparation retains distinct typed optional proofs within the same transaction."
+)]
+fn commit_prepared_event<'a>(
+    conn: &'a mut AsyncPgConnection,
+    request: EventCommitRequest,
+    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
+    event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
+    outcome: &'a mut EventCommitOutcome,
+    prepared_human: Option<
+        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    >,
+    prepared_service: Option<
+        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    >,
+    service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
+
+    mls_checks: &'a mut MlsCommitChecks,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
+{
+    Box::pin(commit_prepared_event_inner(
+        conn,
+        Box::new(request),
+        realm_organization_proof,
+        event_approvals,
+        outcome,
+        prepared_human,
+        prepared_service,
+        service_approvals,
+        mls_checks,
+    ))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Atomic Event commit retains distinct typed optional proofs and mutable outcome."
+)]
+async fn commit_prepared_event_inner(
+    conn: &mut AsyncPgConnection,
+    mut request: Box<EventCommitRequest>,
+    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
+    event_approvals: Option<&coland_storage::EventApprovalCommit>,
+    outcome: &mut EventCommitOutcome,
+    prepared_human: Option<
+        arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact,
+    >,
+    prepared_service: Option<
+        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    >,
+    service_approvals: Vec<crate::approval_admission::QualifiedApproval>,
+
+    mls_checks: &mut MlsCommitChecks,
+) -> Result<(), PgTransactionError> {
+    // Keep the request and its publication custody alive through both phases.
+    // Each phase uses the caller's unchanged transaction and held native cuts.
+    let sources = Box::new(PreparedEventSources {
+        realm_organization_proof,
+        event_approvals,
+        prepared_human,
+        prepared_service,
+        service_approvals,
+    });
+    let authority_write =
+        crate::boxed_future(|| commit_prepared_event_authority(conn, &request, outcome, &sources))
+            .await?;
+    crate::boxed_future(|| {
+        commit_prepared_event_effects(
+            conn,
+            &mut request,
+            outcome,
+            &sources,
+            authority_write,
+            mls_checks,
+        )
+    })
+    .await
+}
+
+fn commit_event_current_states_in_connection<'a>(
+    conn: &'a mut AsyncPgConnection,
+    request: &'a EventCommitRequest,
+    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
+    event_approvals: Option<&'a coland_storage::EventApprovalCommit>,
+
+    mls_checks: &'a mut MlsCommitChecks,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
+{
+    Box::pin(commit_event_current_states_inner(
+        conn,
+        request,
+        realm_organization_proof,
+        event_approvals,
+        mls_checks,
+    ))
+}
+
+async fn commit_event_current_states_inner(
+    conn: &mut AsyncPgConnection,
+    request: &EventCommitRequest,
+    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
+    event_approvals: Option<&coland_storage::EventApprovalCommit>,
+
+    mls_checks: &mut MlsCommitChecks,
+) -> Result<(), PgTransactionError> {
+    Box::pin(commit_scope_current_states(
+        conn,
+        request,
+        realm_organization_proof,
+        event_approvals,
+    ))
+    .await?;
+
+    Box::pin(commit_object_current_states(
+        conn,
+        request,
+        event_approvals,
+        mls_checks,
+    ))
+    .await?;
+
+    Box::pin(commit_content_current_states(
+        conn,
+        request,
+        event_approvals,
+    ))
+    .await?;
+    Ok(())
+}
+
+fn commit_scope_current_states<'a>(
+    conn: &'a mut AsyncPgConnection,
+    request: &'a EventCommitRequest,
+    realm_organization_proof: Option<&'a coland_storage::RealmOrganizationProofCommit>,
+
+    prepared: Option<&'a coland_storage::EventApprovalCommit>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PgTransactionError>> + Send + 'a>>
+{
+    Box::pin(commit_scope_current_states_inner(
+        conn,
+        request,
+        realm_organization_proof,
+        prepared,
+    ))
+}
+
+async fn commit_scope_current_states_inner(
+    conn: &mut AsyncPgConnection,
+    request: &EventCommitRequest,
+    realm_organization_proof: Option<&coland_storage::RealmOrganizationProofCommit>,
+
+    prepared: Option<&coland_storage::EventApprovalCommit>,
+) -> Result<(), PgTransactionError> {
+    let event = &request.authority_commit.event;
+    let commit = &request.authority_commit.commit;
+
+    Box::pin(commit_realm_authority_root_current_state_in_connection(
+        conn, event, commit,
+    ))
+    .await?;
+
+    Box::pin(crate::realm_bootstrap_current_states::commit_realm_join_rule_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
+
+    Box::pin(crate::realm_bootstrap_current_states::commit_realm_history_access_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
+    Box::pin(crate::realm_bootstrap_current_states::commit_plaintext_services_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
+
+    Box::pin(crate::realm_bootstrap_current_states::commit_realm_profile_authority_current_state_in_connection(
+        conn, event, commit,
+     prepared)).await?;
+
+    Box::pin(crate::scope_read_receipt_policy_current_states::commit_read_receipt_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
+    Box::pin(crate::realm_bootstrap_current_states::commit_preview_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
+    Box::pin(crate::realm_bootstrap_current_states::commit_asset_privacy_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
+
+    Box::pin(
+        crate::organization_moderation_gate::commit_realm_organization_current_state_in_connection(
+            conn,
+            event,
+            commit,
+            realm_organization_proof,
+            prepared,
+        ),
+    )
+    .await?;
+
+    crate::call_state_current_states::commit_in_connection(
+        conn,
+        event,
+        commit,
+        prepared,
+        request.verified_media_participant.as_ref(),
+    )
+    .await?;
+
+    Box::pin(crate::strand_watch_current_states::commit_in_connection(
+        conn, event, commit, prepared,
+    ))
+    .await?;
+
+    Box::pin(crate::agent_interaction_current_states::project_in_connection(conn, event, commit))
+        .await?;
+
+    Box::pin(crate::sidecar_current_states::commit_in_connection(
+        conn, event, commit,
+    ))
+    .await?;
+
+    Box::pin(crate::sidecar_exchange_controls::commit_in_connection(
+        conn, event, commit, true,
+    ))
+    .await?;
+
+    Box::pin(commit_relation_current_state_in_connection(
+        conn, event, commit, true, prepared,
+    ))
+    .await?;
+
+    Box::pin(crate::capability_grant_current_states::commit_qualified_capability_grant_current_state_in_connection(
+        conn, event, commit, request.agent_grant_scope_evidence.as_ref(),
+     prepared))
+    .await?;
+    // An accepted Invite decides its accepting actor's `leave -> join`
+    // edge against the member row before that row is written.
+
+    Box::pin(crate::realm_invite_links::commit_in_connection(
+        conn, event, commit, prepared,
+    ))
+    .await?;
+
+    Box::pin(
+        crate::invite_current_states::commit_invite_current_states_in_connection(
+            conn, event, commit, prepared,
+        ),
+    )
+    .await?;
+    if event.kind == arkret_wire::EventKind::RealmPolicyBundle {
+        Box::pin(
+            crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+                conn, event, commit, prepared,
+            ),
+        )
+        .await?;
+    }
     Ok(())
 }

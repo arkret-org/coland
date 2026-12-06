@@ -1,14 +1,17 @@
 mod native_queue;
 mod queue_authority;
 
-pub(crate) use queue_authority::enqueue_mls_welcome_in_connection;
+pub(crate) use queue_authority::{
+    enqueue_mls_welcome_in_connection, lock_delivery_order_in_transaction,
+    reserve_welcome_for_claim_in_connection,
+};
 
 use super::{
     AsyncConnection, AsyncPgConnection, BTreeMap, BTreeSet, BigInt, Bool, DeviceInventoryRecord,
     DeviceInventoryStore, DeviceMessageBatchCommitOutcome, DeviceMessageBatchInspection,
     DeviceMessageBatchRecord, DeviceMessageIntentRecord, DeviceMessageRecord, DeviceMessageStore,
-    DeviceRevocationGateSelector, DeviceRevocationGateStatus, JsonPayloadRow, Jsonb,
-    Nullable, OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
+    DeviceRevocationGateSelector, DeviceRevocationGateStatus, JsonPayloadRow, Jsonb, Nullable,
+    OptionalExtension, PersistenceError, PersistenceResult, PgPool, PgTransactionError,
     QueryableByName, RecipientDeliveryRecord, RecipientQueueSelector, RunQueryDsl, Text,
     Timestamptz, Utc, Uuid, Value, async_trait, fresh_device_message_ack_token, pg_conn, sql_query,
     sql_types,

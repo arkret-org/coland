@@ -356,7 +356,7 @@ async fn validate_agent_grant_ceiling(
     }
     let payload: arkret_models_collaboration::events_payloads::CapabilityGrantPayload =
         serde_json::from_value(operation.payload.clone())
-            .map_err(|_| "agent_grant_exceeds_requested_scope")?;
+            .map_err(|_| "agent_grant_exceeds_key_scope")?;
     let grant = &payload.grant;
     let arkret_models_collaboration::governance::grant_constraint::CapabilitySubject::Actor(
         subject,
@@ -378,14 +378,44 @@ async fn validate_agent_grant_ceiling(
     )
     .await
     .map_err(|_| "agent_requested_scope_commitment_invalid")?;
-    if crate::routing::identity::agents::agent_grant_within_requested_scope(
-        &record,
+    let method = arkret_wire::DidUrl::new(
+        record
+            .authorized_verification_method
+            .clone()
+            .ok_or("agent_requested_scope_commitment_invalid")?,
+    )
+    .map_err(|_| "agent_requested_scope_commitment_invalid")?;
+    let (_, reference) =
+        crate::routing::identity::current_signer_evidence::current_agent_endpoint_key(
+            state, subject, &method,
+        )
+        .await
+        .map_err(|_| "agent_requested_scope_commitment_invalid")?;
+    let current = state
+        .authority_commits()
+        .committed_event(&reference.event_id)
+        .await
+        .map_err(|_| "agent_requested_scope_commitment_invalid")?
+        .ok_or("agent_requested_scope_commitment_invalid")?;
+    let key =
+        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
+            &current.event,
+        )
+        .map_err(|_| "agent_requested_scope_commitment_invalid")?;
+    if current.commit.commit_id != reference.commit_id
+        || key.agent_id.as_str() != record.id.as_str()
+        || key.verification_method != method
+    {
+        return Err("agent_requested_scope_commitment_invalid");
+    }
+    if crate::routing::identity::agents::agent_grant_within_key_scope(
+        &key.agent_key_scope,
         &grant.actions,
         &grant.resources,
         &grant.constraints,
     ) {
         Ok(())
     } else {
-        Err("agent_grant_exceeds_requested_scope")
+        Err("agent_grant_exceeds_key_scope")
     }
 }

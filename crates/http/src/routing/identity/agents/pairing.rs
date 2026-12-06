@@ -676,7 +676,7 @@ pub(super) async fn reconcile_accepted_agent_authorization(
             == Some(controller_principal_id.as_str())
         && payload
             .get("agent_key_scope")
-            .is_some_and(|scope| agent_key_scope_within_requested_scope(&agent_record, scope))
+            .is_some_and(|scope| valid_agent_key_scope(scope))
         && payload
             .get("audience")
             .and_then(Value::as_array)
@@ -1050,8 +1050,7 @@ pub(super) async fn agent_key_pair(
         } else {
             None
         };
-    let provision_scope = body.requested_scope_disclosure.requested_scope.clone();
-    validate_agent_runtime_key_scopes(&provision_scope, &proposed_authorization.agent_key_scope)?;
+    validate_agent_runtime_key_scope(&proposed_authorization.agent_key_scope)?;
     validate_agent_key_authorize_effects(&body.authorize_event.event)?;
     if agent_record.authorized_event_ref.as_deref() == Some(event_id) {
         let same_request = agent_record.paired_pairing_request_id.as_deref()
@@ -1418,7 +1417,7 @@ async fn validate_requested_scope_disclosure(
     .map_err(|error| AppError::param_invalid(error.to_string()))?;
     if disclosed_digest != stored_digest {
         return Err(AppError::param_invalid(
-            "requested_scope_disclosure does not match the provisioned Agent ceiling",
+            "requested_scope_disclosure does not match the Agent identity commitment",
         ));
     }
     let accepted_binding = crate::routing::identity::agent_pcr::qualified_agent_scope_binding_at(
@@ -1798,7 +1797,7 @@ pub(super) fn ensure_key_authorize_event_matches_request(
             "authorize_event.payload.accountable_principal_id must match the authenticated controller",
         ));
     }
-    ensure_authorize_event_scope_within_requested(agent_record, payload)?;
+    ensure_authorize_event_key_scope(payload)?;
     let audience = payload
         .get("audience")
         .and_then(Value::as_array)
@@ -2143,10 +2142,7 @@ pub(super) fn runtime_public_key_digest(
 }
 
 #[cfg(test)]
-pub(super) fn ensure_authorize_event_scope_within_requested(
-    agent_record: &AgentPrincipalRecord,
-    payload: &Value,
-) -> Result<(), AppError> {
+pub(super) fn ensure_authorize_event_key_scope(payload: &Value) -> Result<(), AppError> {
     let scope = payload.get("agent_key_scope").ok_or_else(|| {
         AppError::param_invalid("authorize_event.payload.agent_key_scope is required")
     })?;
@@ -2165,9 +2161,9 @@ pub(super) fn ensure_authorize_event_scope_within_requested(
             "authorize_event.payload.agent_key_scope.actions must be non-empty strings",
         ));
     }
-    if !agent_key_scope_within_requested_scope(agent_record, scope) {
+    if !valid_agent_key_scope(scope) {
         return Err(AppError::param_invalid(
-            "authorize_event.payload.agent_key_scope must be within the provisioned requested_scope",
+            "authorize_event.payload.agent_key_scope must be a complete registered key scope",
         ));
     }
     Ok(())
@@ -2296,89 +2292,22 @@ mod requested_scope_tests {
     }
 
     #[test]
-    fn authorize_scope_may_narrow_but_cannot_widen_provision_ceiling() {
-        let approval = json!({
-            "constraint_kind":"claim_based",
-            "constraint_subkind":"approval",
-            "effect":"allow",
-            "controller_approval_required":true
-        });
-        let ceiling = json!({
-            "actions": ["ak.message.create", "ak.self.events.command.submit.v1"],
-            "resources": [{
-                "kind": "operation",
-                "operation": "ak.self.events.command.submit.v1"
-            }],
-            "constraints": [approval.clone()]
-        });
-        let payload = json!({
-            "agent_key_scope": {
-                "actions": ["ak.self.events.command.submit.v1"],
-                "resources": ceiling["resources"].clone(),
-                "constraints": [approval]
-            }
-        });
-        assert!(
-            ensure_authorize_event_scope_within_requested(
-                &agent_record(Some(ceiling.clone())),
-                &payload,
-            )
-            .is_ok()
-        );
-
-        let widened = json!({
-            "agent_key_scope": {
-                "actions": [
-                    "ak.message.create",
-                    "ak.reaction.add",
-                    "ak.self.events.command.submit.v1"
-                ],
-                "resources": ceiling["resources"].clone(),
-                "constraints": ceiling["constraints"].clone()
-            }
-        });
-        assert!(
-            ensure_authorize_event_scope_within_requested(
-                &agent_record(Some(ceiling.clone())),
-                &widened,
-            )
-            .is_err()
-        );
-
-        let dropped_constraint = json!({
-            "agent_key_scope": {
-                "actions": ["ak.self.events.command.submit.v1"],
-                "resources": ceiling["resources"].clone()
-            }
-        });
-        assert!(
-            ensure_authorize_event_scope_within_requested(
-                &agent_record(Some(ceiling.clone())),
-                &dropped_constraint,
-            )
-            .is_err()
-        );
-
-        let escaped_resource = json!({
-            "agent_key_scope": {
-                "actions": ["ak.self.events.command.submit.v1"],
-                "resources": [{
-                    "kind": "operation",
-                    "operation": "ak.self.committed_event.read.scan.v1"
-                }],
-                "constraints": ceiling["constraints"].clone()
-            }
-        });
-        assert!(
-            ensure_authorize_event_scope_within_requested(
-                &agent_record(Some(ceiling)),
-                &escaped_resource,
-            )
-            .is_err()
-        );
-        assert!(
-            ensure_authorize_event_scope_within_requested(&agent_record(None), &payload).is_err()
-        );
+    fn a_controller_authorized_key_has_an_independent_runtime_floor() {
+        let actions = json!([
+            "ak.message.create",
+            "ak.reaction.add",
+            "ak.self.events.command.submit.v1",
+            "ak.self.committed_event.read.scan.v1",
+            "ak.self.committed_event.stream.subscribe.v1"
+        ]);
+        let payload = json!({"agent_key_scope":{"actions":actions,"resources":[{"kind":"operation","operation":"ak.self.events.command.submit.v1"}]}});
+        ensure_authorize_event_key_scope(&payload).unwrap();
+        let mut incomplete = payload.clone();
+        incomplete["agent_key_scope"]["actions"] = json!(["ak.self.events.command.submit.v1"]);
+        assert!(ensure_authorize_event_key_scope(&incomplete).is_err());
+        let mut unknown = payload.clone();
+        unknown["agent_key_scope"]["actions"] = json!(["ak.self.unregistered.v1"]);
+        assert!(ensure_authorize_event_key_scope(&unknown).is_err());
     }
 
     #[test]
@@ -2507,7 +2436,7 @@ fn validate_custody_material(
     event
         .verify_event_id_matches_content_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
         .map_err(|_| AppError::capability_denied("private scope authorize content differs"))?;
-    validate_agent_runtime_key_scopes(&disclosure.requested_scope, &payload.agent_key_scope)?;
+    validate_agent_runtime_key_scope(&payload.agent_key_scope)?;
     if payload.agent_id != disclosure.agent_id
         || payload.accountable_principal_id != disclosure.controller_principal_id
         || event.realm_id != *binding.pcr_genesis_ref.stream_ref.realm_id()

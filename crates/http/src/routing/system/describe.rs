@@ -625,9 +625,7 @@ mod tests {
             Did::new("did:web:coland.example".to_owned()).unwrap(),
             TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
             ServiceKind::Station,
-            vec![
-                "ak.operation_bundle.station.http_core_current.v1".to_owned(),
-            ],
+            vec!["ak.operation_bundle.station.http_core_current.v1".to_owned()],
             vec![arkret_models_discovery::TransportBinding::HttpJson {
                 base_url: "https://coland.example/".to_owned(),
                 extension_profile_required: (),
@@ -657,9 +655,7 @@ mod tests {
             Did::new("did:web:coland.example".to_owned()).unwrap(),
             TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
             ServiceKind::Station,
-            vec![
-                "ak.operation_bundle.station.http_core_current.v1".to_owned(),
-            ],
+            vec!["ak.operation_bundle.station.http_core_current.v1".to_owned()],
             vec![arkret_models_discovery::TransportBinding::HttpJson {
                 base_url: "https://coland.example/".to_owned(),
                 extension_profile_required: (),

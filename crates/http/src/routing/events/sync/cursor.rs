@@ -316,16 +316,7 @@ pub(crate) async fn sync_token_for_account_positions(
             ))?;
             let completed: BTreeSet<String> = serde_json::from_value(completed.clone())
                 .map_err(|_| SyncCursorError::Integrity("account baseline completion invalid"))?;
-            let pending_allowed = session.is_some_and(|session| {
-                super::global_channels::pending_intents_allowed(
-                    session.agent_session().is_some(),
-                    session.account_pk.is_some(),
-                )
-            });
-            if super::global_channels::global_baseline_complete_channels(
-                &completed,
-                pending_allowed,
-            ) {
+            if super::global_channels::global_baseline_complete_channels(&completed) {
                 None
             } else {
                 Some(

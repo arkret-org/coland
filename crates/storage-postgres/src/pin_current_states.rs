@@ -108,6 +108,23 @@ pub(crate) async fn commit_pin_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let payload = PinOperation::from_event(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if let PinOperation::Add(add) = &payload {
+        add.validate().map_err(PersistenceError::database)?;
+        if add.note.is_some() {
+            #[derive(diesel::QueryableByName)]
+            struct Activated {
+                #[diesel(sql_type = diesel::sql_types::Bool)]
+                present: bool,
+            }
+            let scope_key = arkret_canonical::canonical_json_string(&event.scope_ref)
+                .map_err(PersistenceError::database)?;
+            let activated = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM mls_group_current_states WHERE realm_id=$1 AND scope_key=$2) AS present")
+                .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(scope_key).get_result::<Activated>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+            if activated {
+                return Err(PersistenceError::Conflict("mls_activation_required: Pin note must use encrypted_note in an activated scope".into()));
+            }
+        }
+    }
     let home = payload.pin_scope().clone();
     let effective = pin_scope_in_connection(conn, &event.realm_id, &home).await?;
     let stream = CommitStreamRef::from_scope(&effective, Some(event.realm_id.clone()))

@@ -1732,7 +1732,7 @@ pub(crate) async fn advance_in_connection(
         }
         arkret_wire::EventKind::StrandCreate => {
             let (strand_id, value) =
-                crate::strand_current_states::strand_create_current_value(event)?;
+                crate::strand_current_states::strand_create_current_value(event, commit)?;
             upsert_keyed(
                 conn,
                 &event.realm_id,

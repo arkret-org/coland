@@ -609,7 +609,6 @@ pub fn describe(
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_GHOST_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_INSTALL_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_HTTP_AUDIT_OPERATIONS_V1.to_owned(),
             // service-surface.md 2.7: the client-visible stage/resolve/status
             // origin is the Station, which forwards the exact DTO to its
             // Account Authority. The Authority is a Station-internal role, so
@@ -1037,7 +1036,11 @@ mod tests {
         assert!(!bundles.contains(&json!(
             "ak.operation_bundle.station.actor_private_events.v1"
         )));
-        assert!(!bundles.iter().any(|id| id.as_str().is_some_and(|id| id.ends_with(".describe.v1"))));
+        assert!(
+            !bundles
+                .iter()
+                .any(|id| id.as_str().is_some_and(|id| id.ends_with(".describe.v1")))
+        );
         assert!(bundles.contains(&json!(
             "ak.operation_bundle.station.device_pairing_handoff.v1"
         )));

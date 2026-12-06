@@ -931,11 +931,19 @@ pub(crate) async fn recovery_policy_approval_key(
         .service_verification_method(ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT)
         .map_err(AppError::internal)?;
     if issuer != core.session_grant_ref.issuer_id || method != core.verification_method {
-        return Err(AppError::capability_denied("unexpected recovery-policy approval issuer"));
+        return Err(AppError::capability_denied(
+            "unexpected recovery-policy approval issuer",
+        ));
     }
     historical_account_status_service_key(
-        state, &issuer, Some(&url), method.as_str(), core.issued_at, "Account Authority",
-    ).await
+        state,
+        &issuer,
+        Some(&url),
+        method.as_str(),
+        core.issued_at,
+        "Account Authority",
+    )
+    .await
 }
 
 async fn validate_account_status_publication(

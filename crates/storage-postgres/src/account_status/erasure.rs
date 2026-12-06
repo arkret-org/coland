@@ -213,7 +213,7 @@ pub(super) async fn complete(
             "DELETE FROM read_cursor_winners WHERE account_key=$1",
             "DELETE FROM agent_action_rejections WHERE controller_account_key=$1",
             "DELETE FROM agent_action_requests WHERE controller_account_key=$1",
-            "DELETE FROM agent_draft_pending_intents WHERE controller_account_key=$1",
+
         ] {
             sql_query(statement).bind::<Text, _>(&account_key).execute(&mut *conn).await?;
         }

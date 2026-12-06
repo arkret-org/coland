@@ -136,6 +136,7 @@ pub(crate) async fn locked_active_strand_scope(
 /// `active` state. Every Station that projects the Event derives it here.
 pub(crate) fn strand_create_current_value(
     event: &arkret_wire::Event,
+    commit: &arkret_wire::RealmCommit,
 ) -> PersistenceResult<(arkret_wire::StrandId, serde_json::Value)> {
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -144,7 +145,7 @@ pub(crate) fn strand_create_current_value(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let object = payload.object;
+    let mut object = payload.object;
     if object.chat_rank.is_some() {
         let mut initial = object.clone();
         initial.state = Some(arkret_wire::ObjectState::Active);
@@ -168,12 +169,19 @@ pub(crate) fn strand_create_current_value(
         || object.stage_changed_at.is_some()
         || object.updated_by.is_some()
         || object.updated_at.is_some()
+        || object.synthesis_revision.is_some()
         || object.state_changed_at.is_some()
     {
         return Err(PersistenceError::SchemaViolation(
             "Strand create contains a forged or non-initial derived member".to_owned(),
         ));
     }
+    object.synthesis_revision =
+        arkret_models_collaboration::objects::strand::Strand::accepted_synthesis_revision(
+            event, commit, None,
+        )
+        .map_err(|error| reject(error.to_string()))?;
+    let authored = serde_json::to_value(&object).map_err(PersistenceError::database)?;
     let strand_id = arkret_wire::StrandId::from_event_id(&event.event_id);
     let mut value = authored;
     let value_object = value.as_object_mut().ok_or_else(|| {
@@ -229,7 +237,7 @@ async fn commit_strand_create_current_state_with_authority_in_connection(
     if event.kind != arkret_wire::EventKind::StrandCreate {
         return Ok(());
     }
-    let (strand_id, value) = strand_create_current_value(event)?;
+    let (strand_id, value) = strand_create_current_value(event, commit)?;
     crate::agent_participation_admission::require_child_tightens(
         conn,
         event.realm_id.as_str(),
@@ -605,13 +613,29 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
             "track_disabled: Synthesis content requires an existing active track".to_owned(),
         ));
     }
+    payload
+        .validate_synthesis_update(&current)
+        .map_err(|error| reject(error.to_string()))?;
     let mut post = payload
         .patch
         .apply_for_typed_target(&row.value, payload.strand_id.as_str())
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        .map_err(PersistenceError::wire_validation)?;
     let object = post.as_object_mut().ok_or_else(|| {
         PersistenceError::SchemaViolation("Strand patch did not produce an object".to_owned())
     })?;
+    if let Some(revision) =
+        arkret_models_collaboration::objects::strand::Strand::accepted_synthesis_revision(
+            event,
+            commit,
+            current.synthesis_revision.as_ref(),
+        )
+        .map_err(|error| reject(error.to_string()))?
+    {
+        object.insert(
+            "synthesis_revision".to_owned(),
+            serde_json::to_value(revision).map_err(PersistenceError::database)?,
+        );
+    }
     object.insert(
         "updated_by".to_owned(),
         serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?,
@@ -968,7 +992,7 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
     let mut post = payload
         .patch
         .apply_for_typed_target(&row.value, payload.strand_id.as_str())
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        .map_err(PersistenceError::wire_validation)?;
     let object = post.as_object_mut().ok_or_else(|| {
         PersistenceError::SchemaViolation("Strand patch did not produce an object".to_owned())
     })?;
@@ -1042,7 +1066,10 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
         if detail.contains("track_disabled") {
             PersistenceError::Conflict(format!("track_disabled: {detail}"))
         } else {
-            reject(format!("Strand primary track is required: {detail}"))
+            PersistenceError::Conflict(format!(
+                "{}: {detail}",
+                arkret_wire::ReasonCode::PRIMARY_TRACK_REQUIRED
+            ))
         }
     })?;
     store_patched_strand(conn, event, commit, &payload, &row, position, &post).await

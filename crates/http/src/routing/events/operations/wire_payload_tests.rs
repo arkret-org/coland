@@ -31,7 +31,7 @@ fn consent_replace_accepts_full_set_and_empty_with_exact_expected_current() {
             arkret_wire::EventKind::ConsentReplace,
             json!({
                 "peer":{"kind":"actor","actor_id":{"kind":"account","account_id":{"principal_id":TEST_SUBJECT,"station_id":TEST_STATION}}},
-                "expected_current":{"state":"never_written"},"permissions":permissions
+                "expected_commit_id":null,"permissions":permissions
             }),
         );
         assert!(

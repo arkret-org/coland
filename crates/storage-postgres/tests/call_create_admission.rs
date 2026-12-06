@@ -88,6 +88,51 @@ async fn three_initial_states_derive_call_ids_and_exact_replay_preserves_current
     }
 }
 
+#[tokio::test]
+async fn unverified_track_control_never_becomes_an_accepted_stop_projection() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = Box::pin(ordinary_realm::open_human_discussion(
+        &pool,
+        "unverified-track-stop",
+    ))
+    .await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let actor = discussion.head.authority_commit.event.actor_id.clone();
+    let at = discussion.committed_at();
+    let create = Box::pin(ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::next_request_for_actor(
+            &discussion.head.authority_commit,
+            EventKind::CallCreate,
+            actor.clone(),
+            json!({"initial_state":"ringing"}),
+            at,
+        ),
+    ))
+    .await;
+    uow.commit_event(create.clone()).await.unwrap();
+    let device = create
+        .authority_commit
+        .event
+        .account_device_producer()
+        .unwrap()
+        .unwrap()
+        .device_id;
+    let stop = Box::pin(ordinary_realm::source_request(&pool, ordinary_realm::next_request_for_actor(
+        &create.authority_commit, EventKind::CallState, actor.clone(),
+        json!({"call_id":arkret_wire::CallId::from_event_id(&create.authority_commit.event.event_id),
+            "moderation_delta":{"operation":"stop_track","actor_id":actor,"device_id":device,
+                "track_id":"unverified-track","media":"audio"}}), at,
+    ))).await;
+    let before = footprint(&pool).await;
+    assert_eq!(
+        uow.commit_event(stop).await.unwrap_err().conflict_code(),
+        Some(coland_storage::ConflictCode::UnsupportedFeature)
+    );
+    assert_eq!(footprint(&pool).await, before);
+}
+
 async fn refused(uow: &PgEventCommitUnitOfWork, pool: &PgPool, request: EventCommitRequest) {
     let before = footprint(pool).await;
     uow.commit_event(request).await.unwrap_err();
@@ -188,7 +233,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         EventKind::InviteAccept,
         ActorId::account(member.clone()),
         json!({
-        "invite_id":arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),"previous_state":"pending","invitee_account_id":member}),
+        "invite_id":arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),"expected_state":"pending","invitee_account_id":member}),
         at,
     );
     uow.commit_event(join.clone()).await.unwrap();

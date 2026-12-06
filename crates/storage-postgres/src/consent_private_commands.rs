@@ -10,6 +10,7 @@ use horme::{OptionalExtension as _, RunQueryDsl};
 use serde_json::Value;
 
 use crate::PgTransactionError;
+mod list_page;
 
 fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!(
@@ -175,6 +176,7 @@ pub(crate) async fn execute(
         &request.holder_account_id,
         &cut,
         &request.command,
+        &request.context,
         acceptor,
         quota,
         prepared,
@@ -208,6 +210,7 @@ async fn apply_command(
     holder: &AccountId,
     authority: &crate::pcr_private_authority::PrivateAuthorityCut,
     command: &ConsentPrivateCommand,
+    context: &ConsentPrivateContext,
     acceptor: &DidCoreId,
     quota: &NewSourceQuotaConstraints,
     prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
@@ -216,14 +219,11 @@ async fn apply_command(
     authority.require_acceptor(holder, acceptor)?;
     let realm = &authority.realm_id;
     Ok(match command {
-        ConsentPrivateCommand::List(_) => {
-            let records =
-                crate::consent_current::records_in_connection(conn, holder, realm).await?;
+        ConsentPrivateCommand::List(command) => {
             ConsentPrivateCommandResponseBody::List(ConsentPrivateListResponseBody {
                 kind: ConsentPrivateListOutcomeKind::List,
-                body: arkret_models_collaboration::consent_operations::ConsentList {
-                    consents: records.into_iter().map(|r| r.view()).collect(),
-                },
+                body: list_page::page(conn, holder, realm, context, &command.body, acceptor)
+                    .await?,
             })
         }
         ConsentPrivateCommand::Effects(_) => {
@@ -353,5 +353,8 @@ pub(crate) async fn execute_native(
         }
     }
     let prepared = prepared.filter(|material| material.matches_native(holder, command));
-    apply_command(conn, holder, &cut, command, acceptor, quota, prepared, now).await
+    apply_command(
+        conn, holder, &cut, command, context, acceptor, quota, prepared, now,
+    )
+    .await
 }

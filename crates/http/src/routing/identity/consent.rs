@@ -4,7 +4,7 @@
 //! and introduction evidence use that same durable current, without caches.
 
 use arkret_models_collaboration::consent_operations::{
-    ConsentList, ConsentRequestRequestBody, ConsentRequestResponseBody,
+    ConsentPage, ConsentRequestRequestBody, ConsentRequestResponseBody,
 };
 use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
@@ -26,11 +26,12 @@ async fn list_consents(
     aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<ConsentList> {
+) -> JsonResult<ConsentPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     super::auth_grant_dpop::authenticated_session_account_id(state, &session).await?;
-    json_ok(crate::routing::consent_private::list(state, &session).await?)
+    let query = crate::routing::frozen_self_list::query(req, 200, &[])?;
+    json_ok(crate::routing::consent_private::list(state, &session, &query).await?)
 }
 
 #[salvo::handler]

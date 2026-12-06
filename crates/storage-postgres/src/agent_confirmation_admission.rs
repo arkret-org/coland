@@ -168,44 +168,12 @@ async fn require_confirmation_source(
             || request.controller_account_id != *owner
             || request.proposed_action != payload.proposed_action
             || serde_json::json!(request.target) != serde_json::json!(payload.target)
-            || payload
-                .draft_id
-                .as_ref()
-                .is_some_and(|id| request.draft_id.as_ref() != Some(id))
         {
             return Err(invalid(
                 "Agent confirmation differs from its immutable request",
             ));
         }
         return Ok(());
-    }
-    let draft = payload
-        .draft_id
-        .as_deref()
-        .ok_or_else(|| invalid("Agent confirmation has no request or draft"))?;
-    let source = confirmation_draft_source(conn, owner, &payload.agent_id, draft)
-        .await?
-        .ok_or_else(|| invalid("Agent confirmation consumed draft source is unavailable"))?;
-    let accepted: Event =
-        serde_json::from_value(source.source).map_err(PersistenceError::database)?;
-    let proposed: arkret_models_collaboration::events_payloads::agent::AgentDraftProposePayload =
-        serde_json::from_value(serde_json::json!(accepted.payload))
-            .map_err(PersistenceError::database)?;
-    if accepted.kind != EventKind::AgentDraftPropose
-        || accepted.actor_id != agent_actor
-        || accepted.executed_by.is_some()
-        || proposed.agent_id != payload.agent_id
-        || proposed.controller_account_id != *owner
-        || proposed.draft_id != draft
-        || proposed.proposed_action != payload.proposed_action
-        || serde_json::json!(proposed.target) != serde_json::json!(payload.target)
-        || payload.draft_content_digest.as_ref() != Some(&proposed.content_digest)
-        || arkret_canonical::canonical_sha256(&accepted).map_err(PersistenceError::database)?
-            != source.canonical_event_digest
-    {
-        return Err(invalid(
-            "Agent confirmation differs from its immutable draft",
-        ));
     }
     Ok(())
 }
@@ -237,8 +205,8 @@ pub(crate) async fn commit_confirmation(
 /// An accepted private action request selects its complete pre-signed Event.
 /// Direct writes with no selection retain their own admission; attributed
 /// Agent execution always requires its fresh controller confirmation.
-/// Draft-only publication is selected by an immutable controller confirmation
-/// and the accepted encrypted holder register, without exposing its plaintext.
+/// A direct confirmation binds the complete pre-authored Event without
+/// requiring a separate private request or importing editable content.
 pub(crate) async fn require_publication(
     conn: &mut AsyncPgConnection,
     event: &Event,
@@ -257,20 +225,13 @@ pub(crate) async fn require_publication(
         .bind::<Nullable<Text>,_>(producer.map(|account| account.principal_id.as_str()))
         .bind::<Text,_>(&digest)
         .load::<RequestSource>(&mut *conn).await.map_err(PersistenceError::database)?;
+
     if requests.is_empty() {
-        #[derive(QueryableByName)]
-        struct Present {
-            #[diesel(sql_type=diesel::sql_types::Bool)]
-            present: bool,
+        if require_selected_confirmation(conn, event, commit).await? {
+            return Ok(());
         }
-        let selected = sql_query("SELECT EXISTS(SELECT 1 FROM agent_action_approval_current_states WHERE realm_id=$1 AND approved_event_id=$2) AS present")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
-            .get_result::<Present>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if selected.present {
-            return crate::boxed_future(|| require_draft_publication(conn, event, commit)).await;
-        }
-        // Attribution cannot turn a reply grant or private participation bit
-        // into a fresh controller approval for a new, unselected Event.
+        // Ordinary direct publication keeps its own permission gates. An
+        // attributed Agent cannot manufacture a fresh controller confirmation.
         if event.actual_signer() != &event.actor_id
             && let (Some(agent), Some(expected)) = (
                 event.actual_signer().as_account_id(),
@@ -344,12 +305,8 @@ pub(crate) async fn require_publication(
                 || !payload.admits_commit_at(row.committed_at)
                 || match payload.request_id.as_deref() {
                     Some(id) => id != request.request_id,
-                    None => payload.draft_id.is_none() || payload.draft_id != request.draft_id,
+                    None => false,
                 }
-                || payload
-                    .draft_id
-                    .as_ref()
-                    .is_some_and(|draft| request.draft_id.as_ref() != Some(draft))
                 || payload.proposed_action != request.proposed_action
                 || serde_json::to_value(&payload.target).map_err(PersistenceError::database)?
                     != serde_json::to_value(&request.target).map_err(PersistenceError::database)?
@@ -362,6 +319,53 @@ pub(crate) async fn require_publication(
         }
     }
     Err(required())
+}
+
+/// Only the accepted confirmation's exact Agent/controller relation selects a
+/// direct Event. An unrelated confirmation cannot veto another Human's write.
+async fn require_selected_confirmation(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &RealmCommit,
+) -> PersistenceResult<bool> {
+    let rows = sql_query("SELECT a.value,c.committed_at,e.envelope->'actor_id' AS controller_actor_id FROM agent_action_approval_current_states a JOIN realm_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND a.approved_event_id=$2 AND e.state='committed' AND e.kind='ak.agent.action_approve' AND e.envelope->>'event_id'=a.current_event_id AND e.envelope->'payload'=a.value AND e.actor_id=a.controller_actor_key AND NOT (e.envelope ? 'executed_by') FOR SHARE OF a")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
+        .load::<Confirmation>(conn).await.map_err(PersistenceError::database)?;
+    let mut selected = false;
+    for row in rows {
+        let payload: AgentActionApprovePayload =
+            serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+        let approving: ActorId =
+            serde_json::from_value(row.controller_actor_id).map_err(PersistenceError::database)?;
+        let Some(owner) = approving.as_account_id() else {
+            continue;
+        };
+        let agent = ActorId::account(AccountId::new(
+            payload.agent_id.clone(),
+            owner.station_id.clone(),
+        ));
+        if !((event.actor_id == agent
+            && (event.executed_by.is_none() || event.executed_by.as_ref() == Some(&approving)))
+            || (event.actor_id == approving && event.executed_by.as_ref() == Some(&agent)))
+        {
+            continue;
+        }
+        selected = true;
+        if payload.request_id.is_some()
+            || payload.approved_event_id != event.event_id
+            || !payload.admits_commit_at(commit.committed_at)
+            || !payload.admits_commit_at(row.committed_at)
+            || !confirmation_target_matches(&payload, event)
+        {
+            continue;
+        }
+        match controller(conn, &payload.agent_id, owner, commit.committed_at).await {
+            Ok(current) if current == approving => return Ok(true),
+            Ok(_) | Err(PersistenceError::Conflict(_) | PersistenceError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if selected { Err(required()) } else { Ok(false) }
 }
 
 fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Event) -> bool {
@@ -444,104 +448,6 @@ fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Even
         }),
         _ => false,
     }
-}
-
-#[derive(QueryableByName)]
-struct DraftSource {
-    #[diesel(sql_type = Jsonb)]
-    source: serde_json::Value,
-    #[diesel(sql_type = Text)]
-    canonical_event_digest: String,
-}
-
-async fn confirmation_draft_source(
-    conn: &mut AsyncPgConnection,
-    owner: &AccountId,
-    agent: &arkret_wire::DidCoreId,
-    draft: &str,
-) -> PersistenceResult<Option<DraftSource>> {
-    let key =
-        arkret_models_collaboration::events_payloads::account_data::agent_draft_account_data_key(
-            agent, draft,
-        )
-        .map_err(|_| required())?;
-    let source = sql_query("SELECT source.envelope AS source,p.canonical_event_digest FROM agent_draft_pending_intents p JOIN actor_private_events source ON source.event_id=p.accepted_event_id AND source.kind='ak.agent.draft.propose' JOIN actor_private_events consumed ON consumed.event_id=p.consumption->>'account_data_set_event_id' AND consumed.kind='ak.account_data.set' JOIN account_datas d ON d.actor_id=$1 AND d.account_data_key=$4 WHERE p.controller_account_key=$2 AND p.agent_id=$3 AND p.draft_id=$5 AND p.state='consumed' AND p.consumption->>'account_data_key'=$4 AND p.consumption->>'accepted_revision'='1' AND p.controller_account_id=$6 AND consumed.actor_id=$1 AND consumed.envelope->'payload'->>'key'=$4 AND consumed.envelope->'payload'->>'expected_server_revision'='0' AND consumed.envelope->'payload'->>'source_pending_event_id'=p.accepted_event_id AND consumed.envelope->'payload' ? 'encrypted_payload' AND NOT d.tombstone AND d.revision>=1 AND d.payload->>'schema'='ak.schema.account_data_encrypted_value.v1' FOR SHARE OF p,d")
-            .bind::<Text,_>(ActorId::account(owner.clone()).to_string()).bind::<Text,_>(owner.to_string())
-            .bind::<Text,_>(agent.as_str()).bind::<Text,_>(&key).bind::<Text,_>(draft).bind::<Jsonb,_>(serde_json::json!(owner))
-            .get_result::<DraftSource>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    Ok(source)
-}
-
-/// The holder's signed confirmation selects a draft publication. Its encrypted
-/// Account Data remains opaque: only accepted source coordinates are checked.
-async fn require_draft_publication(
-    conn: &mut AsyncPgConnection,
-    event: &Event,
-    commit: &RealmCommit,
-) -> PersistenceResult<()> {
-    let rows = sql_query("SELECT a.value,c.committed_at,e.envelope->'actor_id' AS controller_actor_id FROM agent_action_approval_current_states a JOIN realm_commits c ON c.commit_id=a.current_commit_id AND c.realm_id=a.realm_id AND c.stream_position=a.current_stream_position JOIN canonical_events e ON e.pk=c.event_pk WHERE a.realm_id=$1 AND a.approved_event_id=$2 AND e.state='committed' AND e.kind='ak.agent.action_approve' AND e.envelope->>'event_id'=a.current_event_id AND e.envelope->'payload'=a.value AND e.actor_id=a.controller_actor_key AND NOT (e.envelope ? 'executed_by') FOR SHARE OF a")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
-        .load::<Confirmation>(&mut *conn).await.map_err(PersistenceError::database)?;
-    for confirmation in rows {
-        let payload: AgentActionApprovePayload =
-            serde_json::from_value(confirmation.value).map_err(|_| required())?;
-        let Some(draft) = payload.draft_id.as_deref() else {
-            continue;
-        };
-        if payload.request_id.is_some()
-            || payload.approved_event_id != event.event_id
-            || !payload.admits_commit_at(commit.committed_at)
-            || !payload.admits_commit_at(confirmation.committed_at)
-            || !confirmation_target_matches(&payload, event)
-        {
-            continue;
-        }
-        let confirmed_controller: ActorId =
-            serde_json::from_value(confirmation.controller_actor_id).map_err(|_| required())?;
-        let Some(expected) = confirmed_controller.as_account_id() else {
-            continue;
-        };
-        let current_controller = crate::boxed_future(|| {
-            controller(conn, &payload.agent_id, expected, commit.committed_at)
-        })
-        .await?;
-        let Some(owner) = current_controller.as_account_id() else {
-            continue;
-        };
-        let agent = ActorId::account(arkret_wire::AccountId::new(
-            payload.agent_id.clone(),
-            owner.station_id.clone(),
-        ));
-        let agent_owned = event.actor_id == agent
-            && (event.executed_by.is_none()
-                || event.executed_by.as_ref() == Some(&current_controller));
-        let controller_owned =
-            event.actor_id == current_controller && event.executed_by.as_ref() == Some(&agent);
-        if !(agent_owned || controller_owned) {
-            continue;
-        }
-        if confirmed_controller != current_controller {
-            continue;
-        }
-        let source = confirmation_draft_source(conn, owner, &payload.agent_id, draft).await?;
-        let Some(source) = source else {
-            continue;
-        };
-        let accepted: Event = serde_json::from_value(source.source).map_err(|_| required())?;
-        let proposed: arkret_models_collaboration::events_payloads::agent::AgentDraftProposePayload =
-            serde_json::from_value(serde_json::json!(&accepted.payload)).map_err(|_| required())?;
-        if accepted.actor_id == agent
-            && accepted.executed_by.is_none()
-            && proposed.agent_id == payload.agent_id
-            && proposed.controller_account_id == *owner
-            && proposed.draft_id == draft
-            && arkret_canonical::canonical_sha256(&accepted).map_err(PersistenceError::database)?
-                == source.canonical_event_digest
-        {
-            return Ok(());
-        }
-    }
-    Err(required())
 }
 
 #[cfg(test)]

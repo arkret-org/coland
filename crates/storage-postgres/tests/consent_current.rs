@@ -105,7 +105,7 @@ fn replacement(
     revision: Option<arkret_wire::CurrentRevision>,
     scopes: &[&str],
 ) -> serde_json::Value {
-    serde_json::json!({"peer":{"kind":"actor","actor_id":peer},"expected_current": revision.map_or(serde_json::json!({"state":"never_written"}), |revision| serde_json::json!({"state":"present","commit_id":revision.commit_id})),"permissions":scopes.iter().map(|scope|serde_json::json!({"consent_scope":scope})).collect::<Vec<_>>()})
+    serde_json::json!({"peer":{"kind":"actor","actor_id":peer},"expected_commit_id": revision.map(|revision| revision.commit_id),"permissions":scopes.iter().map(|scope|serde_json::json!({"consent_scope":scope})).collect::<Vec<_>>()})
 }
 
 #[derive(diesel::QueryableByName, Debug, PartialEq)]
@@ -799,7 +799,10 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     });
     let command = ConsentPrivateCommand::List(ConsentPrivateListCommand {
         kind: ConsentPrivateListCommandKind::List,
-        body: ConsentPrivateEmptyBody {},
+        body: arkret_models_collaboration::consent_private::ConsentPrivateListBody {
+            cursor: None,
+            limit: None,
+        },
     });
     // The native read succeeds on the same accepted account and device. A peer
     // envelope naming that very same Station still cannot proxy a Human PCR.

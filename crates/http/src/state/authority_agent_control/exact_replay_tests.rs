@@ -386,7 +386,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     f.accept(authorize).await;
     let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":method,"revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(revoke).await;
-    let pause=f.control(EventKind::SelfAgentPause,serde_json::json!({"transition":"pause","previous_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(at)}));
+    let pause=f.control(EventKind::SelfAgentPause,serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(pause).await;
     assert!(
         f.state
@@ -416,7 +416,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     let mut changed = event.clone();
     changed
         .payload
-        .insert("previous_status".into(), serde_json::json!("paused"));
+        .insert("expected_status".into(), serde_json::json!("paused"));
     let error = f
         .state
         .submit_self_event(&f.session, EventAdmissionSubmission::new(changed))
@@ -443,7 +443,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     let fresh = f.control(
         EventKind::SelfAgentResume,
         serde_json::json!({
-            "transition": "resume", "previous_status": "paused",
+            "transition": "resume", "expected_status": "paused",
             "status_changed_at": arkret_canonical::format_timestamp_canonical(Utc::now())
         }),
     );
@@ -750,7 +750,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     let at = arkret_canonical::format_timestamp_canonical(Utc::now());
     let pause = f.control(
         EventKind::SelfAgentPause,
-        serde_json::json!({"transition":"pause","previous_status":"active","status_changed_at":at}),
+        serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":at}),
     );
     let pause_transaction = f
         .state
@@ -859,7 +859,10 @@ async fn accepted_agent_rejects_private_proxy_and_effect_publication_without_eff
     });
     let command = ConsentPrivateCommand::List(ConsentPrivateListCommand {
         kind: ConsentPrivateListCommandKind::List,
-        body: ConsentPrivateEmptyBody {},
+        body: arkret_models_collaboration::consent_private::ConsentPrivateListBody {
+            cursor: None,
+            limit: None,
+        },
     });
     let error = crate::routing::consent_private::execute(&f.state, &f.agent, context, command)
         .await

@@ -140,7 +140,9 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
     let discussion = Box::pin(open_discussion(&pool, "synthesis-content-current")).await;
     let realm = discussion.head.authority_commit.event.realm_id.clone();
     let at = discussion.head.authority_commit.commit.committed_at;
-    let update = |head: &coland_storage::AuthorityCommitTransaction, body: &str| {
+    let update = |head: &coland_storage::AuthorityCommitTransaction,
+                  body: &str,
+                  basis: Option<arkret_wire::RealmCommitId>| {
         next_request(
             head,
             arkret_wire::EventKind::StrandUpdate,
@@ -151,7 +153,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .actor_id
                 .signing_principal_id()
                 .clone(),
-            json!({"strand_id": discussion.strand_id, "patch": {
+            json!({"strand_id": discussion.strand_id, "expected_synthesis_commit_id": basis, "patch": {
                 "tracks.synthesis.content": {"$op":"set", "value": {
                     "kind":"ak.content.text", "body":body
                 }}
@@ -165,7 +167,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
         uow.commit_event(
             Box::pin(ordinary_realm::source_request(
                 &pool,
-                update(&discussion.head.authority_commit, "Absent track")
+                update(&discussion.head.authority_commit, "Absent track", None)
             ))
             .await
         )
@@ -199,7 +201,7 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
     uow.commit_event(enable.clone()).await.unwrap();
     let write = Box::pin(ordinary_realm::source_request(
         &pool,
-        update(&enable.authority_commit, "Accepted synthesis"),
+        update(&enable.authority_commit, "Accepted synthesis", None),
     ))
     .await;
     uow.commit_event(write.clone()).await.unwrap();
@@ -235,7 +237,11 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
         uow.commit_event(
             Box::pin(ordinary_realm::source_request(
                 &pool,
-                update(&disable.authority_commit, "Disabled track")
+                update(
+                    &disable.authority_commit,
+                    "Disabled track",
+                    Some(write.authority_commit.commit.commit_id.clone())
+                )
             ))
             .await
         )
@@ -245,6 +251,164 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
         .contains("track_disabled")
     );
     assert_eq!(current(&pool, &discussion.strand_id).await, before);
+    assert_eq!(realm_counts(&pool, &realm).await, counts);
+}
+
+#[tokio::test]
+async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let discussion = Box::pin(open_discussion(&pool, "synthesis-independent-slot")).await;
+    let realm = discussion.head.authority_commit.event.realm_id.clone();
+    let actor = discussion
+        .head
+        .authority_commit
+        .event
+        .actor_id
+        .signing_principal_id()
+        .clone();
+    let at = discussion.head.authority_commit.commit.committed_at;
+    let enable = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &discussion.head.authority_commit,
+            arkret_wire::EventKind::StrandTracksUpdate,
+            &actor,
+            json!({"strand_id":discussion.strand_id,"patch":{
+                "tracks.synthesis.enabled":true,"tracks.synthesis.is_primary":false
+            }}),
+            at + chrono::Duration::seconds(1),
+        ),
+    ))
+    .await;
+    uow.commit_event(enable.clone()).await.unwrap();
+    assert!(
+        current(&pool, &discussion.strand_id)
+            .await
+            .value
+            .get("synthesis_revision")
+            .is_none()
+    );
+    let make = |head: &coland_storage::AuthorityCommitTransaction,
+                patch: Value,
+                basis: Option<Value>,
+                offset: i64| {
+        let mut payload = json!({"strand_id":discussion.strand_id,"patch":patch});
+        if let Some(basis) = basis {
+            payload["expected_synthesis_commit_id"] = basis;
+        }
+        next_request(
+            head,
+            arkret_wire::EventKind::StrandUpdate,
+            &actor,
+            payload,
+            at + chrono::Duration::seconds(offset),
+        )
+    };
+    let body = json!({"tracks.synthesis.content":{"$op":"set","value":{"kind":"ak.content.text","body":"same body"}}});
+    let first = Box::pin(ordinary_realm::source_request(
+        &pool,
+        make(&enable.authority_commit, body.clone(), Some(Value::Null), 2),
+    ))
+    .await;
+    uow.commit_event(first.clone()).await.unwrap();
+    let first_slot =
+        current(&pool, &discussion.strand_id).await.value["synthesis_revision"].clone();
+    assert_eq!(
+        first_slot["commit_id"],
+        json!(first.authority_commit.commit.commit_id)
+    );
+    let metadata = Box::pin(ordinary_realm::source_request(
+        &pool,
+        make(
+            &first.authority_commit,
+            json!({"metadata.title":"metadata only"}),
+            None,
+            3,
+        ),
+    ))
+    .await;
+    uow.commit_event(metadata.clone()).await.unwrap();
+    let after_metadata = current(&pool, &discussion.strand_id).await;
+    assert_eq!(
+        after_metadata.current_commit_id,
+        metadata.authority_commit.commit.commit_id.as_str()
+    );
+    assert_eq!(after_metadata.value["synthesis_revision"], first_slot);
+    // The captured body slot remains usable after a different whole-card head.
+    let same = Box::pin(ordinary_realm::source_request(
+        &pool,
+        make(
+            &metadata.authority_commit,
+            body.clone(),
+            Some(json!(first.authority_commit.commit.commit_id)),
+            4,
+        ),
+    ))
+    .await;
+    uow.commit_event(same.clone()).await.unwrap();
+    let before = current(&pool, &discussion.strand_id).await;
+    assert_eq!(
+        before.value["synthesis_revision"]["commit_id"],
+        json!(same.authority_commit.commit.commit_id)
+    );
+    assert_ne!(
+        before.value["synthesis_revision"], first_slot,
+        "same-value body writes advance the slot"
+    );
+    let counts = realm_counts(&pool, &realm).await;
+    let stale = Box::pin(ordinary_realm::source_request(
+        &pool,
+        make(
+            &same.authority_commit,
+            body.clone(),
+            Some(json!(first.authority_commit.commit.commit_id)),
+            5,
+        ),
+    ))
+    .await;
+    assert!(uow.commit_event(stale).await.is_err());
+    assert_eq!(current(&pool, &discussion.strand_id).await, before);
+    assert_eq!(realm_counts(&pool, &realm).await, counts);
+    let unset = Box::pin(ordinary_realm::source_request(
+        &pool,
+        make(
+            &same.authority_commit,
+            json!({"tracks.synthesis.content":{"$op":"unset"}}),
+            Some(json!(same.authority_commit.commit.commit_id)),
+            6,
+        ),
+    ))
+    .await;
+    let error = uow.commit_event(unset).await.unwrap_err();
+    assert!(
+        error.to_string().contains("patch_unset_redactable_field"),
+        "{error}"
+    );
+    assert_eq!(current(&pool, &discussion.strand_id).await, before);
+    assert_eq!(realm_counts(&pool, &realm).await, counts);
+    let clear = Box::pin(ordinary_realm::source_request(
+        &pool,
+        make(&same.authority_commit,
+            json!({"tracks.synthesis.content":{"$op":"set","value":{"kind":"ak.content.text","body":""}}}),
+            Some(json!(same.authority_commit.commit.commit_id)), 6),
+    )).await;
+    uow.commit_event(clear.clone()).await.unwrap();
+    let cleared = current(&pool, &discussion.strand_id).await;
+    assert_eq!(cleared.value["tracks"]["synthesis"]["content"]["body"], "");
+    assert_eq!(
+        cleared.value["synthesis_revision"]["commit_id"],
+        json!(clear.authority_commit.commit.commit_id)
+    );
+    let counts = realm_counts(&pool, &realm).await;
+    let never_written = Box::pin(ordinary_realm::source_request(
+        &pool,
+        make(&clear.authority_commit, body, Some(Value::Null), 7),
+    ))
+    .await;
+    assert!(uow.commit_event(never_written).await.is_err());
+    assert_eq!(current(&pool, &discussion.strand_id).await, cleared);
     assert_eq!(realm_counts(&pool, &realm).await, counts);
 }
 

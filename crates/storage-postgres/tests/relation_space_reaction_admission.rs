@@ -20,6 +20,8 @@ mod reaction_scale;
 
 #[path = "relation_space_reaction_admission/reaction_capacity.rs"]
 mod reaction_capacity;
+#[path = "relation_space_reaction_admission/reaction_moderation.rs"]
+mod reaction_moderation;
 
 #[tokio::test]
 async fn pin_grants_are_explicit_and_accepted_order_drives_the_current_roster_with_atomic_cas() {

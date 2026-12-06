@@ -9,7 +9,6 @@ const KEYS_PER_TRANSACTION: usize = 128;
 
 pub(super) fn batch(events: Vec<EventCommitRequest>) -> EventBatchCommitRequest {
     EventBatchCommitRequest {
-        audit_unit: None,
         events,
         realm_organization_proof: None,
         event_approvals: None,

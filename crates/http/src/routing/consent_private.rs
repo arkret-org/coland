@@ -434,13 +434,17 @@ async fn execute_with_retry(
 pub(crate) async fn list(
     state: &AppState,
     session: &SessionIdentityState,
-) -> Result<arkret_models_collaboration::consent_operations::ConsentList, AppError> {
+    query: &arkret_wire::cursor::PageQuery,
+) -> Result<arkret_models_collaboration::consent_operations::ConsentPage, AppError> {
     match holder_command(
         state,
         session,
         ConsentPrivateCommand::List(ConsentPrivateListCommand {
             kind: ConsentPrivateListCommandKind::List,
-            body: ConsentPrivateEmptyBody {},
+            body: ConsentPrivateListBody {
+                cursor: query.cursor.clone(),
+                limit: query.limit,
+            },
         }),
     )
     .await?

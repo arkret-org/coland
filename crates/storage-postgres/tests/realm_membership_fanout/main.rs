@@ -919,7 +919,7 @@ fn accept_request(
 ) -> EventCommitRequest {
     let mut payload = serde_json::json!({
         "invite_id": arkret_wire::InviteId::from_event_id(&create.authority_commit.event.event_id),
-        "previous_state": previous_state,
+        "expected_state": previous_state,
     });
     if let Some(invitee) = invitee {
         payload["invitee_account_id"] = serde_json::to_value(invitee).unwrap();

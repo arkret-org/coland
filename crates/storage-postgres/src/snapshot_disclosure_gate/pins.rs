@@ -62,7 +62,7 @@ pub(super) async fn readable_notes(
             .map_err(PersistenceError::database)?;
             if &add.pin_scope != pin_scope
                 || add.target_ref != entry.target_ref
-                || add.note.is_none()
+                || (add.note.is_none() && add.encrypted_note.is_none())
             {
                 continue;
             }

@@ -596,7 +596,7 @@ async fn foreign_member(governor: &Fixture, member: &Fixture) {
         scope,
         json!({
             "invite_id":arkret_wire::InviteId::from_event_id(&invite.event_id),
-            "previous_state":"pending","invitee_account_id":member.pcr.history.account
+            "expected_state":"pending","invitee_account_id":member.pcr.history.account
         }),
     );
     let (status, value) = member
@@ -1011,13 +1011,19 @@ pub(super) async fn publish_human_root(
         .prepare_self_event_transaction(
             &event,
             &fixture.state.service_core_id(),
-            fixture.state.service_verification_method("notary-key").unwrap(),
+            fixture
+                .state
+                .service_verification_method("notary-key")
+                .unwrap(),
             fixture.state.notary_signing_key().as_ref(),
             at,
         )
         .await
         .unwrap();
-    fixture.state.test_persistence().recovery_policies()
+    fixture
+        .state
+        .test_persistence()
+        .recovery_policies()
         .commit_publication(coland_storage::RecoveryPolicyPublicationWrite {
             queued_at: transaction.commit.committed_at,
             commit: transaction,

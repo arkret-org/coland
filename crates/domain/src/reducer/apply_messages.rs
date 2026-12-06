@@ -449,9 +449,30 @@ impl ProjectionState {
         let reject = |reason: &str| ProjectionEffect::Rejected {
             reason: reason.to_owned(),
         };
-        let Ok(payload) = serde_json::from_value::<ReactionPayload>(operation.payload.clone())
-        else {
-            return reject(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
+        let (payload, removal) = if add {
+            let Ok(payload) = serde_json::from_value::<ReactionPayload>(operation.payload.clone())
+            else {
+                return reject(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
+            };
+            (payload, None)
+        } else {
+            let Ok(payload) = serde_json::from_value::<
+                arkret_models_collaboration::events_payloads::reaction::ReactionRemovePayload,
+            >(operation.payload.clone()) else {
+                return reject(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
+            };
+            let removal = payload
+                .reaction_actor_id
+                .zip(payload.expected_reaction_event_id);
+            (
+                ReactionPayload {
+                    target_ref: payload.target_ref,
+                    key: payload.key,
+                    annotation: payload.annotation,
+                    encrypted_payload: payload.encrypted_payload,
+                },
+                removal,
+            )
         };
         let Some(source) = operation.context.committed_ref.as_ref() else {
             return reject("reaction_commit_source_missing");
@@ -489,13 +510,23 @@ impl ProjectionState {
                 return reject("reaction_commit_source_mismatch");
             }
         }
-        let actor = operation.context.sender.clone();
+        let actor = removal
+            .as_ref()
+            .map_or(&operation.context.sender, |(actor, _)| actor)
+            .clone();
         let key = payload.key;
         let mut entries = self
             .reactions
             .get(&event_id)
             .map(|value| value.entries().to_vec())
             .unwrap_or_default();
+        if let Some((_, expected)) = &removal
+            && !entries.iter().any(|entry| {
+                entry.actor_id == actor && entry.key == key && &entry.source.event_id == expected
+            })
+        {
+            return reject(arkret_wire::ErrorCode::REVISION_STALE);
+        }
         entries.retain(|entry| entry.actor_id != actor || entry.key != key);
         if add {
             entries.push(ReactionCurrentEntry {
@@ -504,8 +535,8 @@ impl ProjectionState {
                 source: source.clone(),
             });
         }
-        // Full actor JCS bytes include its Station identity. A payload field
-        // can never override the accepted envelope actor.
+        // Full actor JCS bytes include its Station identity. Moderator
+        // removals name only the exact active key verified at admission.
         entries.sort_by_cached_key(|entry| {
             (
                 arkret_canonical::canonical_json_bytes(&entry.actor_id)
@@ -670,11 +701,22 @@ impl ProjectionState {
         }
         if let Err(reason) = validate_encrypted_projection_field(
             operation,
-            "note",
+            "encrypted_note",
             "pin_note_encrypted_payload_required",
         ) {
             return ProjectionEffect::Rejected {
                 reason: reason.to_owned(),
+            };
+        }
+        if crate::kinds::canonical_kind_for_operation(operation)
+            == Some(arkret_wire::EventKind::PinAdd)
+            && serde_json::from_value::<
+                arkret_models_collaboration::objects::productivity::PinAddPayload,
+            >(operation.payload.clone())
+            .is_err()
+        {
+            return ProjectionEffect::Rejected {
+                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
             };
         }
         let map_key = (pin_scope_key.clone(), target_ref.to_owned());
@@ -699,7 +741,11 @@ impl ProjectionState {
         let note = if operation_kind == Some(arkret_wire::EventKind::PinReorder) {
             previous.and_then(|pin| pin.note.clone())
         } else {
-            operation.payload.get("note").cloned()
+            operation
+                .payload
+                .get("note")
+                .or_else(|| operation.payload.get("encrypted_note"))
+                .cloned()
         };
         self.pins.insert(
             map_key,

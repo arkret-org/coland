@@ -135,7 +135,7 @@ async fn protocol_describe_endpoint(depot: &mut Depot) -> JsonResult<ServiceDesc
     operation_id = "ak.self.applet.install.command.preview",
     tags("extensions")
 )]
-#[tracing::instrument(skip_all, fields(op = "ak.self.applet.install.command.preview.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.applet.install.command.prepare.v1"))]
 async fn install_preview_endpoint(
     aa: AuthArgs,
     body: JsonBody<AppletInstallPreviewRequestBody>,
@@ -1571,7 +1571,7 @@ fn revoke_outcome_ready_for_local_effect(outcome: &AppletRevokeResponseBody) -> 
     operation_id = "ak.self.applet.ghost.command.preview",
     tags("extensions")
 )]
-#[tracing::instrument(skip_all, fields(op = "ak.self.applet.ghost.command.preview.v1"))]
+#[tracing::instrument(skip_all, fields(op = "ak.self.applet.ghost.command.prepare.v1"))]
 async fn preview_ghost_actor_endpoint(
     body: JsonBody<GhostPreviewRequestBody>,
     depot: &mut Depot,
@@ -1822,7 +1822,7 @@ mod revoke_saga_tests {
             member.clone(),
             json!({
                 "invite_id": "ak:invite:AXqIXbu56hFXteZXtkBsqJxy_puV4mhSv1U0ZkUldxAL",
-                "previous_state": "pending",
+                "expected_state": "pending",
             }),
             "2026-10-21T00:00:00.000Z".parse().unwrap(),
         )

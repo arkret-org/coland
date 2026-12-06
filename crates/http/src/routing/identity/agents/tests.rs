@@ -336,14 +336,16 @@ fn pending_pairing_record(
 }
 
 fn requested_agent_scope() -> Value {
+    let actions = arkret_schema::agent_runtime_scope::complete_agent_runtime_scope([
+        "ak.self.committed_event.stream.subscribe.v1",
+        "ak.self.committed_event.read.scan.v1",
+        "ak.self.events.command.submit.v1",
+        "ak.event.read",
+        "ak.message.create",
+    ])
+    .unwrap();
     json!({
-        "actions": [
-            "ak.self.committed_event.stream.subscribe.v1",
-            "ak.self.committed_event.read.scan.v1",
-            "ak.self.events.command.submit.v1",
-            "ak.event.read",
-            "ak.message.create"
-        ],
+        "actions": actions,
         "resources": [
             {
                 "kind": "realm",
@@ -1248,7 +1250,7 @@ fn key_authorize_event_rejects_expired_pairing() {
 }
 
 #[test]
-fn key_authorize_event_accepts_narrower_scope_and_rejects_widening() {
+fn key_authorize_event_accepts_an_independent_controller_scope_on_the_same_agent() {
     let controller = CONTROLLER_CORE;
     let agent = AGENT_CORE;
     let verification_method = "did:web:agent.example#runtime-key-1";
@@ -1264,7 +1266,9 @@ fn key_authorize_event_accepts_narrower_scope_and_rejects_widening() {
         "2999-01-01T00:00:00.000Z",
     );
     let weaker_scope = json!({
-        "actions": ["ak.self.committed_event.stream.subscribe.v1"],
+        "actions": arkret_schema::agent_runtime_scope::complete_agent_runtime_scope([
+            "ak.self.committed_event.stream.subscribe.v1"
+        ]).unwrap(),
         "resources": [{ "kind": "service", "service_id": service_id }]
     });
     let envelope = key_authorize_envelope(
@@ -1286,10 +1290,12 @@ fn key_authorize_event_accepts_narrower_scope_and_rejects_widening() {
         public_key_digest,
         service_id,
     )
-    .expect("a narrower agent_key_scope must be accepted");
+    .expect("a complete narrower controller-authorized key must be accepted");
 
     let widened_scope = json!({
-        "actions": ["ak.reaction.add"],
+        "actions": arkret_schema::agent_runtime_scope::complete_agent_runtime_scope([
+            "ak.reaction.add", "ak.self.committed_event.stream.subscribe.v1"
+        ]).unwrap(),
         "resources": [{ "kind": "service", "service_id": service_id }]
     });
     let widened_envelope = key_authorize_envelope(
@@ -1301,7 +1307,7 @@ fn key_authorize_event_accepts_narrower_scope_and_rejects_widening() {
         service_id,
         widened_scope,
     );
-    let err = ensure_key_authorize_event_matches_request(
+    ensure_key_authorize_event_matches_request(
         &widened_envelope,
         controller,
         &record,
@@ -1310,9 +1316,14 @@ fn key_authorize_event_accepts_narrower_scope_and_rejects_widening() {
         public_key_digest,
         service_id,
     )
-    .expect_err("agent_key_scope must not exceed provisioned requested_scope");
-    assert_eq!(err.wire_code(), "param_invalid");
-    assert!(err.message.contains("agent_key_scope"));
+    .expect("an explicit controller authorization can widen a new key on the same Agent");
+    assert!(
+        !envelope["payload"]["agent_key_scope"]["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ak.reaction.add"))
+    );
+    assert_eq!(record.requested_scope, Some(requested_agent_scope()));
 }
 
 #[test]

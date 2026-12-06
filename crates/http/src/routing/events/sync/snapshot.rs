@@ -132,15 +132,7 @@ async fn build_global_sync_snapshot(
     } else {
         after_cursor.account_data_change_position
     };
-    if let Some(session) = session
-        && let Err(error) = global_channels::expire_pending_intents(state, session).await
-    {
-        tracing::error!(
-            ?error,
-            "pending intent expiration before account cut failed"
-        );
-        return Err(account_unavailable());
-    }
+
     let summary_delta = if let Some(session) = session {
         match demand_list::read(state, session, body, after_cursor).await {
             Ok(delta) => Some(delta),
@@ -334,7 +326,7 @@ async fn build_global_sync_snapshot(
         }),
         device_lists: Some(global.device_lists),
         account_data: Some(global.account_data),
-        agent_draft_pending_intents: global.agent_draft_pending_intents,
+
         notifications: Some(global.notifications),
         partial: None,
         priority: None,

@@ -24,6 +24,39 @@ async fn footprint(pool: &PgPool) -> Value {
     diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'watches',(SELECT count(*) FROM strand_watch_current_states),'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
         .get_result::<Footprint>(&mut *conn).await.unwrap().value
 }
+
+#[tokio::test]
+async fn a_valid_owner_cannot_write_another_full_actors_watch_preferences() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = Box::pin(ordinary_realm::open_human_discussion(
+        &pool,
+        "watch-self-only",
+    ))
+    .await;
+    let other = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new("ak:did_core:web:other-watch-subject.example").unwrap(),
+        ordinary_realm::station(),
+    ));
+    let request = ordinary_realm::next_request_for_actor(
+        &discussion.head.authority_commit,
+        arkret_wire::EventKind::StrandWatchSet,
+        discussion.head.authority_commit.event.actor_id.clone(),
+        json!({"strand_id":discussion.strand_id,"watcher_actor_id":other,"level":"all"}),
+        discussion.committed_at() + chrono::Duration::seconds(1),
+    );
+    let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
+    let before = footprint(&pool).await;
+    let error = PgEventCommitUnitOfWork::new(pool.clone())
+        .commit_event(request)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.conflict_code(),
+        Some(coland_storage::ConflictCode::WatchMustBeSelf)
+    );
+    assert_eq!(footprint(&pool).await, before);
+}
 async fn write(
     pool: &PgPool,
     discussion: &ordinary_realm::Discussion,

@@ -317,8 +317,7 @@ async fn validate_same_key_renewal(
     if payload.agent_key_scope.actions.iter().any(|action| {
         arkret_wire::ServiceOperationId::from_wire(action).is_none()
             && arkret_schema::capability_action(action).is_none()
-    }) || arkret_schema::agent_runtime_scope::assess_agent_runtime_key_scopes(
-        &ceiling.actions,
+    }) || arkret_schema::agent_runtime_scope::assess_agent_runtime_key_scope(
         &payload.agent_key_scope.actions,
     )
     .map_err(corrupt)?
@@ -333,14 +332,9 @@ async fn validate_same_key_renewal(
         &payload.accountable_principal_id,
         &ceiling,
     );
-    if digest.map_err(corrupt)? != provision.requested_scope_digest
-        || !arkret_models_collaboration::agent_scope::agent_key_scope_within_provision(
-            &ceiling,
-            &payload.agent_key_scope,
-        )
-    {
+    if digest.map_err(corrupt)? != provision.requested_scope_digest {
         return Err(precondition(
-            "same-key authorization exceeds its immutable provision ceiling",
+            "Agent provision disclosure differs from its identity commitment",
         ));
     }
     Ok(())

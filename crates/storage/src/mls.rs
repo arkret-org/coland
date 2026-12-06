@@ -429,6 +429,8 @@ pub enum PeerKeyPackageClaimRateDecision {
 /// One candidate CAS attempt for a peer claim. The storage adapter must make
 /// the KeyPackage transition and terminal ledger insert atomic.
 pub struct PeerKeyPackageClaimAttempt<'a> {
+    /// Outstanding Welcomes plus concurrent unconsumed claim reservations.
+    pub welcome_queue_capacity: usize,
     pub admission: Option<std::sync::Arc<MlsKeyPackageClaimAdmission>>,
     pub keypackage_id: &'a str,
     pub mls_group_id: &'a str,

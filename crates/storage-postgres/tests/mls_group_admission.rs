@@ -1616,6 +1616,9 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     .await;
     stale.authority_commit.recipient_queue_capacity = 1;
     assert_zero_write_refusal(&pool, &stale, ConflictCode::FailedPrecondition).await;
+    // Refusing the Add does not terminate its independently issued claim.
+    // Keep that live reservation while a second claim converts its own slot
+    // into one queued Welcome: two real obligations, without double counting.
 
     let target_device = arkret_wire::DeviceId::new(&recipient.device_id).unwrap();
     let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
@@ -1650,7 +1653,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     ))
     .await;
     let first_key = commit.authority_commit.welcomes[0].claim.clone().unwrap();
-    commit.authority_commit.recipient_queue_capacity = 1;
+    commit.authority_commit.recipient_queue_capacity = 2;
     uow.commit_event(commit.clone()).await.unwrap();
     assert_eq!(welcome_count(&pool).await, 1);
     let commit_ref = commit.authority_commit.event.event_id.clone();
@@ -1698,7 +1701,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
         Some(&replacement),
     ))
     .await;
-    full.authority_commit.recipient_queue_capacity = 1;
+    full.authority_commit.recipient_queue_capacity = 2;
     assert_zero_write_refusal(&pool, &full, ConflictCode::RecipientQueueAtCapacity).await;
 
     let (mut reused, _) = Box::pin(mls_local_add_fixture::add_for_identity(

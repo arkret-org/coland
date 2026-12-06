@@ -4492,7 +4492,7 @@ fn admit_joined_account<'a>(
             arkret_wire::EventKind::InviteAccept,
             serde_json::json!({
                 "invite_id": arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),
-                "previous_state": "pending",
+                "expected_state": "pending",
                 "invitee_account_id": account,
             }),
         );
@@ -5387,6 +5387,170 @@ fn assert_invite_racing_revocation<'a>(
 /// on a confirmed terminal transition, and a released slot
 /// accepts a fresh directed create for the same account.
 #[tokio::test]
+async fn expired_invite_slot_replacement_uses_commit_time_and_survives_old_revoke() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    human_profile::admit(
+        &pool,
+        &arkret_wire::DidCoreId::new("ak:did_core:web:bootstrap-station.example").unwrap(),
+        "bootstrap-actor",
+    )
+    .await;
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let unit = unit(&pool).await;
+    let at = unit.transactions[0].commit.committed_at;
+    store
+        .admit_ordinary_realm_bootstrap_unit(&unit, at)
+        .await
+        .unwrap();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let creator = creator_account(&unit);
+    let bob = invite_account("expired-bob.example", "bob-station.example");
+    let realm = unit.transactions[0].event.realm_id.clone();
+    let slot = live_target_key(&bob);
+    let expiry = at + chrono::TimeDelta::seconds(1);
+    let mut payload = invite_create_payload(&bob, '7', at);
+    payload["expires_at"] = serde_json::json!(arkret_canonical::format_timestamp_canonical(expiry));
+    let first = source_if_human(
+        &pool,
+        realm_event_request_as(
+            &bootstrap_tail(&unit),
+            &creator,
+            arkret_wire::EventKind::InviteCreate,
+            payload,
+        ),
+    )
+    .await;
+    uow.commit_event(first.clone()).await.unwrap();
+    let first_id = arkret_wire::InviteId::from_event_id(&first.authority_commit.event.event_id);
+    let replacement = realm_event_request_as(
+        &first,
+        &creator,
+        arkret_wire::EventKind::InviteCreate,
+        invite_create_payload(&bob, '8', at),
+    );
+    assert_refused_with_zero_writes(
+        &uow,
+        &store,
+        &pool,
+        &replacement,
+        coland_storage::ConflictCode::InviteLiveTargetOccupied,
+    )
+    .await;
+    let mut replacement = replacement;
+    // Keep the author's original timestamp: only the accepting Commit controls expiry.
+    assert_eq!(replacement.authority_commit.event.created_at, at);
+    replacement.authority_commit.commit.committed_at = expiry;
+    let replacement = source_if_human(&pool, seal_request_fact(replacement)).await;
+    let mut competing = realm_event_request_as(
+        &first,
+        &creator,
+        arkret_wire::EventKind::InviteCreate,
+        invite_create_payload(&bob, '9', at),
+    );
+    competing.authority_commit.commit.committed_at = expiry;
+    let competing = source_if_human(&pool, seal_request_fact(competing)).await;
+    let (one, two) = tokio::join!(
+        uow.commit_event(replacement.clone()),
+        uow.commit_event(competing.clone())
+    );
+    assert_ne!(
+        one.is_ok(),
+        two.is_ok(),
+        "only one replacement may occupy the live target"
+    );
+    let (replacement, loser, error) = match (one, two) {
+        (Ok(_), Err(error)) => (replacement, competing, error),
+        (Err(error), Ok(_)) => (competing, replacement, error),
+        _ => unreachable!(),
+    };
+    assert!(
+        matches!(error, coland_storage::PersistenceError::Conflict(_)),
+        "{error}"
+    );
+    assert!(
+        store
+            .committed_event(&loser.authority_commit.event.event_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let loser_id = arkret_wire::InviteId::from_event_id(&loser.authority_commit.event.event_id);
+    assert!(
+        invite_families(&pool, &realm)
+            .await
+            .lifecycle
+            .iter()
+            .all(|(id, ..)| id != loser_id.as_str())
+    );
+    let replacement_event = replacement.authority_commit.event.event_id.clone();
+    let families = invite_families(&pool, &realm).await;
+    assert_eq!(
+        families
+            .lifecycle
+            .iter()
+            .find(|(id, ..)| id == first_id.as_str())
+            .unwrap()
+            .1,
+        "pending"
+    );
+    assert_eq!(
+        families
+            .live_target
+            .iter()
+            .find(|(key, ..)| key == &slot)
+            .unwrap()
+            .1,
+        serde_json::json!({"create_event_id": replacement_event})
+    );
+    let late_revoke = source_if_human(
+        &pool,
+        realm_event_request_as(
+            &replacement,
+            &creator,
+            arkret_wire::EventKind::InviteRevoke,
+            serde_json::json!({"invite_id": first_id, "expected_state": "pending",
+            "invitee_account_id": bob, "target_state": "revoked"}),
+        ),
+    )
+    .await;
+    uow.commit_event(late_revoke.clone()).await.unwrap();
+    let families = invite_families(&pool, &realm).await;
+    assert_eq!(
+        families
+            .lifecycle
+            .iter()
+            .find(|(id, ..)| id == first_id.as_str())
+            .unwrap()
+            .1,
+        "revoked"
+    );
+    assert_eq!(
+        families
+            .live_target
+            .iter()
+            .find(|(key, ..)| key == &slot)
+            .unwrap()
+            .1,
+        serde_json::json!({"create_event_id": replacement_event})
+    );
+    let third = realm_event_request_as(
+        &late_revoke,
+        &creator,
+        arkret_wire::EventKind::InviteCreate,
+        invite_create_payload(&bob, '9', expiry),
+    );
+    assert_refused_with_zero_writes(
+        &uow,
+        &store,
+        &pool,
+        &third,
+        coland_storage::ConflictCode::InviteLiveTargetOccupied,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -5453,7 +5617,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
         &revoke(
             &create,
             serde_json::json!({
-                "invite_id": first, "previous_state": "claimed",
+                "invite_id": first, "expected_state": "claimed",
                 "invitee_account_id": bob, "target_state": "revoked"
             }),
         ),
@@ -5478,7 +5642,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
         &revoke(
             &create,
             serde_json::json!({
-                "invite_id": first, "previous_state": "pending", "target_state": "revoked"
+                "invite_id": first, "expected_state": "pending", "target_state": "revoked"
             }),
         ),
     )
@@ -5487,7 +5651,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
     let revoked = revoke(
         &create,
         serde_json::json!({
-            "invite_id": first, "previous_state": "pending",
+            "invite_id": first, "expected_state": "pending",
             "invitee_account_id": bob, "target_state": "revoked"
         }),
     );
@@ -5509,7 +5673,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
         &revoke(
             &revoked,
             serde_json::json!({
-                "invite_id": first, "previous_state": "pending",
+                "invite_id": first, "expected_state": "pending",
                 "invitee_account_id": bob, "target_state": "expired"
             }),
         ),
@@ -5544,7 +5708,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
             actor,
             arkret_wire::EventKind::InviteCancel,
             serde_json::json!({
-                "invite_id": second, "previous_state": "pending",
+                "invite_id": second, "expected_state": "pending",
                 "invitee_account_id": invitee, "target_state": target
             }),
         )
@@ -5603,7 +5767,7 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
         &creator,
         arkret_wire::EventKind::InviteCancel,
         serde_json::json!({
-            "invite_id": third_id, "previous_state": "pending",
+            "invite_id": third_id, "expected_state": "pending",
             "invitee_account_id": bob, "target_state": "revoked"
         }),
     );

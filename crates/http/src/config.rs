@@ -498,6 +498,9 @@ pub struct AppConfig {
     /// next to-device response can carry `lost=true`.
     /// Env: `COLAND_TO_DEVICE_QUEUE_CAPACITY` (default 10_000).
     pub to_device_queue_capacity: usize,
+    /// Unacknowledged MLS Welcomes per endpoint, independent of ordinary messages.
+    /// Env: COLAND_MLS_WELCOME_QUEUE_CAPACITY (default 10_000).
+    pub mls_welcome_queue_capacity: usize,
     /// Concurrent `ak.edge.applet.command.transaction.v1` deliveries this
     /// Station processes before shedding load with `queue_full`.
     /// Env: `COLAND_APPLET_TRANSACTION_INFLIGHT_CAPACITY` (default 64).
@@ -977,6 +980,7 @@ impl AppConfig {
             admin_max_page_limit: 1000,
             admin_principal_ids: Vec::new(),
             to_device_queue_capacity: 10_000,
+            mls_welcome_queue_capacity: 10_000,
             applet_transaction_inflight_capacity: DEFAULT_APPLET_TRANSACTION_INFLIGHT_CAPACITY,
             key_backup_daily_download_limit:
                 coland_services::runtime_guards::clamp_key_backup_daily_download_limit(None),
@@ -1302,6 +1306,11 @@ impl AppConfig {
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|value| *value > 0)
             .unwrap_or(DEFAULT_TO_DEVICE_QUEUE_CAPACITY);
+        let mls_welcome_queue_capacity = lookup(values, "COLAND_MLS_WELCOME_QUEUE_CAPACITY")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(10_000);
         let applet_transaction_inflight_capacity =
             lookup(values, "COLAND_APPLET_TRANSACTION_INFLIGHT_CAPACITY")
                 .ok()
@@ -1474,6 +1483,7 @@ impl AppConfig {
             admin_max_page_limit,
             admin_principal_ids,
             to_device_queue_capacity,
+            mls_welcome_queue_capacity,
             applet_transaction_inflight_capacity,
             key_backup_daily_download_limit,
             service_identity_bundle_dir,

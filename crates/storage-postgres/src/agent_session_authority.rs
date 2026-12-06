@@ -281,15 +281,8 @@ async fn bound_native_key_scope(
             != provision_payload.requested_scope_digest
     {
         return Err(unavailable(
-            "private provision ceiling differs from its accepted commitment",
+            "private provision identity evidence differs from its accepted commitment",
         ));
-    }
-
-    if !arkret_models_collaboration::agent_scope::agent_key_scope_within_provision(
-        &provision,
-        &key.agent_key_scope,
-    ) {
-        return Err(unavailable("key exceeds its immutable provision ceiling"));
     }
 
     if agent.station_id != controller.station_id {
@@ -374,7 +367,7 @@ pub(crate) async fn require_forwarded_message_source(
     .ok_or_else(|| {
         PersistenceError::Conflict("capability_denied: Agent ownership is no longer current".into())
     })?;
-    let (key, provision) = bound_native_key_scope(
+    let (key, _birth_scope) = bound_native_key_scope(
         conn,
         &session.account_id,
         &controller,
@@ -418,7 +411,7 @@ pub(crate) async fn require_forwarded_message_source(
         &key.agent_key_scope,
         &operation,
     )?;
-    crate::agent_management_admission::require_key_scope_content_ceiling(&provision, &operation)
+    Ok(())
 }
 
 pub(crate) async fn home_content_queries(
@@ -448,7 +441,7 @@ pub(crate) async fn home_content_queries(
     if authority.service_id == request.agent_account_id.station_id.as_str() {
         return Ok(None);
     }
-    let (key, provision) = native_key_scope(conn, request, at).await?;
+    let (key, _birth_scope) = native_key_scope(conn, request, at).await?;
     // Use the two accepted originals held by H to name the query. Only G's
     // live decision establishes their currency for issuance.
     let pair = crate::agent_interaction_current_states::governed_join_pair(
@@ -487,7 +480,7 @@ pub(crate) async fn home_content_queries(
     let mut intents = Vec::new();
     for name in &request.requested_scope {
         if arkret_wire::ServiceOperationId::from_wire(name).is_some() {
-            if key.agent_key_scope.actions.contains(name) && provision.actions.contains(name) {
+            if key.agent_key_scope.actions.contains(name) {
                 service_operations.push(name.clone());
             }
             continue;
@@ -535,10 +528,6 @@ pub(crate) async fn home_content_queries(
                 &operation,
             )
             .is_ok()
-            && crate::agent_management_admission::require_key_scope_content_ceiling(
-                &provision, &operation,
-            )
-            .is_ok()
         {
             intents.push(OwnedAgentContentIntent {
                 controller_account_id: request.controller_account_id.clone(),
@@ -566,7 +555,7 @@ async fn read_at_cut(
     request: &AgentSessionAuthorityRequest,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AgentSessionAuthorityView> {
-    let (key, provision) = native_key_scope(conn, request, at).await?;
+    let (key, _birth_scope) = native_key_scope(conn, request, at).await?;
     let target = content_target(conn, request).await?;
     let realm = &target.realm;
     let governed = sql_query("SELECT EXISTS(SELECT 1 FROM realm_authorities WHERE realm_id=$1 AND service_id=$2) AS present")
@@ -746,7 +735,7 @@ async fn read_at_cut(
     let mut approvable_scope = BTreeSet::new();
     'action: for action in &request.requested_scope {
         if arkret_wire::ServiceOperationId::from_wire(action).is_some() {
-            if key.agent_key_scope.actions.contains(action) && provision.actions.contains(action) {
+            if key.agent_key_scope.actions.contains(action) {
                 granted_scope.push(action.clone());
             }
             continue;
@@ -817,10 +806,6 @@ async fn read_at_cut(
                 &operation,
             )
             .is_err()
-                || crate::agent_management_admission::require_key_scope_content_ceiling(
-                    &provision, &operation,
-                )
-                .is_err()
             {
                 continue 'action;
             }
@@ -959,7 +944,7 @@ async fn read_at_cut(
         })
         .map_err(unavailable)?,
     );
-    if !arkret_models_collaboration::agent_scope::agent_key_scope_within_provision(
+    if !arkret_models_collaboration::agent_scope::agent_session_scope_within_key(
         &key.agent_key_scope,
         &selected,
     ) {

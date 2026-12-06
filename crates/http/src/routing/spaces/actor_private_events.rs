@@ -1,27 +1,24 @@
 //! `ak.self.actor_private_events.command.submit.v1`
 //! (`POST /_arkret/self/actor-private-events`, actor-private-effects.md §2.1).
 //!
-//! This operation accepts all six caller-signed actor-private Event kinds.
+//! This operation accepts all caller-signed actor-private Event kinds.
 //! The authenticated caller is the Event's signing actor, and the kind's
 //! `storage_owner.account_id_source` selects an AccountId of this Station,
 //! and the registered private effect is written with the exact-retry ledger
 //! in one private transaction. No RealmCommit is produced or returned.
 
-use std::collections::BTreeSet;
-
 use arkret_models_collaboration::events_payloads::agent::{
-    AgentActionRejectPayload, AgentActionRequestPayload, AgentDraftProposePayload,
+    AgentActionRejectPayload, AgentActionRequestPayload,
 };
 use arkret_models_identity::device_push_route::DevicePushRoutePayload;
 use arkret_wire::{
-    AccountId, ActorId, ActorPrivateEventSubmitRequestBody, ActorPrivateEventSubmitResponseBody,
-    DidCoreId, Event, EventKind,
+    AccountId, ActorPrivateEventSubmitRequestBody, ActorPrivateEventSubmitResponseBody, DidCoreId,
+    Event, EventKind,
 };
 use coland_http::error::AppError;
 use coland_storage::{
     ActorPrivateEventEffect, ActorPrivateEventRefusal, ActorPrivateEventSubmission,
-    ActorPrivateEventSubmitResult, AgentDraftPendingIntentCommit, AgentDraftPendingIntentRecord,
-    AgentDraftPendingIntentState,
+    ActorPrivateEventSubmitResult,
 };
 use salvo::prelude::*;
 
@@ -63,8 +60,10 @@ pub(super) async fn submit_actor_private_event(
     match event.kind {
         EventKind::AccountDataSet => {
             return json_ok(
-                crate::routing::identity::account_data::submit_account_data(state, &session, &event)
-                    .await?,
+                crate::routing::identity::account_data::submit_account_data(
+                    state, &session, &event,
+                )
+                .await?,
             );
         }
         EventKind::ReadCursorAdvance => {
@@ -89,15 +88,7 @@ pub(super) async fn submit_actor_private_event(
     let accepted_at = chrono::Utc::now();
     let canonical_event_digest = crate::state::canonical_event_digest(&event)
         .map_err(crate::state::actor_private_refusal)?;
-    let effect = admit_effect(
-        state,
-        &event,
-        &owner,
-        decoded,
-        &canonical_event_digest,
-        accepted_at,
-    )
-    .await?;
+    let effect = admit_effect(state, &event, &owner, decoded, accepted_at).await?;
     let submission = ActorPrivateEventSubmission {
         event,
         canonical_event_digest,
@@ -123,7 +114,6 @@ enum DecodedEffect {
     PushRoute(DevicePushRoutePayload),
     ActionRequest(AgentActionRequestPayload),
     ActionReject(AgentActionRejectPayload),
-    DraftPropose(AgentDraftProposePayload),
 }
 
 impl DecodedEffect {
@@ -132,7 +122,7 @@ impl DecodedEffect {
         match self {
             Self::PushRoute(payload) => Ok(payload.scope().account_id),
             Self::ActionRequest(payload) => Ok(payload.controller_account_id.clone()),
-            Self::DraftPropose(payload) => Ok(payload.controller_account_id.clone()),
+
             Self::ActionReject(_) => event.actor_id.as_account_id().cloned().ok_or_else(|| {
                 AppError::capability_denied(
                     "an Agent rejection is signed by its controller Account",
@@ -158,7 +148,7 @@ fn decode_effect(event: &Event) -> Result<DecodedEffect, AppError> {
         EventKind::DevicePushRoute => DecodedEffect::PushRoute(decode_payload(event)?),
         EventKind::AgentActionRequest => DecodedEffect::ActionRequest(decode_payload(event)?),
         EventKind::AgentActionReject => DecodedEffect::ActionReject(decode_payload(event)?),
-        EventKind::AgentDraftPropose => DecodedEffect::DraftPropose(decode_payload(event)?),
+
         _ => {
             return Err(AppError::schema_violation(
                 "event.kind is not submitted through the actor-private Event operation",
@@ -168,14 +158,13 @@ fn decode_effect(event: &Event) -> Result<DecodedEffect, AppError> {
 }
 
 /// Branch admission before the private transaction: owner binding, Agent
-/// controller binding and HPKE recipient binding. Expiry, CAS and create-once
+/// controller binding. Expiry, CAS and create-once
 /// keys are decided inside the transaction, after exact retry.
 async fn admit_effect(
     state: &AppState,
     event: &Event,
     owner: &AccountId,
     decoded: DecodedEffect,
-    canonical_event_digest: &[u8],
     accepted_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<ActorPrivateEventEffect, AppError> {
     match decoded {
@@ -205,50 +194,10 @@ async fn admit_effect(
                 request_id,
             })
         }
-        DecodedEffect::DraftPropose(payload) => {
-            require_agent_signer(event, &payload.agent_id)?;
-            require_agent_controller(state, &payload.agent_id, owner, accepted_at).await?;
-            if payload.expires_at <= payload.created_at {
-                return Err(AppError::param_invalid(
-                    "the draft proposal expires_at must follow created_at",
-                ));
-            }
-            require_controller_recipients(state, owner, &payload).await?;
-            let record = AgentDraftPendingIntentRecord {
-                controller_account_id: owner.clone(),
-                agent_id: payload.agent_id.clone(),
-                draft_id: payload.draft_id.clone(),
-                proposed_action: payload.proposed_action.clone(),
-                target: serde_json::to_value(&payload.target)
-                    .map_err(|error| AppError::internal(error.to_string()))?,
-                content_digest: payload.content_digest.clone(),
-                content_handoff: Some(
-                    serde_json::to_value(&payload.content_handoff)
-                        .map_err(|error| AppError::internal(error.to_string()))?,
-                ),
-                canonical_event_digest: arkret_wire::Hash::new(format!(
-                    "sha256:{}",
-                    canonical_event_digest
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>()
-                ))
-                .map_err(|error| AppError::internal(error.to_string()))?,
-                accepted_event_id: event.event_id.clone(),
-                expires_at: payload.expires_at,
-                created_at: payload.created_at,
-                state: AgentDraftPendingIntentState::Available,
-                consumption: None,
-                expired_at: None,
-            };
-            Ok(ActorPrivateEventEffect::AgentDraftPropose(
-                AgentDraftPendingIntentCommit { record },
-            ))
-        }
     }
 }
 
-/// An Agent request or proposal is signed by the Agent's own AccountId.
+/// An Agent request is signed by the Agent's own AccountId.
 fn require_agent_signer(event: &Event, agent_id: &DidCoreId) -> Result<(), AppError> {
     if event
         .actor_id
@@ -298,56 +247,16 @@ async fn require_agent_controller(
     .map_err(|error| AppError::capability_denied(error.message))
 }
 
-/// Every HPKE recipient is a distinct, currently accepted device of the exact
-/// controller AccountId, and `recipient_hpke_key_digest` is the SHA-256 of
-/// that device's current `hpke_key` exactly as carried.
-async fn require_controller_recipients(
-    state: &AppState,
-    controller: &AccountId,
-    payload: &AgentDraftProposePayload,
-) -> Result<(), AppError> {
-    let actor = ActorId::account(controller.clone());
-    let mut seen = BTreeSet::new();
-    for recipient in &payload.content_handoff.recipients {
-        if !seen.insert(recipient.recipient_device_id.as_str()) {
-            return Err(AppError::param_invalid(
-                "content_handoff recipients repeat a device",
-            ));
-        }
-        let facet =
-            crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(
-                state,
-                controller.principal_id.as_str(),
-                recipient.recipient_device_id.as_str(),
-            )
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?;
-        let authorization = crate::routing::identity::device_signing::current_device_authorization(
-            state,
-            &actor,
-            &recipient.recipient_device_id,
-            &facet,
-        )
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| {
-            AppError::param_invalid(
-                "a content_handoff recipient is not an accepted controller device",
-            )
-        })?;
-        if arkret_canonical::sha256_digest(authorization.hpke_key.as_str().as_bytes())
-            != recipient.recipient_hpke_key_digest.as_str()
-        {
-            return Err(AppError::param_invalid(
-                "a content_handoff recipient_hpke_key_digest is not the device's current HPKE key",
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn submit_refusal(refusal: ActorPrivateEventRefusal) -> AppError {
     match refusal {
+        ActorPrivateEventRefusal::PushRouteLimitExceeded => crate::app_error!(
+            FailedPrecondition,
+            "device already has sixteen active push routes"
+        )
+        .with_reason_code(arkret_wire::ReasonCode::PUSH_ROUTE_LIMIT_EXCEEDED),
+        ActorPrivateEventRefusal::PushRouteRegistrationRateLimited => {
+            crate::app_error!(RateLimited, "device push route registration rate exceeded")
+        }
         ActorPrivateEventRefusal::DuplicateConflict(detail) => {
             crate::app_error!(DuplicateConflict, "{detail}")
         }

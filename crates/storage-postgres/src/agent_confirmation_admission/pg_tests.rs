@@ -1,4 +1,4 @@
-//! Private request/draft and confirmation consumers on imported shared history.
+//! Private request and exact confirmation consumers on imported shared history.
 //! Ownership uses the existing native PostgreSQL Origin fixture: a real
 //! controller PCR, accepted provision/Agent genesis, binding and accountability.
 //! Imported target history isolates consumption; HTTP producer tests are separate.
@@ -28,6 +28,11 @@ impl Fixture {
         origin.stage(&origin.genesis).await;
         origin.admit_genesis().await.unwrap();
         origin.publish_agent_binding().await;
+        origin
+            .controller
+            .register_private_owner(&crate::PgPersistenceStore::new(origin.pool.clone()))
+            .await
+            .unwrap();
         Self { origin }
     }
 }
@@ -458,161 +463,6 @@ async fn private_request_selection_holds_its_workflow_lock_until_transaction_end
     assert_required(require_publication(&mut conn, &target, &commit(&f, &target, 2)).await);
 }
 
-#[tokio::test]
-async fn private_draft_confirmation_uses_consumed_encrypted_source_without_shared_proposal() {
-    use diesel_async::AsyncConnection;
-    let f = Fixture::new().await;
-    let pool = f.origin.pool.clone();
-    let mut conn = pool.get().await.unwrap();
-    seed(&f, &mut conn).await;
-    // The native Origin fixture already established the controller PCR.
-    let handoff = json!({"scheme":"ak.hpke_x25519_aead_chacha20poly1305.v1","recipients":[{
-        "recipient_device_id":"ak:device:01964137-0000-7000-8000-000000000001",
-        "recipient_hpke_key_digest":arkret_canonical::canonical_sha256(&"recipient key").unwrap(),
-        "enc":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ciphertext":"AAAAAAAAAAAAAAAAAAAAAA",
-        "ciphertext_digest":arkret_canonical::canonical_sha256(&"ciphertext").unwrap()}]});
-    let content_digest =
-        arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&"draft content").unwrap())
-            .unwrap();
-    let proposal = event(
-        &f,
-        EventKind::AgentDraftPropose,
-        &agent(&f),
-        json!({
-        "draft_id":"draft-only","agent_id":agent(&f).principal_id,"controller_account_id":owner(&f),
-        "proposed_action":"ak.message.create","target":{"kind":"realm","realm_id":realm(&f)},
-        "content_digest":content_digest,"content_handoff":handoff,
-        "expires_at":arkret_canonical::format_timestamp_canonical(at(&f)+chrono::TimeDelta::seconds(120)),
-        "created_at":arkret_canonical::format_timestamp_canonical(at(&f)+chrono::TimeDelta::seconds(1))}),
-        1,
-    );
-    let submission = ActorPrivateEventSubmission {
-        event: proposal.clone(),
-        owner: owner(&f),
-        producer_guard: None,
-        accepted_at: proposal.created_at,
-        canonical_event_digest: arkret_canonical::sha256_bytes(
-            arkret_canonical::canonical_json_bytes(&proposal).unwrap(),
-        )
-        .to_vec(),
-        effect: ActorPrivateEventEffect::AgentDraftPropose(
-            coland_storage::AgentDraftPendingIntentCommit {
-                record: coland_storage::AgentDraftPendingIntentRecord {
-                    controller_account_id: owner(&f),
-                    agent_id: agent(&f).principal_id,
-                    draft_id: "draft-only".into(),
-                    proposed_action: "ak.message.create".into(),
-                    target: json!({"kind":"realm","realm_id":realm(&f)}),
-                    content_digest,
-                    content_handoff: Some(handoff),
-                    canonical_event_digest: arkret_wire::Hash::new(
-                        arkret_canonical::canonical_sha256(&proposal).unwrap(),
-                    )
-                    .unwrap(),
-                    accepted_event_id: proposal.event_id.clone(),
-                    expires_at: at(&f) + chrono::TimeDelta::seconds(120),
-                    created_at: proposal.created_at,
-                    state: coland_storage::AgentDraftPendingIntentState::Available,
-                    consumption: None,
-                    expired_at: None,
-                },
-            },
-        ),
-    };
-    assert!(matches!(
-        PgActorPrivateEventStore::new(pool.clone())
-            .submit(&submission)
-            .await
-            .unwrap(),
-        coland_storage::ActorPrivateEventSubmitResult::Accepted(_)
-    ));
-    let target = message(&f);
-    let confirmed = event(
-        &f,
-        EventKind::AgentActionApprove,
-        &owner(&f),
-        json!({
-        "approval_id":"draft-approval","draft_id":"draft-only","agent_id":agent(&f).principal_id,
-        "proposed_action":"ak.message.create","target":{"kind":"realm","realm_id":realm(&f)},
-        "approved_event_id":target.event_id,"approval_nonce":"BBBBBBBBBBBBBBBBBBBBBB",
-        "expires_at":arkret_canonical::format_timestamp_canonical(at(&f)+chrono::TimeDelta::seconds(10))}),
-        2,
-    );
-    install(&f, &mut conn, &confirmed, 1).await;
-    assert_required(require_publication(&mut conn, &target, &commit(&f, &target, 2)).await);
-    let key =
-        arkret_models_collaboration::events_payloads::account_data::agent_draft_account_data_key(
-            &agent(&f).principal_id,
-            "draft-only",
-        )
-        .unwrap();
-    let encrypted = json!({"schema":"ak.schema.account_data_encrypted_value.v1","ciphertext":"AAAAAAAAAAAAAAAAAAAAAA"});
-    let account_data = event(
-        &f,
-        EventKind::AccountDataSet,
-        &owner(&f),
-        json!({"key":key,"expected_server_revision":0,
-        "encrypted_payload":encrypted,"source_pending_event_id":proposal.event_id}),
-        3,
-    );
-    let admission = coland_storage::ActorPrivateAccountDataAdmission {
-        canonical_event_digest: arkret_canonical::sha256_bytes(
-            arkret_canonical::canonical_json_bytes(&account_data).unwrap(),
-        )
-        .to_vec(),
-        accepted_at: account_data.created_at,
-        event: account_data.clone(),
-        producer_guard: None,
-        cas: coland_storage::AccountDataCasCommit {
-            record: coland_storage::AccountDataRecord {
-                actor: account_data.actor_id.to_string(),
-                account_data_key: key.clone(),
-                revision: 1,
-                payload: encrypted,
-                tombstone: false,
-                updated_at: account_data.created_at,
-            },
-            expected_revision: 0,
-            conflict_code: "cas_conflict".into(),
-        },
-    };
-    conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
-        crate::boxed_future(|| {
-            crate::unit_of_work::admit_actor_private_account_data_in_connection(conn, &admission)
-        })
-        .await
-        .map_err(Into::into)
-    })
-    .await
-    .map_err(crate::PgTransactionError::into_persistence)
-    .unwrap();
-    // The proposal stays exclusively in the actor-private ledger.
-    #[derive(QueryableByName)]
-    struct Count {
-        #[diesel(sql_type=diesel::sql_types::BigInt)]
-        count: i64,
-    }
-    let shared = sql_query("SELECT COUNT(*) AS count FROM canonical_events WHERE id=$1")
-        .bind::<Binary, _>(proposal.event_id.token_bytes().to_vec())
-        .get_result::<Count>(&mut conn)
-        .await
-        .unwrap();
-    assert_eq!(shared.count, 0);
-    require_publication(&mut conn, &target, &commit(&f, &target, 2))
-        .await
-        .unwrap();
-    let mut expired = commit(&f, &target, 2);
-    expired.committed_at += chrono::TimeDelta::milliseconds(1);
-    assert_required(require_publication(&mut conn, &target, &expired).await);
-    sql_query("UPDATE account_datas SET tombstone=TRUE WHERE actor_id=$1 AND account_data_key=$2")
-        .bind::<Text, _>(ActorId::account(owner(&f)).to_string())
-        .bind::<Text, _>(key)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    assert_required(require_publication(&mut conn, &target, &commit(&f, &target, 2)).await);
-}
-
 // This test exercises audit transaction semantics using imported accepted
 // history. Approval qualification and native signatures have separate cases.
 #[tokio::test]
@@ -741,4 +591,25 @@ async fn approval_audit_merges_independent_consumers_only_in_the_accepting_trans
     .await
     .unwrap();
     assert_eq!(row.value, later.value);
+}
+
+#[tokio::test]
+async fn exact_pre_authored_confirmation_needs_no_retired_draft_or_private_request() {
+    let f = Fixture::new().await;
+    let pool = f.origin.pool.clone();
+    let mut conn = pool.get().await.unwrap();
+    seed(&f, &mut conn).await;
+    let target = message(&f);
+    let mut payload =
+        serde_json::to_value(approval(&f, &target, "exact-approval", "exact-nonce").payload)
+            .unwrap();
+    payload.as_object_mut().unwrap().remove("request_id");
+    let confirmation = event(&f, EventKind::AgentActionApprove, &owner(&f), payload, 2);
+    install(&f, &mut conn, &confirmation, 2).await;
+    let mut covering = commit(&f, &target, 3);
+    require_publication(&mut conn, &target, &covering)
+        .await
+        .unwrap();
+    covering.committed_at = at(&f) + chrono::TimeDelta::seconds(11);
+    assert_required(require_publication(&mut conn, &target, &covering).await);
 }

@@ -1527,6 +1527,7 @@ async fn claim_keypackage_at_destination_with_room(
         let attempt_result = state
             .mls_key_packages()
             .claim_peer_key_package(PeerKeyPackageClaimAttempt {
+                welcome_queue_capacity: state.config().mls_welcome_queue_capacity,
                 admission: Some(&coland_storage::MlsKeyPackageClaimAdmission {
                     post_join: post_join.clone(),
                     sign_claim: {

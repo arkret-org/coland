@@ -886,6 +886,16 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                         }
                     }
                 }
+                // Take the publication before the shared queue lock, matching
+                // Welcome admission's package/ledger -> queue lock order.
+                sql_query("SELECT id FROM mls_key_packages WHERE id=$1 FOR UPDATE")
+                    .bind::<Text,_>(attempt.keypackage_id).execute(&mut *conn).await?;
+                crate::devices::lock_delivery_order_in_transaction(conn).await?;
+                if let Some(existing) = load_peer_claim(conn, &attempt.ledger.source_id, &attempt.ledger.claim_request_id).await?
+                    && (existing.state != "pending" || existing.request_digest != attempt.ledger.request_digest) {
+                        return Ok(PeerKeyPackageClaimAttemptResult::Existing(Box::new(existing)));
+                    }
+                crate::devices::reserve_welcome_for_claim_in_connection(conn, attempt.ledger, attempt.welcome_queue_capacity).await?;
                 // Freeze the issuance coordinate after locking the publication and authorization.
                 let claimed_at_ms = if attempt.admission.is_some() {
                     chrono::Utc::now().timestamp_millis()

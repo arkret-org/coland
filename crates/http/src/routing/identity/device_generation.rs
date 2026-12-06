@@ -6,7 +6,6 @@ use std::sync::{Arc, OnceLock};
 use arkret_identifiers::RealmId;
 use coland_services::ServiceError;
 pub(crate) use confirmed::{ConfirmedDeviceHistory, load_confirmed_device_history};
-use serde_json::Value;
 
 use crate::state::AppState;
 
@@ -140,42 +139,6 @@ pub async fn active_device_revocation_gate_selector(
     })
 }
 
-pub(crate) fn verified_device_authorization_binding(
-    device: &coland_services::identity::DeviceIdentity,
-) -> Result<Option<(arkret_identifiers::EventId, u64)>, ServiceError> {
-    if device.verification_state != "verified" || device.revoked_at.is_some() {
-        return Ok(None);
-    }
-    let target_device_authorize_event_id = device
-        .payload
-        .get("device_authorize_event_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            ServiceError::SchemaViolation(
-                "device authorization omits its accepted Event id".to_owned(),
-            )
-        })?;
-    let target_device_authorize_event_id = arkret_identifiers::EventId::new(
-        target_device_authorize_event_id.to_owned(),
-    )
-    .map_err(|error| {
-        ServiceError::SchemaViolation(format!("device authorization Event id is invalid: {error}"))
-    })?;
-    let authorized_generation_ref = device
-        .payload
-        .get("authorized_generation_ref")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            ServiceError::SchemaViolation(
-                "device authorization omits its generation binding".to_owned(),
-            )
-        })?;
-    Ok(Some((
-        target_device_authorize_event_id,
-        authorized_generation_ref,
-    )))
-}
-
 /// Return the unique confirmed head. Pending competing commands cannot erase
 /// or rewind an already authenticated prefix.
 pub async fn accepted_device_generation_commit_head(
@@ -201,69 +164,4 @@ pub async fn accepted_device_generation_commit_head(
             Ok(history.confirmed_head().clone())
         })
         .transpose()
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::Utc;
-    use serde_json::json;
-
-    use super::*;
-
-    fn device(
-        verification_state: &str,
-        payload: Value,
-    ) -> coland_services::identity::DeviceIdentity {
-        coland_services::identity::DeviceIdentity {
-            actor_id: "ak:did_core:webvh:z6mkfixture:alice.example".to_owned(),
-            device_id: "ak:device:01904100-0000-7000-8000-000000000030".to_owned(),
-            display_name: None,
-            verification_state: verification_state.to_owned(),
-            payload,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            revoked_at: None,
-        }
-    }
-
-    #[test]
-    fn absent_authorization_and_malformed_verified_projection_are_distinct() {
-        assert_eq!(
-            verified_device_authorization_binding(&device("unverified", json!({}))).unwrap(),
-            None
-        );
-
-        let malformed = verified_device_authorization_binding(&device(
-            "verified",
-            json!({"authorized_generation_ref": 1}),
-        ));
-        assert!(matches!(malformed, Err(ServiceError::SchemaViolation(_))));
-
-        let malformed = verified_device_authorization_binding(&device(
-            "verified",
-            json!({
-                "device_authorize_event_id": "ak:event:ATyaOl1JkDDCC-6ZytsgoAKvlQJ6s6NJuDC_bmWKARBa"
-            }),
-        ));
-        assert!(matches!(malformed, Err(ServiceError::SchemaViolation(_))));
-    }
-
-    /// The generation half of the same re-check: the projection's
-    /// `authorized_generation_ref` is read back verbatim so the caller can
-    /// compare it with the account's current active generation and reject an
-    /// authorization that sits outside it.
-    #[test]
-    fn verified_projection_surfaces_the_authorized_generation_ref() {
-        let binding = verified_device_authorization_binding(&device(
-            "verified",
-            json!({
-                "device_authorize_event_id":
-                    "ak:event:ATyaOl1JkDDCC-6ZytsgoAKvlQJ6s6NJuDC_bmWKARBa",
-                "authorized_generation_ref": 3
-            }),
-        ))
-        .expect("well-formed verified projection")
-        .expect("verified device carries a binding");
-        assert_eq!(binding.1, 3);
-    }
 }

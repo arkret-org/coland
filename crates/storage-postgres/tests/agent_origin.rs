@@ -596,7 +596,7 @@ async fn agent_origin_current_pause_rejects_prepared_gate_intent_without_retaini
         &f.genesis.event.realm_id,
         &format!("{}#managed-controller", f.agent_did),
         EventKind::SelfAgentPause,
-        serde_json::json!({"transition":"pause","previous_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(key.commit.committed_at)}),
+        serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(key.commit.committed_at)}),
         key.commit.committed_at,
     );
     let mut commit = station_successor(&key.commit, &paused, &f.station_did, 1);

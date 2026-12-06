@@ -1,5 +1,5 @@
 //! `ak.self.actor_private_events.command.submit.v1` storage
-//! (actor-private-effects.md §2.1): the four caller-signed actor-private
+//! (actor-private-effects.md §2.1): the three caller-signed actor-private
 //! kinds without a dedicated operation are admitted into their owner's
 //! account-private store in one private transaction. No RealmCommit covers
 //! them and nothing here reads or writes a Realm stream.
@@ -12,7 +12,7 @@ use arkret_wire::{AccountId, ActorPrivateEventSubmitResponseBody, Event};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use crate::{AgentDraftPendingIntentCommit, PersistenceResult, SelfProducerCommitGuard};
+use crate::{PersistenceResult, SelfProducerCommitGuard};
 
 /// The registered private effect of one submitted Event, already decoded
 /// from its signed payload and bound to the owner selected by the kind's
@@ -29,9 +29,6 @@ pub enum ActorPrivateEventEffect {
         payload: AgentActionRejectPayload,
         request_id: String,
     },
-    /// `ak.private.agent.draft_pending_intent.v1`: create-once available
-    /// pending intent.
-    AgentDraftPropose(AgentDraftPendingIntentCommit),
 }
 
 /// One producer-verified actor-private Event ready for its private
@@ -73,6 +70,8 @@ pub enum ActorPrivateEventRefusal {
     DuplicateConflict(&'static str),
     /// `expected_server_revision` differs from the stored route revision.
     CasConflict,
+    PushRouteLimitExceeded,
+    PushRouteRegistrationRateLimited,
     /// A rejection target is missing, terminal or not rejectable, or a
     /// proposal or request is already expired.
     FailedPrecondition(&'static str),

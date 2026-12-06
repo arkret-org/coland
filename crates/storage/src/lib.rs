@@ -20,10 +20,9 @@ pub use coland_domain::identity::{ContactRecord, ContactRequestSlotState};
 pub(crate) use serde_json::Value;
 pub(crate) use uuid::Uuid;
 
-mod agent_draft_pending_intents;
 mod agent_membership_cascades;
 mod agent_principal;
-pub use agent_draft_pending_intents::*;
+
 mod records;
 pub use agent_membership_cascades::*;
 pub use agent_principal::{
@@ -169,6 +168,14 @@ pub type PersistenceResult<T> = Result<T, PersistenceError>;
 impl PersistenceError {
     pub fn database(error: impl std::fmt::Display) -> Self {
         Self::Database(error.to_string())
+    }
+
+    /// Preserve a typed SDK semantic reason at the persistence boundary.
+    pub fn wire_validation(error: arkret_wire::WireError) -> Self {
+        match error.reason_code() {
+            Some(reason) => Self::Conflict(format!("{}: {error}", reason.as_str())),
+            None => Self::SchemaViolation(error.to_string()),
+        }
     }
 
     /// The registered conflict code this error carries, if any.
@@ -323,6 +330,8 @@ pub enum ConflictCode {
     RealmAlreadyExists,
     /// An accepted revision cannot currently be proved.
     RevisionUnavailable,
+    /// An exact reviewed source no longer matches the current accepted slot.
+    RevisionStale,
     /// A recovery-policy write violates a non-specific policy invariant.
     RecoveryPolicyConflict,
     /// A backup does not bind its subject's accepted recovery policy.
@@ -409,17 +418,24 @@ pub enum ConflictCode {
     AgentPcrGenesisDeclarationConflict,
     /// An Agent PCR genesis has no accepted provision declaring its id.
     AgentPcrGenesisDeclarationMissing,
-    /// An Agent grant exceeds the immutable disclosed provision ceiling.
-    AgentGrantExceedsRequestedScope,
+    /// An Agent grant exceeds its accepted authorizing key's scope.
+    AgentGrantExceedsKeyScope,
     /// The Agent scope lacks qualified accepted-at private evidence.
     AgentRequestedScopeCommitmentInvalid,
     AgentPaused,
     AgentDeactivated,
+    RealmAuthorityRootMissing,
+    RealmAuthorityControllerMismatch,
+    AuthorityScopeMismatch,
+    AuthorityScopeCustomUnsupported,
+    PrimaryTrackRequired,
+    WatchMustBeSelf,
+    PatchAtomicConflict,
 }
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 98] = [
+    pub const ALL: [Self; 106] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -436,6 +452,7 @@ impl ConflictCode {
         Self::DeviceRevoked,
         Self::DeviceUnauthorized,
         Self::RevisionUnavailable,
+        Self::RevisionStale,
         Self::DidMethodSuccessorInvalid,
         Self::DuplicateConflict,
         Self::EpochMismatch,
@@ -514,19 +531,39 @@ impl ConflictCode {
         Self::AgentProvisioningAlreadyDeclared,
         Self::AgentPcrGenesisDeclarationConflict,
         Self::AgentPcrGenesisDeclarationMissing,
-        Self::AgentGrantExceedsRequestedScope,
+        Self::AgentGrantExceedsKeyScope,
         Self::AgentRequestedScopeCommitmentInvalid,
         Self::AgentPaused,
         Self::AgentDeactivated,
+        Self::RealmAuthorityRootMissing,
+        Self::RealmAuthorityControllerMismatch,
+        Self::AuthorityScopeMismatch,
+        Self::AuthorityScopeCustomUnsupported,
+        Self::PrimaryTrackRequired,
+        Self::WatchMustBeSelf,
+        Self::PatchAtomicConflict,
     ];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::RealmAuthorityRootMissing => {
+                arkret_wire::ReasonCode::REALM_AUTHORITY_ROOT_MISSING
+            }
+            Self::RealmAuthorityControllerMismatch => {
+                arkret_wire::ReasonCode::REALM_AUTHORITY_CONTROLLER_MISMATCH
+            }
+            Self::AuthorityScopeMismatch => arkret_wire::ReasonCode::AUTHORITY_SCOPE_MISMATCH,
+            Self::AuthorityScopeCustomUnsupported => {
+                arkret_wire::ReasonCode::AUTHORITY_SCOPE_CUSTOM_UNSUPPORTED
+            }
+            Self::PrimaryTrackRequired => arkret_wire::ReasonCode::PRIMARY_TRACK_REQUIRED,
+            Self::WatchMustBeSelf => arkret_wire::ReasonCode::WATCH_MUST_BE_SELF,
+            Self::PatchAtomicConflict => arkret_wire::ReasonCode::PATCH_ATOMIC_CONFLICT,
             Self::AgentPaused => arkret_wire::ReasonCode::AGENT_PAUSED,
             Self::AgentDeactivated => arkret_wire::ReasonCode::AGENT_DEACTIVATED,
-            Self::AgentGrantExceedsRequestedScope => {
-                arkret_wire::ReasonCode::AGENT_GRANT_EXCEEDS_REQUESTED_SCOPE
+            Self::AgentGrantExceedsKeyScope => {
+                arkret_wire::ReasonCode::AGENT_GRANT_EXCEEDS_KEY_SCOPE
             }
             Self::AgentRequestedScopeCommitmentInvalid => {
                 arkret_wire::ReasonCode::AGENT_REQUESTED_SCOPE_COMMITMENT_INVALID
@@ -549,6 +586,7 @@ impl ConflictCode {
             Self::DeviceRevoked => "device_revoked",
             Self::DeviceUnauthorized => arkret_wire::ErrorCode::DEVICE_UNAUTHORIZED,
             Self::RevisionUnavailable => arkret_wire::ErrorCode::REVISION_UNAVAILABLE,
+            Self::RevisionStale => arkret_wire::ErrorCode::REVISION_STALE,
             Self::DuplicateConflict => "duplicate_conflict",
             Self::EpochMismatch => arkret_wire::ErrorCode::EPOCH_MISMATCH,
             Self::EpochUpdateRequired => arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED,
@@ -789,7 +827,7 @@ pub trait MlsAgentStoreRegistry: Send + Sync {
     // AKP-0008 — Agent principals.
     fn agents(&self) -> &dyn AgentStore;
     fn agent_membership_cascades(&self) -> &dyn AgentMembershipCascadeStore;
-    fn agent_draft_pending_intents(&self) -> &dyn AgentDraftPendingIntentStore;
+
     /// First-class Agent Sidecar aggregates and context bindings.
     fn sidecars(&self) -> &dyn SidecarStore;
     // AKP-0016 — per-recipient notification projection.
@@ -885,7 +923,5 @@ mod conflict_code_tests {
     }
 }
 
-mod registered_audit;
-pub use registered_audit::*;
 mod realm_owner_transfer;
 pub use realm_owner_transfer::OwnerTransferSuccessorSource;

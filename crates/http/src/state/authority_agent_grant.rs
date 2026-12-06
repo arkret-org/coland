@@ -98,11 +98,25 @@ async fn prepare_scope(
         .qualified_agent_scope_evidence(&guard)
         .await
         .map_err(|_| invalid())?;
-    if !arkret_models_collaboration::agent_scope::agent_grant_scope_within_provision(
-        &evidence
-            .command()
-            .requested_scope_disclosure
-            .requested_scope,
+    let current = state
+        .authority_commits()
+        .committed_event(&guard.authorization_ref.event_id)
+        .await
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    let key =
+        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
+            &current.event,
+        )
+        .map_err(|_| invalid())?;
+    if current.commit.commit_id != guard.authorization_ref.commit_id
+        || key.agent_id != guard.agent_id
+        || key.verification_method != guard.verification_method
+    {
+        return Err(invalid());
+    }
+    if !arkret_models_collaboration::agent_scope::agent_grant_scope_within_key(
+        &key.agent_key_scope,
         &payload.grant.actions,
         &payload.grant.resources,
         &payload.grant.constraints,
@@ -110,7 +124,7 @@ async fn prepare_scope(
     .map_err(|_| invalid())?
     {
         return Err(ServiceError::Conflict(
-            coland_storage::ConflictCode::AgentGrantExceedsRequestedScope.to_string(),
+            coland_storage::ConflictCode::AgentGrantExceedsKeyScope.to_string(),
         ));
     }
     Ok(Some(evidence))

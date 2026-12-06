@@ -755,7 +755,6 @@ fn is_authority_forward(
         request,
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(_)
             | PeerAuthoritySubmitRequestBody::AuthorityForwardMls(_)
-            | PeerAuthoritySubmitRequestBody::AuthorityForwardAtomic(_)
             | PeerAuthoritySubmitRequestBody::AuthorityForwardCompensation(_)
     )
 }
@@ -2306,7 +2305,6 @@ async fn realm_fanout_still_owed(
             request.replications.as_slice()
         }
         PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(request) => match &request.unit {
-            PeerRegisteredAtomicUnit::AuditPairedEvent(pair) => pair.committed_events.as_slice(),
             PeerRegisteredAtomicUnit::MembershipCompensation(unit) => {
                 std::slice::from_ref(&unit.committed_event)
             }

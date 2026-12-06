@@ -176,12 +176,9 @@ pub(super) async fn peer(
     let unit = &request.atomic_submission;
     let core = &unit.membership_compensation_evidence.delegation.core;
     if core.executor_service_id != peer.source_service_id
-        || super::authority_audit_unit::verified_governor(
-            state,
-            &unit.event_submission.event.realm_id,
-        )
-        .await?
-        .service_id
+        || super::authority_locator::verified_governor(state, &unit.event_submission.event.realm_id)
+            .await?
+            .service_id
             != state.service_core_id()
     {
         return Err(invalid("compensation origin or current governor differs"));
@@ -218,7 +215,7 @@ pub(super) async fn submit_self(
     {
         return Err(invalid("compensation requires the designated executor"));
     }
-    let governor = super::authority_audit_unit::verified_governor(state, &event.realm_id).await?;
+    let governor = super::authority_locator::verified_governor(state, &event.realm_id).await?;
     if governor.service_id == state.service_core_id()
         && let Some(result) = existing(state, &unit).await?
     {

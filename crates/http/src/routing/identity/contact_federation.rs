@@ -1283,7 +1283,7 @@ async fn handle_current_refresh(
         .map_err(|e| AppError::internal(e.to_string()))?;
     if historical_intervals.len() > 5 {
         return Err(crate::app_error!(
-            TooLarge,
+            LimitExceeded,
             "Contact material exceeds response budget"
         ));
     }
@@ -1350,7 +1350,7 @@ async fn handle_current_refresh(
         > CONTACT_CURRENT_MAX_BYTES
     {
         return Err(crate::app_error!(
-            TooLarge,
+            PayloadTooLarge,
             "Contact material exceeds response budget"
         ));
     }
@@ -2814,7 +2814,7 @@ async fn peer_contacts_submit_inner(
         .map_err(|_| AppError::json_invalid("invalid Contact carrier"))?;
     if bytes.len() > CONTACT_CURRENT_MAX_BYTES {
         return Err(crate::app_error!(
-            TooLarge,
+            PayloadTooLarge,
             "Contact request exceeds budget"
         ));
     }
@@ -2826,7 +2826,7 @@ async fn peer_contacts_submit_inner(
         > CONTACT_CURRENT_MAX_BYTES
     {
         return Err(crate::app_error!(
-            TooLarge,
+            PayloadTooLarge,
             "Contact request exceeds canonical budget"
         ));
     }

@@ -18,10 +18,11 @@ pub(crate) mod interop;
 pub(crate) mod invites;
 pub(crate) mod session_budget;
 // G3.S1: MLS lifecycle (KeyPackage claim, Welcome to-device, commit_epoch).
-pub(crate) mod mls;
-pub(crate) mod organizations;
 mod collection_cursor;
+mod frozen_self_list;
+pub(crate) mod mls;
 mod navigation_page;
+pub(crate) mod organizations;
 pub(crate) mod realms;
 pub(crate) mod spaces;
 pub(crate) mod system;

@@ -553,8 +553,8 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         if !matches!(barrier_result, Ok(true)) {
             render_error(
                 res,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
+                StatusCode::CONFLICT,
+                "revision_stale",
                 "blob authorization projection coverage unavailable",
             );
             return;

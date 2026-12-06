@@ -527,57 +527,6 @@ pub(super) async fn receive_compensation(
     })
 }
 
-pub(super) async fn receive_audit_pair(
-    state: &AppState,
-    peer: &AuthenticatedPeerContext,
-    request: arkret_models_collaboration::authority_commit::AuditPairedEventFederationSubmission,
-) -> ServiceResult<arkret_models_collaboration::authority_commit::AuditPairedEventAcceptanceOutcome>
-{
-    request
-        .validate()
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let mut authorities = BTreeMap::new();
-    let mut prepared = Vec::with_capacity(2);
-    for slot in &request.committed_events {
-        prepare_or_replicate_one(
-            state,
-            peer,
-            &mut authorities,
-            slot,
-            None,
-            Some(&mut prepared),
-        )
-        .await?;
-    }
-    let replicas: [CommittedReplica; 2] = prepared
-        .try_into()
-        .map_err(|_| ServiceError::internal("audit pair replica preparation omitted a slot"))?;
-    let status = state
-        .authority_commits()
-        .install_committed_audit_pair(&request, &replicas)
-        .await?;
-    if status == arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus::Committed
-    {
-        for slot in &request.committed_events {
-            crate::routing::events::notify::dispatch_committed_event_notifications(
-                state,
-                &slot.event_submission.event,
-            )
-            .await;
-        }
-    }
-    Ok(
-        arkret_models_collaboration::authority_commit::AuditPairedEventAcceptanceOutcome {
-            unit_kind: request.unit_kind,
-            status,
-            commits: request
-                .committed_events
-                .each_ref()
-                .map(|slot| slot.source_commit.clone()),
-        },
-    )
-}
-
 /// Judge every item of one `committed_replication` request in order.
 pub(super) async fn receive(
     state: &AppState,

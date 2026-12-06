@@ -20,7 +20,8 @@ mod ordinary_realm;
 
 const ACCOUNT_DATA_PATH: &str = "/_arkret/self/account-data/ak.push_rules";
 const PRIVATE_EVENT_PATH: &str = "/_arkret/self/actor-private-events";
-const PRIVATE_EVENT_OPERATION: &str = arkret_wire::ServiceOperationId::SELF_ACTOR_PRIVATE_EVENTS_COMMAND_SUBMIT_V1;
+const PRIVATE_EVENT_OPERATION: &str =
+    arkret_wire::ServiceOperationId::SELF_ACTOR_PRIVATE_EVENTS_COMMAND_SUBMIT_V1;
 const INTROSPECTION_PATH: &str = "/_coauth/internal/session-grants/introspect";
 
 fn test_config() -> AppConfig {
@@ -395,7 +396,10 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
         .build()
         .unwrap();
     for _ in 0..2 {
-        let list = client.account_data_list().await.unwrap();
+        let list = client
+            .account_data_list(&arkret_wire::cursor::PageQuery::default())
+            .await
+            .unwrap();
         assert_eq!(list.account_data_entries.len(), 2, "{list:?}");
         let cas = list
             .account_data_entries
@@ -425,6 +429,151 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
     );
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart() {
+    use arkret_models_identity::account::AccountDataPage;
+    let fixture = PcrGenesisFixture::new(
+        coland_test_support::fixture_service_identity(&test_config())
+            .identity()
+            .unwrap()
+            .did
+            .clone(),
+    );
+    let session = account_grant_session(&fixture).await;
+    let holder = arkret_wire::ActorId::account(fixture.history.account.clone()).to_string();
+    let now = chrono::Utc::now();
+    session
+        .state
+        .test_persistence()
+        .account_data()
+        .compare_and_set(
+            &coland_storage::AccountDataRecord {
+                actor: holder,
+                account_data_key: "ak.account.invite_delivery".into(),
+                revision: 1,
+                payload: serde_json::to_value(
+                    arkret_models_collaboration::governance::invite_addressing::InviteDelivery::new(
+                        now,
+                        Vec::new(),
+                    ),
+                )
+                .unwrap(),
+                tombstone: false,
+                updated_at: now,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    let event = signed_account_data_event(&session.state, &fixture, "ak.push_rules");
+    let (status, body) = session
+        .request(
+            "POST",
+            PRIVATE_EVENT_OPERATION,
+            Some(json!({"event":event})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let operation = arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_READ_LIST_V1;
+    let (status, first) = session
+        .request_path("GET", "/_arkret/self/account-data?limit=1", operation, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first: AccountDataPage = serde_json::from_value(first).unwrap();
+    first.validate().unwrap();
+    assert_eq!(
+        first.account_data_entries[0].account_data_key,
+        "ak.account.invite_delivery"
+    );
+    assert!(first.has_more);
+    let cursor = first.next_cursor.unwrap();
+    let continuation = |limit: &str| {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("limit", limit)
+            .append_pair("cursor", &cursor)
+            .finish();
+        format!("/_arkret/self/account-data?{query}")
+    };
+    let removed = signed_account_data_tombstone(&session.state, &fixture, "ak.push_rules", 1);
+    let (status, body) = session
+        .request(
+            "POST",
+            PRIVATE_EVENT_OPERATION,
+            Some(json!({"event":removed})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, changed_query) = session
+        .request_path("GET", &continuation("2"), operation, None)
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    let changed_query: arkret_wire::Problem = serde_json::from_value(changed_query).unwrap();
+    assert_eq!(
+        changed_query.error_code(),
+        Some(arkret_wire::ErrorCode::CursorIntegrityInvalid)
+    );
+    let (status, second) = session
+        .request_path("GET", &continuation("1"), operation, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let second: AccountDataPage = serde_json::from_value(second).unwrap();
+    second.validate().unwrap();
+    assert_eq!(second.account_data_entries.len(), 1);
+    assert_eq!(
+        second.account_data_entries[0].account_data_key,
+        "ak.push_rules"
+    );
+    assert_eq!(
+        second.account_data_entries[0].content,
+        event.payload["body"]
+    );
+    assert_eq!(second.account_data_entries[0].revision, 1);
+    assert!(!second.has_more);
+    assert!(second.next_cursor.is_none());
+    session
+        .state
+        .test_persistence()
+        .sync_cursors()
+        .prune_expired(now.timestamp_millis() + 7_200_000)
+        .await
+        .unwrap();
+    let (status, missing_cut) = session
+        .request_path("GET", &continuation("1"), operation, None)
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    let missing_cut: arkret_wire::Problem = serde_json::from_value(missing_cut).unwrap();
+    assert_eq!(
+        missing_cut.error_code(),
+        Some(arkret_wire::ErrorCode::CursorExpired)
+    );
+    let (status, restarted) = session
+        .request_path("GET", "/_arkret/self/account-data?limit=1", operation, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restarted}");
+    let restarted: AccountDataPage = serde_json::from_value(restarted).unwrap();
+    restarted.validate().unwrap();
+    assert_eq!(restarted.account_data_entries.len(), 1);
+    assert_eq!(
+        restarted.account_data_entries[0].account_data_key,
+        "ak.account.invite_delivery"
+    );
+    assert!(!restarted.has_more);
+    let (status, forbidden_filter) = session
+        .request_path(
+            "GET",
+            "/_arkret/self/account-data?key_prefix=ak",
+            operation,
+            None,
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK, "{forbidden_filter}");
+    let forbidden_filter: arkret_wire::Problem = serde_json::from_value(forbidden_filter).unwrap();
+    assert_eq!(
+        forbidden_filter.error_code(),
+        Some(arkret_wire::ErrorCode::ParamInvalid)
+    );
 }
 
 impl GrantSession {
@@ -499,29 +648,25 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
     let session = account_grant_session(&fixture).await;
     let key = arkret_wire::AccountDataKey::PUSH_RULES;
     let set = signed_account_data_event(&session.state, &fixture, key);
-    let body = serde_json::to_value(
-        arkret_wire::ActorPrivateEventSubmitRequestBody::new(set.clone()),
-    )
+    let body = serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(
+        set.clone(),
+    ))
     .unwrap();
     let (status, created) = session
-        .request(
-            "POST",
-            PRIVATE_EVENT_OPERATION,
-            Some(body.clone()),
-        )
+        .request("POST", PRIVATE_EVENT_OPERATION, Some(body.clone()))
         .await;
     assert_eq!(status, StatusCode::OK, "{created}");
     assert_eq!(created["revision"], 1, "{created}");
     assert_eq!(created["event_kind"], "ak.account_data.set", "{created}");
-    assert_eq!(created["accepted_event_id"], set.event_id.as_str(), "{created}");
+    assert_eq!(
+        created["accepted_event_id"],
+        set.event_id.as_str(),
+        "{created}"
+    );
     assert!(created.get("content").is_none(), "{created}");
 
     let (status, replay) = session
-        .request(
-            "POST",
-            PRIVATE_EVENT_OPERATION,
-            Some(body.clone()),
-        )
+        .request("POST", PRIVATE_EVENT_OPERATION, Some(body.clone()))
         .await;
     assert_eq!(status, StatusCode::OK, "{replay}");
     assert_eq!(replay, created);
@@ -532,10 +677,8 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
             "POST",
             PRIVATE_EVENT_OPERATION,
             Some(
-                serde_json::to_value(
-                    arkret_wire::ActorPrivateEventSubmitRequestBody::new(stale),
-                )
-                .unwrap(),
+                serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(stale))
+                    .unwrap(),
             ),
         )
         .await;
@@ -566,9 +709,9 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
             "POST",
             PRIVATE_EVENT_OPERATION,
             Some(
-                serde_json::to_value(
-                    arkret_wire::ActorPrivateEventSubmitRequestBody::new(tombstone),
-                )
+                serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(
+                    tombstone,
+                ))
                 .unwrap(),
             ),
         )
@@ -590,7 +733,6 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
         .await;
     assert_eq!(status, StatusCode::OK, "{replay_after_delete}");
     assert_eq!(replay_after_delete, created);
-
 }
 
 #[tokio::test]
@@ -691,11 +833,7 @@ async fn development_bearer_session_cannot_produce_account_data_events() {
     let event = signed_account_data_event(&state, &fixture, key);
     let mut response = TestClient::post(format!("http://server{PRIVATE_EVENT_PATH}"))
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            PRIVATE_EVENT_OPERATION,
-            true,
-        )
+        .add_header("Arkret-Operation", PRIVATE_EVENT_OPERATION, true)
         .add_header("content-type", "application/json", true)
         .body(
             arkret_canonical::canonical_json_bytes(
@@ -742,10 +880,8 @@ async fn account_data_write_rejects_another_actors_signed_event() {
             "POST",
             PRIVATE_EVENT_OPERATION,
             Some(
-                serde_json::to_value(
-                    arkret_wire::ActorPrivateEventSubmitRequestBody::new(event),
-                )
-                .unwrap(),
+                serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(event))
+                    .unwrap(),
             ),
         )
         .await;

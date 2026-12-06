@@ -763,6 +763,20 @@ async fn commit_state(
     }
     let media = media_in_connection(conn, &event.realm_id).await?;
     let focus = payload.focus.as_ref().or(current.focus.as_ref());
+    if matches!(
+        payload.moderation_delta,
+        Some(CallModerationDelta::StopTrack { .. })
+    ) {
+        // Token issuance and an SFU label do not prove irreversible control
+        // over one admission-bound publication. Neither installed adapter has
+        // an exact-track verifier and transactional durable control executor.
+        // Refuse before changing any accepted axis instead of acknowledging
+        // a projection that cannot stop forwarding on the real media path.
+        return Err(PersistenceError::Conflict(
+            "unsupported_feature: the installed media backend cannot enforce exact-track stop"
+                .into(),
+        ));
+    }
     if let Some(next) = &payload.focus {
         if let Some(old) = &current.focus {
             if old.session_focus.is_some() && old.session_focus != next.session_focus {

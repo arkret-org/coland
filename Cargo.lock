@@ -1651,6 +1651,7 @@ dependencies = [
  "arkret-policy",
  "arkret-schema",
  "arkret-schema-conformance",
+ "arkret-server",
  "arkret-signatures",
  "arkret-state",
  "arkret-test-kit",

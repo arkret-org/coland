@@ -489,6 +489,19 @@ impl ProjectionState {
                         operation.context.event_id.as_str(),
                     );
                 }
+                CallModerationDelta::StopTrack { .. } => {
+                    let Ok(entry) = serde_json::to_value(delta) else {
+                        return ProjectionEffect::Rejected {
+                            reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
+                        };
+                    };
+                    upsert_call_entry(
+                        &mut entries,
+                        &["actor_id", "device_id", "media"],
+                        entry,
+                        operation.context.event_id.as_str(),
+                    );
+                }
                 CallModerationDelta::RestoreParticipant { actor_id, .. } => {
                     // Restore an accepted delta; admission lives in the authority UoW.
                     let actor = serde_json::to_value(actor_id)

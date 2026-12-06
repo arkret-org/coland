@@ -9,7 +9,7 @@ mod authority_accountability_grant;
 mod authority_agent_control;
 mod authority_agent_grant;
 mod authority_agent_pcr_genesis;
-pub(crate) mod authority_audit_unit;
+
 mod authority_bootstrap_validation;
 mod authority_compensation;
 pub(crate) mod authority_consent;
@@ -79,3 +79,5 @@ pub use crate::routing::mls::spawn_mls_claim_maintenance;
 
 mod authority_mimi_unit;
 pub(crate) use authority_mimi_unit::commit_mimi_event;
+
+pub(crate) mod authority_locator;

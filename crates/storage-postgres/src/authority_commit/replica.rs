@@ -950,11 +950,6 @@ pub(super) async fn install_committed_replica_in_connection(
     conn: &mut AsyncPgConnection,
     replica: &CommittedReplica,
 ) -> Result<CommittedReplicaOutcome, PgTransactionError> {
-    if arkret_models_collaboration::authority_commit::is_audit_paired_event_slot(&replica.event)
-        .map_err(PersistenceError::database)?
-    {
-        return Err(PersistenceError::Conflict("revision_unavailable: paired source slot requires complete registered atomic replication".to_owned()).into());
-    }
     let outcome = install_registered_replica_in_connection(conn, replica).await?;
     if let Some(digest) = &replica.join_admission_receipt_digest {
         if !matches!(&replica.role, CommittedReplicaRole::OpeningJoin { member_account_id } if member_account_id.station_id == replica.local_service_id)

@@ -65,7 +65,12 @@ impl Default for RuntimeGuardService {
 }
 
 impl RuntimeGuardService {
-    pub fn consent_request_rate_limited(&self, actor: &arkret_wire::ActorId, limit: u32, window: Duration) -> bool {
+    pub fn consent_request_rate_limited(
+        &self,
+        actor: &arkret_wire::ActorId,
+        limit: u32,
+        window: Duration,
+    ) -> bool {
         let now = Utc::now();
         let mut records = self.inner.consent_requests.lock();
         prune_window_records(&mut records, now - window);

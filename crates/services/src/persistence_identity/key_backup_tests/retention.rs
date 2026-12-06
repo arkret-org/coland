@@ -435,7 +435,8 @@ fn unlock_issuance(
         ciphertext_digest: package.ciphertext_digest.clone(),
         audience: arkret_wire::NonEmptyString::new("https://backup-test.example").unwrap(),
         service_id: fixture.pcr.history.account.station_id.clone(),
-        request_id: arkret_wire::RequestId::new("ak:request:01964137-0000-7000-8000-000000000001").unwrap(),
+        request_id: arkret_wire::RequestId::new("ak:request:01964137-0000-7000-8000-000000000001")
+            .unwrap(),
         issued_at: at,
         expires_at: at + chrono::Duration::seconds(300),
         subject_actor_id: None,

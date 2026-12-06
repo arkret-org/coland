@@ -125,7 +125,7 @@ pub(super) async fn acquire(
         serde_json::to_value(&source.event.payload).map_err(PersistenceError::database)?,
     )
     .map_err(PersistenceError::database)?;
-    let provision = Box::pin(provision_scope_in_connection(
+    let provision = Box::pin(authorizing_key_scope_in_connection(
         held.connection(),
         endpoint,
         evidence,

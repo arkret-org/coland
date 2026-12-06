@@ -29,7 +29,6 @@ pub(super) fn router() -> Router {
         .push(Router::with_path("realms/{realm_id}/streams").get(stream_listing::realm_streams))
         .push(Router::with_path("current-state/exact").post(exact_current_state))
         .push(Router::with_path("strands/watch/current").post(strand_watch_current))
-        .push(Router::with_path("strands/watch/audit-read").post(strand_watch_audit_read))
         .push(Router::with_path("media-service-bindings/query").post(media_service_binding))
 }
 
@@ -129,15 +128,124 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
             &format!("invalid exact current-state selector: {error}"),
         );
     }
-    let result = state
-        .authority_commits()
-        .exact_current_state_for_account(&request, &account, &state.service_core_id())
-        .await;
+    if account.station_id != state.service_core_id() {
+        return not_found(res);
+    }
+    let authority = match exact_governor(state, &request.realm_id).await {
+        Ok(authority) => authority,
+        Err(reason) => {
+            return render_unresolved(
+                res,
+                ErrorCode::RevisionUnavailable,
+                ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                &reason,
+            );
+        }
+    };
+    let remote = authority.service_id != state.service_core_id();
+    let result = if remote {
+        let peer = arkret_models_collaboration::exact_current_state::PeerExactCurrentStateReadRequestBody {
+            realm_id: request.realm_id.clone(), requester_account_id: account.clone(), selector: request.selector.clone(),
+        };
+        let bytes = match arkret_canonical::canonical_json_bytes(&peer) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return render_unresolved(
+                    res,
+                    ErrorCode::RevisionUnavailable,
+                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                    &error.to_string(),
+                );
+            }
+        };
+        let response = match crate::routing::federation::outbox::signed_peer_request(
+            state,
+            authority.service_id.as_str(),
+            "/_arkret/peer/current-state/exact",
+            &bytes,
+            8 * 1024 * 1024,
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                return render_unresolved(
+                    res,
+                    ErrorCode::RevisionUnavailable,
+                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                    &error.to_string(),
+                );
+            }
+        };
+        if response.status == 404 {
+            return not_found(res);
+        }
+        if response.status != 200 {
+            return render_unresolved(
+                res,
+                ErrorCode::RevisionUnavailable,
+                ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                "governing exact read is unresolved",
+            );
+        }
+        let outcome = match serde_json::from_slice::<
+            arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+        >(&response.body)
+        {
+            Ok(outcome)
+                if outcome
+                    .validate_for_request(&request, authority.generation)
+                    .is_ok() =>
+            {
+                outcome
+            }
+            _ => {
+                return render_unresolved(
+                    res,
+                    ErrorCode::RevisionUnavailable,
+                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                    "exact answer does not bind the verified governor and original request",
+                );
+            }
+        };
+        Ok(SelfExactCurrentRead::Answer(outcome))
+    } else {
+        state
+            .authority_commits()
+            .exact_current_state_for_account(&request, &account, &state.service_core_id())
+            .await
+    };
     match result {
         Ok(SelfExactCurrentRead::Answer(outcome)) => {
+            if let Err((status, code, message)) =
+                crate::routing::identity::auth::revalidate_current_read_session(
+                    state,
+                    &session,
+                    coland_http::util::dpop_token(req),
+                )
+                .await
+            {
+                return crate::routing::render_error(res, status, code, message);
+            }
+            let delivery_device = if let Some(device) = session.human_device_id() {
+                match crate::routing::identity::device_generation::active_device_revocation_gate_selector(state, &session.actor, device).await {
+                    Ok(device) => Some(device), Err(error) => return render_service_error(res, error),
+                }
+            } else {
+                None
+            };
             let input = coland_storage::AccountContentDeliveryInput {
-                realms: vec![request.realm_id.clone()],
-                exact_reads: vec![(request.clone(), outcome.clone())],
+                realms: Vec::new(),
+                exact_reads: Vec::new(),
+                governed_exact_read: Some((request.clone(), outcome.clone(), authority)),
+                watch_delivery_device: delivery_device,
+                watch_local_session: if session.session_grant.is_none() {
+                    session
+                        .account_pk
+                        .map(|pk| (session.token_hash.clone(), pk))
+                } else {
+                    None
+                },
                 ..Default::default()
             };
             let guard =
@@ -145,6 +253,14 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                     .await
                 {
                     Ok(guard) => guard,
+                    Err(error) if error.code == ErrorCode::RevisionUnavailable => {
+                        return render_unresolved(
+                            res,
+                            ErrorCode::RevisionUnavailable,
+                            ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                            "exact delivery cut cannot be confirmed",
+                        );
+                    }
                     Err(_) => return not_found(res),
                 };
             no_store(res);
@@ -616,167 +732,6 @@ pub(super) async fn peer_strand_watch_current(
     }
 }
 
-#[handler]
-async fn strand_watch_audit_read(req: &mut Request, depot: &Depot, res: &mut Response) {
-    no_store(res);
-    let Some(state) = app_state(depot, res) else {
-        return;
-    };
-    let Some((session, account)) = authenticated_reader(
-        state,
-        req,
-        res,
-        ServiceOperationId::SELF_STRAND_WATCH_COMMAND_AUDIT_READ_V1,
-    )
-    .await
-    else {
-        return;
-    };
-    let Some(request) = parse_closed_body::<
-        arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody,
-    >(req, res)
-    .await
-    else {
-        return;
-    };
-    let delivery_device = if let Some(device) = session.human_device_id() {
-        match crate::routing::identity::device_generation::active_device_revocation_gate_selector(
-            state,
-            &session.actor,
-            device,
-        )
-        .await
-        {
-            Ok(gate) => Some(gate),
-            Err(error) => return render_service_error(res, error),
-        }
-    } else {
-        None
-    };
-    let (outcome, authority) =
-        match crate::state::authority_audit_unit::submit_self_read(state, &session, &request).await
-        {
-            Ok(result) => result,
-            Err(error) => return render_service_error(res, error),
-        };
-    if request.audit_submission.event.actor_id.as_account_id() != Some(&account) {
-        return not_found(res);
-    }
-    if let Err((status, code, message)) =
-        crate::routing::identity::auth::revalidate_current_read_session(
-            state,
-            &session,
-            coland_http::util::dpop_token(req),
-        )
-        .await
-    {
-        return crate::routing::render_error(res, status, code, message);
-    }
-    let input = coland_storage::AccountContentDeliveryInput {
-        audited_watch_read: Some((request, outcome.clone(), authority)),
-        watch_delivery_device: delivery_device,
-        watch_local_session: if session.session_grant.is_none() {
-            session
-                .account_pk
-                .map(|pk| (session.token_hash.clone(), pk))
-        } else {
-            None
-        },
-        ..Default::default()
-    };
-    let guard =
-        match crate::routing::events::sync::content_delivery_guard(state, &session, &input).await {
-            Ok(guard) => guard,
-            Err(error) if error.code == ErrorCode::RevisionUnavailable => {
-                return render_unresolved(
-                    res,
-                    ErrorCode::RevisionUnavailable,
-                    ServiceOperationId::SELF_STRAND_WATCH_COMMAND_AUDIT_READ_V1,
-                    "audit delivery cut unavailable",
-                );
-            }
-            Err(_) => return not_found(res),
-        };
-    if let Ok(response) = coland_http::result::guarded_json_ok(outcome, guard) {
-        salvo::Scribe::render(response, res);
-    }
-}
-
-#[handler]
-pub(super) async fn peer_strand_watch_audit_read(
-    req: &mut Request,
-    depot: &Depot,
-    res: &mut Response,
-) {
-    no_store(res);
-    let Some(state) = app_state(depot, res) else {
-        return;
-    };
-    let peer = match super::events::peer::authenticated_peer_context(state, req, true).await {
-        Ok(peer) => peer,
-        Err(error) => {
-            return crate::routing::render_error(
-                res,
-                error.http_status(),
-                error.wire_code(),
-                &error.message,
-            );
-        }
-    };
-    let Some(request) = parse_closed_body::<
-        arkret_models_collaboration::strand_watch_operations::PeerWatchAuditReadRequestBody,
-    >(req, res)
-    .await
-    else {
-        return;
-    };
-    if let Err(error) = request.validate_carrier_shape() {
-        return crate::error::render_error_code(
-            ErrorCode::SchemaViolation,
-            res,
-            &error.to_string(),
-        );
-    }
-    let outcome =
-        match crate::state::authority_audit_unit::submit_peer_read(state, &peer, &request).await {
-            Ok(outcome) => outcome,
-            Err(error) => return render_service_error(res, error),
-        };
-    let signature = match coland_http::http_signature::parse_signature_input_header(req) {
-        Ok(signature) => signature,
-        Err(error) => {
-            return crate::error::render_error_code(
-                ErrorCode::SignatureInvalid,
-                res,
-                &error.to_string(),
-            );
-        }
-    };
-    let Some(expires_at) = chrono::DateTime::from_timestamp(signature.expires, 0) else {
-        return crate::error::render_error_code(
-            ErrorCode::SignatureWindowInvalid,
-            res,
-            "peer signature expiry invalid",
-        );
-    };
-    let guard = match state
-        .authority_commits()
-        .watch_audit_read_delivery_guard(
-            &request.logical_request(),
-            &outcome,
-            &state.service_core_id(),
-            expires_at,
-        )
-        .await
-    {
-        Ok(guard) => guard,
-        Err(error) => return render_service_error(res, error),
-    };
-    if let Ok(response) = coland_http::result::guarded_json_ok(outcome, Some(guard)) {
-        salvo::Scribe::render(response, res);
-    }
-}
-
 async fn resolve_media_binding(
     state: &AppState,
     account: &AccountId,
@@ -820,4 +775,124 @@ async fn resolve_media_binding(
         ));
     }
     Ok(Some(outcome))
+}
+
+/// Revalidate the observed governor through the canonical nonce-bound authority chain.
+async fn exact_governor(
+    state: &AppState,
+    realm: &arkret_wire::RealmId,
+) -> Result<coland_storage::CurrentRealmAuthority, String> {
+    use arkret_models_collaboration::governance::realm_join_intake::{
+        AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
+    };
+    let observed = state
+        .authority_commits()
+        .current_authority(realm)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(current) = &observed {
+        if current.service_id == state.service_core_id() {
+            return Ok(current.clone());
+        }
+    }
+    let hints = observed
+        .as_ref()
+        .map(|current| RealmJoinCandidate {
+            service_kind: RealmJoinCandidateServiceKind::Station,
+            service_id: current.service_id.clone(),
+            endpoint_url: None,
+            source: AuthorityLocatorSource::Cache,
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let nonce =
+        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(rand::random::<
+            [u8; 32],
+        >()))
+        .map_err(|error| error.to_string())?;
+    let located =
+        crate::routing::realm_join::resolve_verified_authority(state, realm, &hints, &nonce)
+            .await
+            .map_err(|error| error.to_string())?;
+    let current = located.current_authority();
+    if observed.as_ref().is_some_and(|old| {
+        current.generation < old.generation
+            || (current.generation == old.generation && current != *old)
+    }) {
+        return Err("governor conflicts with an observed authority".into());
+    }
+    if current.service_id != state.service_core_id() {
+        state
+            .authority_commits()
+            .record_remote_authority(&current, &state.service_core_id())
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(current)
+}
+
+#[handler]
+pub(super) async fn peer_exact_current_state(req: &mut Request, depot: &Depot, res: &mut Response) {
+    let Some(state) = app_state(depot, res) else {
+        return;
+    };
+    if let Err(error) = crate::routing::events::peer::validate_peer_request(state, req, true).await
+    {
+        return crate::routing::render_error(
+            res,
+            error.http_status(),
+            error.wire_code(),
+            &error.message,
+        );
+    }
+    let Some(request) = parse_closed_body::<
+        arkret_models_collaboration::exact_current_state::PeerExactCurrentStateReadRequestBody,
+    >(req, res)
+    .await
+    else {
+        return;
+    };
+    if let Err(error) = request.validate() {
+        return crate::error::render_error_code(
+            ErrorCode::SchemaViolation,
+            res,
+            &error.to_string(),
+        );
+    }
+    let source = match crate::routing::events::peer::source_id_from_request(req) {
+        Ok(source) => source,
+        Err(error) => {
+            return crate::routing::render_error(
+                res,
+                error.http_status(),
+                error.wire_code(),
+                &error.message,
+            );
+        }
+    };
+    if request.requester_account_id.station_id.as_str() != source {
+        return not_found(res);
+    }
+    let result = state
+        .authority_commits()
+        .exact_current_state_for_account(
+            &request.self_request(),
+            &request.requester_account_id,
+            &state.service_core_id(),
+        )
+        .await;
+    match result {
+        Ok(SelfExactCurrentRead::Answer(outcome)) => {
+            no_store(res);
+            res.render(Json(outcome));
+        }
+        Ok(SelfExactCurrentRead::NotFound) => not_found(res),
+        Ok(SelfExactCurrentRead::Unresolved(reason)) => render_unresolved(
+            res,
+            ErrorCode::RevisionUnavailable,
+            ServiceOperationId::PEER_CURRENT_STATE_READ_EXACT_V1,
+            reason,
+        ),
+        Err(error) => render_service_error(res, error),
+    }
 }

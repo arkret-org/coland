@@ -401,7 +401,7 @@ impl crate::PgAuthorityCommitStore {
             let mut cert = Certificate {
                 admission_id: delegation.core.admission_id, join_commit_ref:Some(join.clone()), delegation_id:delegation.delegation_id,
                 status:MembershipCompensationTerminalStatus::JoinTerminalFailed,certified_at:now,issuer_id:station.clone(),
-                proof:arkret_wire::OperationSignature { verification_method: method.clone(),created_at:now,jws:String::new() },
+                proof:arkret_wire::ProtocolSignature { verification_method: method.clone(),created_at:now,jws:String::new() },
             };
             cert.proof.jws = sign(&cert.signing_bytes().map_err(PersistenceError::database)?)?;
             sql_query("UPDATE mls_join_receipt_journals SET compensation_terminal_certificate=$3

@@ -924,9 +924,7 @@ async fn verify_mimi_consent_correlation(
     use arkret_models_collaboration::call_invitation::{
         ConsentCurrentReadRequestBody, ConsentCurrentReadState,
     };
-    use arkret_models_collaboration::events_payloads::consent::{
-        ConsentExpectedCurrent, ConsentReplacePayload,
-    };
+    use arkret_models_collaboration::events_payloads::consent::ConsentReplacePayload;
     use arkret_models_collaboration::mimi_operations::MimiConsentDecision;
     let peer = mimi_correlation_peer(&correlation.requester_actor_id)
         .ok_or_else(mimi_consent_correlation_unavailable)?;
@@ -977,10 +975,10 @@ async fn verify_mimi_consent_correlation(
         nonce: crate::routing::call_admission::nonce(),
     };
     let cut = crate::routing::call_admission::read_current_for_holder(state, &request).await?;
-    let old = match (&replacement.expected_current, cut.current) {
-        (ConsentExpectedCurrent::NeverWritten, ConsentCurrentReadState::NeverWritten) => Vec::new(),
+    let old = match (&replacement.expected_commit_id, cut.current) {
+        (None, ConsentCurrentReadState::NeverWritten) => Vec::new(),
         (
-            ConsentExpectedCurrent::Present { commit_id },
+            Some(commit_id),
             ConsentCurrentReadState::Present {
                 current_state: result,
             },
@@ -1281,7 +1279,7 @@ mod consent_proof_tests {
             1,
             Hlc::new(state.hlc().now()).unwrap(),
             json!({
-                "expected_current": {"state":"never_written"},
+                "expected_commit_id":null,
                 "peer": {
                     "kind": "actor",
                     "actor_id": {
@@ -1502,12 +1500,15 @@ mod consent_proof_tests {
         let mut body = request(state);
         body.actor_id = arkret_wire::ActorId::account(fixture.history.account.clone());
         let mut event = arkret_wire::test_support::raw_event_at(
-            EventKind::ConsentReplace.as_str(), fixture.unit.transactions[1].event.scope_ref.clone(),
-            fixture.history.account.principal_id.clone(), fixture.history.account.station_id.clone(),
+            EventKind::ConsentReplace.as_str(),
+            fixture.unit.transactions[1].event.scope_ref.clone(),
+            fixture.history.account.principal_id.clone(),
+            fixture.history.account.station_id.clone(),
             json!({"peer":{"kind":"actor","actor_id":test_requester_actor(state)},
-                "expected_current":{"state":"never_written"},"permissions":[{"consent_scope":"voice_call"}]}),
+                "expected_commit_id":null,"permissions":[{"consent_scope":"voice_call"}]}),
             now(),
-        ).unwrap();
+        )
+        .unwrap();
         event.authorization_ref = Some(fixture.unit.transactions[0].event.event_id.clone().into());
         body.consent_event = EventAdmissionSubmission::new(
             coland_test_support::device_authorization_history::sign_event(
@@ -1646,10 +1647,10 @@ mod consent_proof_tests {
     async fn two_purpose_correlations_share_one_peer_current_and_refresh_stale_cas() {
         let (state, pool, fixture) = native_state().await;
         let voice = native_accept(&state, &fixture);
-        let replace = |permissions: Value, expected_current: Value| {
+        let replace = |permissions: Value, expected_commit_id: Value| {
             let mut event = voice.consent_event.event.clone();
             event.created_at = arkret_canonical::normalize_timestamp_canonical(now());
-            event.payload = serde_json::from_value(json!({"peer":{"kind":"actor","actor_id":test_requester_actor(&state)},"expected_current":expected_current,"permissions":permissions})).unwrap();
+            event.payload = serde_json::from_value(json!({"peer":{"kind":"actor","actor_id":test_requester_actor(&state)},"expected_commit_id":expected_commit_id,"permissions":permissions})).unwrap();
             EventAdmissionSubmission::new(
                 coland_test_support::device_authorization_history::sign_event(
                     event,
@@ -1660,10 +1661,7 @@ mod consent_proof_tests {
         };
         let mut video = voice.clone();
         video.consent_id = ConsentId::new(format!("ak:consent:{}", uuid::Uuid::now_v7())).unwrap();
-        video.consent_event = replace(
-            json!([{"consent_scope":"video_call"}]),
-            json!({"state":"never_written"}),
-        );
+        video.consent_event = replace(json!([{"consent_scope":"video_call"}]), json!(null));
         sign_operation(
             &mut video,
             fixture.history.device_verification_method.clone(),
@@ -1732,7 +1730,7 @@ mod consent_proof_tests {
         );
         video.consent_event = replace(
             json!([{"consent_scope":"voice_call"},{"consent_scope":"video_call"}]),
-            json!({"state":"present","commit_id":revision.commit_id}),
+            json!(revision.commit_id),
         );
         sign_operation(
             &mut video,
@@ -2380,7 +2378,7 @@ mod consent_proof_tests {
                 EventKind::ConsentReplace,
                 json!({
                     "peer": {"kind": "actor", "actor_id": test_requester_actor(&state)},
-                    "expected_current":{"state":"never_written"},
+                    "expected_commit_id":null,
                     "permissions":[{"consent_scope":scope},{"consent_scope":"presence"}]
                 }),
             ));
@@ -2399,7 +2397,7 @@ mod consent_proof_tests {
                 EventKind::ConsentReplace,
                 json!({
                     "peer":{"kind":"actor","actor_id":test_requester_actor(&state)},
-                    "expected_current":{"state":"present","commit_id":granted.view().revision.commit_id},
+                    "expected_commit_id":granted.view().revision.commit_id,
                     "permissions":[{"consent_scope":"presence"}]
                 }),
             ));
@@ -2428,7 +2426,7 @@ mod consent_proof_tests {
             widened.consent_event = EventAdmissionSubmission::new(signed_event(
                 EventKind::ConsentReplace,
                 json!({"peer":{"kind":"actor","actor_id":test_requester_actor(&state)},
-                    "expected_current":{"state":"present","commit_id":granted.view().revision.commit_id},
+                    "expected_commit_id":granted.view().revision.commit_id,
                     "permissions":[{"consent_scope":"presence","reason":"changed outside voice correlation"}]}),
             ));
             widened.validate_consent_event().unwrap();
@@ -2464,7 +2462,7 @@ mod consent_proof_tests {
                 EventKind::ConsentReplace,
                 json!({
                     "peer":{"kind":"actor","actor_id":test_requester_actor(&state)},
-                    "expected_current":{"state":"present","commit_id":stale_commit_id},
+                    "expected_commit_id":stale_commit_id,
                     "permissions":[{"consent_scope":"presence"}]
                 }),
             ));
@@ -2524,7 +2522,7 @@ mod consent_proof_tests {
                 EventKind::ConsentReplace,
                 json!({
                     "peer":{"kind":"actor","actor_id":test_requester_actor(&state)},
-                    "expected_current":{"state":"present","commit_id":granted.view().revision.commit_id},
+                    "expected_commit_id":granted.view().revision.commit_id,
                     "permissions":[{"consent_scope":"presence","reason":"another_event"}]
                 }),
             ));
@@ -2550,7 +2548,7 @@ mod consent_proof_tests {
                 EventKind::ConsentReplace,
                 json!({
                     "peer":{"kind":"actor","actor_id":test_requester_actor(&state)},
-                    "expected_current":{"state":"present","commit_id":revoked.view().revision.commit_id},
+                    "expected_commit_id":revoked.view().revision.commit_id,
                     "permissions":[{"consent_scope":"presence","reason":"later native edit"}]
                 }),
             ));

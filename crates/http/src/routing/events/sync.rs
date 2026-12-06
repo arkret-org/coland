@@ -235,7 +235,7 @@ async fn content_delivery_guard_inner(
                 _ => "other",
             };
             tracing::warn!(diagnostic, "current content delivery guard refused");
-            if (input.remote_watch_read.is_some() || input.audited_watch_read.is_some()) && !error.is_not_found() {
+            if (input.remote_watch_read.is_some()) && !error.is_not_found() {
                 return crate::app_error!(
                     RevisionUnavailable,
                     "the remote Watch current delivery cut cannot be confirmed",
@@ -453,7 +453,6 @@ async fn account_frame_delivery_guard(
                 || frame.to_device.is_some()
                 || frame.device_lists.is_some()
                 || frame.account_data.is_some()
-                || frame.agent_draft_pending_intents.is_some()
                 || frame.notifications.is_some()
                 || frame.realm_list.is_some()
                 || frame.realm_list_changes.is_some()
@@ -500,7 +499,6 @@ pub(super) fn account_frame_input(
             || frame.realm_invalidations.is_some()
             || frame.baseline.is_some()
             || frame.notifications.is_some()
-            || frame.agent_draft_pending_intents.is_some()
             || frame.account_data.is_some()
             || frame.device_lists.is_some()
             || frame.to_device.is_some()

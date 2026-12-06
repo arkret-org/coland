@@ -69,7 +69,7 @@ mod dev_fanout;
 use dev_fanout::{require_controller_principal_control_realm, submit_provision_event};
 
 mod common;
-pub(crate) use common::agent_grant_within_requested_scope;
+pub(crate) use common::agent_grant_within_key_scope;
 pub(crate) mod evidence;
 mod lifecycle;
 mod pairing;

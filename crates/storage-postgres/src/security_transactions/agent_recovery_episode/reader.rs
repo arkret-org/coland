@@ -169,7 +169,7 @@ async fn qualify_runtime(
         now,
     )
     .await?;
-    let provision = crate::account_content_delivery::provision_scope_in_connection(
+    let provision = crate::account_content_delivery::authorizing_key_scope_in_connection(
         conn,
         runtime,
         evidence,

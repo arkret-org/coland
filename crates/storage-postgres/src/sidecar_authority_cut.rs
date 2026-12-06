@@ -91,12 +91,22 @@ pub(crate) async fn in_connection(
     sidecar: &SidecarId,
     controller: &AccountId,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
+    in_connection_for_state(conn, realm, sidecar, controller, true).await
+}
+
+async fn in_connection_for_state(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    sidecar: &SidecarId,
+    controller: &AccountId,
+    require_active: bool,
+) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
     let owner = sql_query("SELECT s.controller_account_id,s.create_event_id FROM sidecar_current_states s \
         JOIN realm_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id \
           AND c.stream_position=s.current_stream_position AND c.stream_ref=s.source_stream_ref \
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.create' \
-        WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND s.value->>'state'='active'")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str())
+        WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND (NOT $3 OR s.value->>'state'='active')")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str()).bind::<diesel::sql_types::Bool,_>(require_active)
         .get_result::<OwnerRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(owner) = owner else {
         return Ok(None);
@@ -345,24 +355,18 @@ pub async fn read_access(
 > {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *conn).await?;
-        let Some(cut) = in_connection(conn, realm, sidecar, controller).await? else { return Ok(None); };
-        let effective = crate::sidecar_effective_access::effective_agents_in_connection(conn, &cut).await?;
-        #[derive(QueryableByName)]
-        struct GroupValue { #[diesel(sql_type = Jsonb)] value: Value }
-        let scope = arkret_wire::ScopeRef::Sidecar { realm_id: realm.clone(), sidecar_id: sidecar.clone() };
-        let key = crate::mls_group_current_states::scope_key(&scope)?;
-        let group = sql_query("SELECT g.value FROM mls_group_current_states g JOIN realm_commits c ON c.realm_id=g.realm_id \
-            AND c.commit_id=g.current_commit_id AND c.stream_position=g.current_stream_position \
-            JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE g.scope_key=$1")
-            .bind::<Text,_>(key).get_result::<GroupValue>(&mut *conn).await.optional()?
-            .map(|row| serde_json::from_value(row.value).map_err(PersistenceError::database)).transpose()?;
-        let device_ready = match &group {
-            Some(group) => crate::sidecar_mls_readiness::controller_device_ready_in_connection(conn,&cut,group,device).await?,
-            None => false,
+        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *conn)
+            .await?;
+        let Some(cut) = in_connection(conn, realm, sidecar, controller).await? else {
+            return Ok(None);
         };
-        Ok(Some((cut, effective, group, device_ready)))
-    }).await.map_err(PgTransactionError::into_persistence)
+        Ok(Some(
+            access_for_cut(conn, realm, sidecar, device, cut).await?,
+        ))
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
 }
 
 /// Resolve the private controller stream floor for the complete owner Account at H.
@@ -665,4 +669,97 @@ pub(crate) async fn mls_authoring_is_current(
     })
     .await
     .map_err(PgTransactionError::into_persistence)
+}
+
+async fn access_for_cut(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    sidecar: &SidecarId,
+    device: &arkret_wire::DeviceId,
+    cut: SidecarParticipantAuthorityCut,
+) -> PersistenceResult<(
+    SidecarParticipantAuthorityCut,
+    Vec<DidCoreId>,
+    Option<arkret_wire::MlsGroupValue>,
+    bool,
+)> {
+    let effective =
+        crate::sidecar_effective_access::effective_agents_in_connection(conn, &cut).await?;
+    #[derive(QueryableByName)]
+    struct GroupValue {
+        #[diesel(sql_type = Jsonb)]
+        value: Value,
+    }
+    let scope = arkret_wire::ScopeRef::Sidecar {
+        realm_id: realm.clone(),
+        sidecar_id: sidecar.clone(),
+    };
+    let key = crate::mls_group_current_states::scope_key(&scope)?;
+    let group = sql_query("SELECT g.value FROM mls_group_current_states g JOIN realm_commits c ON c.realm_id=g.realm_id \
+            AND c.commit_id=g.current_commit_id AND c.stream_position=g.current_stream_position \
+            JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE g.scope_key=$1")
+            .bind::<Text,_>(key).get_result::<GroupValue>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+            .map(|row| serde_json::from_value(row.value).map_err(PersistenceError::database)).transpose()?;
+    let device_ready = match &group {
+        Some(group) => {
+            crate::sidecar_mls_readiness::controller_device_ready_in_connection(
+                conn, &cut, group, device,
+            )
+            .await?
+        }
+        None => false,
+    };
+    Ok((cut, effective, group, device_ready))
+}
+
+/// Freeze every displayed list member and its accepted readiness in one MVCC cut.
+pub(crate) async fn list_views(
+    pool: &PgPool,
+    controller: &AccountId,
+    realm: Option<&RealmId>,
+    device: &arkret_wire::DeviceId,
+) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::AgentSidecarView>> {
+    use arkret_models_collaboration::agent_operations::AgentSidecarView;
+    use arkret_models_collaboration::agent_sidecar::*;
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *conn).await?;
+        #[derive(QueryableByName)]
+        struct Row { #[diesel(sql_type = Jsonb)] value: Value }
+        let rows = sql_query("SELECT s.value FROM sidecar_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=s.source_stream_ref JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE s.controller_account_id=$1 AND ($2 IS NULL OR s.realm_id=$2) ORDER BY s.sidecar_id COLLATE \"C\"")
+            .bind::<Jsonb,_>(serde_json::json!(controller)).bind::<diesel::sql_types::Nullable<Text>,_>(realm.map(RealmId::as_str)).load::<Row>(&mut *conn).await?;
+        let mut views = Vec::with_capacity(rows.len());
+        for row in rows {
+            let sidecar: AgentSidecar = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            let cut = in_connection_for_state(conn, &sidecar.realm_id, &sidecar.id, controller, false).await?.ok_or_else(|| invalid("Sidecar list has no accepted owner cut"))?;
+            let (cut, mut effective, group, ready) = access_for_cut(conn, &sidecar.realm_id, &sidecar.id, device, cut).await?;
+            if sidecar.state != AgentSidecarState::Active { effective.clear(); }
+            let binding_current = if let Some(group) = &group {
+                let row = sql_query("SELECT e.envelope->'payload'->'governance_binding' AS value FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND c.realm_id=$2 AND e.state='committed'")
+                    .bind::<diesel::sql_types::Binary,_>(group.current_mls_commit_event_ref.token_bytes().to_vec()).bind::<Text,_>(sidecar.realm_id.as_str()).get_result::<Row>(&mut *conn).await?;
+                let binding: arkret_models_crypto::MlsGovernanceBindingPayload = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+                binding.sidecar_binding().as_ref().is_some_and(|binding| binding.sidecar_id==cut.sidecar_id && binding.participant_authority_digest==cut.participant_authority_digest)
+            } else { false };
+            let pending = cut.desired_agent_ids.iter().filter(|agent| !effective.contains(agent)).cloned().map(|agent_id| PendingSidecarAccessReconciliation {
+                agent_id, provisioning_phase: if group.is_some() { SidecarAccessProvisioningPhase::EpochRotation } else { SidecarAccessProvisioningPhase::MlsWelcome }
+            }).collect::<Vec<_>>();
+            let view = AgentSidecarView {
+                sidecar,
+                desired_agent_ids: cut.desired_agent_ids,
+                effective_agent_ids: effective,
+                mls_context: AgentSidecarMlsContext {
+                    participant_authority_digest: cut.participant_authority_digest,
+                    mls_group_id: group.as_ref().map(|group| group.effective_scope.canonical_mls_group_id()).transpose().map_err(PersistenceError::database)?.map(|id| id.to_string()),
+                    epoch: group.as_ref().map(|group| group.epoch),
+                    genesis_event_ref: group.as_ref().map(|group| group.genesis_event_ref.to_string()),
+                    current_controller_device_ready: ready,
+                },
+                access_readiness: if group.is_some() && !binding_current || pending.iter().any(|entry| entry.provisioning_phase==SidecarAccessProvisioningPhase::EpochRotation) { AgentSidecarAccessReadiness::EpochUpdateRequired } else if group.is_none() || !ready || !pending.is_empty() { AgentSidecarAccessReadiness::KeyMaterialPending } else { AgentSidecarAccessReadiness::Ready },
+                pending_access_reconciliations: pending,
+            };
+            view.validate().map_err(PersistenceError::database)?;
+            views.push(view);
+        }
+        Ok(views)
+    }).await.map_err(PgTransactionError::into_persistence)
 }

@@ -215,7 +215,7 @@ impl Fixture {
             device_id: Some(pcr.history.founding_device_id.clone()),
             audience_id: state.service_core_id(),
             scopes: vec![
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREVIEW_V1,
+                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREPARE_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_INSTALL_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_REVOKE_COMMAND_PREVIEW_V1,
                 arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_REVOKE_V1,
@@ -706,12 +706,7 @@ fn signed_applet_package(
         "ak.applet.bot.provision".to_owned(),
         "ak.applet.ghost.provision".to_owned(),
     ];
-    if namespace.starts_with("registered-audit-") {
-        package.requested_scopes.extend([
-            "ak.strand.watch.set.others".to_owned(),
-            "ak.audit.accessed".to_owned(),
-        ]);
-    }
+
     if namespace.starts_with("call-capture-") {
         package
             .requested_scopes
@@ -1576,9 +1571,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
         if package.e2ee_policy.enabled {
             actions.extend(["ak.event.read", "ak.mls.commit", "ak.mls.genesis"]);
         }
-        if scope_label.contains("registered-audit") {
-            actions.extend(["ak.strand.watch.set.others", "ak.audit.accessed"]);
-        }
+
         if scope_label.contains("call-capture") {
             actions.push("ak.call.record");
         }
@@ -1639,8 +1632,8 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
         let (status, preview) = self
             .fixture
             .admin_post(
-                "/_arkret/self/applets/install/preview",
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREVIEW_V1,
+                "/_arkret/self/applets/install/prepare",
+                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREPARE_V1,
                 &preview_body,
                 None,
             )
@@ -1774,356 +1767,6 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
 
 /// Exercise Service first admission through the actual signed peer endpoint,
 /// with an accepted installation and independently signed business/audit slots.
-pub async fn registered_service_pair(pool: PgPool) {
-    use arkret_models_collaboration::authority_commit::*;
-    let factory = Box::pin(AppletAuthoringFactory::new(pool.clone())).await;
-    let id = AppletId::new(format!("ak:applet:{}", uuid::Uuid::now_v7())).unwrap();
-    let install = factory.prepare_install(&id, "registered-audit").await;
-    let applets = PgAppletStore { pool: pool.clone() };
-    install.commit(&applets).await.unwrap();
-    let record = applets
-        .get(
-            id.as_str(),
-            install.input.package.service_id.as_str(),
-            &coland_storage::applet_effective_scope_key(&install.effective_scope).unwrap(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let package: AppletPackage = serde_json::from_value(record["package"].clone()).unwrap();
-    let service_actor = ActorId::service(package.service_id.clone());
-    let grant = |action: &str| -> arkret_wire::GrantId {
-        let event: Event = serde_json::from_value(
-            record["capability_grant_events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|event| {
-                    event["payload"]["grant"]["actions"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|value| value == action)
-                })
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-        arkret_wire::GrantId::from_event_id(&event.event_id)
-    };
-    let sign =
-        |kind: EventKind, payload: Value, action: &str, refs: Vec<arkret_wire::SemanticRef>| {
-            let mut event =
-                factory
-                    .fixture
-                    .admin_event(kind, install.effective_scope.clone(), payload);
-            event.executed_by = Some(service_actor.clone());
-            event.applet_id = Some(id.clone());
-            event.authorization_ref =
-                Some(arkret_wire::AuthorizationRef::new(grant(action).to_string()).unwrap());
-            event.semantic_refs = refs;
-            event.producer_proof = None;
-            let signer = arkret_test_kit::seeded_signer_for_seed(
-                applet_service_signing_key(&package.webhook_signature_policy.key_ref).to_bytes(),
-                applet_service_did(&package),
-                package.webhook_signature_policy.key_ref.clone(),
-            );
-            arkret_test_kit::sign_verifiable_event(
-                event,
-                &signer,
-                arkret_canonical::DigestSuite::Sha256,
-            )
-            .unwrap()
-            .expect_verifiable()
-        };
-    let accountable = ActorId::account(factory.fixture.pcr.history.account.clone());
-    let permission = factory.fixture.admin_event(EventKind::CapabilityGrant, install.effective_scope.clone(), json!({"grant":{
-        "schema":"ak.schema.capability.v1","realm_id":factory.fixture.realm,"issuer_id":accountable,"subject":accountable,
-        "actions":["ak.strand.watch.set.others","ak.audit.accessed"],"resources":[{"kind":"realm","realm_id":factory.fixture.realm,"match_scope":"realm_wide"}],"constraints":[],
-        "issuer_authority_refs":[{"kind":"realm_root","realm_id":factory.fixture.realm,"authority_event_ref":factory.fixture.authority_event_ref,"authority_generation":"0"}],
-        "issued_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
-    accepted_admin_domain_event(&factory.fixture, permission).await;
-    let mut strand = factory.fixture.admin_event(EventKind::StrandCreate, install.effective_scope.clone(), json!({"object":{
-        "schema":"ak.schema.strand.v1","realm_id":factory.fixture.realm,"tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
-        "metadata":{"title":"Service Watch target"},"state":"active","created_by":accountable,
-        "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}}));
-    strand.payload.get_mut("object").unwrap()["created_at"] = json!(
-        arkret_canonical::format_timestamp_canonical(strand.created_at)
-    );
-    strand = factory.fixture.sign_admin(strand);
-    let strand_id = arkret_wire::StrandId::from_event_id(&strand.event_id);
-    accepted_admin_domain_event(&factory.fixture, strand).await;
-    let target = ActorId::account(arkret_wire::AccountId::new(
-        "ak:did_core:web:service-watch-target.example"
-            .parse()
-            .unwrap(),
-        factory.fixture.state.service_core_id(),
-    ));
-    let business = sign(
-        EventKind::StrandWatchSet,
-        json!({"strand_id":strand_id,"watcher_actor_id":target,"level":"all"}),
-        "ak.strand.watch.set.others",
-        vec![],
-    );
-    let audit = sign(
-        EventKind::AuditAccessed,
-        json!({"access_kind":"watch_set_others","writer_actor_id":accountable,
-        "target_actor_id":target,"target_ref":strand_id,"paired_event_id":business.event_id,"purpose":"Service producer admission",
-        "accessed_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}),
-        "ak.audit.accessed",
-        vec![arkret_wire::SemanticRef {
-            role: "audit_pair".into(),
-            id: business.event_id.to_string(),
-            critical: true,
-        }],
-    );
-    let request = PeerAuthoritySubmitRequestBody::AuthorityForwardAtomic(
-        PeerAuthorityForwardAtomicRequestBody {
-            branch: AuthorityForwardBranch::AuthorityForward,
-            content_backup_sources: None,
-            atomic_submission: AuditPairedEventUnitSubmission {
-                unit_kind: AuditPairedEventUnitKind::AuditPairedEvent,
-                events: [
-                    arkret_wire::EventAdmissionSubmission::new(business),
-                    arkret_wire::EventAdmissionSubmission::new(audit),
-                ],
-            },
-            atomic_producer_evidence: [
-                AtomicSlotProducerEvidence::Service {},
-                AtomicSlotProducerEvidence::Service {},
-            ],
-        },
-    );
-    request.validate().unwrap();
-    // The Account's permission cannot substitute for the Service's exact
-    // signed authorization_ref, even if the Service owns another good grant.
-    let mut wrong = request.clone();
-    let PeerAuthoritySubmitRequestBody::AuthorityForwardAtomic(wrong_unit) = &mut wrong else {
-        unreachable!()
-    };
-    wrong_unit.atomic_submission.events[0]
-        .event
-        .authorization_ref =
-        Some(arkret_wire::AuthorizationRef::new(grant("ak.audit.accessed").to_string()).unwrap());
-    let signer = arkret_test_kit::seeded_signer_for_seed(
-        applet_service_signing_key(&package.webhook_signature_policy.key_ref).to_bytes(),
-        applet_service_did(&package),
-        package.webhook_signature_policy.key_ref.clone(),
-    );
-    let mut wrong_business = wrong_unit.atomic_submission.events[0].event.clone();
-    wrong_business.producer_proof = None;
-    let wrong_business = arkret_test_kit::sign_verifiable_event(
-        wrong_business,
-        &signer,
-        arkret_canonical::DigestSuite::Sha256,
-    )
-    .unwrap()
-    .expect_verifiable();
-    let mut wrong_audit = wrong_unit.atomic_submission.events[1].event.clone();
-    wrong_audit.producer_proof = None;
-    wrong_audit
-        .payload
-        .insert("paired_event_id".into(), json!(wrong_business.event_id));
-    wrong_audit.semantic_refs = vec![arkret_wire::SemanticRef {
-        role: "audit_pair".into(),
-        id: wrong_business.event_id.to_string(),
-        critical: true,
-    }];
-    let wrong_audit = arkret_test_kit::sign_verifiable_event(
-        wrong_audit,
-        &signer,
-        arkret_canonical::DigestSuite::Sha256,
-    )
-    .unwrap()
-    .expect_verifiable();
-    wrong_unit.atomic_submission.events = [
-        arkret_wire::EventAdmissionSubmission::new(wrong_business.clone()),
-        arkret_wire::EventAdmissionSubmission::new(wrong_audit.clone()),
-    ];
-    wrong.validate().unwrap();
-    let source_before = PgAuthorityCommitStore { pool: pool.clone() };
-    let stream = arkret_wire::CommitStreamRef::Realm {
-        realm_id: factory.fixture.realm.clone(),
-    };
-    let head = source_before.stream_head(&stream).await.unwrap();
-    let (status, refusal) = factory
-        .fixture
-        .service_post(
-            &package,
-            "/_arkret/peer/events",
-            arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1,
-            &serde_json::to_value(&wrong).unwrap(),
-            "registered-service-wrong-ref",
-        )
-        .await;
-    assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "wrong Service authorization_ref: {refusal}"
-    );
-    assert_eq!(source_before.stream_head(&stream).await.unwrap(), head);
-    for event in [wrong_business, wrong_audit] {
-        assert!(
-            source_before
-                .committed_event(&event.event_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-    let body = serde_json::to_value(&request).unwrap();
-    let (status, value) = factory
-        .fixture
-        .service_post(
-            &package,
-            "/_arkret/peer/events",
-            arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1,
-            &body,
-            "registered-service-pair",
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "Service pair: {value}");
-    let outcome: PeerAuthoritySubmitResponseBody = serde_json::from_value(value).unwrap();
-    outcome.validate_for_request(&request).unwrap();
-    let PeerAuthoritySubmitResponseBody::AuthorityForward(outcome) = outcome else {
-        panic!("forward outcome")
-    };
-    let ForwardedAuthorityResponseBody::AuditPairedEvent(outcome) = outcome.response_body else {
-        panic!("pair outcome")
-    };
-    let source = PgAuthorityCommitStore { pool };
-    for commit in &outcome.commits {
-        let full = source
-            .committed_event(&commit.event_ref)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            source
-                .producer_signer_fact(&full.event, commit)
-                .await
-                .unwrap(),
-            Some(HistoricalProducerSignerFact::Service(_))
-        ));
-    }
-    let scan = arkret_wire::StreamScanRequestBody {
-        realm_id: factory.fixture.realm.clone(),
-        stream_ref: stream.clone(),
-        direction: arkret_wire::StreamScanDirection::Before(Some(
-            outcome.commits.last().unwrap().stream_position + 1,
-        )),
-        limit: 2,
-    };
-    let coland_storage::PeerStreamScan::Page(page) = source
-        .scan_stream_for_peer(
-            &scan,
-            &factory.fixture.state.service_core_id(),
-            &factory.fixture.state.service_core_id(),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("the member-hosting Station must receive its Service-produced tail");
-    };
-    page.validate_for_request(&scan).unwrap();
-    assert_eq!(page.committed_events.len(), 2);
-    assert!(
-        !page.producer_signer_facts.is_empty(),
-        "the positive scan must disclose an actual Service Full row"
-    );
-    for entry in &page.producer_signer_facts {
-        assert!(matches!(
-            entry.producer_signer_fact,
-            HistoricalProducerSignerFact::Service(_)
-        ));
-        assert!(
-            outcome
-                .commits
-                .iter()
-                .any(|commit| commit.commit_id == entry.target.commit_id
-                    && commit.event_ref == entry.target.event_id
-                    && commit.stream_ref == entry.target.stream_ref
-                    && commit.stream_position == entry.target.stream_position)
-        );
-    }
-    eprintln!(
-        "[2133-service-scan] signed_service_pair=1 peer_tail_rows=2 exact_service_facts={}",
-        page.producer_signer_facts.len()
-    );
-    let PeerAuthoritySubmitRequestBody::AuthorityForwardAtomic(peer) = &request else {
-        unreachable!()
-    };
-    let self_request =
-        SelfAuthoritySubmitRequestBody::AuditPairedEvent(peer.atomic_submission.clone());
-    let (status, self_replay) = factory
-        .fixture
-        .admin_post(
-            "/_arkret/self/events",
-            arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-            &serde_json::to_value(&self_request).unwrap(),
-            None,
-        )
-        .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "Service self exact recovery: {self_replay}"
-    );
-    let self_replay: SelfAuthoritySubmitResponseBody = serde_json::from_value(self_replay).unwrap();
-    self_replay.validate_for_request(&self_request).unwrap();
-    let self_business = sign(
-        EventKind::StrandWatchSet,
-        json!({"strand_id":strand_id,"watcher_actor_id":target,"level":"participating","expected_value":{"level":"all"}}),
-        "ak.strand.watch.set.others",
-        vec![],
-    );
-    let self_audit = sign(
-        EventKind::AuditAccessed,
-        json!({"access_kind":"watch_set_others","writer_actor_id":accountable,
-        "target_actor_id":target,"target_ref":strand_id,"paired_event_id":self_business.event_id,"purpose":"Service original through authenticated self",
-        "accessed_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())}),
-        "ak.audit.accessed",
-        vec![arkret_wire::SemanticRef {
-            role: "audit_pair".into(),
-            id: self_business.event_id.to_string(),
-            critical: true,
-        }],
-    );
-    let self_first =
-        SelfAuthoritySubmitRequestBody::AuditPairedEvent(AuditPairedEventUnitSubmission {
-            unit_kind: AuditPairedEventUnitKind::AuditPairedEvent,
-            events: [
-                arkret_wire::EventAdmissionSubmission::new(self_business),
-                arkret_wire::EventAdmissionSubmission::new(self_audit),
-            ],
-        });
-    self_first.validate().unwrap();
-    let (status, value) = factory
-        .fixture
-        .admin_post(
-            "/_arkret/self/events",
-            arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-            &serde_json::to_value(&self_first).unwrap(),
-            None,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "Service first self pair: {value}");
-    let value: SelfAuthoritySubmitResponseBody = serde_json::from_value(value).unwrap();
-    value.validate_for_request(&self_first).unwrap();
-    let (status, replay) = factory
-        .fixture
-        .service_post(
-            &package,
-            "/_arkret/peer/events",
-            arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1,
-            &body,
-            "registered-service-pair-retry",
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "Service exact replay: {replay}");
-    let replay: PeerAuthoritySubmitResponseBody = serde_json::from_value(replay).unwrap();
-    replay.validate_for_request(&request).unwrap();
-}
 
 mod realm_native_fixture {
     pub(super) const NATIVE_BACKUP_CUSTODY_MODE: u8 = 5;
@@ -6162,7 +5805,7 @@ mod realm_native_fixture {
             scope.clone(),
             json!({
                 "invite_id":arkret_wire::InviteId::from_event_id(&invite.event_id),
-                "previous_state":"pending", "invitee_account_id":account_station.pcr.history.account
+                "expected_state":"pending", "invitee_account_id":account_station.pcr.history.account
             }),
         );
         let (status, response) = account_station

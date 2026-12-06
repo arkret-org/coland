@@ -3236,6 +3236,33 @@ impl RealmAuthorizationCut {
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         self.require_open_lifecycle(event)?;
+        if event.kind == EventKind::ReactionRemove {
+            let payload: arkret_models_collaboration::events_payloads::reaction::ReactionRemovePayload =
+                serde_json::from_value(serde_json::to_value(&event.payload).map_err(PersistenceError::database)?)
+                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            if payload.reaction_actor_id.is_some() {
+                self.require_governed_member(&event.kind)?;
+                let (target, mut facts) = self.event_operation(event);
+                self.complete_event_facts_in_connection(conn, event, &mut facts)
+                    .await?;
+                let target = self.current_event_target(event, target, &facts)?;
+                return self
+                    .require_selected_action_with_approvals(
+                        conn,
+                        event,
+                        commit,
+                        prepared,
+                        CapabilityActionId::ReactionRemoveOthers,
+                        &target,
+                        &facts,
+                        &[
+                            CapabilityActionId::REACTION_REMOVE_OTHERS,
+                            CapabilityActionId::REALM_OWNER,
+                        ],
+                    )
+                    .await;
+            }
+        }
         let root_only = arkret_schema::capability_actions_for_event_kind(event.kind.as_str())
             .any(|descriptor| descriptor.root_control_only);
         let owned_grant = if event.kind == EventKind::CapabilityGrant {
@@ -3388,109 +3415,6 @@ impl RealmAuthorizationCut {
             conn, event, commit, prepared, action, &target, &facts, &actions,
         )
         .await
-    }
-
-    pub(crate) async fn require_registered_audit_action(
-        &self,
-        conn: &mut AsyncPgConnection,
-        event: &arkret_wire::Event,
-        commit: &arkret_wire::RealmCommit,
-        prepared: Option<&coland_storage::EventApprovalCommit>,
-        action: CapabilityActionId,
-        target: &WireResourceSelector,
-    ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
-        if !matches!(
-            action,
-            CapabilityActionId::StrandWatchSetOthers
-                | CapabilityActionId::AuditAccessed
-                | CapabilityActionId::RealmNotificationAudit
-        ) {
-            return Err(capability_denied(
-                "unregistered action in an audit transaction",
-            ));
-        }
-        self.require_open_lifecycle(event)?;
-        self.require_governed_member(&event.kind)?;
-        let mut actions = vec![action.as_str()];
-        if arkret_policy::owner_may_author_action(action.as_str())
-            .map_err(PersistenceError::database)?
-        {
-            actions.push(CapabilityActionId::REALM_OWNER);
-        }
-        let (_, mut facts) = self.event_operation(event);
-        self.complete_event_facts_in_connection(conn, event, &mut facts)
-            .await?;
-        let mut qualified = self
-            .require_selected_action_with_approvals(
-                conn, event, commit, prepared, action, target, &facts, &actions,
-            )
-            .await?;
-        if event
-            .executed_by
-            .as_ref()
-            .is_some_and(|producer| matches!(producer, ActorId::Service { .. }))
-        {
-            let id: GrantId = event
-                .authorization_ref
-                .as_ref()
-                .ok_or_else(|| capability_denied("delegated audit lacks authorization_ref"))?
-                .as_str()
-                .parse()
-                .map_err(PersistenceError::database)?;
-            let mut service = Self::read(conn, &event.realm_id, event.actual_signer()).await?;
-            let (global_markers, global_approvals, global_missing) = crate::boxed_future(|| {
-                service
-                    .prepare_grant_approvals(conn, event, commit, prepared, action, target, &facts)
-            })
-            .await?;
-            let service_actions = [action.as_str()];
-            let global = service.evaluate_current_sources(
-                &AuthorizationOperation {
-                    actor: event.actual_signer(),
-                    actions: &service_actions,
-                    target,
-                    at: commit.committed_at,
-                    facts: &facts,
-                },
-                &global_markers,
-                None,
-            )?;
-            if matches!(global, GrantEvaluation::RequiresReview) && global_missing {
-                return Err(PersistenceError::Conflict(
-                    "approval_required: Service grant approval is not satisfied".into(),
-                ));
-            }
-            if matches!(
-                global,
-                GrantEvaluation::Denied
-                    | GrantEvaluation::Quarantined
-                    | GrantEvaluation::RequiresReview
-            ) {
-                return Err(capability_denied(
-                    "delegated Service has an unresolved global deny, quarantine or review",
-                ));
-            }
-            qualified.extend(global_approvals);
-            service.selected_grant = Some(id);
-            // Account membership/permissions and the original Service grant
-            // are separate obligations. The Service does not aggregate owner
-            // rights or borrow another independently granted action.
-            qualified.extend(
-                service
-                    .require_selected_action_with_approvals(
-                        conn,
-                        event,
-                        commit,
-                        prepared,
-                        action,
-                        target,
-                        &facts,
-                        &[action.as_str()],
-                    )
-                    .await?,
-            );
-        }
-        Ok(qualified)
     }
 
     #[expect(
@@ -3947,10 +3871,20 @@ impl RealmAuthorizationCut {
             event.kind,
             EventKind::ReactionAdd | EventKind::ReactionRemove
         ) {
-            let payload: arkret_models_collaboration::events_payloads::reaction::ReactionPayload =
-                serde_json::from_value(serde_json::json!(&event.payload))
-                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            let message = arkret_wire::MessageId::new(payload.target_ref.as_str())
+            let target_ref = if event.kind == EventKind::ReactionRemove {
+                serde_json::from_value::<
+                    arkret_models_collaboration::events_payloads::reaction::ReactionRemovePayload,
+                >(serde_json::json!(&event.payload))
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
+                .target_ref
+            } else {
+                serde_json::from_value::<
+                    arkret_models_collaboration::events_payloads::reaction::ReactionPayload,
+                >(serde_json::json!(&event.payload))
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
+                .target_ref
+            };
+            let message = arkret_wire::MessageId::new(target_ref.as_str())
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let target = crate::boxed_future(|| {
                 crate::message_revision_current_states::locked_message_target(

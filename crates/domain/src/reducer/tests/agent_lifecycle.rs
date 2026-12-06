@@ -95,7 +95,6 @@ fn actor_private_agent_kinds_never_reach_the_shared_reducer() {
     for kind in [
         arkret_wire::EventKind::AgentActionRequest,
         arkret_wire::EventKind::AgentActionReject,
-        arkret_wire::EventKind::AgentDraftPropose,
         arkret_wire::EventKind::DevicePushRoute,
     ] {
         let effect = state.apply(

@@ -290,6 +290,13 @@ async fn enforce_recovery_session_grant_operation(
     req: &Request,
     session: &SessionRecord,
 ) -> Result<(), (StatusCode, &'static str, &'static str)> {
+    if state.account_lifecycle_state(&session.actor) == "erasure_pending" {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            arkret_wire::ErrorCode::AccountErased.as_str(),
+            "account erasure is terminal for recovery candidates",
+        ));
+    }
     let grant = session.session_grant.as_ref().ok_or((
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
@@ -389,8 +396,7 @@ fn path_template_matches(template: &str, actual: &str) -> bool {
 fn recovery_http_operation_requires_session_grant(method: &str, path: &str) -> bool {
     matches!(
         (method, path),
-        ("GET", "/_arkret/self/recovery-policy")
-            | ("POST", "/_arkret/self/recovery-sessions")
+        ("GET", "/_arkret/self/recovery-policy") | ("POST", "/_arkret/self/recovery-sessions")
     ) || (method == "GET"
         && path_template_matches(
             "/_arkret/self/recovery-sessions/{recovery_session_id}",
@@ -508,9 +514,7 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
             Some(ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1)
         }
         ("POST", "/_arkret/self/events") => Some(ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1),
-        ("POST", "/_arkret/self/strands/watch/audit-read") => {
-            Some(ServiceOperationId::SELF_STRAND_WATCH_COMMAND_AUDIT_READ_V1)
-        }
+
         ("POST", "/_arkret/self/strands/watch/current") => {
             Some(ServiceOperationId::SELF_STRAND_WATCH_READ_CURRENT_V1)
         }

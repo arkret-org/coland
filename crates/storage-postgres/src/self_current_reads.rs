@@ -558,7 +558,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                                     "Applet registration current",
                                 )?,
                             },
-                            value: row.value,
+                            value: payload,
                         },
                     ),
                 }
@@ -1145,7 +1145,79 @@ pub(crate) async fn strand_watch_current_in_connection(
     account: &AccountId,
     issuer: &DidCoreId,
 ) -> Result<SelfExactCurrentRead<StrandWatchCurrentResponseBody>, PgTransactionError> {
-    strand_watch_observation_in_connection(conn, request, account, issuer, None).await
+    strand_watch_observation_in_connection(conn, request, account, issuer).await
+}
+
+pub(crate) async fn media_service_anchor_for_account(
+    pool: &PgPool,
+    realm_id: &RealmId,
+    account: &AccountId,
+    issuer: &DidCoreId,
+) -> PersistenceResult<MediaServiceAnchorRead> {
+    let caller = ActorId::account(account.clone());
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        begin_read_cut(conn).await?;
+        let unavailable = || PersistenceError::Conflict(
+            "temporarily_unavailable: accepted media binding basis is incomplete".into(),
+        );
+        let (generation, realm_head) = match member_cut(conn, realm_id, &caller, issuer).await? {
+            MemberCut::NotVisible => return Ok(MediaServiceAnchorRead::NotFound),
+            MemberCut::ForeignTenure { generation } => {
+                let stream = CommitStreamRef::Realm { realm_id: realm_id.clone() };
+                let selectors = [
+                    arkret_wire::CurrentSelector::MemberState { actor_id: caller.clone() },
+                    arkret_wire::CurrentSelector::RealmMediaService,
+                ];
+                let (head, rows) = crate::replica_authorization::exact_current_evidence(conn, &stream, &selectors)
+                    .await?.ok_or_else(unavailable)?;
+                let [membership, arkret_wire::CurrentState::Value { revision, value, .. }] = rows.as_slice() else {
+                    return Err(unavailable().into());
+                };
+                if membership.active_realm_member_revision(realm_id, &caller).is_none() {
+                    return Ok(MediaServiceAnchorRead::NotFound);
+                }
+                let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
+                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                value.validate().map_err(PersistenceError::database)?;
+                return Ok(MediaServiceAnchorRead::Anchored {
+                    value, revision: revision.clone(), generation, realm_head: Box::new(head),
+                });
+            }
+            MemberCut::Member { generation, realm_head } => (generation, realm_head.ok_or_else(unavailable)?),
+        };
+        let anchored = sql_query(MEDIA_ANCHOR_SQL)
+            .bind::<Text, _>(realm_id.as_str())
+            .bind::<Text, _>(arkret_wire::EventKind::RealmMediaService.as_str())
+            .get_result::<ExistsRow>(&mut *conn)
+            .await?
+            .present;
+        if !anchored {
+            return Ok(MediaServiceAnchorRead::NotFound);
+        }
+        let row = sql_query(
+            "SELECT value,current_commit_id,current_stream_position,source_stream_ref AS stream_ref \
+             FROM realm_media_service_current_states WHERE realm_id=$1"
+        )
+            .bind::<Text,_>(realm_id.as_str())
+            .get_result::<CurrentRow>(&mut *conn).await.optional()?.ok_or_else(unavailable)?;
+        let stream: CommitStreamRef = serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
+        let revision = CurrentRevision {
+            commit_id: row.current_commit_id.parse().map_err(PersistenceError::database)?,
+            stream_position: to_u64(row.current_stream_position, "media service revision")?,
+        };
+        if stream != realm_head.stream_ref || revision.stream_position > realm_head.stream_position
+            || (revision.stream_position == realm_head.stream_position && revision.commit_id != realm_head.commit_id) {
+            return Err(unavailable().into());
+        }
+        let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
+            serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+        value.validate().map_err(PersistenceError::database)?;
+        Ok(MediaServiceAnchorRead::Anchored { value,revision,generation,realm_head: Box::new(realm_head) })
+
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
 }
 
 pub(crate) async fn strand_watch_observation_in_connection(
@@ -1153,20 +1225,12 @@ pub(crate) async fn strand_watch_observation_in_connection(
     request: &StrandWatchCurrentRequestBody,
     account: &AccountId,
     issuer: &DidCoreId,
-    audit: Option<&arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody>,
 ) -> Result<SelfExactCurrentRead<StrandWatchCurrentResponseBody>, PgTransactionError> {
     let caller = ActorId::account(account.clone());
-    if audit.is_none() && request.watcher_actor_id != caller {
+    if request.watcher_actor_id != caller {
         return Ok(SelfExactCurrentRead::NotFound);
     }
-    if let Some(audit) = audit {
-        audit.validate().map_err(PersistenceError::database)?;
-        if audit.audit_submission.event.actor_id != caller
-            || audit.selector().map_err(PersistenceError::database)? != *request
-        {
-            return Ok(SelfExactCurrentRead::NotFound);
-        }
-    }
+
     let (generation, head) = match member_cut(conn, &request.realm_id, &caller, issuer).await? {
         MemberCut::NotVisible => return Ok(SelfExactCurrentRead::NotFound),
         MemberCut::ForeignTenure { .. } => {
@@ -1276,21 +1340,12 @@ pub(crate) async fn strand_watch_observation_in_connection(
         false,
     )
     .await?;
-    let markers = if let Some(audit) = audit {
-        crate::registered_audit::read_approval_markers_in_connection(conn, audit).await?
-    } else {
-        Vec::new()
-    };
     if let Err(error) = cut.require_content_read_constraints_with_approvals(
         &source,
         chrono::Utc::now(),
         owned,
-        if audit.is_some() {
-            arkret_wire::CapabilityActionId::RealmNotificationAudit
-        } else {
-            arkret_wire::CapabilityActionId::ObjectRead
-        },
-        &markers,
+        arkret_wire::CapabilityActionId::ObjectRead,
+        &[],
     ) {
         tracing::debug!(error = %error, "Strand Watch disclosure refused at the accepting cut");
         return Ok(SelfExactCurrentRead::NotFound);
@@ -1364,76 +1419,4 @@ pub(crate) async fn strand_watch_observation_in_connection(
         }
     };
     Ok(SelfExactCurrentRead::Answer(outcome))
-}
-
-pub(crate) async fn media_service_anchor_for_account(
-    pool: &PgPool,
-    realm_id: &RealmId,
-    account: &AccountId,
-    issuer: &DidCoreId,
-) -> PersistenceResult<MediaServiceAnchorRead> {
-    let caller = ActorId::account(account.clone());
-    let mut conn = pg_conn(pool).await?;
-    conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-        begin_read_cut(conn).await?;
-        let unavailable = || PersistenceError::Conflict(
-            "temporarily_unavailable: accepted media binding basis is incomplete".into(),
-        );
-        let (generation, realm_head) = match member_cut(conn, realm_id, &caller, issuer).await? {
-            MemberCut::NotVisible => return Ok(MediaServiceAnchorRead::NotFound),
-            MemberCut::ForeignTenure { generation } => {
-                let stream = CommitStreamRef::Realm { realm_id: realm_id.clone() };
-                let selectors = [
-                    arkret_wire::CurrentSelector::MemberState { actor_id: caller.clone() },
-                    arkret_wire::CurrentSelector::RealmMediaService,
-                ];
-                let (head, rows) = crate::replica_authorization::exact_current_evidence(conn, &stream, &selectors)
-                    .await?.ok_or_else(unavailable)?;
-                let [membership, arkret_wire::CurrentState::Value { revision, value, .. }] = rows.as_slice() else {
-                    return Err(unavailable().into());
-                };
-                if membership.active_realm_member_revision(realm_id, &caller).is_none() {
-                    return Ok(MediaServiceAnchorRead::NotFound);
-                }
-                let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                value.validate().map_err(PersistenceError::database)?;
-                return Ok(MediaServiceAnchorRead::Anchored {
-                    value, revision: revision.clone(), generation, realm_head: Box::new(head),
-                });
-            }
-            MemberCut::Member { generation, realm_head } => (generation, realm_head.ok_or_else(unavailable)?),
-        };
-        let anchored = sql_query(MEDIA_ANCHOR_SQL)
-            .bind::<Text, _>(realm_id.as_str())
-            .bind::<Text, _>(arkret_wire::EventKind::RealmMediaService.as_str())
-            .get_result::<ExistsRow>(&mut *conn)
-            .await?
-            .present;
-        if !anchored {
-            return Ok(MediaServiceAnchorRead::NotFound);
-        }
-        let row = sql_query(
-            "SELECT value,current_commit_id,current_stream_position,source_stream_ref AS stream_ref \
-             FROM realm_media_service_current_states WHERE realm_id=$1"
-        )
-            .bind::<Text,_>(realm_id.as_str())
-            .get_result::<CurrentRow>(&mut *conn).await.optional()?.ok_or_else(unavailable)?;
-        let stream: CommitStreamRef = serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
-        let revision = CurrentRevision {
-            commit_id: row.current_commit_id.parse().map_err(PersistenceError::database)?,
-            stream_position: to_u64(row.current_stream_position, "media service revision")?,
-        };
-        if stream != realm_head.stream_ref || revision.stream_position > realm_head.stream_position
-            || (revision.stream_position == realm_head.stream_position && revision.commit_id != realm_head.commit_id) {
-            return Err(unavailable().into());
-        }
-        let value: arkret_models_collaboration::events_payloads::realm::RealmMediaServiceValue =
-            serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-        value.validate().map_err(PersistenceError::database)?;
-        Ok(MediaServiceAnchorRead::Anchored { value,revision,generation,realm_head: Box::new(realm_head) })
-
-    })
-    .await
-    .map_err(PgTransactionError::into_persistence)
 }

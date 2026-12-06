@@ -42,99 +42,6 @@ pub(crate) fn event_value(event: &Event) -> PersistenceResult<Value> {
     Ok(value)
 }
 
-pub(crate) async fn commit_with_audit_in_connection(
-    conn: &mut AsyncPgConnection,
-    event: &Event,
-    commit: &RealmCommit,
-    audit_unit: Option<&coland_storage::RegisteredAuditCommit>,
-    prepared: Option<&coland_storage::EventApprovalCommit>,
-) -> PersistenceResult<()> {
-    if event.kind != EventKind::StrandWatchSet {
-        return Ok(());
-    }
-    arkret_schema::validate_event_for_submit(event)
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let payload: StrandWatchSetPayload =
-        serde_json::from_value(json!(&event.payload)).map_err(PersistenceError::database)?;
-    if payload.watcher_actor_id != event.actor_id
-        && !audit_unit.is_some_and(|unit| unit.pair_for(event))
-    {
-        return Err(refusal(
-            "other-actor watch has no registered same-batch audit admission",
-        ));
-    }
-    if !audit_unit.is_some_and(|unit| unit.pair_for(event)) {
-        crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
-            conn, event, commit, prepared,
-        )
-        .await?;
-    }
-    let strand = sql_query("SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$3 FOR SHARE OF s")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str())
-        .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
-        .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-        .ok_or_else(|| refusal("watch target Strand has no confirmed current value in its effective stream"))?;
-    if strand.value.get("state").and_then(Value::as_str) != Some("active") {
-        return Err(refusal("watch target is not an active Strand"));
-    }
-    let strand_current: arkret_models_collaboration::objects::strand::Strand =
-        serde_json::from_value(strand.value.clone()).map_err(PersistenceError::database)?;
-    let scope = ScopeRef::Realm {
-        realm_id: strand_current.realm_id,
-    };
-
-    if event.scope_ref != scope
-        || commit.stream_ref
-            != CommitStreamRef::from_scope(&scope, None).map_err(PersistenceError::database)?
-    {
-        return Err(refusal(
-            "watch source differs from the Strand effective namespace",
-        ));
-    }
-
-    require_current_basis_in_connection(
-        conn,
-        &event.realm_id,
-        &CommitStreamHead {
-            stream_ref: commit.stream_ref.clone(),
-            commit_id: commit.commit_id.clone(),
-            stream_position: commit.stream_position,
-        },
-        &payload.strand_id,
-        &payload.watcher_actor_id,
-        event.event_id.as_str(),
-    )
-    .await?;
-    let current = sql_query("SELECT value FROM strand_watch_current_states WHERE realm_id=$1 AND strand_id=$2 AND watcher_actor_id=$3 FOR UPDATE")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str()).bind::<Text,_>(payload.watcher_actor_id.to_string())
-        .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    // Omission asserts never-written. Explicit JSON null asserts a written,
-    // cleared value and is never confused with the missing row.
-    let expected = event.payload.get("expected_value");
-    if match (&current, expected) {
-        (None, None) => false,
-        (Some(current), Some(expected)) => current.value != *expected,
-        _ => true,
-    } {
-        return Err(refusal(
-            "watch expected_value differs from the complete current value",
-        ));
-    }
-    install_in_connection(
-        conn,
-        &event.realm_id,
-        &payload.strand_id,
-        &payload.watcher_actor_id,
-        &CurrentRevision {
-            commit_id: commit.commit_id.clone(),
-            stream_position: commit.stream_position,
-        },
-        &event_value(event)?,
-        commit.committed_at,
-    )
-    .await
-}
-
 /// Prove the exact effective namespace is a complete accepted chain, then
 /// compare the last original selector write with its durable reducer row.
 /// Neither generation zero nor a missing row is an absence proof.
@@ -305,4 +212,94 @@ mod tests {
             .is_err()
         );
     }
+}
+
+pub(crate) async fn commit_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &RealmCommit,
+
+    prepared: Option<&coland_storage::EventApprovalCommit>,
+) -> PersistenceResult<()> {
+    if event.kind != EventKind::StrandWatchSet {
+        return Ok(());
+    }
+    arkret_schema::validate_event_for_submit(event)
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let payload: StrandWatchSetPayload =
+        serde_json::from_value(json!(&event.payload)).map_err(PersistenceError::database)?;
+    if payload.watcher_actor_id != event.actor_id {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: Watch preferences are self-only",
+            arkret_wire::ReasonCode::WATCH_MUST_BE_SELF
+        )));
+    }
+    crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+        conn, event, commit, prepared,
+    )
+    .await?;
+    let strand = sql_query("SELECT s.value FROM strand_current_states s JOIN realm_commits c ON c.commit_id=s.current_commit_id WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$3 FOR SHARE OF s")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str())
+        .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
+        .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+        .ok_or_else(|| refusal("watch target Strand has no confirmed current value in its effective stream"))?;
+    if strand.value.get("state").and_then(Value::as_str) != Some("active") {
+        return Err(refusal("watch target is not an active Strand"));
+    }
+    let strand_current: arkret_models_collaboration::objects::strand::Strand =
+        serde_json::from_value(strand.value.clone()).map_err(PersistenceError::database)?;
+    let scope = ScopeRef::Realm {
+        realm_id: strand_current.realm_id,
+    };
+
+    if event.scope_ref != scope
+        || commit.stream_ref
+            != CommitStreamRef::from_scope(&scope, None).map_err(PersistenceError::database)?
+    {
+        return Err(refusal(
+            "watch source differs from the Strand effective namespace",
+        ));
+    }
+
+    require_current_basis_in_connection(
+        conn,
+        &event.realm_id,
+        &CommitStreamHead {
+            stream_ref: commit.stream_ref.clone(),
+            commit_id: commit.commit_id.clone(),
+            stream_position: commit.stream_position,
+        },
+        &payload.strand_id,
+        &payload.watcher_actor_id,
+        event.event_id.as_str(),
+    )
+    .await?;
+    let current = sql_query("SELECT value FROM strand_watch_current_states WHERE realm_id=$1 AND strand_id=$2 AND watcher_actor_id=$3 FOR UPDATE")
+        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str()).bind::<Text,_>(payload.watcher_actor_id.to_string())
+        .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    // Omission asserts never-written. Explicit JSON null asserts a written,
+    // cleared value and is never confused with the missing row.
+    let expected = event.payload.get("expected_value");
+    if match (&current, expected) {
+        (None, None) => false,
+        (Some(current), Some(expected)) => current.value != *expected,
+        _ => true,
+    } {
+        return Err(refusal(
+            "watch expected_value differs from the complete current value",
+        ));
+    }
+    install_in_connection(
+        conn,
+        &event.realm_id,
+        &payload.strand_id,
+        &payload.watcher_actor_id,
+        &CurrentRevision {
+            commit_id: commit.commit_id.clone(),
+            stream_position: commit.stream_position,
+        },
+        &event_value(event)?,
+        commit.committed_at,
+    )
+    .await
 }

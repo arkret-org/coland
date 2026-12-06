@@ -222,7 +222,7 @@ fn history_scenario<'a>(
             persistence.commit_event(invite.clone()).await.unwrap();
             let payload = json!({
                 "invite_id": arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),
-                "previous_state": "pending",
+                "expected_state": "pending",
                 "invitee_account_id": bob_actor.as_account_id().unwrap(),
             });
             (invite.authority_commit, EventKind::InviteAccept, payload)

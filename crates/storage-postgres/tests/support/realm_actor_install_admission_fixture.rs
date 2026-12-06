@@ -86,8 +86,8 @@ async fn install_admission_repreview(fixture: &Fixture, body: &mut AppletInstall
     let (status, value) = boxed_step(|| async {
         fixture
             .admin_post(
-                "/_arkret/self/applets/install/preview",
-                arkret_wire::ServiceOperationId::SelfAppletInstallCommandPreviewV1.as_str(),
+                "/_arkret/self/applets/install/prepare",
+                arkret_wire::ServiceOperationId::SelfAppletInstallCommandPrepareV1.as_str(),
                 &json!(preview),
                 None,
             )

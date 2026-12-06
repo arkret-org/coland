@@ -1,12 +1,11 @@
 use arkret_event_draft::{EventPayloadExt as _, TypedEventDraft};
 use arkret_identifiers::SidecarId;
 use arkret_models_collaboration::agent_operations::{AgentSidecarPage, AgentSidecarView};
+use arkret_models_collaboration::agent_sidecar::AgentSidecarAccessReadiness;
+#[cfg(test)]
+use arkret_models_collaboration::agent_sidecar::PendingSidecarAccessReconciliation;
 #[cfg(test)]
 use arkret_models_collaboration::agent_sidecar::SidecarAccessProvisioningPhase;
-use arkret_models_collaboration::agent_sidecar::{
-    AgentSidecar, AgentSidecarAccessReadiness, AgentSidecarMlsContext, AgentSidecarState,
-    PendingSidecarAccessReconciliation,
-};
 use arkret_models_collaboration::events_payloads::sidecar::{
     SidecarContextAttachPayload, SidecarCreatePayload,
 };
@@ -19,7 +18,6 @@ use arkret_models_collaboration::sidecar_operations::{
 };
 #[cfg(test)]
 use arkret_models_crypto::MlsGovernanceBindingPayload;
-use arkret_models_crypto::SidecarMlsBinding;
 use arkret_wire::{ActorId, NonEmptyString};
 use coland_services::identity::{
     AgentSidecarContextState as AgentSidecarContextRecord, AgentSidecarState as AgentSidecarRecord,
@@ -29,7 +27,6 @@ use salvo::oapi::extract::QueryParam;
 use super::*;
 
 const SIDECAR_ENSURE_LOCK_SHARDS: usize = 256;
-const SIDECAR_LIST_PAGE_SIZE: usize = 100;
 
 async fn lock_sidecar_ensure(
     realm_id: &str,
@@ -99,27 +96,7 @@ async fn authorize_sidecar_ensure(
     Ok(())
 }
 
-fn sidecar_from_record(record: &AgentSidecarRecord) -> Result<AgentSidecar, AppError> {
-    Ok(AgentSidecar {
-        id: SidecarId::new(record.sidecar_id.clone())
-            .map_err(|error| AppError::internal(format!("stored Sidecar id: {error}")))?,
-        schema: arkret_wire::SchemaId::AGENT_SIDECAR_V1.to_owned(),
-        realm_id: RealmId::new(record.realm_id.clone())
-            .map_err(|error| AppError::internal(format!("stored Realm id: {error}")))?,
-        source_realm_id: RealmId::new(record.source_realm_id.clone())
-            .map_err(|error| AppError::internal(error.to_string()))?,
-        controller_account_id: record.controller_account_id.clone(),
-        state: match record.state {
-            coland_storage::SidecarLifecycleState::Active => AgentSidecarState::Active,
-            coland_storage::SidecarLifecycleState::Suspended => AgentSidecarState::Suspended,
-            coland_storage::SidecarLifecycleState::Tombstoned => AgentSidecarState::Tombstoned,
-        },
-        state_changed_at: record.state_changed_at,
-        created_at: record.created_at,
-        updated_at: record.updated_at,
-    })
-}
-
+#[cfg(test)]
 fn sidecar_access_readiness(
     pending: &[PendingSidecarAccessReconciliation],
     has_group: bool,
@@ -178,85 +155,18 @@ async fn sidecar_view(
     if controller_actor.as_account_id() != Some(&controller_account) {
         return Err(AppError::not_found("Sidecar not found"));
     }
-    let sidecar_scope = arkret_wire::ScopeRef::Sidecar {
-        realm_id: arkret_wire::RealmId::new(record.realm_id.clone())
-            .map_err(|error| AppError::internal(format!("stored Sidecar Realm id: {error}")))?,
-        sidecar_id: arkret_wire::SidecarId::new(record.sidecar_id.clone())
-            .map_err(|error| AppError::internal(format!("stored Sidecar id: {error}")))?,
-    };
-    let controller_device =
-        arkret_wire::DeviceId::new(session.require_human_device_id().clone())
-            .map_err(|_| AppError::param_invalid("invalid authenticated controller device id"))?;
-    let (cut, effective, epoch_row, controller_device_ready) = state
+    let device = arkret_wire::DeviceId::new(session.require_human_device_id().clone())
+        .map_err(|error| AppError::param_invalid(error.to_string()))?;
+    let realm = arkret_wire::RealmId::new(&record.realm_id)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    state
         .authority_commits()
-        .sidecar_access_cut(
-            sidecar_scope.realm_id(),
-            sidecar_scope.sidecar_id().expect("native Sidecar id"),
-            &controller_account,
-            &controller_device,
-        )
+        .sidecar_views_for_controller(&controller_account, Some(&realm), &device)
         .await
-        .map_err(|error| AppError::internal(format!("Sidecar accepted access cut: {error}")))?
-        .ok_or_else(|| AppError::not_found("Sidecar not found"))?;
-    let desired_typed = cut.desired_agent_ids;
-    let expected_binding = SidecarMlsBinding {
-        sidecar_id: cut.sidecar_id,
-        participant_authority_digest: cut.participant_authority_digest,
-    };
-    let epoch_binding_current = match &epoch_row {
-        Some(row) => {
-            crate::routing::mls::current_mls_group_binding(state, row)
-                .await?
-                .sidecar_binding()
-                .as_ref()
-                == Some(&expected_binding)
-        }
-        None => false,
-    };
-    let pending = desired_typed
-            .iter().filter(|agent| !effective.contains(agent))
-            .cloned().map(|agent_id| {
-                PendingSidecarAccessReconciliation {
-                    agent_id,
-                    provisioning_phase: if epoch_row.is_some() {
-                        arkret_models_collaboration::agent_sidecar::SidecarAccessProvisioningPhase::EpochRotation
-                    } else {
-                        arkret_models_collaboration::agent_sidecar::SidecarAccessProvisioningPhase::MlsWelcome
-                    },
-                }
-            })
-            .collect::<Vec<_>>();
-    let access_readiness = sidecar_access_readiness(
-        &pending,
-        epoch_row.is_some(),
-        controller_device_ready,
-        epoch_row.is_some() && !epoch_binding_current,
-    );
-    let mls_context = AgentSidecarMlsContext {
-        participant_authority_digest: expected_binding.participant_authority_digest.clone(),
-        mls_group_id: epoch_row
-            .as_ref()
-            .map(|row| row.effective_scope.canonical_mls_group_id())
-            .transpose()
-            .map_err(|error| AppError::internal(format!("stored MLS group id: {error}")))?
-            .map(|id| id.to_string()),
-        epoch: epoch_row.as_ref().map(|row| row.epoch),
-        genesis_event_ref: epoch_row
-            .as_ref()
-            .map(|row| row.genesis_event_ref.to_string()),
-        current_controller_device_ready: controller_device_ready,
-    };
-    let view = AgentSidecarView {
-        sidecar: sidecar_from_record(record)?,
-        desired_agent_ids: desired_typed,
-        effective_agent_ids: effective,
-        mls_context,
-        access_readiness,
-        pending_access_reconciliations: pending,
-    };
-    view.validate()
-        .map_err(|error| AppError::internal(format!("Sidecar view invariant: {error}")))?;
-    Ok(view)
+        .map_err(|error| AppError::internal(error.to_string()))?
+        .into_iter()
+        .find(|view| view.sidecar.id.as_str() == record.sidecar_id)
+        .ok_or_else(|| AppError::not_found("Sidecar not found"))
 }
 
 fn sidecar_event_draft(
@@ -986,70 +896,60 @@ pub(super) async fn list_sidecars(
 ) -> JsonResult<AgentSidecarPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    use crate::routing::collection_cursor;
     let controller_account_id =
         crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
             state, &session,
         )
         .await?;
-    let device = session.human_device_id().ok_or_else(|| {
+    session.human_device_id().ok_or_else(|| {
         AppError::capability_denied("Sidecar listing requires its controller Device")
     })?;
-    let filter = arkret_server::cursor_filter_digest(&(
-        "ak.self.agent.sidecar.read.list.v1",
-        realm_id.as_ref().map(RealmId::as_str),
-    ))
-    .map_err(collection_cursor::cursor_error)?;
-    let context = arkret_server::CursorBindingContext::for_account(
+    let page = crate::routing::frozen_self_list::page(
+        state,
+        req,
+        &session,
         &controller_account_id,
-        device.clone(),
-        filter,
+        "ak.self.agent.sidecar.read.list.v1",
+        &realm_id.as_ref().map(RealmId::as_str),
+        50,
+        100,
+        &["realm_id"],
+        || async {
+            let device = arkret_wire::DeviceId::new(session.require_human_device_id().clone())
+                .map_err(|error| AppError::param_invalid(error.to_string()))?;
+            state
+                .authority_commits()
+                .sidecar_views_for_controller(&controller_account_id, realm_id.as_ref(), &device)
+                .await
+                .map_err(|error| AppError::internal(error.to_string()))
+        },
+        |sidecars, next_cursor, has_more| AgentSidecarPage {
+            sidecars,
+            next_cursor: next_cursor
+                .map(|token| NonEmptyString::new(token).expect("minted cursor is nonempty")),
+            has_more,
+        },
     )
-    .map_err(collection_cursor::cursor_error)?;
-    let prior = collection_cursor::position::<String>(state, req, &context).await?;
-    let mut records = state
-        .agent_pairings()
-        .sidecars_for_controller(
-            &controller_account_id,
-            realm_id.as_ref().map(RealmId::as_str),
-        )
+    .await?;
+    // Frozen values never gain a newer row or readiness state. Recheck only the
+    // original controller's current disclosure before returning this page.
+    let device = arkret_wire::DeviceId::new(session.require_human_device_id().clone())
+        .map_err(|error| AppError::param_invalid(error.to_string()))?;
+    let current = state
+        .authority_commits()
+        .sidecar_views_for_controller(&controller_account_id, realm_id.as_ref(), &device)
         .await
-        .map_err(|error| AppError::internal(format!("Sidecar list failed: {error}")))?;
-    records.sort_by(|left, right| left.sidecar_id.cmp(&right.sidecar_id));
-    if let Some((cursor, _)) = &prior {
-        records.retain(|record| record.sidecar_id.as_str() > cursor.as_str());
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if page
+        .sidecars
+        .iter()
+        .any(|view| !current.iter().any(|now| now.sidecar.id == view.sidecar.id))
+    {
+        return Err(AppError::not_found("Sidecar list is no longer disclosed"));
     }
-    let has_more = records.len() > SIDECAR_LIST_PAGE_SIZE;
-    records.truncate(SIDECAR_LIST_PAGE_SIZE);
-    let next_position = records
-        .last()
-        .filter(|_| has_more)
-        .map(|record| record.sidecar_id.clone());
-    let mut items = Vec::with_capacity(records.len());
-    for record in records {
-        items.push(sidecar_view(state, &record, &session).await?);
-    }
-    let next_cursor = match next_position {
-        Some(position) => Some(
-            NonEmptyString::new(
-                collection_cursor::issue(
-                    state,
-                    context,
-                    position,
-                    prior.map(|(_, expiry)| expiry),
-                    Some(session.token_hash.clone()),
-                )
-                .await?,
-            )
-            .map_err(|error| AppError::internal(error.to_string()))?,
-        ),
-        None => None,
-    };
-    json_ok(AgentSidecarPage {
-        sidecars: items,
-        next_cursor,
-        has_more,
-    })
+    page.validate()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    json_ok(page)
 }
 
 #[cfg(test)]

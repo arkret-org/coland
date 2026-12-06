@@ -630,7 +630,7 @@ async fn owned_provenance(
         EventKind::SelfAgentResume => {
             let body: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
                 serde_json::from_value(json!(status_event.payload)).map_err(invalid)?;
-            if body.transition != "resume" || body.previous_status != "paused" {
+            if body.transition != "resume" || body.expected_status != "paused" {
                 return Err(denied("owned status resume source differs"));
             }
             "active"

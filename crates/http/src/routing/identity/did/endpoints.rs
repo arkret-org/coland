@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 
-pub(crate) const IDENTITY_REGISTRY_OPERATION_BUNDLES: &[&str] = &[
-    arkret_wire::OperationBundleDescriptor::IDENTITY_REGISTRY_HTTP_CORE_V1,
-];
+pub(crate) const IDENTITY_REGISTRY_OPERATION_BUNDLES: &[&str] =
+    &[arkret_wire::OperationBundleDescriptor::IDENTITY_REGISTRY_HTTP_CORE_V1];
 
 #[salvo::oapi::endpoint(
     operation_id = "ak.root.identity.registry.read.describe",

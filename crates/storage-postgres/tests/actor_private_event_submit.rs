@@ -15,8 +15,7 @@ use arkret_wire::{
 };
 use coland_storage::{
     ActorPrivateEventEffect, ActorPrivateEventRefusal, ActorPrivateEventStore,
-    ActorPrivateEventSubmission, ActorPrivateEventSubmitResult, AgentDraftPendingIntentCommit,
-    AgentDraftPendingIntentRecord, AgentDraftPendingIntentState,
+    ActorPrivateEventSubmission, ActorPrivateEventSubmitResult,
 };
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{PgActorPrivateEventStore, PgPool};
@@ -85,7 +84,7 @@ fn push_route_payload(expected: u64, revoked: bool) -> serde_json::Value {
             "device_id": DEVICE,
             "push_route": ROUTE,
             "revoked": true,
-            "expected_server_commit_id": expected,
+            "expected_server_revision": expected,
         })
     } else {
         json!({
@@ -96,13 +95,23 @@ fn push_route_payload(expected: u64, revoked: bool) -> serde_json::Value {
             "push_gateway_id": GATEWAY,
             "encryption_key": "base64url-public-key",
             "capabilities": ["chat"],
-            "expected_server_commit_id": expected,
+            "expected_server_revision": expected,
         })
     }
 }
 
 fn push_route(expected: u64, revoked: bool, offset_ms: i64) -> ActorPrivateEventSubmission {
-    let payload = push_route_payload(expected, revoked);
+    push_route_named(expected, revoked, offset_ms, ROUTE)
+}
+
+fn push_route_named(
+    expected: u64,
+    revoked: bool,
+    offset_ms: i64,
+    route: &str,
+) -> ActorPrivateEventSubmission {
+    let mut payload = push_route_payload(expected, revoked);
+    payload["push_route"] = json!(route);
     let event = signed(
         EventKind::DevicePushRoute,
         &holder(),
@@ -114,6 +123,88 @@ fn push_route(expected: u64, revoked: bool, offset_ms: i64) -> ActorPrivateEvent
         holder(),
         ActorPrivateEventEffect::DevicePushRoute(serde_json::from_value(payload).unwrap()),
     )
+}
+
+#[tokio::test]
+async fn push_route_budget_serializes_distinct_routes_and_exact_replay_costs_nothing() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    seed_owner(&pool, &holder()).await;
+    let store = PgActorPrivateEventStore::new(pool.clone());
+    let mut tasks = Vec::new();
+    for index in 0..12 {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            let input = push_route_named(0, false, index + 1, &format!("route_{index}"));
+            let result = store.submit(&input).await.unwrap();
+            (input, result)
+        }));
+    }
+    let mut accepted_inputs = Vec::new();
+    for task in tasks {
+        let (input, result) = task.await.unwrap();
+        match result {
+            ActorPrivateEventSubmitResult::Accepted(_) => accepted_inputs.push(input),
+            ActorPrivateEventSubmitResult::Refused(
+                ActorPrivateEventRefusal::PushRouteRegistrationRateLimited,
+            ) => {}
+            other => panic!("unexpected admission: {other:?}"),
+        }
+    }
+    assert_eq!(accepted_inputs.len(), 8);
+    assert_eq!(count(&pool, "actor_private_events").await, 8);
+    assert_eq!(count(&pool, "device_push_routes").await, 8);
+    assert!(matches!(
+        store.submit(&accepted_inputs[0]).await.unwrap(),
+        ActorPrivateEventSubmitResult::Replayed(_)
+    ));
+    assert_eq!(count(&pool, "actor_private_events").await, 8);
+    for index in 0..8 {
+        accepted(
+            store
+                .submit(&push_route_named(
+                    0,
+                    false,
+                    60_020 + index,
+                    &format!("next_{index}"),
+                ))
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(count(&pool, "actor_private_events").await, 16);
+    assert_eq!(
+        refused(
+            store
+                .submit(&push_route_named(0, false, 120_040, "over_capacity"))
+                .await
+                .unwrap()
+        ),
+        ActorPrivateEventRefusal::PushRouteLimitExceeded
+    );
+    assert_eq!(count(&pool, "actor_private_events").await, 16);
+    assert_eq!(count(&pool, "device_push_routes").await, 16);
+    let ActorPrivateEventEffect::DevicePushRoute(payload) = &accepted_inputs[0].effect else {
+        unreachable!()
+    };
+    accepted(
+        store
+            .submit(&push_route_named(
+                1,
+                true,
+                120_041,
+                &payload.scope().push_route,
+            ))
+            .await
+            .unwrap(),
+    );
+    accepted(
+        store
+            .submit(&push_route_named(0, false, 120_042, "replacement"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(count(&pool, "actor_private_events").await, 18);
 }
 
 fn action_request(
@@ -169,67 +260,6 @@ fn reject(rejection_id: &str, request_id: &str, offset_ms: i64) -> ActorPrivateE
             payload: serde_json::from_value(payload).unwrap(),
             request_id: request_id.to_owned(),
         },
-    )
-}
-
-fn draft_propose(
-    draft_id: &str,
-    expires_in_ms: i64,
-    offset_ms: i64,
-) -> ActorPrivateEventSubmission {
-    let created_at = base_time() + chrono::Duration::milliseconds(offset_ms);
-    let expires_at = created_at + chrono::Duration::milliseconds(expires_in_ms);
-    let handoff = json!({
-        "scheme": "ak.hpke_x25519_aead_chacha20poly1305.v1",
-        "recipients": [{
-            "recipient_device_id": DEVICE,
-            "recipient_hpke_key_digest": format!("sha256:{}", "2".repeat(64)),
-            "enc": "A".repeat(43),
-            "ciphertext": "B".repeat(22),
-            "ciphertext_digest": format!("sha256:{}", "3".repeat(64)),
-        }],
-    });
-    let target = json!({"kind": "realm", "realm_id": "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"});
-    let payload = json!({
-        "draft_id": draft_id,
-        "agent_id": AGENT,
-        "controller_account_id": holder(),
-        "proposed_action": "ak.message.create",
-        "target": target,
-        "content_digest": format!("sha256:{}", "4".repeat(64)),
-        "content_handoff": handoff,
-        "expires_at": arkret_canonical::format_timestamp_canonical(expires_at),
-        "created_at": arkret_canonical::format_timestamp_canonical(created_at),
-    });
-    let event = signed(EventKind::AgentDraftPropose, &agent(), payload, offset_ms);
-    let canonical = digest(&event);
-    let record = AgentDraftPendingIntentRecord {
-        controller_account_id: holder(),
-        agent_id: DidCoreId::new(AGENT).unwrap(),
-        draft_id: draft_id.to_owned(),
-        proposed_action: "ak.message.create".to_owned(),
-        target,
-        content_digest: arkret_wire::Hash::new(format!("sha256:{}", "4".repeat(64))).unwrap(),
-        content_handoff: Some(handoff),
-        canonical_event_digest: arkret_wire::Hash::new(format!(
-            "sha256:{}",
-            canonical
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        ))
-        .unwrap(),
-        accepted_event_id: event.event_id.clone(),
-        expires_at,
-        created_at,
-        state: AgentDraftPendingIntentState::Available,
-        consumption: None,
-        expired_at: None,
-    };
-    submission(
-        event,
-        holder(),
-        ActorPrivateEventEffect::AgentDraftPropose(AgentDraftPendingIntentCommit { record }),
     )
 }
 
@@ -457,49 +487,6 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
     ));
     assert_eq!(count(&pool, "agent_action_rejections").await, 1);
     assert_eq!(count(&pool, "actor_private_events").await, 2);
-}
-
-#[tokio::test]
-async fn draft_proposal_creates_one_available_pending_intent_without_a_realm_commit() {
-    let database = TestDatabase::lease().await;
-    let pool = database.pool();
-    seed_owner(&pool, &holder()).await;
-    let store = PgActorPrivateEventStore::new(pool.clone());
-
-    let proposal = draft_propose("draft-1", 60_000, 1);
-    assert_eq!(
-        accepted(store.submit(&proposal).await.unwrap()),
-        ActorPrivateEventSubmitResponseBody::AgentDraftPropose {
-            accepted_event_id: proposal.event.event_id.clone(),
-        }
-    );
-    assert!(matches!(
-        store.submit(&proposal).await.unwrap(),
-        ActorPrivateEventSubmitResult::Replayed(_)
-    ));
-    let occupied = draft_propose("draft-1", 60_000, 2);
-    assert!(matches!(
-        refused(store.submit(&occupied).await.unwrap()),
-        ActorPrivateEventRefusal::DuplicateConflict(_)
-    ));
-    let mut expired = draft_propose("draft-2", 1, 3);
-    expired.accepted_at += chrono::Duration::seconds(1);
-    assert!(matches!(
-        refused(store.submit(&expired).await.unwrap()),
-        ActorPrivateEventRefusal::FailedPrecondition(_)
-    ));
-    assert_eq!(
-        text(
-            &pool,
-            "SELECT state||':'||accepted_event_id AS value FROM agent_draft_pending_intents"
-        )
-        .await,
-        format!("available:{}", proposal.event.event_id)
-    );
-    assert_eq!(count(&pool, "actor_private_events").await, 1);
-    // The proposal is Station-private: no Realm Event or RealmCommit exists.
-    assert_eq!(count(&pool, "realm_commits").await, 0);
-    assert_eq!(count(&pool, "canonical_events").await, 0);
 }
 
 #[tokio::test]

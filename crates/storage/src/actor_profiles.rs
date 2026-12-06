@@ -207,7 +207,7 @@ pub trait ActorProfileStore: Send + Sync {
     }
 
     /// Renew an already active key without the fresh-key pairing ceremony.
-    /// The current key material and immutable provision ceiling are checked
+    /// The current key material and current accepted key ceiling are checked
     /// under the same lock as the signed supersession basis and Commit.
     async fn admit_agent_same_key_renewal(
         &self,

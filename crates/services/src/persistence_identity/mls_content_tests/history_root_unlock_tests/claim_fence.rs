@@ -109,6 +109,7 @@ impl PreparedClaim {
     ) -> PersistenceResult<PeerKeyPackageClaimAttemptResult> {
         PgMlsKeyPackageStore { pool: pool.clone() }
             .try_claim_peer(PeerKeyPackageClaimAttempt {
+                welcome_queue_capacity: 10_000,
                 admission: with_command.then(|| self.admission.clone()),
                 applet_device_scope_guard: None,
                 keypackage_id: &self.row.id,

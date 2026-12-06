@@ -2140,6 +2140,7 @@ async fn consumed_sidecar_agent_scenario(
         assert!(matches!(
             packages
                 .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
+                welcome_queue_capacity: 10_000,
                 admission: Some(claim_admission.clone()),
                 applet_device_scope_guard: None,
                     keypackage_id: &package.keypackage_id,
@@ -5451,7 +5452,7 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
             realm_id: agent_genesis.event.realm_id.clone(),
         },
         ActorId::account(agent.clone()),
-        serde_json::json!({"transition":"pause","previous_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(now)}),
+        serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(now)}),
         now,
     );
     pause.executed_by = key_event.executed_by.clone();
@@ -7511,9 +7512,7 @@ async fn management_review_atomic_join_scenario(
         .await;
         attempt.self_producer_guard = Some(producer.clone());
         let batch = EventBatchCommitRequest {
-            audit_unit: None,
             event_approvals: Some(EventApprovalCommit {
-                carrier_binding: None,
                 management_current: Some(current.clone()),
                 event_id: attempt.authority_commit.event.event_id.clone(),
                 event_digest: arkret_canonical::canonical_sha256(&attempt.authority_commit.event)
@@ -7652,7 +7651,6 @@ async fn management_review_atomic_join_scenario(
         .await;
         attempt.self_producer_guard = Some(producer);
         let prepared = coland_storage::EventApprovalCommit {
-            carrier_binding: None,
             management_current: Some(current.clone()),
             event_id: attempt.authority_commit.event.event_id.clone(),
             event_digest: arkret_canonical::canonical_sha256(&attempt.authority_commit.event)
@@ -7661,7 +7659,6 @@ async fn management_review_atomic_join_scenario(
             methods: vec![vote],
         };
         let batch = EventBatchCommitRequest {
-            audit_unit: None,
             events: vec![attempt],
             event_approvals: Some(prepared),
             realm_organization_proof: None,
@@ -7694,10 +7691,8 @@ async fn management_review_atomic_join_scenario(
     .await;
     execution.self_producer_guard = Some(producer.clone());
     let batch = EventBatchCommitRequest {
-        audit_unit: None,
         events: vec![execution.clone()],
         event_approvals: Some(EventApprovalCommit {
-            carrier_binding: None,
             management_current: Some(current.clone()),
             event_id: original_event.event_id.clone(),
             event_digest: arkret_canonical::canonical_sha256(&original_event).unwrap(),
@@ -8017,9 +8012,7 @@ async fn management_review_atomic_join_scenario(
     .await;
     execution_public.self_producer_guard = Some(producer);
     let public_batch = EventBatchCommitRequest {
-        audit_unit: None,
         event_approvals: Some(EventApprovalCommit {
-            carrier_binding: None,
             management_current: Some(current.clone()),
             event_id: execution_public.authority_commit.event.event_id.clone(),
             event_digest: arkret_canonical::canonical_sha256(
@@ -12325,6 +12318,7 @@ async fn owned_consumer_queue_later_welcome(
     assert!(matches!(
         packages
             .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
+                welcome_queue_capacity: 10_000,
                 admission: None,
                 applet_device_scope_guard: None,
                 keypackage_id: &package.keypackage_id,

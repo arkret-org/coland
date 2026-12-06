@@ -75,7 +75,11 @@ pub(crate) async fn admit_account_data_set(
         crate::routing::append_audit_log(
             state,
             Some(&session.actor),
-            if payload.tombstone { "account_data.delete" } else { "account_data.set" },
+            if payload.tombstone {
+                "account_data.delete"
+            } else {
+                "account_data.set"
+            },
             serde_json::json!({"account_data_key": payload.key.as_str()}),
             "accepted",
         )

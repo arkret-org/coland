@@ -1348,7 +1348,6 @@ async fn postgres_queue_refuses_a_second_envelope_under_one_event_id() {
     let created_at =
         chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros()).unwrap();
     let batch = |event| EventBatchCommitRequest {
-        audit_unit: None,
         events: vec![event],
         realm_organization_proof: None,
         event_approvals: None,

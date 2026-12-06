@@ -273,7 +273,6 @@ pub struct RealmOrganizationProofCommit {
 
 #[derive(Clone, Debug)]
 pub struct EventBatchCommitRequest {
-    pub audit_unit: Option<crate::RegisteredAuditCommit>,
     pub events: Vec<EventCommitRequest>,
     pub realm_organization_proof: Option<RealmOrganizationProofCommit>,
     pub event_approvals: Option<crate::EventApprovalCommit>,
@@ -290,7 +289,6 @@ pub struct AppletAuthoringPreviewCommit {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EventCommitOutcome {
-    pub audit_outcome: Option<crate::RegisteredAuditOutcome>,
     pub event_inserted: bool,
     pub projections_inserted: usize,
     pub outbox_inserted: usize,

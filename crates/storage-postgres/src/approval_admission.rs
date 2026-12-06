@@ -164,15 +164,7 @@ fn validate_candidate_with_operation_digest<'a>(
             "approval history does not bind this accepting cut",
         ));
     }
-    let operation = prepared.carrier_binding.as_ref().map_or(
-        arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-        coland_storage::ApprovalCarrierBinding::operation,
-    );
-    let operation_digest = prepared
-        .carrier_binding
-        .as_ref()
-        .map(|binding| binding.request_digest())
-        .or(operation_digest);
+    let operation = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
     for method in &prepared.methods {
         let signature = &method.signature;
         let crypt_code = if matches!(
@@ -369,7 +361,6 @@ pub(crate) async fn approver_qualifies(
     facts: &OperationFacts,
     at: chrono::DateTime<chrono::Utc>,
     allow_owner: bool,
-    registered_pair: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
     let principal = arkret_wire::project_did_to_core_id(&vote.input.approver_did)
         .map_err(|e| error("schema_violation", e))?;
@@ -382,7 +373,6 @@ pub(crate) async fn approver_qualifies(
         facts,
         at,
         allow_owner,
-        registered_pair,
     )
     .await
 }
@@ -400,7 +390,6 @@ pub(crate) async fn qualify_principal(
     facts: &OperationFacts,
     at: chrono::DateTime<chrono::Utc>,
     allow_owner: bool,
-    registered_pair: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
     crate::boxed_future(|| {
         qualify_principal_or_actor(
@@ -414,7 +403,6 @@ pub(crate) async fn qualify_principal(
             at,
             allow_owner,
             None,
-            registered_pair,
         )
     })
     .await
@@ -442,7 +430,6 @@ pub(crate) async fn qualify_management_administrator(
         at,
         true,
         Some(actor),
-        false,
     )
     .await
 }
@@ -462,7 +449,6 @@ async fn qualify_principal_or_actor(
     at: chrono::DateTime<chrono::Utc>,
     allow_owner: bool,
     exact_actor: Option<&ActorId>,
-    registered_pair: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
     if event.is_some_and(|event| principal == event.actor_id.signing_principal_id()) {
         return Ok(None);
@@ -489,12 +475,6 @@ async fn qualify_principal_or_actor(
         if checks.iter().any(|check| match *check {
             "applet_managed_self_join" => rejects_managed_self_join_context(event, facts),
             "actor_eq_target_author" => facts.target_owner.as_ref() != Some(&actor),
-            "actor_ne_watcher_actor" => event
-                .and_then(|event| serde_json::to_value(&event.payload).ok())
-                .and_then(|p| p.get("watcher_actor_id").cloned())
-                .and_then(|v| serde_json::from_value::<ActorId>(v).ok())
-                .is_none_or(|watcher| event.is_none_or(|event| watcher == event.actor_id)),
-            "audit_pair_required" => !registered_pair,
             _ => true,
         }) {
             continue;
@@ -660,7 +640,6 @@ pub(crate) async fn require_list_wip(
             &facts,
             commit.committed_at,
             true,
-            false,
         )
         .await?
             && counted.insert(
@@ -749,12 +728,6 @@ pub(crate) async fn require_governance(
             facts,
             commit.committed_at,
             false,
-            prepared.is_some_and(|p| {
-                matches!(
-                    p.carrier_binding,
-                    Some(coland_storage::ApprovalCarrierBinding::AuditPair { .. })
-                )
-            }),
         )
         .await?
             && counted.insert(

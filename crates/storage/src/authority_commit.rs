@@ -1746,6 +1746,12 @@ pub struct AccountContentDeliveryInput {
         arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
         arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
     )>,
+    /// One fresh authenticated governor answer, bound to this local response.
+    pub governed_exact_read: Option<(
+        arkret_models_collaboration::exact_current_state::ExactCurrentStateReadRequestBody,
+        arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody,
+        CurrentRealmAuthority,
+    )>,
     pub watch_reads: Vec<(
         arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentRequestBody,
         arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody,
@@ -1757,12 +1763,7 @@ pub struct AccountContentDeliveryInput {
         arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentResponseBody,
         CurrentRealmAuthority,
     )>,
-    /// A fresh governing audited-read response or its durable local freeze.
-    pub audited_watch_read: Option<(
-        arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody,
-        arkret_models_collaboration::strand_watch_operations::WatchAuditReadResponseBody,
-        CurrentRealmAuthority,
-    )>,
+
     pub watch_delivery_device: Option<crate::DeviceRevocationGateSelector>,
     /// Authenticated exact private material, verified before entering delivery.
     pub realm_actor_material: Option<Box<(
@@ -2351,20 +2352,6 @@ pub trait AuthorityCommitStore: Send + Sync {
         at: chrono::DateTime<chrono::Utc>,
     ) -> PersistenceResult<bool>;
 
-    /// Store one verified committed replica with its held-stream continuity,
-    /// anchor state, hosted-member basis and projected typed current in one
-    /// transaction.
-    async fn install_committed_audit_pair(
-        &self,
-        _request: &arkret_models_collaboration::authority_commit::AuditPairedEventFederationSubmission,
-        _replicas: &[CommittedReplica; 2],
-    ) -> PersistenceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>
-    {
-        Err(PersistenceError::Conflict(
-            "revision_unavailable: atomic audit replication unavailable".to_owned(),
-        ))
-    }
-
     async fn install_committed_replica(
         &self,
         replica: &CommittedReplica,
@@ -2753,52 +2740,6 @@ pub trait AuthorityCommitStore: Send + Sync {
         submission: &arkret_models_collaboration::authority_commit::OrdinaryRealmBootstrapUnitSubmission,
         exact_request_body: &[u8],
     ) -> PersistenceResult<Option<Vec<arkret_wire::RealmCommit>>>;
-
-    async fn watch_audit_read_delivery_guard(
-        &self,
-        _request: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody,
-        _outcome: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadResponseBody,
-        _issuer: &arkret_wire::DidCoreId,
-        _expires_at: chrono::DateTime<chrono::Utc>,
-    ) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>> {
-        Err(PersistenceError::Conflict(
-            "revision_unavailable: governing audit delivery unavailable".to_owned(),
-        ))
-    }
-
-    async fn watch_audit_read_disclosure(
-        &self,
-        _request: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody,
-        _outcome: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadResponseBody,
-        _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<()> {
-        Err(PersistenceError::Conflict(
-            "revision_unavailable: audit disclosure unavailable".to_owned(),
-        ))
-    }
-
-    /// Freeze the complete origin unit before I/O; retain only a verified
-    /// original acknowledgement, never an independently accepted slot.
-    async fn retain_registered_pair_forward(
-        &self,
-        _request: &arkret_models_collaboration::authority_commit::AuditPairedEventUnitSubmission,
-        _outcome: Option<
-            &arkret_models_collaboration::authority_commit::AuditPairedEventAcceptanceOutcome,
-        >,
-    ) -> PersistenceResult<()> {
-        Err(PersistenceError::Conflict(
-            "revision_unavailable: registered forward archive unavailable".into(),
-        ))
-    }
-
-    async fn registered_audit_result(
-        &self,
-        _event_id: &arkret_wire::EventId,
-    ) -> PersistenceResult<Option<crate::RegisteredAuditResult>> {
-        Err(PersistenceError::Conflict(
-            "unsupported_feature: registered audit archive unavailable".to_owned(),
-        ))
-    }
 
     /// Install the entire registered ordinary Realm bootstrap in one DB
     /// transaction, including genesis authority, every Event/Commit and all
@@ -3208,6 +3149,18 @@ pub trait AuthorityCommitStore: Send + Sync {
     }
 
     /// Read the maximal-disclosure snapshot material from one consistent
+    async fn sidecar_views_for_controller(
+        &self,
+        _controller: &arkret_wire::AccountId,
+        _realm: Option<&arkret_wire::RealmId>,
+        _device: &arkret_wire::DeviceId,
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::AgentSidecarView>>
+    {
+        Err(crate::PersistenceError::Internal(
+            "Sidecar list cut is unavailable".into(),
+        ))
+    }
+
     async fn sidecar_access_cut(
         &self,
         _realm: &arkret_wire::RealmId,
@@ -3985,7 +3938,7 @@ mod mls_installation_tests {
         swapped_refs.public_blobs.swap(0, 1);
         assert!(validate_mls_installation(&event, &swapped_refs).is_err());
         let mut wrong_info = installed.clone();
-        wrong_info.public_blobs[0] = public_blob("6");
+        wrong_info.public_blobs[0] = public_blob(b"6");
         assert!(validate_mls_installation(&event, &wrong_info).is_err());
 
         let mut no_tree = installed.clone();

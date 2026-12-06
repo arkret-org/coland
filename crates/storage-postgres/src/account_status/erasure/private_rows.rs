@@ -311,11 +311,6 @@ mod owner_projection_tests {
                 agent.clone(),
             ),
             (
-                "ak.agent.draft.propose",
-                serde_json::json!({"controller_account_id":holder}),
-                agent.clone(),
-            ),
-            (
                 "ak.device.push_route",
                 serde_json::json!({"account_id":holder}),
                 agent.clone(),

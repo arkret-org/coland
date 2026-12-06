@@ -209,13 +209,20 @@ fn mal14_late_arriving_redaction_still_takes_effect() {
 }
 
 fn accepted_reaction(kind: arkret_wire::EventKind, position: u64) -> Operation {
-    let operation = make_operation(
-        kind,
+    let mut operation = make_operation(
+        &kind,
         "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
         serde_json::json!({
             "target_ref":"ak:message:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R", "key":"👍"
         }),
     );
+    operation.context.event_id = derived_event_id_at_seq(
+        &kind,
+        operation.realm_id.as_str(),
+        position,
+        &operation.payload,
+    );
+    operation.context.accepted_event_id = operation.context.event_id.clone();
     let source = arkret_wire::CommittedEventRef {
         event_id: operation.context.event_id.clone(),
         commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
@@ -518,4 +525,49 @@ fn redaction_by_message_id_hides_latest_revision() {
             .is_none()
     );
     assert!(state.redaction_cells.contains_key(&message_id));
+}
+
+#[test]
+fn moderator_reaction_removal_binds_full_actor_and_exact_active_add() {
+    let mut state = ProjectionState::new();
+    let hlc = ServerHlc::new("test");
+    let first = accepted_reaction(arkret_wire::EventKind::ReactionAdd, 1);
+    let mut foreign = accepted_reaction(arkret_wire::EventKind::ReactionAdd, 2);
+    let owner = first.context.sender.as_account_id().unwrap();
+    foreign.context.sender = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        owner.principal_id.clone(),
+        "ak:did_core:web:foreign.example".parse().unwrap(),
+    ));
+    state.apply(&first, &hlc);
+    state.apply(&foreign, &hlc);
+    let target = "ak:event:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R";
+    let moderator = account_actor("ak:did_core:web:moderator.example");
+    let remove = |position, expected: &arkret_wire::EventId| {
+        let mut operation = accepted_reaction(arkret_wire::EventKind::ReactionRemove, position);
+        operation.context.sender = moderator.clone();
+        operation.payload["reaction_actor_id"] = serde_json::json!(&first.context.sender);
+        operation.payload["expected_reaction_event_id"] = serde_json::json!(expected);
+        operation
+    };
+    assert!(matches!(
+        state.apply(&remove(3, &first.context.event_id), &hlc),
+        ProjectionEffect::ReactionChanged { active: false, .. }
+    ));
+    assert_eq!(state.reactions_for_event(target).len(), 1);
+    assert_eq!(
+        state.reactions_for_event(target)[0].actor_id,
+        foreign.context.sender
+    );
+    let fresh = accepted_reaction(arkret_wire::EventKind::ReactionAdd, 4);
+    state.apply(&fresh, &hlc);
+    assert_eq!(state.reactions_for_event(target).len(), 2);
+    assert!(
+        matches!(state.apply(&remove(5, &first.context.event_id), &hlc), ProjectionEffect::Rejected { reason } if reason == arkret_wire::ErrorCode::REVISION_STALE)
+    );
+    assert_eq!(state.reactions_for_event(target).len(), 2);
+    assert!(matches!(
+        state.apply(&remove(6, &fresh.context.event_id), &hlc),
+        ProjectionEffect::ReactionChanged { active: false, .. }
+    ));
+    assert_eq!(state.reactions_for_event(target).len(), 1);
 }

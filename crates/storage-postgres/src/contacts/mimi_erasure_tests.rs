@@ -62,7 +62,7 @@ async fn real_erasure_lock_waiter_cannot_recreate_deleted_mimi_decision_or_corre
     let original = correlation(&owner, &other, "original-service");
     store.put(&original).await.unwrap();
     let event=fixture.controller.history.event(EventKind::ConsentReplace,serde_json::json!({
-        "expected_current":{"state":"never_written"},"peer":{"kind":"actor","actor_id":ActorId::account(other.clone())},"permissions":[{"consent_scope":"voice_call"}]
+        "expected_commit_id":null,"peer":{"kind":"actor","actor_id":ActorId::account(other.clone())},"permissions":[{"consent_scope":"voice_call"}]
     }));
     let submission = EventAdmissionSubmission::new(event);
     let mut eraser = fixture.pool.get().await.unwrap();

@@ -992,7 +992,7 @@ impl CommittedAgent {
     async fn pause(&self) {
         let payload = arkret_models_collaboration::events_payloads::agent::AgentPausePayload {
             transition: "pause".to_owned(),
-            previous_status: "active".to_owned(),
+            expected_status: "active".to_owned(),
             status_changed_at: chrono::DateTime::from_timestamp_millis(
                 Utc::now().timestamp_millis(),
             )

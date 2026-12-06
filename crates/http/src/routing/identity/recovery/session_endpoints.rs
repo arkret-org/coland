@@ -419,8 +419,10 @@ async fn current_recovery_root_authority(
         .map_err(|e| AppError::internal(format!("principal authority lookup failed: {e}")))?
         .ok_or_else(|| recovery_proof_authority_error("accepted principal resolution missing"))?;
     if proof_submission && !authority.projection.did.as_str().starts_with("did:webvh:") {
-        return Err(AppError::conflict("this DID method has no native recovery verifier")
-            .with_wire_code("recovery_proof_kind_unimplemented"));
+        return Err(
+            AppError::conflict("this DID method has no native recovery verifier")
+                .with_wire_code("recovery_proof_kind_unimplemented"),
+        );
     }
     let pinned = state
         .dids()
@@ -896,10 +898,7 @@ fn recovery_grant_coordinates(
     operation_id = "ak.self.recovery_session.command.create",
     tags("identity")
 )]
-#[tracing::instrument(
-    skip_all,
-    fields(op = "ak.self.recovery_session.command.create.v1")
-)]
+#[tracing::instrument(skip_all, fields(op = "ak.self.recovery_session.command.create.v1"))]
 pub(super) async fn recovery_session_create(
     aa: AuthArgs,
     body: JsonBody<RecoverySessionCreateRequestBody>,
@@ -1206,10 +1205,7 @@ pub(super) async fn recovery_session_create(
     operation_id = "ak.self.recovery_session.resource.get",
     tags("identity")
 )]
-#[tracing::instrument(
-    skip_all,
-    fields(op = "ak.self.recovery_session.resource.get.v1")
-)]
+#[tracing::instrument(skip_all, fields(op = "ak.self.recovery_session.resource.get.v1"))]
 pub(super) async fn recovery_session_get(
     aa: AuthArgs,
     recovery_session_id: PathParam<String>,
@@ -1392,8 +1388,10 @@ async fn verify_device_quorum_recovery_proof(
                 .iter()
                 .any(|issuer| issuer.verification_method == signature.verification_method)
         {
-            return Err(AppError::conflict("quorum signer is not authorized by the recovery policy")
-                .with_wire_code("recovery_policy_device_unauthorized"));
+            return Err(AppError::conflict(
+                "quorum signer is not authorized by the recovery policy",
+            )
+            .with_wire_code("recovery_policy_device_unauthorized"));
         }
         let key = crate::jws_verify::resolve_principal_authorized_device_key_with_account_authority_async(
             signature.verification_method.as_str(), &account, &signature.device_id, state,

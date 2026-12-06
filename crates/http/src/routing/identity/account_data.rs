@@ -11,7 +11,7 @@
 //! and (where applicable) encryption.
 
 use arkret_models_identity::account::{
-    AccountDataEntry, AccountDataList, AccountDataRevisionProblemExtensions,
+    AccountDataEntry, AccountDataPage, AccountDataRevisionProblemExtensions,
 };
 use coland_http::error::AppError;
 use coland_services::identity::{AccountDataState, FindAgentControllerQuery, IdentityService};
@@ -39,10 +39,6 @@ struct AccountDataKeySpec {
 }
 
 const REGISTERED_ACCOUNT_DATA_KEY_PATTERNS: &[AccountDataKeySpec] = &[
-    AccountDataKeySpec {
-        account_data_key: arkret_wire::AccountDataKey::AGENT_DRAFT_V1,
-        controller_private: true,
-    },
     AccountDataKeySpec {
         account_data_key: arkret_wire::AccountDataKey::AGENT_SIDECAR_VIEW_STATE_V1,
         controller_private: true,
@@ -182,9 +178,7 @@ fn validate_private_account_data_content(
 pub(super) fn router() -> Router {
     Router::with_path("account-data")
         .get(list_account_data)
-        .push(
-            Router::with_path("{account_data_key}").get(get_account_data),
-        )
+        .push(Router::with_path("{account_data_key}").get(get_account_data))
 }
 
 fn validate_account_data_key(account_data_key: &str) -> Result<(), AppError> {
@@ -314,30 +308,42 @@ pub(crate) async fn submit_account_data(
 ) -> Result<arkret_wire::ActorPrivateEventSubmitResponseBody, AppError> {
     use arkret_models_collaboration::events_payloads::account_data::AccountDataSetPayload;
     let payload: AccountDataSetPayload = serde_json::from_value(
-        serde_json::to_value(&event.payload).map_err(|error| AppError::schema_violation(error.to_string()))?,
+        serde_json::to_value(&event.payload)
+            .map_err(|error| AppError::schema_violation(error.to_string()))?,
     )
     .map_err(|error| AppError::schema_violation(error.to_string()))?;
-    let owner = event.actor_id.as_account_id().ok_or_else(|| {
-        AppError::capability_denied("Account Data requires a holder Account")
-    })?;
+    let owner = event
+        .actor_id
+        .as_account_id()
+        .ok_or_else(|| AppError::capability_denied("Account Data requires a holder Account"))?;
     if owner.station_id != state.service_core_id() {
-        return Err(AppError::param_invalid("the actor-private owner AccountId belongs to another Station"));
+        return Err(AppError::param_invalid(
+            "the actor-private owner AccountId belongs to another Station",
+        ));
     }
     let actor = super::session_actor::session_actor_from_credential(state, session)?;
     validate_account_data_holder(event, &actor)?;
     let key = payload.key.as_str();
     validate_account_data_key(key)?;
     if is_service_internal_account_data_key(key) {
-        return Err(AppError::capability_denied("the Account Data key is service private"));
+        return Err(AppError::capability_denied(
+            "the Account Data key is service private",
+        ));
     }
     if is_station_cas_account_data_key(key) {
-        return Err(AppError::capability_denied("the Account Data key requires a Station writer"));
+        return Err(AppError::capability_denied(
+            "the Account Data key requires a Station writer",
+        ));
     }
     validate_registered_account_data_key(key)?;
     let descriptor = arkret_schema::account_data_pattern(key)
         .expect("registered holder Account Data key was validated");
-    if is_controller_private_account_data_key(key) && session_is_agent_context(state, session).await? {
-        return Err(AppError::capability_denied(format!("{key} is controller-private")));
+    if is_controller_private_account_data_key(key)
+        && session_is_agent_context(state, session).await?
+    {
+        return Err(AppError::capability_denied(format!(
+            "{key} is controller-private"
+        )));
     }
     if payload.tombstone && descriptor.deletion_mode != "physical_delete" {
         return Err(crate::app_error!(
@@ -348,7 +354,9 @@ pub(crate) async fn submit_account_data(
     }
     let action = if payload.tombstone { "delete" } else { "put" };
     if !descriptor.holder_self_operations.contains(&action) {
-        return Err(AppError::capability_denied(format!("holder {action} is forbidden for {key}")));
+        return Err(AppError::capability_denied(format!(
+            "holder {action} is forbidden for {key}"
+        )));
     }
 
     let content = if payload.tombstone {
@@ -358,20 +366,33 @@ pub(crate) async fn submit_account_data(
             (Some(value), None) => value.clone(),
             (None, Some(value)) => serde_json::to_value(value)
                 .map_err(|error| AppError::schema_violation(error.to_string()))?,
-            _ => return Err(AppError::schema_violation("Account Data requires one value")),
+            _ => {
+                return Err(AppError::schema_violation(
+                    "Account Data requires one value",
+                ));
+            }
         };
         validate_private_account_data_content_for_actor(&actor, key, &content)?;
-        if serde_json::to_vec(&content).map_or(usize::MAX, |bytes| bytes.len()) > MAX_PAYLOAD_BYTES {
-            return Err(crate::app_error!(PayloadTooLarge, "account_data payload exceeds 64 KiB"));
+        if serde_json::to_vec(&content).map_or(usize::MAX, |bytes| bytes.len()) > MAX_PAYLOAD_BYTES
+        {
+            return Err(crate::app_error!(
+                PayloadTooLarge,
+                "account_data payload exceeds 64 KiB"
+            ));
         }
         content
     };
 
     let revision = payload.expected_server_revision.checked_add(1);
     if let Some(revision) = revision {
-        match crate::state::admit_account_data_set(state, session, event, &payload, content, revision).await {
+        match crate::state::admit_account_data_set(
+            state, session, event, &payload, content, revision,
+        )
+        .await
+        {
             Ok(response) => return Ok(response),
-            Err(error) if error.conflict_code() == Some(coland_storage::ConflictCode::CasConflict) => {}
+            Err(error)
+                if error.conflict_code() == Some(coland_storage::ConflictCode::CasConflict) => {}
             Err(error) => return Err(crate::state::actor_private_refusal(error)),
         }
     }
@@ -443,33 +464,59 @@ async fn list_account_data(
     aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<AccountDataList> {
+) -> JsonResult<AccountDataPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
-    let account_key =
-        super::session_actor::session_actor_from_credential(state, &session)?.to_string();
-    // Same predicate as put/delete: agent grant marker OR Agent
-    // principal (non-disclosure list filtering).
+    let actor = super::session_actor::session_actor_from_credential(state, &session)?;
+    let owner = actor
+        .as_account_id()
+        .ok_or_else(|| AppError::unauthenticated("account-data list requires its Account"))?;
+    let account_key = actor.to_string();
     let agent_context = session_is_agent_context(state, &session).await?;
     if !agent_context && session.human_device_id().is_some() {
         crate::routing::consent_private::refresh_holder_effects(state, &session).await?;
     }
-    let entries = state
-        .account_data()
-        .entries_for_actor(&account_key)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .into_iter()
-        .filter(|record| {
-            !is_service_internal_account_data_key(&record.account_data_key)
-                && !(agent_context
-                    && is_controller_private_account_data_key(&record.account_data_key))
-        })
-        .map(entry_from)
-        .collect();
-    json_ok(AccountDataList {
-        account_data_entries: entries,
-    })
+    let page = crate::routing::frozen_self_list::page(
+        state,
+        req,
+        &session,
+        owner,
+        "ak.self.account_data.read.list.v1",
+        &agent_context,
+        100,
+        200,
+        &[],
+        || async {
+            let mut entries = state
+                .account_data()
+                .entries_for_actor(&account_key)
+                .await
+                .map_err(|error| AppError::internal(error.to_string()))?
+                .into_iter()
+                .filter(|record| {
+                    !is_service_internal_account_data_key(&record.account_data_key)
+                        && !(agent_context
+                            && is_controller_private_account_data_key(&record.account_data_key))
+                })
+                .map(entry_from)
+                .collect::<Vec<_>>();
+            entries.sort_by(|left, right| {
+                left.account_data_key
+                    .as_bytes()
+                    .cmp(right.account_data_key.as_bytes())
+            });
+            Ok(entries)
+        },
+        |account_data_entries, next_cursor, has_more| AccountDataPage {
+            account_data_entries,
+            next_cursor,
+            has_more,
+        },
+    )
+    .await?;
+    page.validate()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    json_ok(page)
 }
 
 /// Service-owned coordination rows share the AccountData storage primitive so

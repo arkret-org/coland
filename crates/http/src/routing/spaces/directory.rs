@@ -44,9 +44,8 @@ fn public_directory_entry(
 }
 
 const DIRECTORY_RESOURCE_KINDS: &[DirectoryResourceKind] = &[DirectoryResourceKind::Realm];
-pub(crate) const DIRECTORY_OPERATION_BUNDLES: &[&str] = &[
-    arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_PUBLIC_READ_V1,
-];
+pub(crate) const DIRECTORY_OPERATION_BUNDLES: &[&str] =
+    &[arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_PUBLIC_READ_V1];
 
 pub(crate) fn protocol_router() -> Router {
     Router::new()
@@ -111,9 +110,7 @@ mod tests {
         assert_eq!(DIRECTORY_RESOURCE_KINDS, &[DirectoryResourceKind::Realm]);
         assert_eq!(
             DIRECTORY_OPERATION_BUNDLES,
-            &[
-                "ak.operation_bundle.directory_service.public_read.v1",
-            ]
+            &["ak.operation_bundle.directory_service.public_read.v1",]
         );
     }
 

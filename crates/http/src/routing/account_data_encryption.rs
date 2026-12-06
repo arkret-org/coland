@@ -32,10 +32,8 @@ const SDK_VALIDATED_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[
 // participation selection is Account-Authority-owned storage addressed by
 // `(agent_id, target_scope)` through `ak.self.agent.participation.resource.*`,
 // not an account-data key (zh/models/private-objects.md §4.1).
-const AGENT_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] = &[
-    AccountDataKey::AGENT_DRAFT_V1,
-    AccountDataKey::AGENT_SIDECAR_VIEW_STATE_V1,
-];
+const AGENT_ENCRYPTED_ACCOUNT_DATA_PREFIXES: &[&str] =
+    &[AccountDataKey::AGENT_SIDECAR_VIEW_STATE_V1];
 
 const FORBIDDEN_PLAINTEXT_FIELDS: &[&str] = &[
     "body",
@@ -159,9 +157,7 @@ pub(crate) fn validate_encrypted_account_data_key(
         return arkret_models_collaboration::objects::productivity::validate_private_account_data_key(account_data_key)
             .map_err(|_| AccountDataEncryptionError::InvalidKeyPattern);
     }
-    if let Some(rest) = account_data_key.strip_prefix(AccountDataKey::AGENT_DRAFT_V1) {
-        return validate_agent_private_key_tail(rest);
-    }
+
     if let Some(rest) = account_data_key.strip_prefix(AccountDataKey::AGENT_SIDECAR_VIEW_STATE_V1) {
         return validate_sidecar_view_state_key_tail(rest);
     }
@@ -216,26 +212,6 @@ pub(crate) fn validate_encrypted_account_data_value_for_actor(
         return Err(AccountDataEncryptionError::InvalidEnvelopeMetadata);
     }
     Err(AccountDataEncryptionError::MissingEncryptedCarrier)
-}
-
-fn validate_agent_private_key_tail(rest: &str) -> Result<(), AccountDataEncryptionError> {
-    let tail = rest
-        .strip_prefix(':')
-        .filter(|tail| !tail.is_empty())
-        .ok_or(AccountDataEncryptionError::InvalidKeyPattern)?;
-    if tail
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
-    {
-        return Err(AccountDataEncryptionError::InvalidKeyPattern);
-    }
-    if let Some(actor_id) = tail.split(':').next()
-        && actor_id.starts_with("ak:did_core:")
-    {
-        arkret_identifiers::DidCoreId::new(actor_id.to_owned())
-            .map_err(|_| AccountDataEncryptionError::InvalidKeyPattern)?;
-    }
-    Ok(())
 }
 
 fn validate_sidecar_view_state_key_tail(rest: &str) -> Result<(), AccountDataEncryptionError> {

@@ -201,7 +201,6 @@ impl HostedAgentHistoryRead for HostedRead {
         }
         let clock = self.held.clock.as_ref().ok_or_else(denied)?;
         let restricted = !clock.key_scope.constraints.is_empty()
-            || !clock.provision_scope.constraints.is_empty()
             || clock.session_scope.as_ref().is_some_and(|(_, session)| {
                 !session.strand_ids.is_empty()
                     || !session.resources.strand_ids.is_empty()

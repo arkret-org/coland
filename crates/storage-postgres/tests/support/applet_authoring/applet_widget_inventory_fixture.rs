@@ -119,8 +119,8 @@ impl Fixture {
         .unwrap();
         let (status, preview) = self
             .admin_post(
-                "/_arkret/self/applets/install/preview",
-                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREVIEW_V1,
+                "/_arkret/self/applets/install/prepare",
+                arkret_wire::ServiceOperationId::SELF_APPLET_INSTALL_COMMAND_PREPARE_V1,
                 &preview_body,
                 None,
             )

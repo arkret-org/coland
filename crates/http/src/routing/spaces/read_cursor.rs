@@ -7,7 +7,7 @@
 //! protocol surface at `/_arkret/self/read-cursors*`.
 
 use arkret_models_collaboration::objects::read_receipts::{
-    ReadCursor, ReadCursorList, ReadMarkerResponseBody,
+    ReadCursor, ReadCursorPage, ReadMarkerResponseBody,
 };
 use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event, ReadCursorScope, ReadScopeKind};
 use coland_http::error::AppError;
@@ -39,7 +39,9 @@ pub(super) async fn submit_read_cursor(
         .cloned()
         .ok_or_else(|| AppError::capability_denied("a read cursor is owned by an Account"))?;
     if owner.station_id != state.service_core_id() {
-        return Err(AppError::param_invalid("the actor-private owner AccountId belongs to another Station"));
+        return Err(AppError::param_invalid(
+            "the actor-private owner AccountId belongs to another Station",
+        ));
     }
     let accepted_event_id = event.event_id.clone();
     let producer_guard = crate::state::verify_self_event_producer(state, session, &event)
@@ -75,7 +77,10 @@ pub(super) async fn submit_read_cursor(
         ReadCursorAdvanceOutcome::Replayed(marker) => marker,
         ReadCursorAdvanceOutcome::Refused(refusal) => return Err(advance_refusal(refusal)),
     };
-    Ok(ActorPrivateEventSubmitResponseBody::ReadCursorAdvance { accepted_event_id, marker })
+    Ok(ActorPrivateEventSubmitResponseBody::ReadCursorAdvance {
+        accepted_event_id,
+        marker,
+    })
 }
 
 /// Sibling devices observe a new winner as the `ak.read_cursor.update`
@@ -201,14 +206,16 @@ pub(super) async fn get_read_cursors(
     depot: &mut Depot,
     req: &mut Request,
     realm_id: QueryParam<String, false>,
-) -> JsonResult<ReadCursorList> {
+) -> JsonResult<ReadCursorPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     let Some(owner) = actor.as_account_id() else {
-        return json_ok(ReadCursorList {
+        return json_ok(ReadCursorPage {
             markers: Vec::new(),
+            next_cursor: None,
+            has_more: false,
         });
     };
     let realm_id = realm_id
@@ -219,12 +226,46 @@ pub(super) async fn get_read_cursors(
                 .map_err(|error| AppError::param_invalid(format!("realm_id: {error}")))
         })
         .transpose()?;
-    let markers = state
-        .persistence()
-        .read_cursor_winners(owner, realm_id.as_ref())
-        .await
+    let page = crate::routing::frozen_self_list::page(
+        state,
+        req,
+        &session,
+        owner,
+        "ak.self.read_cursor.read.list.v1",
+        &realm_id,
+        100,
+        200,
+        &["realm_id"],
+        || async {
+            let markers = state
+                .persistence()
+                .read_cursor_winners(owner, realm_id.as_ref())
+                .await
+                .map_err(|error| AppError::internal(error.to_string()))?;
+            let mut ordered = markers
+                .into_iter()
+                .map(|marker| {
+                    arkret_canonical::canonical_json_bytes(&(
+                        marker.realm_id.as_str(),
+                        &marker.read_scope,
+                    ))
+                    .map(|key| (key, marker))
+                    .map_err(|error| AppError::internal(error.to_string()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            ordered.sort_by(|left, right| left.0.cmp(&right.0));
+            Ok(ordered.into_iter().map(|(_, marker)| marker).collect())
+        },
+        |markers, next_cursor, has_more| ReadCursorPage {
+            markers,
+            next_cursor,
+            has_more,
+        },
+    )
+    .await?;
+    page.validate()
         .map_err(|error| AppError::internal(error.to_string()))?;
-    json_ok(ReadCursorList { markers })
+    json_ok(page)
 }
 
 fn validate_read_scope(scope: &ReadCursorScope) -> Result<(), AppError> {

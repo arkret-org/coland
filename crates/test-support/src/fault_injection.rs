@@ -672,9 +672,7 @@ impl coland_storage::MlsAgentStoreRegistry for FaultInjectingStore {
     fn agent_membership_cascades(&self) -> &dyn coland_storage::AgentMembershipCascadeStore {
         self.inner.agent_membership_cascades()
     }
-    fn agent_draft_pending_intents(&self) -> &dyn coland_storage::AgentDraftPendingIntentStore {
-        self.inner.agent_draft_pending_intents()
-    }
+
     fn sidecars(&self) -> &dyn coland_storage::SidecarStore {
         self.inner.sidecars()
     }

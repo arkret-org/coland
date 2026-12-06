@@ -1565,7 +1565,7 @@ async fn cross_station_configuration(
         .await
         .unwrap();
     let accept = account_station.admin_event(EventKind::InviteAccept, realm_scope.clone(), json!({
-        "invite_id":arkret_wire::InviteId::from_event_id(&invite.event_id),"previous_state":"pending",
+        "invite_id":arkret_wire::InviteId::from_event_id(&invite.event_id),"expected_state":"pending",
         "invitee_account_id":account_station.pcr.history.account
     }));
     let accept_body = json!(SelfAuthoritySubmitRequestBody::Event(

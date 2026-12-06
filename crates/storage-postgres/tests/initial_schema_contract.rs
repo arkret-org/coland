@@ -41,33 +41,6 @@ fn parent_membership_inputs_are_authoritative_current_states() {
 }
 
 #[test]
-fn agent_draft_pending_intent_is_a_separate_private_state_machine() {
-    assert!(INITIAL_UP.contains("CREATE TABLE public.agent_draft_pending_intents"));
-    assert!(
-        INITIAL_UP
-            .replace('\r', "")
-            .contains("PRIMARY KEY\n        (controller_account_key, agent_id, draft_id)")
-    );
-    assert!(INITIAL_UP.contains("state IN ('available', 'consumed', 'expired')"));
-    assert!(INITIAL_UP.contains("agent_draft_pending_intents_terminal_shape_check"));
-    assert!(INITIAL_UP.contains("state = 'available' AND content_handoff IS NOT NULL"));
-    assert!(INITIAL_UP.contains("state = 'consumed' AND content_handoff IS NULL"));
-    assert!(INITIAL_UP.contains("state = 'expired' AND content_handoff IS NULL"));
-    assert!(INITIAL_UP.contains("CREATE FUNCTION project_agent_draft_pending_intent()"));
-    assert!(INITIAL_UP.contains("CREATE TABLE account_global_channel_clocks"));
-    assert!(INITIAL_UP.contains("channel_position BIGINT NOT NULL"));
-    assert!(INITIAL_UP.contains("'agent_draft_pending_intents'"));
-    assert!(INITIAL_UP.contains("CREATE TRIGGER account_global_agent_draft_pending_intent"));
-    assert!(INITIAL_UP.contains("CREATE TRIGGER preserve_agent_draft_pending_intent_identity"));
-    assert!(INITIAL_DOWN.contains("DROP FUNCTION IF EXISTS project_agent_draft_pending_intent()"));
-    assert!(
-        INITIAL_DOWN.contains("DROP FUNCTION IF EXISTS reject_agent_draft_pending_intent_delete()")
-    );
-    assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS agent_draft_pending_intents CASCADE"));
-    assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS account_global_channel_clocks"));
-}
-
-#[test]
 fn actor_private_effects_share_one_exact_retry_ledger_outside_realm_history() {
     assert!(INITIAL_UP.contains("CREATE TABLE public.read_cursor_winners"));
     assert!(INITIAL_UP.contains(
@@ -198,7 +171,13 @@ fn security_rotation_persists_its_authorizing_device_at_creation() {
         .and_then(|tail| tail.split(");").next())
         .expect("security_transactions table");
     assert!(security_transactions.contains("authorizing_device_id text"));
-    assert!(security_transactions.contains("kind = 'recovery' AND authorizing_device_id IS NULL"));
+    let recovery_branch = security_transactions
+        .split("(kind = 'recovery' AND")
+        .nth(1)
+        .and_then(|tail| tail.split("OR (kind = 'security_rotation'").next())
+        .expect("recovery constraint branch");
+    assert!(recovery_branch.contains("authorizing_device_id IS NULL"));
+    assert!(recovery_branch.contains("canonical_request IS NOT NULL"));
     assert!(
         security_transactions
             .contains("kind = 'security_rotation' AND authorizing_device_id IS NOT NULL")
@@ -219,9 +198,9 @@ fn recovery_policy_uses_the_protocol_acceptance_basis_name_at_creation() {
 }
 
 #[test]
-fn actor_private_ledger_admits_only_the_six_actor_private_kinds() {
+fn actor_private_ledger_admits_only_the_five_actor_private_kinds() {
     assert!(INITIAL_UP.replace('\r', "").contains(
-        "kind IN ('ak.account_data.set', 'ak.agent.action_reject', 'ak.agent.action_request',\n            'ak.agent.draft.propose', 'ak.device.push_route', 'ak.read_cursor.advance')"
+        "kind IN ('ak.account_data.set', 'ak.agent.action_reject', 'ak.agent.action_request',\n            'ak.device.push_route', 'ak.read_cursor.advance')"
     ));
     assert!(!INITIAL_UP.contains("'ak.account.blocklist'"));
     assert!(INITIAL_UP.contains("WHERE e.kind='ak.account_data.set'"));

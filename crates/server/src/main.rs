@@ -138,8 +138,12 @@ fn main() -> anyhow::Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("a different rustls CryptoProvider was already installed"))?;
 
-    if raw_args.get(1).is_some_and(|command| command == "organization-pcr") {
-        // Loading the accepted runtime and its proof graph can exceed a platform's main-thread stack.
+    if raw_args
+        .get(1)
+        .is_some_and(|command| command == "organization-pcr")
+    {
+        // Loading the accepted runtime and its proof graph can exceed a platform's main-thread
+        // stack.
         return std::thread::Builder::new()
             .name("organization-pcr".to_owned())
             .stack_size(8 * 1024 * 1024)

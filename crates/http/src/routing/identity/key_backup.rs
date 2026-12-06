@@ -510,7 +510,10 @@ mod tests {
             backup_id: BackupId::new(BACKUP_ID.to_owned()).unwrap(),
             audience: arkret_wire::NonEmptyString::new("https://coland.test").unwrap(),
             service_id: DidCoreId::new("ak:did_core:web:coland.test".to_owned()).unwrap(),
-            request_id: arkret_wire::RequestId::new("ak:request:01964137-0000-7000-8000-000000000002").unwrap(),
+            request_id: arkret_wire::RequestId::new(
+                "ak:request:01964137-0000-7000-8000-000000000002",
+            )
+            .unwrap(),
             issued_at: "2026-08-01T00:00:00.000Z".parse().unwrap(),
             expires_at: "2026-08-01T00:05:00.000Z".parse().unwrap(),
         }

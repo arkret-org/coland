@@ -77,7 +77,6 @@ fn batch(
     proof: coland_storage::RealmOrganizationProofCommit,
 ) -> coland_storage::EventBatchCommitRequest {
     coland_storage::EventBatchCommitRequest {
-        audit_unit: None,
         events: vec![request],
         realm_organization_proof: Some(proof),
         event_approvals: None,
@@ -202,7 +201,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         arkret_wire::EventKind::InviteAccept,
         arkret_wire::ActorId::account(invitee.clone()),
         serde_json::json!({"invite_id":arkret_wire::InviteId::from_event_id(&invite.authority_commit.event.event_id),
-            "previous_state":"pending","invitee_account_id":invitee}),
+            "expected_state":"pending","invitee_account_id":invitee}),
         at,
     );
     let acceptance = ordinary_realm::source_request(&pool, acceptance).await;

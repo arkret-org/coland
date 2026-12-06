@@ -1557,7 +1557,6 @@ mls_state: None, welcomes: vec![], recipient_queue_capacity: 0 },
     let error = stores
         .unit_of_work
         .commit_event_batch(EventBatchCommitRequest {
-            audit_unit: None,
             events: batch,
             realm_organization_proof: None,
             event_approvals: None,
@@ -3361,6 +3360,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
         assert!(matches!(
             store
                 .try_claim_peer(PeerKeyPackageClaimAttempt {
+                    welcome_queue_capacity: 10_000,
                     admission: None,
                     applet_device_scope_guard: None,
                     keypackage_id: &keypackage.id,
@@ -3592,6 +3592,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     assert!(matches!(
         store
             .try_claim_peer(PeerKeyPackageClaimAttempt {
+                welcome_queue_capacity: 10_000,
                 admission: None,
                 applet_device_scope_guard: None,
                 keypackage_id: &keypackage.id,

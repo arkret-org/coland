@@ -64,6 +64,17 @@ pub(super) async fn issue(
     expires_at_ms: Option<i64>,
     session_id: Option<String>,
 ) -> Result<String, AppError> {
+    let (token, stored) = stage(context, position, expires_at_ms, session_id)?;
+    persist(state, &token, &stored).await?;
+    Ok(token)
+}
+
+pub(super) fn stage(
+    context: CursorBindingContext,
+    position: impl Serialize,
+    expires_at_ms: Option<i64>,
+    session_id: Option<String>,
+) -> Result<(String, coland_services::sync::CursorState), AppError> {
     let position =
         serde_json::to_value(position).map_err(|error| AppError::internal(error.to_string()))?;
     let (token, record) = match expires_at_ms {
@@ -84,14 +95,22 @@ pub(super) async fn issue(
         issued_at_ms: record.issued_at_ms,
         expires_at_ms: record.expires_at_ms,
     };
-    let cursor = CursorAuthority::decode_stream(&token).map_err(cursor_error)?;
-    check_revocation(state, &cursor, &stored).await?;
+    Ok((token, stored))
+}
+
+pub(super) async fn persist(
+    state: &AppState,
+    token: &str,
+    stored: &coland_services::sync::CursorState,
+) -> Result<(), AppError> {
+    let cursor = CursorAuthority::decode_stream(token).map_err(cursor_error)?;
+    check_revocation(state, &cursor, stored).await?;
     state
         .sync()
-        .upsert_cursor(&stored)
+        .upsert_cursor(stored)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
-    Ok(token)
+    Ok(())
 }
 
 async fn check_revocation(

@@ -843,7 +843,6 @@ fn commit_prepared_self_event_unit<'a>(
     {
         Box::pin(state.events().commit_accepted_event_batch(
             coland_services::events::CommitAcceptedEventBatchCommand {
-                audit_unit: None,
                 events: vec![*command],
                 realm_organization_proof,
                 event_approvals,

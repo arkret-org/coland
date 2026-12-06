@@ -1,6 +1,7 @@
 //! Current governing cut held through an Account content handoff.
 pub(crate) mod hosted_project;
 mod personal_sidecar;
+mod remote_exact;
 
 use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
 use arkret_wire::{AccountId, ActorId, CapabilityActionId, CommittedEventView, DidCoreId};
@@ -54,7 +55,6 @@ pub(crate) struct DeliveryClockProof {
     key_expiry: Option<chrono::DateTime<chrono::Utc>>,
     credential_expiry: Option<chrono::DateTime<chrono::Utc>>,
     key_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
-    provision_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
     session_scope: Option<(Vec<String>, arkret_models_identity::SessionGrantScope)>,
     scope_operations: Vec<(
         ActorId,
@@ -210,20 +210,7 @@ impl DeliveryClockProof {
                     at: now,
                     actions: &[action.as_str()],
                 };
-                [&self.provision_scope, &self.key_scope]
-                    .iter()
-                    .enumerate()
-                    .all(|(ceiling, scope)| {
-                        let allowed = crate::agent_management_admission::require_key_scope_content_ceiling(
-                            scope, &operation,
-                        )
-                        .is_ok();
-                        if !allowed {
-                            tracing::warn!(ceiling, action = action.as_str(), target_kind = ?target.kind,
-                                "owned content handoff ceiling is unavailable");
-                        }
-                        allowed
-                    })
+                crate::agent_management_admission::require_key_scope_content_ceiling(&self.key_scope, &operation).is_ok()
                     && self
                         .session_scope
                         .as_ref()
@@ -429,7 +416,7 @@ pub(crate) async fn lock_scope_evidence_owner(
     Ok(())
 }
 
-pub(crate) async fn provision_scope_in_connection(
+pub(crate) async fn authorizing_key_scope_in_connection(
     conn: &mut AsyncPgConnection,
     endpoint: &coland_storage::AgentEndpointGuard,
     evidence: &coland_storage::VerifiedAgentScopeEvidence,
@@ -619,7 +606,35 @@ pub(crate) async fn provision_scope_in_connection(
             "private disclosed scope differs from the immutable DID commitment",
         ));
     }
-    Ok(scope)
+    crate::authority_commit::check_agent_endpoint_current_in_connection(
+        conn,
+        &endpoint.pcr_realm_id,
+        &endpoint.agent_id,
+        &endpoint.authorization_ref,
+        &endpoint.verification_method,
+        chrono::Utc::now(),
+    )
+    .await?;
+    let current = crate::committed_disclosure::accepted_full_event_in_connection(
+        conn,
+        &endpoint.authorization_ref.event_id,
+    )
+    .await?
+    .ok_or_else(|| unavailable("current Agent key original is unavailable"))?;
+    let key =
+        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
+            &current.event,
+        )
+        .map_err(PersistenceError::database)?;
+    if !matches_source(&current, &endpoint.authorization_ref)
+        || key.agent_id != endpoint.agent_id
+        || key.verification_method != endpoint.verification_method
+    {
+        return Err(unavailable(
+            "current Agent key differs from its exact endpoint",
+        ));
+    }
+    Ok(key.agent_key_scope)
 }
 
 fn matches_source(
@@ -903,7 +918,7 @@ async fn acquire_realm_actor_material(
         || outcome.authority_ref != authority.authority_ref
         || input.applet_endpoint.is_some()
         || input.remote_watch_read.is_some()
-        || input.audited_watch_read.is_some()
+        || input.governed_exact_read.is_some()
         || !input.realms.is_empty()
         || !input.committed_events.is_empty()
         || !input.current_views.is_empty()
@@ -1086,7 +1101,7 @@ pub(crate) async fn private_agent_clock(
             serde_json::to_value(&source.event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(PersistenceError::database)?;
-    let provision_scope = Box::pin(provision_scope_in_connection(
+    let authorizing_scope = Box::pin(authorizing_key_scope_in_connection(
         conn, endpoint, evidence, station,
     ))
     .await?;
@@ -1094,8 +1109,7 @@ pub(crate) async fn private_agent_clock(
         checked_at: at,
         key_expiry: key.expires_at,
         credential_expiry: Some(expires_at),
-        key_scope: key.agent_key_scope,
-        provision_scope,
+        key_scope: authorizing_scope,
         session_scope: input.agent_session_scope.clone(),
         scope_operations: vec![(ActorId::account(account.clone()), target, facts, action)],
         accountability: Vec::new(),
@@ -1190,34 +1204,16 @@ async fn acquire_remote_watch_delivery(
     input: &coland_storage::AccountContentDeliveryInput,
 ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
     use diesel::sql_types::{BigInt, Jsonb};
-    let audited_selector;
-    let audited = input.audited_watch_read.as_ref();
-    let (request, outcome, authority) = match (&input.remote_watch_read, audited) {
-        (Some(watch), None) => (&watch.0, &watch.1, &watch.2),
-        (None, Some((request, outcome, authority))) => {
-            outcome
-                .validate_for_request(request, authority.generation)
-                .map_err(|error| unavailable(&error.to_string()))?;
-            if request.audit_submission.event.actor_id.as_account_id() != Some(account) {
-                return Err(PersistenceError::NotFound(
-                    "audited Watch caller differs".to_owned(),
-                ));
-            }
-            audited_selector = request.selector().map_err(PersistenceError::database)?;
-            (&audited_selector, &outcome.current, authority)
-        }
-        _ => {
-            return Err(unavailable(
-                "delivery needs exactly one current or audited Watch witness",
-            ));
-        }
-    };
+    let (request, outcome, authority) = input
+        .remote_watch_read
+        .as_ref()
+        .ok_or_else(|| unavailable("one exact self Watch witness is required"))?;
     let expires_at = input
         .credential_expires_at
         .ok_or_else(|| unavailable("remote Watch credential has no expiry"))?;
-    if (audited.is_none() && request.watcher_actor_id.as_account_id() != Some(account))
+    if (request.watcher_actor_id.as_account_id() != Some(account))
         || &account.station_id != station
-        || (audited.is_none() && authority.service_id == *station)
+        || (authority.service_id == *station)
         || authority.realm_id != request.realm_id
         || !input.realms.is_empty()
         || !input.watch_reads.is_empty()
@@ -1274,17 +1270,7 @@ async fn acquire_remote_watch_delivery(
             ));
         }
     }
-    if let Some((request, outcome, _)) = audited
-        && authority.service_id == *station
-    {
-        crate::registered_audit::read_visibility_in_connection(
-            held.connection(),
-            request,
-            station,
-            Some(outcome.audit_commit.governance_generation),
-        )
-        .await?;
-    }
+
     let actor = ActorId::account(account.clone());
     #[derive(QueryableByName)]
     struct LocalCurrent {
@@ -1349,7 +1335,7 @@ async fn acquire_remote_watch_delivery(
     let current = sql_query(format!("SELECT w.value,w.current_commit_id,w.current_stream_position,{watch_source} AS source_stream_ref FROM strand_watch_current_states w WHERE w.realm_id=$1 AND w.strand_id=$2 AND w.watcher_actor_id=$3 FOR SHARE OF w"))
         .bind::<Text,_>(request.realm_id.as_str()).bind::<Text,_>(request.strand_id.as_str()).bind::<Text,_>(request.watcher_actor_id.to_string())
         .get_result::<LocalCurrent>(held.connection()).await.optional().map_err(PersistenceError::database)?;
-    if let Some(current) = current.filter(|_| audited.is_none()) {
+    if let Some(current) = current {
         if current.source_stream_ref.as_ref()
             != Some(&serde_json::to_value(&head.stream_ref).map_err(PersistenceError::database)?)
         {
@@ -1393,11 +1379,7 @@ async fn acquire_remote_watch_delivery(
                 request.strand_id.clone(),
             ),
             facts,
-            action: if audited.is_some() {
-                CapabilityActionId::RealmNotificationAudit
-            } else {
-                CapabilityActionId::ObjectRead
-            },
+            action: CapabilityActionId::ObjectRead,
         },
         expires_at,
     )
@@ -1442,7 +1424,10 @@ pub(crate) async fn acquire(
             "capability_denied: stream delivery requires its exact native consumer".into(),
         ));
     }
-    if input.remote_watch_read.is_some() || input.audited_watch_read.is_some() {
+    if input.governed_exact_read.is_some() {
+        return Box::pin(remote_exact::acquire(pool, account, station, input)).await;
+    }
+    if input.remote_watch_read.is_some() {
         return Box::pin(acquire_remote_watch_delivery(pool, account, station, input)).await;
     }
     // Bound the nested admission future without changing the caller stack budget.
@@ -1493,7 +1478,7 @@ pub(crate) async fn acquire_native_message_reply_preparation(
         || !input.exact_reads.is_empty()
         || !input.watch_reads.is_empty()
         || input.remote_watch_read.is_some()
-        || input.audited_watch_read.is_some()
+        || input.governed_exact_read.is_some()
         || !input.blobs.is_empty()
         || !input.unresolved_content_realms.is_empty()
         || !input
@@ -3062,7 +3047,7 @@ async fn acquire_owned_delivery_guard(
         .qualified_agent_scope_evidence
         .as_ref()
         .ok_or_else(|| unavailable("Agent delivery has no qualified private scope custody"))?;
-    let provision_scope = Box::pin(provision_scope_in_connection(
+    let authorizing_scope = Box::pin(authorizing_key_scope_in_connection(
         guard.connection(),
         &endpoint,
         evidence,
@@ -3082,8 +3067,7 @@ async fn acquire_owned_delivery_guard(
         checked_at: at,
         key_expiry: key.expires_at,
         credential_expiry: input.credential_expires_at,
-        key_scope: key.agent_key_scope,
-        provision_scope,
+        key_scope: authorizing_scope,
         session_scope: input.agent_session_scope.clone(),
         scope_operations: blob_scope_operations,
         accountability: Vec::new(),
@@ -3346,34 +3330,4 @@ async fn acquire_owned_delivery_guard(
         ));
     }
     Ok(Some(guard))
-}
-
-/// Hold the governing authorization cut until a signed peer audit answer is serialized.
-pub(crate) async fn acquire_governor_audit_delivery(
-    pool: &crate::PgPool,
-    request: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody,
-    outcome: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadResponseBody,
-    issuer: &DidCoreId,
-    expires_at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<Box<dyn AccountContentDeliveryGuard>> {
-    outcome
-        .validate_for_request(request, outcome.audit_commit.governance_generation)
-        .map_err(PersistenceError::database)?;
-    let mut held = Box::new(DeliveryGuard {
-        connection: Some(crate::pg_conn(pool).await?),
-        runtime: tokio::runtime::Handle::current(),
-        clock: None,
-    });
-    sql_query("BEGIN")
-        .execute(held.connection())
-        .await
-        .map_err(PersistenceError::database)?;
-    crate::registered_audit::read_visibility_in_connection(
-        held.connection(),
-        request,
-        issuer,
-        Some(outcome.audit_commit.governance_generation),
-    )
-    .await?;
-    Ok(Box::new(RemoteWatchGuard { held, expires_at }))
 }

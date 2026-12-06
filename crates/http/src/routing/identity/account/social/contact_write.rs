@@ -1047,7 +1047,9 @@ async fn reservation_for_commit(
         return Err(AppError::conflict("Contact reservation binding mismatch"));
     }
     if reservation.idempotency_key == body.idempotency_key {
-        return Err(AppError::conflict("Contact commit requires its own idempotency key"));
+        return Err(AppError::conflict(
+            "Contact commit requires its own idempotency key",
+        ));
     }
     validate_signed_event(&body.signed_event, &reservation.event_draft)?;
     Ok(reservation)

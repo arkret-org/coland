@@ -34,7 +34,7 @@ async fn account_read(
 }
 
 pub(super) async fn account_reads(fixture: &Fixture) {
-    use arkret_models_collaboration::consent_operations::ConsentList;
+    use arkret_models_collaboration::consent_operations::ConsentPage;
     use arkret_models_identity::actor_profile_operations::{
         ActorProfileResolveRequestBody, ActorProfileResolveResponseBody,
     };
@@ -197,7 +197,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     let payload: arkret_models_collaboration::events_payloads::ConsentReplacePayload =
         serde_json::from_value(json!({
             "peer":{"kind":"actor","actor_id":ActorId::account(peer.history.account.clone())},
-            "expected_current":{"state":"never_written"},"permissions":[{"consent_scope":"invite"}]
+            "expected_commit_id":null,"permissions":[{"consent_scope":"invite"}]
         }))
         .unwrap();
     let mut event = fixture.admin_event(
@@ -244,7 +244,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         None,
     )
     .await;
-    let list: ConsentList = serde_json::from_value(value.clone()).unwrap();
+    let list: ConsentPage = serde_json::from_value(value.clone()).unwrap();
     list.validate().unwrap();
     let [consent] = list.consents.as_slice() else {
         panic!("expected one Consent summary")

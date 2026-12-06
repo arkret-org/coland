@@ -48,15 +48,42 @@ fn corrupt(detail: impl std::fmt::Display) -> PersistenceError {
 /// `schema_violation` in v1 core).
 fn reaction_payload(
     event: &arkret_wire::Event,
-) -> PersistenceResult<(ReactionPayload, arkret_wire::MessageId)> {
-    let payload: ReactionPayload = serde_json::from_value(
-        serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-    )
-    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+) -> PersistenceResult<(
+    ReactionPayload,
+    arkret_wire::MessageId,
+    Option<(arkret_wire::ActorId, arkret_wire::EventId)>,
+)> {
+    let (payload, removal) = if event.kind == arkret_wire::EventKind::ReactionRemove {
+        let remove: arkret_models_collaboration::events_payloads::reaction::ReactionRemovePayload =
+            serde_json::from_value(
+                serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        let removal = remove
+            .reaction_actor_id
+            .zip(remove.expected_reaction_event_id);
+        (
+            ReactionPayload {
+                target_ref: remove.target_ref,
+                key: remove.key,
+                annotation: remove.annotation,
+                encrypted_payload: remove.encrypted_payload,
+            },
+            removal,
+        )
+    } else {
+        (
+            serde_json::from_value(
+                serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?,
+            None,
+        )
+    };
     let message_id = arkret_wire::MessageId::new(payload.target_ref.as_str()).map_err(|_| {
         PersistenceError::SchemaViolation("a v1 core reaction targets an ak:message:".to_owned())
     })?;
-    Ok((payload, message_id))
+    Ok((payload, message_id, removal))
 }
 
 /// Admit one reaction at the governing Station's accepting cut.
@@ -227,7 +254,7 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
             "reaction differs from its accepting source stream",
         ));
     }
-    let (payload, message_id) = reaction_payload(event)?;
+    let (payload, message_id, removal) = reaction_payload(event)?;
     if authorize {
         admit_reaction_in_connection(conn, event, commit, &message_id, prepared).await?;
     } else {
@@ -340,7 +367,20 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
         }
     };
     let mut entries = set.into_entries();
-    entries.retain(|entry| entry.actor_id != event.actor_id || entry.key != payload.key);
+    let reaction_actor = removal.as_ref().map_or(&event.actor_id, |(actor, _)| actor);
+    if let Some((_, expected)) = &removal {
+        if !entries.iter().any(|entry| {
+            &entry.actor_id == reaction_actor
+                && entry.key == payload.key
+                && &entry.source.event_id == expected
+        }) {
+            return Err(PersistenceError::Conflict(format!(
+                "{}: the exact active reaction author/key/source changed",
+                ConflictCode::RevisionStale
+            )));
+        }
+    }
+    entries.retain(|entry| &entry.actor_id != reaction_actor || entry.key != payload.key);
     if event.kind == arkret_wire::EventKind::ReactionAdd {
         entries.push(ReactionCurrentEntry {
             actor_id: event.actor_id.clone(),

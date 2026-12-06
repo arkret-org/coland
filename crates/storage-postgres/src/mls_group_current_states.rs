@@ -1657,6 +1657,20 @@ pub(crate) async fn require_mls_send_gate_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<()> {
+    if event.kind == EventKind::ReactionRemove {
+        let removal = event
+            .as_reaction_remove()
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        if removal.reaction_actor_id.is_some() {
+            removal
+                .validate()
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            // This exact-source control carries no MLS application plaintext
+            // or ciphertext. Its writer still checks the current scope,
+            // visibility, independent moderation grant and active Add atomically.
+            return Ok(());
+        }
+    }
     let registered = event
         .event_content_envelopes()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?

@@ -398,7 +398,7 @@ impl GovernedRealm {
             serde_json::json!({
                 "invite_id": invite_id,
                 "invitee_account_id": invitee,
-                "previous_state": "pending",
+                "expected_state": "pending",
                 "target_state": "revoked",
             }),
             at(),

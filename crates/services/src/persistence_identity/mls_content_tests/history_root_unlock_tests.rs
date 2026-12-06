@@ -136,7 +136,8 @@ pub(super) async fn exercise(
         ciphertext_digest: package.ciphertext_digest.clone(),
         audience: arkret_wire::NonEmptyString::new("https://backup-test.example").unwrap(),
         service_id: reader.account_id.station_id.clone(),
-        request_id: random(),
+        request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
+            .unwrap(),
         issued_at: now,
         expires_at: now + chrono::Duration::seconds(300),
         subject_actor_id: None,
@@ -294,7 +295,8 @@ pub(super) async fn exercise(
     );
     let mut new_challenge = challenge;
     new_challenge.requesting_device_id = new_reader.device_id.clone();
-    new_challenge.request_id = random();
+    new_challenge.request_id =
+        arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7())).unwrap();
     new_challenge.challenge_id = random();
     new_challenge.challenge = random();
 
@@ -325,7 +327,8 @@ pub(super) async fn exercise(
         fresh.challenge_id = random();
         fresh.challenge = random();
 
-        fresh.request_id = random();
+        fresh.request_id =
+            arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7())).unwrap();
         fresh.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         fresh.expires_at = fresh.issued_at + chrono::Duration::seconds(300);
         let issued = store
@@ -474,7 +477,8 @@ pub(super) async fn exercise(
     history_material::exercise(pool, &replacement_reader, &reader, genesis).await;
     let mut replacement_challenge = new_challenge;
     replacement_challenge.requesting_device_id = replacement;
-    replacement_challenge.request_id = random();
+    replacement_challenge.request_id =
+        arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7())).unwrap();
     replacement_challenge.challenge_id = random();
     replacement_challenge.challenge = random();
 

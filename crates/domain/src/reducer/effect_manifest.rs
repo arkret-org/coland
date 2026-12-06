@@ -29,13 +29,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         reducer_input: false,
         slot: CacheSlot::FailClosed,
     },
-    EffectRegistration {
-        kind: arkret_wire::CapabilityActionId::AGENT_DRAFT_PROPOSE,
-        owner: EventEffectOwnership::PrivateServiceEffect,
-        scope: EventWireScope::ActorPrivateEvent,
-        reducer_input: false,
-        slot: CacheSlot::FailClosed,
-    },
+
     EffectRegistration {
         kind: arkret_wire::event_kind_str::AGENT_INTERACTION_SET,
         owner: EventEffectOwnership::TypedStateWriter,

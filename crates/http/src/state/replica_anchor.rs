@@ -1668,61 +1668,22 @@ async fn fill_to_head(
         let mut index = 0;
         while index < page.committed_events.len() {
             let item = &page.committed_events[index];
-            if is_pair_business(item)? {
-                let boundary;
-                let pair_page = if index + 1 == page.committed_events.len() {
-                    // Never persist the first half at a page boundary. The
-                    // next authorized scan starts at the same held prefix.
-                    let request = StreamScanRequestBody {
-                        realm_id: realm_id.clone(),
-                        stream_ref: realm_stream.clone(),
-                        direction: StreamScanDirection::After(Some(held.stream_position)),
-                        limit: 2,
-                    };
-                    let body =
-                        post_peer(state, governance, SCAN_PATH, &request, SCAN_MAX_BYTES).await?;
-                    boundary = serde_json::from_slice::<
-                        arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody,
-                    >(&body)
-                    .map_err(temporary)?;
-                    boundary.validate_for_request(&request).map_err(temporary)?;
-                    verify_scanned_page(state, realm_id, located, &held, &boundary).await?;
-                    require_scanned_snapshot_target(&boundary, target)?;
-                    if boundary.committed_events.first() != Some(item) {
-                        return Err("revision_unavailable: paired scan boundary changed".into());
-                    }
-                    (&boundary, 0)
-                } else {
-                    (&page, index)
-                };
-                held = store_scanned_pair(
-                    state,
-                    realm_id,
-                    anchored,
-                    located,
-                    &held,
-                    pair_page.0,
-                    pair_page.1,
-                )
-                .await?;
-                index += 2;
-            } else {
-                let fact = scan_fact(&page, item.commit());
-                store_scanned(
-                    state,
-                    realm_id,
-                    anchored,
-                    located,
-                    &held,
-                    item,
-                    ScannedItemEvidence {
-                        producer_signer_fact: fact,
-                    },
-                )
-                .await?;
-                held = item.commit().clone();
-                index += 1;
-            }
+
+            let fact = scan_fact(&page, item.commit());
+            store_scanned(
+                state,
+                realm_id,
+                anchored,
+                located,
+                &held,
+                item,
+                ScannedItemEvidence {
+                    producer_signer_fact: fact,
+                },
+            )
+            .await?;
+            held = item.commit().clone();
+            index += 1;
         }
         // Fold the complete authenticated page, including any observed
         // revocation after the target, before rechecking Account disclosure.
@@ -1750,9 +1711,6 @@ fn require_scanned_snapshot_target(
         if commit.stream_position == target.stream_position {
             if commit.commit_id != target.commit_id {
                 return Err("the peer scan conflicts with the signed Snapshot head".into());
-            }
-            if is_pair_business(item)? {
-                return Err("the signed Snapshot head bisects a registered atomic pair".into());
             }
         }
     }
@@ -2446,133 +2404,6 @@ fn scan_fact<'a>(
         .map(|entry| &entry.producer_signer_fact)
 }
 
-fn is_pair_business(item: &CommittedEventView) -> Result<bool, String> {
-    match item {
-        CommittedEventView::Full(full)
-            if full.event.kind != arkret_wire::EventKind::AuditAccessed =>
-        {
-            arkret_models_collaboration::authority_commit::is_audit_paired_event_slot(&full.event)
-                .map_err(temporary)
-        }
-        _ => Ok(false),
-    }
-}
-
-async fn store_scanned_pair(
-    state: &AppState,
-    realm_id: &RealmId,
-    anchored: &CommitStreamHead,
-    located: &mut LocatedRealmAuthority,
-    held: &RealmCommit,
-    page: &arkret_models_collaboration::authority_commit::PeerStreamScanResponseBody,
-    index: usize,
-) -> Result<RealmCommit, String> {
-    use arkret_models_collaboration::authority_commit::{
-        AuditPairedEventFederationSubmission, AuditPairedEventUnitKind, CommittedEventSubmission,
-    };
-    let items = page
-        .committed_events
-        .get(index..index + 2)
-        .ok_or("revision_unavailable: paired scan has no complete successor")?;
-    if let [
-        CommittedEventView::Full(business),
-        CommittedEventView::Full(audit),
-    ] = items
-    {
-        let source = AuditPairedEventFederationSubmission {
-            unit_kind: AuditPairedEventUnitKind::AuditPairedEvent,
-            committed_events: [business, audit].map(|full| CommittedEventSubmission {
-                join_admission_receipt_digest: None,
-                event_submission: arkret_wire::EventAdmissionSubmission::new(full.event.clone()),
-                source_commit: full.commit.clone(),
-                genesis_event_ref: None,
-                welcomes: None,
-                producer_signer_fact: scan_fact(page, &full.commit).cloned(),
-            }),
-        };
-        source.validate().map_err(temporary)?;
-        let mut previous = held;
-        let mut replicas = Vec::with_capacity(2);
-        for slot in &source.committed_events {
-            ensure_historical_method_key(state, located, &slot.source_commit.signature).await?;
-            verify_committed_event_receipt_with_source(
-                state.persistence(),
-                &slot.event_submission.event,
-                &slot.source_commit,
-                CommitContinuity::After(previous),
-                &located.authority,
-                &located.keys,
-                &state.service_core_id(),
-                state.projections().realm_digest_suite(realm_id.as_str()),
-                slot.producer_signer_fact.as_ref(),
-            )
-            .await
-            .map_err(temporary)?;
-            replicas.push(CommittedReplica {
-                join_admission_receipt_digest: None,
-                local_service_id: state.service_core_id(),
-                authority: located.current_authority(),
-                historical_commit: (slot.source_commit.governance_generation
-                    < located.authority.current_generation())
-                .then(|| {
-                    located
-                        .authority
-                        .verify_historical_commit(&slot.source_commit, &located.keys)
-                })
-                .transpose()
-                .map_err(temporary)?,
-                event: slot.event_submission.event.clone(),
-                commit: slot.source_commit.clone(),
-                producer_signer_fact: slot.producer_signer_fact.clone(),
-                genesis_event_ref: None,
-                role: CommittedReplicaRole::HeldStream,
-                received_at: crate::wire::now(),
-                welcomes: Vec::new(),
-            });
-            previous = &slot.source_commit;
-        }
-        let replicas: [CommittedReplica; 2] = replicas
-            .try_into()
-            .map_err(|_| "paired scan omitted a replica")?;
-        let status = state
-            .authority_commits()
-            .install_committed_audit_pair(&source, &replicas)
-            .await
-            .map_err(temporary)?;
-        if status
-            == arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus::Committed
-        {
-            for slot in &source.committed_events {
-                if slot.source_commit.stream_position > anchored.stream_position {
-                    crate::routing::events::notify::dispatch_committed_event_notifications(
-                        state,
-                        &slot.event_submission.event,
-                    )
-                    .await;
-                }
-            }
-        }
-    } else {
-        let mut previous = held.clone();
-        for item in items {
-            store_scanned(
-                state,
-                realm_id,
-                anchored,
-                located,
-                &previous,
-                item,
-                ScannedItemEvidence {
-                    producer_signer_fact: scan_fact(page, item.commit()),
-                },
-            )
-            .await?;
-            previous = item.commit().clone();
-        }
-    }
-    Ok(items[1].commit().clone())
-}
-
 struct ScannedItemEvidence<'a> {
     producer_signer_fact:
         Option<&'a arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
@@ -2665,33 +2496,7 @@ async fn store_scanned(
             )
             .await
             .map_err(temporary)?;
-            if arkret_models_collaboration::authority_commit::is_audit_paired_event_slot(
-                &view.event,
-            )
-            .map_err(temporary)?
-            {
-                // A Full fragment still proves only continuity until the
-                // complete authorized pair is available. No business current
-                // or canonical Event is installed from this fragment.
-                commits
-                    .install_committed_chain_node(&CommittedChainNode {
-                        local_service_id: state.service_core_id(),
-                        authority: located.current_authority(),
-                        historical_commit: (commit.governance_generation
-                            < located.authority.current_generation())
-                        .then(|| {
-                            located
-                                .authority
-                                .verify_historical_commit(commit, &located.keys)
-                        })
-                        .transpose()
-                        .map_err(temporary)?,
-                        commit: commit.clone(),
-                    })
-                    .await
-                    .map_err(temporary)?;
-                return Ok(());
-            }
+
             let outcome = commits
                 .install_committed_replica(&CommittedReplica {
                     join_admission_receipt_digest: None,

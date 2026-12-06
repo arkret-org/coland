@@ -12,7 +12,7 @@
 //!
 //! `ak.invite.create` opens all three, `ak.invite.cancel`, every terminal
 //! `ak.invite.revoke` and `ak.invite.accept` move the register by exact
-//! `previous_state` CAS and release the slot. Acceptance also decides the
+//! `expected_state` CAS and release the slot. Acceptance also decides the
 //! accepting actor's `leave -> join` edge, whose `member_state` row the
 //! membership writer installs in the same transaction. Every refusal leaves zero writes because the
 //! caller rolls the whole transaction back. Authorization is decided by the same-cut
@@ -21,8 +21,8 @@
 
 use arkret_models_collaboration::governance::membership_invite::{
     InviteAcceptPayload, InviteCancelPayload, InviteCancelTargetState, InviteCreatePayload,
-    InviteDirectedInviteeValue, InviteLiveTargetOccupant, InviteLiveTargetValue,
-    InvitePreviousState, InviteRevokePayload, InviteRevokeTargetState,
+    InviteDirectedInviteeValue, InviteExpectedState, InviteLiveTargetOccupant,
+    InviteLiveTargetValue, InviteRevokePayload, InviteRevokeTargetState,
     validate_invite_create_wire_keys,
 };
 use arkret_wire::{AccountId, ActorId, EventKind, InviteId, InviteState};
@@ -301,6 +301,11 @@ async fn release_live_target(
     let key = live_target_key(invitee)?;
     let occupant = locked_live_target(conn, realm_id, &key).await?;
     if occupant.map(|occupant| occupant.create_event_id) != Some(invite_id.event_id()) {
+        let prior = accepted_invite_create(conn, realm_id, &invite_id.event_id()).await?;
+        if &prior.invitee_account_id == invitee && commit.committed_at >= prior.expires_at {
+            // An expired predecessor cannot clear a later invite's slot.
+            return Ok(());
+        }
         return Err(coded(
             ConflictCode::ReducerProjectionFailed,
             "a live directed Invite does not occupy its own live-target slot",
@@ -310,7 +315,7 @@ async fn release_live_target(
 }
 
 /// `terminal_states` refuse every later transition; otherwise the declared
-/// `previous_state` must equal the frozen register exactly.
+/// `expected_state` must equal the frozen register exactly.
 fn require_transition_from(stored: InviteState, declared: InviteState) -> PersistenceResult<()> {
     if stored.is_terminal() {
         return Err(coded(
@@ -322,13 +327,28 @@ fn require_transition_from(stored: InviteState, declared: InviteState) -> Persis
         return Err(coded(
             ConflictCode::FailedPrecondition,
             format!(
-                "previous_state {} does not match the current invite_lifecycle {}",
+                "expected_state {} does not match the current invite_lifecycle {}",
                 declared.as_str(),
                 stored.as_str()
             ),
         ));
     }
     Ok(())
+}
+
+async fn accepted_invite_create(
+    conn: &mut AsyncPgConnection,
+    realm: &str,
+    event_id: &arkret_wire::EventId,
+) -> PersistenceResult<InviteCreatePayload> {
+    let source = diesel::sql_query("SELECT e.envelope FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.invite.create' AND e.state='committed'")
+        .bind::<diesel::sql_types::Binary,_>(event_id.token_bytes().to_vec()).bind::<Text,_>(realm)
+        .get_result::<EnvelopeRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let source: arkret_wire::Event = serde_json::from_value(source.envelope).map_err(corrupt)?;
+    if source.event_id != *event_id {
+        return Err(corrupt("Invite slot does not match its accepted creation"));
+    }
+    typed_payload(&source)
 }
 
 async fn commit_invite_create(
@@ -349,10 +369,19 @@ async fn commit_invite_create(
     let invite_id = InviteId::from_event_id(&event.event_id);
     let key = live_target_key(&payload.invitee_account_id)?;
     if let Some(occupant) = locked_live_target(conn, realm_id, &key).await? {
-        return Err(coded(
-            ConflictCode::InviteLiveTargetOccupied,
-            occupant.create_event_id,
-        ));
+        let prior = accepted_invite_create(conn, realm_id, &occupant.create_event_id).await?;
+        if prior.invitee_account_id != payload.invitee_account_id {
+            return Err(corrupt(
+                "Invite slot target differs from its accepted creation",
+            ));
+        }
+        if commit.committed_at < prior.expires_at {
+            return Err(coded(
+                ConflictCode::InviteLiveTargetOccupied,
+                occupant.create_event_id,
+            ));
+        }
+        // Expiry permits this atomic replacement; it does not rewrite the old lifecycle.
     }
     let inserted = upsert(
         conn,
@@ -419,8 +448,8 @@ async fn commit_invite_revoke(
         .ok_or_else(|| PersistenceError::NotFound("invite not found".to_owned()))?;
     require_transition_from(
         stored,
-        match payload.previous_state {
-            InvitePreviousState::Pending => InviteState::Pending,
+        match payload.expected_state {
+            InviteExpectedState::Pending => InviteState::Pending,
         },
     )?;
     let target = match payload.target_state {
@@ -520,8 +549,8 @@ async fn commit_invite_cancel(
     }
     require_transition_from(
         stored,
-        match payload.previous_state {
-            InvitePreviousState::Pending => InviteState::Pending,
+        match payload.expected_state {
+            InviteExpectedState::Pending => InviteState::Pending,
         },
     )?;
     let target = match payload.target_state {
@@ -575,8 +604,8 @@ pub(crate) async fn check_accept(
     }
     require_transition_from(
         stored,
-        match payload.previous_state {
-            InvitePreviousState::Pending => InviteState::Pending,
+        match payload.expected_state {
+            InviteExpectedState::Pending => InviteState::Pending,
         },
     )?;
     crate::member_state_admission::require_invitation_entry(conn, event).await?;

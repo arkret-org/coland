@@ -1,9 +1,7 @@
 //! Consent admission and reads at the holder PCR authority cut.
 
 use arkret_models_collaboration::consent_operations::ConsentValue;
-use arkret_models_collaboration::events_payloads::consent::{
-    ConsentExpectedCurrent, ConsentPeer, ConsentReplacePayload,
-};
+use arkret_models_collaboration::events_payloads::consent::{ConsentPeer, ConsentReplacePayload};
 use arkret_wire::{
     AccountId, ActorId, CommitStreamHead, CommitStreamRef, Event, EventKind, RealmCommit,
 };
@@ -190,13 +188,8 @@ async fn admit(
     let existing = sql_query("SELECT r.value,e.envelope,c.commit_json FROM consent_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.holder_account_id=$1 AND r.peer_id=$2 FOR UPDATE OF r")
         .bind::<Jsonb,_>(&holder_json).bind::<Jsonb,_>(&peer_json).get_result::<Row>(&mut *conn).await.optional()?;
     let previous = existing.map(record).transpose()?;
-    let expected_matches = match (&replacement.expected_current, &previous) {
-        (ConsentExpectedCurrent::NeverWritten, None) => true,
-        (ConsentExpectedCurrent::Present { commit_id }, Some(current)) => {
-            commit_id == &current.commit.commit_id
-        }
-        _ => false,
-    };
+    let expected_matches = replacement.expected_commit_id.as_ref()
+        == previous.as_ref().map(|current| &current.commit.commit_id);
     if !expected_matches {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
@@ -461,7 +454,10 @@ impl ConsentCurrentStore for PgConsentCurrentStore {
         acceptor: &arkret_wire::DidCoreId,
         quota: &arkret_wire::NewSourceQuotaConstraints,
         prepared: Option<&coland_storage::PreparedPrivateInviteDelivery>,
-        retry: Option<(&coland_storage::IdempotencyRecord, &coland_storage::IdempotencyRecord)>,
+        retry: Option<(
+            &coland_storage::IdempotencyRecord,
+            &coland_storage::IdempotencyRecord,
+        )>,
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
     > {

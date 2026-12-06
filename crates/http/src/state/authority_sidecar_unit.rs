@@ -140,7 +140,6 @@ pub(crate) async fn commit_sidecar_ensure_unit(
     state
         .events()
         .commit_accepted_event_batch(coland_services::events::CommitAcceptedEventBatchCommand {
-            audit_unit: None,
             events: commands,
             realm_organization_proof: None,
             event_approvals: None,

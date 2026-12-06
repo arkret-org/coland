@@ -37,7 +37,6 @@ mod history_grant_tests;
 
 fn public_blob(bytes: &[u8]) -> MlsPublicBlob {
     let digest = arkret_canonical::sha256_digest(bytes);
-    let hex = digest.strip_prefix("sha256:").unwrap();
     MlsPublicBlob {
         blob_ref: BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
         bytes: bytes.to_vec(),

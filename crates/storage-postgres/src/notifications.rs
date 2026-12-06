@@ -493,7 +493,9 @@ impl NotificationStore for PgNotificationStore {
         &self,
         record: AccountNotificationDeltaWrite,
     ) -> PersistenceResult<()> {
-        let mut conn = pg_conn(&self.pool).await.map_err(PersistenceError::database)?;
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
         put_account_delta_in_connection(&mut conn, record).await
     }
 

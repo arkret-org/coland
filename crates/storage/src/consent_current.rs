@@ -178,7 +178,8 @@ pub trait ConsentCurrentStore: Send + Sync {
     ) -> PersistenceResult<
         arkret_models_collaboration::consent_private::ConsentPrivateCommandResponseBody,
     > {
-        self.native_command_with_retry(holder, context, command, acceptor, quota, prepared, None).await
+        self.native_command_with_retry(holder, context, command, acceptor, quota, prepared, None)
+            .await
     }
     async fn native_command_with_retry(
         &self,

@@ -561,7 +561,6 @@ pub use coland_storage::{
 
 #[derive(Clone, Debug)]
 pub struct CommitAcceptedEventBatchCommand {
-    pub audit_unit: Option<coland_storage::RegisteredAuditCommit>,
     pub events: Vec<CommitAcceptedEventCommand>,
     pub realm_organization_proof: Option<coland_storage::RealmOrganizationProofCommit>,
     pub event_approvals: Option<coland_storage::EventApprovalCommit>,
@@ -572,7 +571,6 @@ pub struct CommitAcceptedEventBatchCommand {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommitAcceptedEventResult {
-    pub audit_outcome: Option<coland_storage::RegisteredAuditOutcome>,
     pub projections_inserted: usize,
     pub deliveries_inserted: usize,
 }
@@ -1190,6 +1188,8 @@ pub use coland_storage::{
 };
 
 pub struct PeerKeyPackageClaimCommand<'a> {
+    /// Outstanding Welcomes plus concurrent unconsumed claim reservations.
+    pub welcome_queue_capacity: usize,
     pub admission: Option<&'a coland_storage::MlsKeyPackageClaimAdmission>,
     pub keypackage_id: &'a str,
     pub mls_group_id: &'a str,
@@ -1831,7 +1831,6 @@ mod tests {
             assert_eq!(command.projections.len(), 1);
             assert_eq!(command.deliveries.len(), 1);
             Ok(CommitAcceptedEventResult {
-                audit_outcome: None,
                 projections_inserted: 1,
                 deliveries_inserted: 1,
             })
@@ -1843,7 +1842,6 @@ mod tests {
         ) -> ServiceResult<CommitAcceptedEventResult> {
             assert_eq!(command.events.len(), 2);
             Ok(CommitAcceptedEventResult {
-                audit_outcome: None,
                 projections_inserted: 2,
                 deliveries_inserted: 0,
             })

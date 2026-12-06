@@ -3,7 +3,7 @@ use arkret_wire::{
     EventAdmissionSubmission, Hash, MembershipCompensationAction, MembershipCompensationDelegation,
     MembershipCompensationDelegationCore, MembershipCompensationDelegationRef, MlsGroupValue,
     MlsJoinAdmissionReceipt, MlsJoinCommitment, MlsJoinReservation, MlsJoinSigner,
-    OperationSignature,
+    ProtocolSignature,
 };
 use coland_storage::AuthorityCommitTransaction;
 
@@ -97,7 +97,7 @@ pub(super) fn signed_submission(
         ))
         .unwrap(),
         core,
-        proof: OperationSignature {
+        proof: ProtocolSignature {
             verification_method: target.verification_method,
             created_at: now,
             jws: String::new(),

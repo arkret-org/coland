@@ -70,42 +70,6 @@ CREATE TABLE public.account_datas (
 ALTER TABLE ONLY public.account_datas
     ADD CONSTRAINT account_datas_actor_data_type_key UNIQUE (actor_id, account_data_key);
 
--- Structured Station-private handoff created by ak.agent.draft.propose. This
--- table is deliberately separate from account_datas and all shared reducers.
-CREATE TABLE public.agent_draft_pending_intents (
-    controller_account_id jsonb NOT NULL,
-    controller_account_key text NOT NULL,
-    agent_id text NOT NULL,
-    draft_id text NOT NULL,
-    proposed_action text NOT NULL,
-    target jsonb NOT NULL,
-    content_digest text NOT NULL,
-    content_handoff jsonb,
-    canonical_event_digest text NOT NULL,
-    accepted_event_id text NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    created_at timestamp with time zone NOT NULL,
-    state text NOT NULL DEFAULT 'available',
-    consumption jsonb,
-    expired_at timestamp with time zone,
-    CONSTRAINT agent_draft_pending_intents_pk PRIMARY KEY
-        (controller_account_key, agent_id, draft_id),
-    CONSTRAINT agent_draft_pending_intents_event_key UNIQUE (accepted_event_id),
-    CONSTRAINT agent_draft_pending_intents_state_check CHECK
-        (state IN ('available', 'consumed', 'expired')),
-    CONSTRAINT agent_draft_pending_intents_terminal_shape_check CHECK (
-        (state = 'available' AND content_handoff IS NOT NULL
-            AND consumption IS NULL AND expired_at IS NULL)
-        OR (state = 'consumed' AND content_handoff IS NULL
-            AND consumption IS NOT NULL AND expired_at IS NULL)
-        OR (state = 'expired' AND content_handoff IS NULL
-            AND consumption IS NULL AND expired_at IS NOT NULL)
-    )
-);
-
-CREATE INDEX agent_draft_pending_intents_controller_expiry_idx
-    ON public.agent_draft_pending_intents (controller_account_key, expires_at);
-
 -- ak.private.read_cursor.v1: the deterministic causal-first winner per
 -- (AccountId, realm_id, canonical read_scope). Account-private state only; it
 -- is never a Realm current result and never uses a RealmCommit as its head.
@@ -147,7 +111,7 @@ CREATE TABLE public.actor_private_events (
     CONSTRAINT actor_private_events_digest_length CHECK (octet_length(canonical_event_digest) = 32),
     CONSTRAINT actor_private_events_kind_check CHECK (
         kind IN ('ak.account_data.set', 'ak.agent.action_reject', 'ak.agent.action_request',
-            'ak.agent.draft.propose', 'ak.device.push_route', 'ak.read_cursor.advance')
+            'ak.device.push_route', 'ak.read_cursor.advance')
     ),
     CONSTRAINT actor_private_events_envelope_check CHECK (
         envelope->>'event_id' = event_id AND envelope->>'kind' = kind
@@ -161,6 +125,10 @@ CREATE TABLE public.actor_private_events (
     )
 );
 
+CREATE INDEX actor_private_events_push_window_idx ON public.actor_private_events
+    (actor_id, (envelope->'payload'->>'device_id'), accepted_at)
+    WHERE kind='ak.device.push_route' AND NOT (envelope->'payload' ? 'revoked');
+
 -- An accepted actor-private Event and its first outcome never change: exact
 -- retry reads them back and account sync publishes the Event as its source.
 -- Physical deletion is distinct from normal immutable replay. Only an
@@ -173,7 +141,6 @@ CREATE FUNCTION public.actor_private_event_owner(envelope_value JSONB)
 RETURNS JSONB LANGUAGE sql IMMUTABLE STRICT AS $$
     SELECT CASE envelope_value->>'kind'
         WHEN 'ak.agent.action_request' THEN envelope_value#>'{payload,controller_account_id}'
-        WHEN 'ak.agent.draft.propose' THEN envelope_value#>'{payload,controller_account_id}'
         WHEN 'ak.device.push_route' THEN envelope_value#>'{payload,account_id}'
         WHEN 'ak.read_cursor.advance' THEN CASE
             WHEN envelope_value#>>'{payload,actor_id,kind}'='account'
@@ -4261,61 +4228,6 @@ $$;
 -- handoff; terminal rows are projected only after ciphertext redaction.
 -- Instants use the canonical `timestamp` form (UTC, three millisecond digits,
 -- `Z`), never jsonb's session-TimeZone-dependent offset rendering.
-CREATE FUNCTION project_agent_draft_pending_intent() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    actor_key TEXT;
-    item_key TEXT;
-    projection_payload JSONB;
-BEGIN
-    -- account-global rows are keyed by canonical ActorId, while the private
-    -- source table deliberately keys ownership by the nested AccountId.
-    actor_key := '{"account_id":' || NEW.controller_account_key || ',"kind":"account"}';
-    item_key := jsonb_build_array(
-        NEW.controller_account_key,
-        NEW.agent_id,
-        NEW.draft_id
-    )::TEXT;
-    projection_payload := jsonb_strip_nulls(jsonb_build_object(
-        'schema', 'ak.schema.agent_draft_pending_intent.v1',
-        'controller_account_id', NEW.controller_account_id,
-        'agent_id', NEW.agent_id,
-        'draft_id', NEW.draft_id,
-        'proposed_action', NEW.proposed_action,
-        'target', NEW.target,
-        'content_digest', NEW.content_digest,
-        'content_handoff', NEW.content_handoff,
-        'canonical_event_digest', NEW.canonical_event_digest,
-        'accepted_event_id', NEW.accepted_event_id,
-        'expires_at', to_char(NEW.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-        'created_at', to_char(NEW.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-        'state', NEW.state,
-        'consumption', NEW.consumption,
-        'expired_at', to_char(NEW.expired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-    ));
-    PERFORM project_account_global_value(
-        actor_key,
-        'agent_draft_pending_intents',
-        item_key,
-        projection_payload,
-        FALSE
-    );
-    RETURN NEW;
-END;
-$$;
-CREATE TRIGGER account_global_agent_draft_pending_intent
-AFTER INSERT OR UPDATE ON agent_draft_pending_intents
-FOR EACH ROW EXECUTE FUNCTION project_agent_draft_pending_intent();
-CREATE FUNCTION reject_agent_draft_pending_intent_delete() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    IF public.account_private_erasure_allowed(OLD.controller_account_id) THEN
-        RETURN OLD;
-    END IF;
-    RAISE EXCEPTION 'agent draft pending intent create-once identity cannot be deleted';
-END;
-$$;
-CREATE TRIGGER preserve_agent_draft_pending_intent_identity
-BEFORE DELETE ON agent_draft_pending_intents
-FOR EACH ROW EXECUTE FUNCTION reject_agent_draft_pending_intent_delete();
 CREATE FUNCTION project_account_global_cas() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM project_account_global_value(NEW.actor_id,'station_cas',NEW.account_data_key,to_jsonb(NEW),NEW.tombstone);
@@ -4956,40 +4868,6 @@ CREATE TABLE realm_set_default_strand_current_states (
 -- same MessageId replaces it whole, so the carrier is either the create payload
 -- (naming its Strand) or a revise payload (naming this Message).
 -- Whole-value watch CAS preserves written null and its accepting revision.
--- Registered audit fences retain the full original inner request and outcome.
-CREATE TABLE registered_audit_replica_units (
-    business_event_id TEXT PRIMARY KEY,
-    audit_event_id TEXT NOT NULL UNIQUE,
-    realm_id TEXT NOT NULL,
-    canonical_submission BYTEA NOT NULL
-);
-
--- Origin exact unit bytes and verified acknowledgement survive process loss.
-CREATE TABLE registered_audit_forward_units (
-    business_event_id TEXT PRIMARY KEY,
-    audit_event_id TEXT NOT NULL UNIQUE,
-    realm_id TEXT NOT NULL,
-    canonical_request BYTEA NOT NULL,
-    outcome JSONB
-);
-
-CREATE TABLE registered_audit_units (
-    business_event_id TEXT PRIMARY KEY,
-    audit_event_id TEXT NOT NULL UNIQUE,
-    realm_id TEXT NOT NULL,
-    canonical_request BYTEA NOT NULL,
-    outcome JSONB NOT NULL,
-    private_audit_digest TEXT NOT NULL
-);
-CREATE TABLE watch_audit_read_results (
-    audit_event_id TEXT PRIMARY KEY,
-    realm_id TEXT NOT NULL,
-    auditor_actor_id TEXT NOT NULL,
-    canonical_request BYTEA NOT NULL,
-    outcome JSONB NOT NULL,
-    private_audit_digest TEXT NOT NULL
-);
-
 CREATE TABLE strand_watch_current_states (
  realm_id TEXT NOT NULL,
  strand_id TEXT NOT NULL,

@@ -6125,6 +6125,7 @@ async fn claim_human_peer_package(
     let group = scope.canonical_mls_group_id().unwrap();
     let result = store
         .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
+            welcome_queue_capacity: 10_000,
             admission: None,
             applet_device_scope_guard: None,
             keypackage_id: &package.keypackage_id,

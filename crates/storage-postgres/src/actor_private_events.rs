@@ -17,7 +17,6 @@ use coland_storage::{
     ActorPrivateEventSubmission, ActorPrivateEventSubmitResult,
 };
 
-use crate::agent_draft_pending_intents::commit_agent_draft_pending_intent_in_connection;
 use crate::{
     AsyncConnection, AsyncPgConnection, BigInt, Binary, Jsonb, OptionalExtension, PersistenceError,
     PersistenceResult, PgPool, PgTransactionError, QueryableByName, RunQueryDsl, Text, Timestamptz,
@@ -98,24 +97,6 @@ fn bind_effect(submission: &ActorPrivateEventSubmission) -> PersistenceResult<()
             submission.event.kind == EventKind::AgentActionReject
                 && submission.event.actor_id.as_account_id() == Some(owner)
                 && payload.request_id == *request_id
-        }
-        ActorPrivateEventEffect::AgentDraftPropose(commit) => {
-            submission.event.kind == EventKind::AgentDraftPropose
-                && &commit.record.controller_account_id == owner
-                && commit.record.accepted_event_id == submission.event.event_id
-                && commit
-                    .record
-                    .canonical_event_digest
-                    .as_str()
-                    .strip_prefix("sha256:")
-                    == Some(
-                        submission
-                            .canonical_event_digest
-                            .iter()
-                            .map(|byte| format!("{byte:02x}"))
-                            .collect::<String>()
-                            .as_str(),
-                    )
         }
     };
     if !bound || submission.canonical_event_digest.len() != 32 {
@@ -224,39 +205,6 @@ async fn submit_in_connection(
             payload,
             request_id,
         } => reject(conn, submission, &owner_key, payload, request_id).await?,
-        ActorPrivateEventEffect::AgentDraftPropose(commit) => {
-            let record = &commit.record;
-            let key = format!(
-                "agent-draft-pending-intent:{owner_key}:{}:{}",
-                record.agent_id, record.draft_id
-            );
-            lock(conn, key).await?;
-            let occupied = sql_query(
-                "SELECT 1 AS present FROM agent_draft_pending_intents \
-                 WHERE controller_account_key=$1 AND agent_id=$2 AND draft_id=$3",
-            )
-            .bind::<Text, _>(&owner_key)
-            .bind::<Text, _>(record.agent_id.as_str())
-            .bind::<Text, _>(&record.draft_id)
-            .get_result::<PresentRow>(&mut *conn)
-            .await
-            .optional()?
-            .is_some();
-            if occupied {
-                Err(ActorPrivateEventRefusal::DuplicateConflict(
-                    "the Agent draft key is occupied by another proposal",
-                ))
-            } else if submission.accepted_at >= record.expires_at {
-                Err(ActorPrivateEventRefusal::FailedPrecondition(
-                    "the Agent draft proposal is expired",
-                ))
-            } else {
-                commit_agent_draft_pending_intent_in_connection(conn, commit).await?;
-                Ok(ActorPrivateEventSubmitResponseBody::AgentDraftPropose {
-                    accepted_event_id: event.event_id.clone(),
-                })
-            }
-        }
     };
     let outcome = match decided {
         Ok(outcome) => outcome,
@@ -292,10 +240,7 @@ async fn push_route(
     let scope = payload.scope();
     lock(
         conn,
-        format!(
-            "device-push-route:{owner_key}:{}:{}",
-            scope.device_id, scope.push_route
-        ),
+        format!("device-push-route:{owner_key}:{}", scope.device_id),
     )
     .await?;
     let current = sql_query(
@@ -322,6 +267,35 @@ async fn push_route(
         }
     };
     let revoked = matches!(payload, DevicePushRoutePayload::Revoked(_));
+    if !revoked {
+        #[derive(QueryableByName)]
+        struct CountRow {
+            #[diesel(sql_type = BigInt)]
+            count: i64,
+        }
+        let active = sql_query("SELECT count(*) AS count FROM device_push_routes WHERE account_key=$1 AND device_id=$2 AND push_route<>$3 AND NOT revoked AND (NOT route_value ? 'expires_at' OR (route_value->>'expires_at')::timestamptz>$4)")
+            .bind::<Text,_>(owner_key).bind::<Text,_>(scope.device_id.as_str())
+            .bind::<Text,_>(&scope.push_route).bind::<Timestamptz,_>(submission.accepted_at)
+            .get_result::<CountRow>(&mut *conn).await?.count;
+        if active >= 16 {
+            return Ok(Err(ActorPrivateEventRefusal::PushRouteLimitExceeded));
+        }
+        // The immutable accepted ledger is the budget source. Exact retries
+        // returned above; failed CAS and revocation never consume this window.
+        let lower = submission.accepted_at - chrono::Duration::seconds(60);
+        let recent = sql_query("SELECT count(*) AS count FROM (SELECT 1 FROM actor_private_events WHERE actor_id=$1 AND kind='ak.device.push_route' AND envelope->'payload'->>'device_id'=$2 AND NOT (envelope->'payload' ? 'revoked') AND accepted_at>$3 LIMIT 8) recent")
+            .bind::<Text,_>(submission.event.actor_id.to_string()).bind::<Text,_>(scope.device_id.as_str())
+            .bind::<Timestamptz,_>(lower).get_result::<CountRow>(&mut *conn).await?.count;
+        if recent >= 8 {
+            tracing::warn!(
+                reason_code = arkret_wire::ReasonCode::PUSH_ROUTE_REGISTRATION_RATE_LIMITED,
+                "device push route registration exceeded its accepted write window"
+            );
+            return Ok(Err(
+                ActorPrivateEventRefusal::PushRouteRegistrationRateLimited,
+            ));
+        }
+    }
     sql_query(
         "INSERT INTO device_push_routes \
          (account_key, device_id, push_route, route_value, revoked, revision, accepted_event_id) \

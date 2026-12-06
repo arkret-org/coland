@@ -988,7 +988,6 @@ pub fn sidecar_batch(
     attach: EventCommitRequest,
 ) -> coland_storage::EventBatchCommitRequest {
     coland_storage::EventBatchCommitRequest {
-        audit_unit: None,
         events: vec![create, attach],
         realm_organization_proof: None,
         event_approvals: None,

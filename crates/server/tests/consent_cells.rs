@@ -319,7 +319,7 @@ async fn explicit_four_scope_current_rejects_any_and_future_native_and_mimi_wire
     let full = signed_consent_event(
         &holder,
         arkret_wire::EventKind::ConsentReplace,
-        serde_json::json!({"peer":peer,"expected_current":{"state":"never_written"},"permissions":[
+        serde_json::json!({"peer":peer,"expected_commit_id":null,"permissions":[
             {"consent_scope":"invite"},{"consent_scope":"voice_call"},{"consent_scope":"video_call"},{"consent_scope":"presence"}]}),
     );
     let accepted = admit_consent_fixture(&state, full).await;
@@ -329,12 +329,14 @@ async fn explicit_four_scope_current_rejects_any_and_future_native_and_mimi_wire
         let invalid = signed_consent_event(
             &holder,
             arkret_wire::EventKind::ConsentReplace,
-            serde_json::json!({"peer":peer,"expected_current":{"state":"present","commit_id":accepted["revision"]["commit_id"]},
+            serde_json::json!({"peer":peer,"expected_commit_id":accepted["revision"]["commit_id"],
                 "permissions":[{"consent_scope":rejected_scope}]}),
         );
         let (status, body) = consent_command(&app, &token, invalid.clone()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-        let error = admit_consent_fixture_request(&state, invalid).await.unwrap_err();
+        let error = admit_consent_fixture_request(&state, invalid)
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains(rejected_scope),
             "replacement must fail its scope decoder: {error}"
@@ -380,7 +382,7 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     let initial = signed_consent_event(
         &holder,
         arkret_wire::EventKind::ConsentReplace,
-        serde_json::json!({"peer":peer,"expected_current":{"state":"never_written"},"permissions":[{"consent_scope":"invite"}]}),
+        serde_json::json!({"peer":peer,"expected_commit_id":null,"permissions":[{"consent_scope":"invite"}]}),
     );
     let (status, body) = consent_command(&app, &token, initial.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
@@ -407,14 +409,14 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     let replacement = signed_consent_event(
         &holder,
         arkret_wire::EventKind::ConsentReplace,
-        serde_json::json!({"peer":peer,"expected_current":{"state":"present","commit_id":first["revision"]["commit_id"]},"permissions":[{"consent_scope":"voice_call"}]}),
+        serde_json::json!({"peer":peer,"expected_commit_id":first["revision"]["commit_id"],"permissions":[{"consent_scope":"voice_call"}]}),
     );
     let next = admit_consent_fixture(&state, replacement).await;
     assert_eq!(next["permission_scopes"], serde_json::json!(["voice_call"]));
     let empty = signed_consent_event(
         &holder,
         arkret_wire::EventKind::ConsentReplace,
-        serde_json::json!({"peer":peer,"expected_current":{"state":"present","commit_id":next["revision"]["commit_id"]},"permissions":[]}),
+        serde_json::json!({"peer":peer,"expected_commit_id":next["revision"]["commit_id"],"permissions":[]}),
     );
     let (status, body) = consent_command(&app, &token, empty.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
@@ -431,7 +433,7 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
         )
         .send(&app)
         .await;
-    let list: arkret_models_collaboration::consent_operations::ConsentList =
+    let list: arkret_models_collaboration::consent_operations::ConsentPage =
         listed.take_json().await.unwrap();
     assert_eq!(list.consents.len(), 1);
     assert!(list.consents[0].permission_scopes.is_empty());
@@ -446,7 +448,7 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
         .await;
     assert!(
         private
-            .take_json::<arkret_models_collaboration::consent_operations::ConsentList>()
+            .take_json::<arkret_models_collaboration::consent_operations::ConsentPage>()
             .await
             .unwrap()
             .consents

@@ -422,7 +422,7 @@ impl OriginFixture {
             &self.genesis.event.realm_id,
             &format!("{}#managed-controller", self.agent_did),
             kind,
-            serde_json::json!({"transition":transition,"previous_status":previous,
+            serde_json::json!({"transition":transition,"expected_status":previous,
                 "status_changed_at":arkret_canonical::format_timestamp_canonical(at)}),
             at,
         );

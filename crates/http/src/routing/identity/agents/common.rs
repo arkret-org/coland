@@ -105,7 +105,7 @@ fn validate_registered_agent_scope_actions(
     }) {
         let reason = match layer {
             arkret_schema::agent_runtime_scope::AgentRuntimeScopeLayer::Provision => {
-                arkret_wire::ReasonCode::AgentProvisionScopeMigrationRequired
+                arkret_wire::ReasonCode::AgentKeyScopeReauthorizationRequired
             }
             arkret_schema::agent_runtime_scope::AgentRuntimeScopeLayer::KeyAuthorization => {
                 arkret_wire::ReasonCode::AgentKeyScopeReauthorizationRequired
@@ -135,7 +135,7 @@ fn map_agent_runtime_deficiency(
     )
 }
 
-/// Validate a proposed immutable Agent provision ceiling before reservation.
+/// Validate a initial Agent provision scope before reservation.
 pub(super) fn validate_agent_runtime_provision_scope(
     provision_scope: &AgentKeyScope,
 ) -> Result<(), AppError> {
@@ -147,42 +147,38 @@ pub(super) fn validate_agent_runtime_provision_scope(
     )
     .map_err(|_| {
         agent_runtime_scope_error(
-            arkret_wire::ReasonCode::AgentProvisionScopeMigrationRequired,
+            arkret_wire::ReasonCode::AgentKeyScopeReauthorizationRequired,
             "generated Agent runtime provision registry is inconsistent",
         )
     })?;
     deficiency.map_or(Ok(()), |value| Err(map_agent_runtime_deficiency(value)))
 }
 
-/// Validate a proposed key ceiling against the immutable provision selection.
-pub(super) fn validate_agent_runtime_key_scopes(
-    provision_scope: &AgentKeyScope,
-    key_scope: &AgentKeyScope,
-) -> Result<(), AppError> {
+/// Validate a new controller-authorized key independently of the birth commitment.
+pub(super) fn validate_agent_runtime_key_scope(key_scope: &AgentKeyScope) -> Result<(), AppError> {
     use arkret_schema::agent_runtime_scope::AgentRuntimeScopeLayer;
-
-    validate_agent_runtime_provision_scope(provision_scope)?;
     validate_registered_agent_scope_actions(key_scope, AgentRuntimeScopeLayer::KeyAuthorization)?;
-    let deficiency = arkret_schema::agent_runtime_scope::assess_agent_runtime_key_scopes(
-        &provision_scope.actions,
-        &key_scope.actions,
-    )
-    .map_err(|_| {
-        agent_runtime_scope_error(
-            arkret_wire::ReasonCode::AgentKeyScopeReauthorizationRequired,
-            "generated Agent runtime key registry is inconsistent",
-        )
-    })?;
-    deficiency.map_or(Ok(()), |value| Err(map_agent_runtime_deficiency(value)))?;
-    if !arkret_models_collaboration::agent_scope::agent_key_scope_within_provision(
-        provision_scope,
-        key_scope,
-    ) {
-        return Err(AppError::param_invalid(
-            "authorize_event.payload.agent_key_scope must be within the provisioned requested_scope",
-        ));
-    }
-    Ok(())
+    let deficiency =
+        arkret_schema::agent_runtime_scope::assess_agent_runtime_key_scope(&key_scope.actions)
+            .map_err(|_| {
+                agent_runtime_scope_error(
+                    arkret_wire::ReasonCode::AgentKeyScopeReauthorizationRequired,
+                    "generated Agent runtime key registry is inconsistent",
+                )
+            })?;
+    deficiency.map_or(Ok(()), |value| Err(map_agent_runtime_deficiency(value)))
+}
+
+pub(super) fn valid_agent_key_scope(scope: &Value) -> bool {
+    serde_json::from_value::<AgentKeyScope>(scope.clone()).is_ok_and(|scope| {
+        !scope.actions.is_empty()
+            && !scope.resources.is_empty()
+            && scope
+                .resources
+                .iter()
+                .all(|resource| resource.validate_resource_ref().is_ok())
+            && validate_agent_runtime_key_scope(&scope).is_ok()
+    })
 }
 
 pub(super) async fn require_agent_controller(
@@ -201,50 +197,20 @@ pub(super) async fn require_agent_controller(
     Ok(record)
 }
 
-/// A per-key scope may narrow, but never widen, the immutable provision scope.
-pub(crate) fn agent_key_scope_within_requested_scope(
-    record: &AgentPrincipalRecord,
-    scope: &Value,
-) -> bool {
-    let Some(ceiling) = record
-        .requested_scope
-        .as_ref()
-        .and_then(|value| serde_json::from_value::<AgentKeyScope>(value.clone()).ok())
-    else {
-        return false;
-    };
-    let Ok(key_scope) = serde_json::from_value::<AgentKeyScope>(scope.clone()) else {
-        return false;
-    };
-    arkret_models_collaboration::agent_scope::agent_key_scope_within_provision(&ceiling, &key_scope)
-}
-
-/// Enforce the immutable provisioning ceiling during ordinary
-/// `ak.capability.grant` Event admission.
-pub(crate) fn agent_grant_within_requested_scope(
-    record: &AgentPrincipalRecord,
+/// A grant is bounded by the subject's current accepted key authorization.
+pub(crate) fn agent_grant_within_key_scope(
+    scope: &AgentKeyScope,
     actions: &[String],
     resources: &[arkret_wire::resource_selector::WireResourceSelector],
     constraints: &[arkret_models_collaboration::governance::grant_constraint::GrantConstraint],
 ) -> bool {
-    record
-        .requested_scope
-        .as_ref()
-        .and_then(|scope| {
-            serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
-            >(scope.clone())
-            .ok()
-        })
-        .is_some_and(|scope| {
-            arkret_models_collaboration::agent_scope::agent_grant_scope_within_provision(
-                &scope,
-                actions,
-                resources,
-                constraints,
-            )
-            .unwrap_or(false)
-        })
+    arkret_models_collaboration::agent_scope::agent_grant_scope_within_key(
+        scope,
+        actions,
+        resources,
+        constraints,
+    )
+    .unwrap_or(false)
 }
 
 /// Project the DID of a verification method DID URL onto its Core
@@ -267,17 +233,8 @@ pub(super) fn verification_method_principal(
 mod requested_scope_tests {
     use super::*;
 
-    fn record_with_scope(scope: Value) -> AgentPrincipalRecord {
-        let mut record = AgentPrincipalRecord::new(
-            "ak:did_core:web:agent.example".to_owned(),
-            "ak:did_core:web:controller.example".to_owned(),
-            "ak:realm:ASt7OPzypn1OkvoZOKtcz8H8ydfZ7fLDhL3nI1jLWTfX".to_owned(),
-            arkret_wire::DidUrl::new("did:web:controller.example#controller").unwrap(),
-            AgentLifecycleState::Active,
-            chrono::Utc::now(),
-        );
-        record.requested_scope = Some(scope);
-        record
+    fn key_with_scope(scope: Value) -> AgentKeyScope {
+        serde_json::from_value(scope).unwrap()
     }
 
     fn resource(value: Value) -> arkret_wire::resource_selector::WireResourceSelector {
@@ -300,24 +257,24 @@ mod requested_scope_tests {
         .unwrap_err();
         assert_eq!(
             error.reason_code.as_deref(),
-            Some(arkret_wire::ReasonCode::AGENT_PROVISION_SCOPE_MIGRATION_REQUIRED)
+            Some(arkret_wire::ReasonCode::AGENT_KEY_SCOPE_REAUTHORIZATION_REQUIRED)
         );
     }
 
     #[test]
-    fn realm_grant_actions_cannot_exceed_provision_ceiling() {
-        let record = record_with_scope(json!({
+    fn realm_grant_actions_cannot_exceed_key_ceiling() {
+        let record = key_with_scope(json!({
             "actions": [CapabilityActionId::MESSAGE_CREATE, CapabilityActionId::REACTION_ADD],
             "resources": []
         }));
 
-        assert!(agent_grant_within_requested_scope(
+        assert!(agent_grant_within_key_scope(
             &record,
             &[CapabilityActionId::MESSAGE_CREATE.to_owned()],
             &[],
             &[],
         ));
-        assert!(!agent_grant_within_requested_scope(
+        assert!(!agent_grant_within_key_scope(
             &record,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &[],
@@ -327,14 +284,14 @@ mod requested_scope_tests {
 
     #[test]
     fn explicit_content_resources_narrow_later_realm_grants() {
-        let record = record_with_scope(json!({
+        let record = key_with_scope(json!({
             "actions": [CapabilityActionId::EVENT_READ],
             "resources": [{
                 "kind": "realm",
                 "realm_id": "ak:realm:ASt7OPzypn1OkvoZOKtcz8H8ydfZ7fLDhL3nI1jLWTfX"
             }]
         }));
-        assert!(agent_grant_within_requested_scope(
+        assert!(agent_grant_within_key_scope(
             &record,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &[resource(json!({
@@ -344,7 +301,7 @@ mod requested_scope_tests {
             }))],
             &[]
         ));
-        assert!(!agent_grant_within_requested_scope(
+        assert!(!agent_grant_within_key_scope(
             &record,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &[resource(json!({
@@ -354,14 +311,14 @@ mod requested_scope_tests {
             &[]
         ));
 
-        let realm_wide_strand_ceiling = record_with_scope(json!({
+        let realm_wide_strand_ceiling = key_with_scope(json!({
             "actions": [CapabilityActionId::EVENT_READ],
             "resources": [{
                 "kind": "strand",
                 "realm_id": "ak:realm:ASt7OPzypn1OkvoZOKtcz8H8ydfZ7fLDhL3nI1jLWTfX"
             }]
         }));
-        assert!(agent_grant_within_requested_scope(
+        assert!(agent_grant_within_key_scope(
             &realm_wide_strand_ceiling,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &[resource(json!({
@@ -372,11 +329,11 @@ mod requested_scope_tests {
             &[]
         ));
 
-        let global_strand_ceiling = record_with_scope(json!({
+        let global_strand_ceiling = key_with_scope(json!({
             "actions": [CapabilityActionId::EVENT_READ],
             "resources": [{ "kind": "strand" }]
         }));
-        assert!(agent_grant_within_requested_scope(
+        assert!(agent_grant_within_key_scope(
             &global_strand_ceiling,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &[resource(json!({
@@ -387,7 +344,7 @@ mod requested_scope_tests {
             &[]
         ));
 
-        let strand_ceiling = record_with_scope(json!({
+        let strand_ceiling = key_with_scope(json!({
             "actions": [CapabilityActionId::EVENT_READ],
             "resources": [{
                 "kind": "strand",
@@ -395,7 +352,7 @@ mod requested_scope_tests {
                 "resource_ref": "ak:strand:AfIEekeSLx-Ai7SaUc0Xi2ia757PQNByOFKfeuSIpLNw"
             }]
         }));
-        assert!(agent_grant_within_requested_scope(
+        assert!(agent_grant_within_key_scope(
             &strand_ceiling,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &[resource(json!({
@@ -405,7 +362,7 @@ mod requested_scope_tests {
             }))],
             &[]
         ));
-        assert!(!agent_grant_within_requested_scope(
+        assert!(!agent_grant_within_key_scope(
             &strand_ceiling,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &[resource(json!({
@@ -418,7 +375,7 @@ mod requested_scope_tests {
     }
 
     #[test]
-    fn realm_grant_must_preserve_provision_constraints() {
+    fn realm_grant_must_preserve_key_constraints() {
         let mut mandatory = arkret_models_collaboration::governance::grant_constraint::GrantConstraint::new(
             arkret_models_collaboration::governance::grant_constraint::GrantConstraintKind::ClaimBased,
             arkret_models_collaboration::governance::grant_constraint::GrantConstraintEffect::Allow,
@@ -426,7 +383,7 @@ mod requested_scope_tests {
         mandatory.constraint_subkind = Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintSubkind::Approval);
         mandatory.controller_approval_required = Some(true);
         let mandatory_value = serde_json::to_value(&mandatory).unwrap();
-        let record = record_with_scope(json!({
+        let record = key_with_scope(json!({
             "actions": [CapabilityActionId::EVENT_READ],
             "resources": [{
                 "kind": "operation",
@@ -440,13 +397,13 @@ mod requested_scope_tests {
             "strand_id": "ak:strand:AXlnhO71nCU_y9RTHGx2TeHh9MFM1lET2qISAIeB4lI7"
         }))];
 
-        assert!(agent_grant_within_requested_scope(
+        assert!(agent_grant_within_key_scope(
             &record,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &resources,
             &[mandatory]
         ));
-        assert!(!agent_grant_within_requested_scope(
+        assert!(!agent_grant_within_key_scope(
             &record,
             &[CapabilityActionId::EVENT_READ.to_owned()],
             &resources,

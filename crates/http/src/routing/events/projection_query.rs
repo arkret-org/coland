@@ -227,13 +227,19 @@ async fn list_space_container_projections(
         ..Default::default()
     };
     let mut output = lists.0;
-    let (rows, next) = page.select(state, &session, output.spaces,
-        |row| vec![row.space_id.to_string()]).await?;
+    let (rows, next) = page
+        .select(state, &session, output.spaces, |row| {
+            vec![row.space_id.to_string()]
+        })
+        .await?;
     output.spaces = rows;
     output.has_more = next.is_some();
     output.next_cursor = next;
-    output.validate().map_err(|error| AppError::internal(error.to_string()))?;
-    let guard = crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
+    output
+        .validate()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let guard =
+        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
     guarded_json_ok(output, guard)
 }
 
@@ -274,13 +280,19 @@ async fn list_strand_projections(
         ..Default::default()
     };
     let mut output = lists.1;
-    let (rows, next) = page.select(state, &session, output.strands,
-        |row| vec![row.strand_id.to_string()]).await?;
+    let (rows, next) = page
+        .select(state, &session, output.strands, |row| {
+            vec![row.strand_id.to_string()]
+        })
+        .await?;
     output.strands = rows;
     output.has_more = next.is_some();
     output.next_cursor = next;
-    output.validate().map_err(|error| AppError::internal(error.to_string()))?;
-    let guard = crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
+    output
+        .validate()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let guard =
+        crate::routing::events::sync::content_delivery_guard(state, &session, &input).await?;
     guarded_json_ok(output, guard)
 }
 

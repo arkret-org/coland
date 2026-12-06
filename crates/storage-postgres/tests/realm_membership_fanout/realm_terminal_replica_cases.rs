@@ -559,7 +559,6 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
             ),
             target_actor_id: None,
             target_ref: terminal.authority_commit.event.event_id.to_string(),
-            paired_event_id: None,
             late_recovery_original_event_id: None,
             purpose: arkret_wire::NonEmptyString::new("retained terminal history audit").unwrap(),
             accessed_at: terminal.authority_commit.commit.committed_at,

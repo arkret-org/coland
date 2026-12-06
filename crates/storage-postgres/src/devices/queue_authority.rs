@@ -52,12 +52,85 @@ struct AgentAckTokenRow {
 /// The sequence alone does not order commit visibility: a later sequence
 /// value can commit first and make an earlier value invisible past a cursor.
 /// Serialize both queue writers until their surrounding transactions commit.
-pub(super) async fn lock_delivery_order_in_transaction(
+pub(crate) async fn lock_delivery_order_in_transaction(
     conn: &mut AsyncPgConnection,
 ) -> Result<(), PgTransactionError> {
     sql_query("LOCK TABLE device_messages, mls_welcome_deliveries IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *conn)
         .await?;
+    Ok(())
+}
+
+/// The existing claim ledger is the reservation ledger. Conversion to a
+/// queued Welcome excludes its own reservation and never counts one claim twice.
+async fn welcome_capacity_used(
+    conn: &mut AsyncPgConnection,
+    actor: &arkret_wire::ActorId,
+    endpoint: &MlsWelcomeRecipientEndpoint,
+    authorization: &str,
+    excluding_claim: Option<&str>,
+) -> PersistenceResult<i64> {
+    let count = sql_query("SELECT (
+        (SELECT COUNT(*) FROM mls_welcome_deliveries w
+         WHERE w.delivery_json->'recipient_actor_id'=$1 AND w.delivery_json->'recipient_endpoint'=$2
+           AND w.recipient_authorization_event_ref=$3 AND w.state='queued')
+        + (SELECT COUNT(*) FROM peer_keypackage_claims l
+           CROSS JOIN LATERAL jsonb_array_elements(l.outcome->'claims') c
+           WHERE l.state IN ('claimed','last_resort_claimed')
+             AND c->'claim_attestation'->'actor_id'=$1 AND c->'claim_attestation'->'endpoint'=$2
+             AND c->'claim_attestation'->>'authorization_event_ref'=$3
+             AND ($4 IS NULL OR c->>'claim_id'<>$4)
+             AND ((c->'claim_attestation'->>'expires_at')::timestamptz>clock_timestamp()
+               OR EXISTS(SELECT 1 FROM mls_recipient_claim_winners r WHERE r.claim_id=c->>'claim_id'))
+             AND NOT EXISTS(SELECT 1 FROM mls_welcome_deliveries w WHERE w.keypackage_claim_ref=c->>'claim_id'))
+        )::bigint AS count")
+        .bind::<Jsonb,_>(serde_json::to_value(actor).map_err(PersistenceError::database)?)
+        .bind::<Jsonb,_>(serde_json::to_value(endpoint).map_err(PersistenceError::database)?)
+        .bind::<Text,_>(authorization).bind::<Nullable<Text>,_>(excluding_claim)
+        .get_result::<OutstandingCountRow>(conn).await.map_err(PersistenceError::database)?;
+    Ok(count.count)
+}
+
+pub(crate) async fn reserve_welcome_for_claim_in_connection(
+    conn: &mut AsyncPgConnection,
+    ledger: &coland_storage::PeerKeyPackageClaimLedgerRecord,
+    capacity: usize,
+) -> Result<(), PgTransactionError> {
+    if capacity == 0 {
+        return Err(PersistenceError::SchemaViolation(
+            "claim omitted Welcome queue capacity".into(),
+        )
+        .into());
+    }
+    let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
+        serde_json::from_value(ledger.outcome.clone().ok_or_else(|| {
+            PersistenceError::SchemaViolation("claim omitted its exact outcome".into())
+        })?)
+        .map_err(PersistenceError::database)?;
+    let [claim] = outcome.claims.as_slice() else {
+        return Err(PersistenceError::SchemaViolation(
+            "one selected claim required for Welcome reservation".into(),
+        )
+        .into());
+    };
+    lock_delivery_order_in_transaction(conn).await?;
+    let proof = &claim.claim_attestation;
+    let used = welcome_capacity_used(
+        conn,
+        &proof.actor_id,
+        &proof.endpoint,
+        proof.authorization_event_ref.as_str(),
+        None,
+    )
+    .await?;
+    if used >= i64::try_from(capacity).unwrap_or(i64::MAX) {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: Welcome queue and concurrent claims are at capacity",
+            coland_storage::ConflictCode::RecipientQueueAtCapacity
+        ))
+        .into());
+    }
+    // The caller inserts this claim before releasing the shared queue lock.
     Ok(())
 }
 
@@ -275,39 +348,15 @@ pub(crate) async fn enqueue_mls_welcome_in_connection(
         )
         .into());
     }
-    let outstanding = match endpoint_kind {
-        "device" => {
-            sql_query(
-                "SELECT ((SELECT COUNT(*) FROM device_messages \
-               WHERE recipient=$1 AND device_id=$2 AND recipient_device_authorization=$4) + \
-               (SELECT COUNT(*) FROM mls_welcome_deliveries \
-               WHERE recipient=$1 AND recipient_endpoint_kind='device' \
-                 AND recipient_device_id=$2 AND recipient_authorization_event_ref=$3 \
-                 AND recipient_device_authorization=$4 AND state='queued')) AS count",
-            )
-            .bind::<Text, _>(queue_subject(&welcome.recipient_actor_id)?)
-            .bind::<Text, _>(device_id.as_deref().unwrap_or_default())
-            .bind::<Text, _>(&authorization_event_ref)
-            .bind::<Jsonb, _>(device_gate.as_ref().expect("device branch has gate"))
-            .get_result::<OutstandingCountRow>(&mut *conn)
-            .await?
-        }
-        "agent_runtime" => {
-            sql_query(
-                "SELECT COUNT(*) AS count FROM mls_welcome_deliveries \
-             WHERE recipient=$1 AND recipient_endpoint_kind='agent_runtime' \
-               AND recipient_verification_method=$2 AND recipient_authorization_event_ref=$3 \
-               AND state='queued'",
-            )
-            .bind::<Text, _>(queue_subject(&welcome.recipient_actor_id)?)
-            .bind::<Text, _>(verification_method.as_deref().unwrap_or_default())
-            .bind::<Text, _>(&authorization_event_ref)
-            .get_result::<OutstandingCountRow>(&mut *conn)
-            .await?
-        }
-        _ => unreachable!("validated Welcome endpoint kind"),
-    };
-    if outstanding.count >= i64::try_from(recipient_queue_capacity).unwrap_or(i64::MAX) {
+    let outstanding = welcome_capacity_used(
+        conn,
+        &welcome.recipient_actor_id,
+        &welcome.recipient_endpoint,
+        &authorization_event_ref,
+        Some(welcome.keypackage_claim_ref.as_str()),
+    )
+    .await?;
+    if outstanding >= i64::try_from(recipient_queue_capacity).unwrap_or(i64::MAX) {
         return Err(PersistenceError::Conflict(format!(
             "{}: recipient queue is at capacity",
             coland_storage::ConflictCode::RecipientQueueAtCapacity
@@ -385,12 +434,8 @@ pub(super) async fn human_queue_has_capacity_in_transaction(
     let binding = serde_json::to_value(&message.recipient_device_authorization)
         .map_err(PersistenceError::database)?;
     let row = sql_query(
-        "SELECT ((SELECT COUNT(*) FROM device_messages \
-             WHERE recipient=$1 AND device_id=$2 AND recipient_device_authorization=$3) + \
-             (SELECT COUNT(*) FROM mls_welcome_deliveries \
-             WHERE recipient=$1 AND recipient_endpoint_kind='device' \
-               AND recipient_device_id=$2 AND recipient_device_authorization=$3 \
-               AND state='queued')) AS count",
+        "SELECT COUNT(*) AS count FROM device_messages \
+             WHERE recipient=$1 AND device_id=$2 AND recipient_device_authorization=$3",
     )
     .bind::<Text, _>(&message.recipient)
     .bind::<Text, _>(&message.device_id)
@@ -893,6 +938,10 @@ pub(super) async fn inactive_batch_recipient_accounts(
     }
     Ok(inactive)
 }
+
+#[cfg(test)]
+#[path = "queue_authority/reservation_tests.rs"]
+mod reservation_tests;
 
 #[cfg(test)]
 mod tests {

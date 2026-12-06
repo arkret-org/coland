@@ -19,8 +19,7 @@ use arkret_identifiers::{Hash, PolicyId, RealmId, RecoverySessionId, TrustDomain
 use arkret_models_crypto::{
     AuthoritySetAuthorizationIssuer, AuthoritySetAuthorizationRule, AuthoritySetIssuerRole,
     AuthoritySetPolicy, DidRootRecoveryTranscript, GenericRecoveryTranscript,
-    PublicationAuthorityContext, RecoveryIdentityModel, RecoveryPolicy,
-    RecoveryPolicyRef,
+    PublicationAuthorityContext, RecoveryIdentityModel, RecoveryPolicy, RecoveryPolicyRef,
     RecoveryPolicyStatusView, RecoveryPolicySummary, RecoveryProofKind,
     RecoverySession as RecoverySessionState, RecoverySessionCreateRequestBody,
     RecoverySessionProofSubmitRequestBody, RecoverySessionProofSubmitResponseBody,
@@ -54,8 +53,8 @@ use crate::state::AppState;
 mod errors;
 use errors::*;
 mod policy_endpoints;
-use policy_endpoints::*;
 pub(crate) use policy_endpoints::submit_recovery_policy;
+use policy_endpoints::*;
 mod session_endpoints;
 pub(crate) use session_endpoints::validate_frozen_session_policy;
 use session_endpoints::*;

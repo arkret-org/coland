@@ -114,7 +114,7 @@ async fn current(
     .await?
     .ok_or_else(denied)?;
     let key = AgentKeyAuthorizePayload::try_from(&original_key.event).map_err(|_| denied())?;
-    let provision_scope = crate::account_content_delivery::provision_scope_in_connection(
+    let provision_scope = crate::account_content_delivery::authorizing_key_scope_in_connection(
         conn,
         endpoint,
         evidence,

@@ -123,7 +123,7 @@ fn authority_error(error: arkret_policy::grant_authority::AuthorityError) -> Per
         error,
         AuthorityError::ScopeMismatch | AuthorityError::UnsupportedScope
     ) {
-        return schema_violation(error.to_string());
+        return conflict(error.to_string());
     }
     if matches!(
         error,
@@ -842,7 +842,7 @@ fn materialized_grant(
 }
 
 /// Only evidence retained by governing first admission for this exact signed
-/// grant can establish that its home verified the private provision ceiling.
+/// grant can establish that its home verified the current accepted authorizing key ceiling.
 pub(crate) async fn home_verified_grant_controller<'a>(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
@@ -906,7 +906,7 @@ pub(crate) async fn home_verified_grant_controller<'a>(
 /// Qualified encrypted custody supplies the controller disclosure. Its exact
 /// accepted provision, genesis, authorization and active receipt are rechecked
 /// under the same connection before evaluating any grant resource or action.
-async fn require_agent_provision_ceiling_in_connection(
+async fn require_agent_current_key_ceiling_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::RealmCommit,
@@ -975,7 +975,7 @@ async fn require_disclosed_grant_scope(
         authorization_ref: evidence.accepted_authorization_ref().clone(),
         verification_method: authorization.verification_method,
     };
-    let scope = crate::account_content_delivery::provision_scope_in_connection(
+    let scope = crate::account_content_delivery::authorizing_key_scope_in_connection(
         conn,
         &endpoint,
         evidence,
@@ -983,7 +983,7 @@ async fn require_disclosed_grant_scope(
     )
     .await
     .map_err(|_| conflict("agent_requested_scope_commitment_invalid"))?;
-    if !arkret_models_collaboration::agent_scope::agent_grant_scope_within_provision(
+    if !arkret_models_collaboration::agent_scope::agent_grant_scope_within_key(
         &scope,
         &body.actions,
         &body.resources,
@@ -991,7 +991,7 @@ async fn require_disclosed_grant_scope(
     )
     .map_err(|error| schema_violation(error.to_string()))?
     {
-        return Err(conflict("agent_grant_exceeds_requested_scope"));
+        return Err(conflict("agent_grant_exceeds_key_scope"));
     }
     Ok(())
 }
@@ -1569,7 +1569,7 @@ async fn commit_capability_grant_current_state_inner(
 
     if let CapabilityGrantCurrentMutation::Create { body, .. } = &mutation {
         crate::boxed_future(|| {
-            require_agent_provision_ceiling_in_connection(conn, event, commit, body, evidence)
+            require_agent_current_key_ceiling_in_connection(conn, event, commit, body, evidence)
         })
         .await?;
     }

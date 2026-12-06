@@ -41,7 +41,7 @@ mod actor_private_events;
 mod actor_profiles;
 mod agent_control;
 mod agent_current_states;
-mod agent_draft_pending_intents;
+
 mod agent_interaction_current_states;
 mod agent_membership_cascades;
 mod agent_origin;
@@ -252,7 +252,6 @@ pub(crate) use account_status::PgAccountStatusReplicaStore;
 pub use accounts::*;
 pub use actor_private_events::PgActorPrivateEventStore;
 pub use actor_profiles::PgActorProfileStore;
-pub use agent_draft_pending_intents::*;
 pub use agent_membership_cascades::*;
 pub(crate) use agent_principal_row::{AgentPrincipalRow, pack_runtime_key_material};
 pub use agents::*;
@@ -446,8 +445,6 @@ where
 {
     Box::pin(make())
 }
-
-mod registered_audit;
 
 mod realm_actor_control;
 mod realm_actor_control_source;

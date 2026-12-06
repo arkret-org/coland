@@ -340,7 +340,7 @@ pub(super) async fn commit(
         conn,
         coland_storage::EventBatchCommitRequest {
             events: vec![request],
-            audit_unit: None,
+
             realm_organization_proof: None,
             event_approvals: None,
             mimi_mapping: None,

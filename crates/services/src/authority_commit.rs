@@ -642,63 +642,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn retain_registered_pair_forward(
-        &self,
-        request: &arkret_models_collaboration::authority_commit::AuditPairedEventUnitSubmission,
-        outcome: Option<
-            &arkret_models_collaboration::authority_commit::AuditPairedEventAcceptanceOutcome,
-        >,
-    ) -> ServiceResult<()> {
-        Ok(self
-            .store()
-            .retain_registered_pair_forward(request, outcome)
-            .await?)
-    }
-
-    pub async fn registered_audit_result(
-        &self,
-        event_id: &arkret_wire::EventId,
-    ) -> ServiceResult<Option<coland_storage::RegisteredAuditResult>> {
-        Ok(self.store().registered_audit_result(event_id).await?)
-    }
-
-    pub async fn watch_audit_read_disclosure(
-        &self,
-        request: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody,
-        outcome: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadResponseBody,
-        issuer: &DidCoreId,
-    ) -> ServiceResult<()> {
-        Ok(self
-            .store()
-            .watch_audit_read_disclosure(request, outcome, issuer)
-            .await?)
-    }
-
-    pub async fn watch_audit_read_delivery_guard(
-        &self,
-        request: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadRequestBody,
-        outcome: &arkret_models_collaboration::strand_watch_operations::WatchAuditReadResponseBody,
-        issuer: &DidCoreId,
-        expires_at: DateTime<Utc>,
-    ) -> ServiceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
-        Ok(self
-            .store()
-            .watch_audit_read_delivery_guard(request, outcome, issuer, expires_at)
-            .await?)
-    }
-
-    pub async fn install_committed_audit_pair(
-        &self,
-        request: &arkret_models_collaboration::authority_commit::AuditPairedEventFederationSubmission,
-        replicas: &[coland_storage::CommittedReplica; 2],
-    ) -> ServiceResult<arkret_models_collaboration::authority_commit::AggregateAcceptanceStatus>
-    {
-        Ok(self
-            .store()
-            .install_committed_audit_pair(request, replicas)
-            .await?)
-    }
-
     fn store(&self) -> &dyn AuthorityCommitStore {
         self.persistence.authority_commit_store()
     }
@@ -2244,6 +2187,18 @@ impl AuthorityCommitApplication {
     }
 
     /// Record a verified remote current authority of a Realm this Station
+    pub async fn sidecar_views_for_controller(
+        &self,
+        controller: &arkret_wire::AccountId,
+        realm: Option<&arkret_wire::RealmId>,
+        device: &arkret_wire::DeviceId,
+    ) -> ServiceResult<Vec<arkret_models_collaboration::agent_operations::AgentSidecarView>> {
+        Ok(self
+            .store()
+            .sidecar_views_for_controller(controller, realm, device)
+            .await?)
+    }
+
     pub async fn sidecar_access_cut(
         &self,
         realm: &arkret_wire::RealmId,
@@ -3883,42 +3838,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
         ))
     }
 
-    async fn submit_self_audit_pair(
-        &self,
-        _session: &crate::identity::SessionIdentityState,
-        _request: arkret_models_collaboration::authority_commit::AuditPairedEventUnitSubmission,
-    ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::AuditPairedEventAcceptanceOutcome,
-    > {
-        Err(crate::ServiceError::Conflict(
-            "failed_precondition: audit pair admission unavailable".to_owned(),
-        ))
-    }
-
-    async fn submit_peer_audit_pair(
-        &self,
-        _peer: &AuthenticatedPeerContext,
-        _request: arkret_models_collaboration::authority_commit::PeerAuthorityForwardAtomicRequestBody,
-    ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::AuditPairedEventAcceptanceOutcome,
-    > {
-        Err(crate::ServiceError::Conflict(
-            "failed_precondition: audit pair forwarding unavailable".to_owned(),
-        ))
-    }
-
-    async fn replicate_peer_audit_pair(
-        &self,
-        _peer: &AuthenticatedPeerContext,
-        _request: arkret_models_collaboration::authority_commit::AuditPairedEventFederationSubmission,
-    ) -> ServiceResult<
-        arkret_models_collaboration::authority_commit::AuditPairedEventAcceptanceOutcome,
-    > {
-        Err(crate::ServiceError::Conflict(
-            "revision_unavailable: audit pair materialization unavailable".to_owned(),
-        ))
-    }
-
     async fn submit_self_membership_compensation(
         &self,
         _session: &crate::identity::SessionIdentityState,
@@ -3966,11 +3885,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
                         .await?,
                 )
             }
-            SelfAuthoritySubmitRequestBody::AuditPairedEvent(value) => {
-                SelfAuthoritySubmitResponseBody::AuditPairedEvent(
-                    self.submit_self_audit_pair(session, value).await?,
-                )
-            }
+
             SelfAuthoritySubmitRequestBody::MembershipCompensation(value) => {
                 SelfAuthoritySubmitResponseBody::MembershipCompensation(
                     self.submit_self_membership_compensation(session, value)
@@ -4069,13 +3984,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
                     .await?;
                 return authority_forward_outcome(outcome);
             }
-            PeerAuthoritySubmitRequestBody::AuthorityForwardAtomic(value) => {
-                let outcome = self.submit_peer_audit_pair(peer, value).await?;
-                outcome
-                    .validate()
-                    .map_err(|error| ServiceError::Internal(error.to_string()))?;
-                return Ok(PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody { branch: AuthorityForwardBranch::AuthorityForward, response_body: arkret_models_collaboration::authority_commit::ForwardedAuthorityResponseBody::AuditPairedEvent(outcome) }));
-            }
+
             PeerAuthoritySubmitRequestBody::AuthorityForwardMls(value) => {
                 let outcome = self.submit_peer_authority_forward_mls(peer, value).await?;
                 return authority_forward_outcome(outcome);
@@ -4089,8 +3998,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
         })?;
         let outcome = match request.clone() {
             PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(_)
-            | PeerAuthoritySubmitRequestBody::AuthorityForwardMls(_)
-            | PeerAuthoritySubmitRequestBody::AuthorityForwardAtomic(_) => {
+            | PeerAuthoritySubmitRequestBody::AuthorityForwardMls(_) => {
                 return Err(crate::ServiceError::internal(
                     "authority_forward is dispatched before whole-request validation",
                 ));
@@ -4116,11 +4024,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
                                 .await?,
                         )
                     }
-                    PeerRegisteredAtomicUnit::AuditPairedEvent(unit) => {
-                        RegisteredAtomicUnitAdmissionOutcome::AuditPairedEvent(
-                            self.replicate_peer_audit_pair(peer, unit).await?,
-                        )
-                    }
+
                     PeerRegisteredAtomicUnit::MembershipCompensation(unit) => {
                         RegisteredAtomicUnitAdmissionOutcome::MembershipCompensation(
                             self.submit_peer_membership_compensation(peer, unit).await?,

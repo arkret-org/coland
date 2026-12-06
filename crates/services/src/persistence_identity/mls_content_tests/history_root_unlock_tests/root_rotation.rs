@@ -317,7 +317,8 @@ pub(super) async fn exercise(
         ciphertext_digest: replacement.ciphertext_digest.clone(),
         audience: previous_proof.audience.clone(),
         service_id: previous_proof.service_id.clone(),
-        request_id: random(),
+        request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
+            .unwrap(),
         subject_actor_id: None,
         custody_authorization_ref: None,
         content_history: previous_proof.content_history.clone(),

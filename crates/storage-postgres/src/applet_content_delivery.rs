@@ -353,8 +353,8 @@ pub(crate) async fn acquire(
         || !input.notifications.is_empty()
         || !input.watch_reads.is_empty()
         || input.remote_watch_read.is_some()
+        || input.governed_exact_read.is_some()
         || input.realm_actor_material.is_some()
-        || input.audited_watch_read.is_some()
         || input.watch_delivery_device.is_some()
         || input.watch_local_session.is_some()
         || input.blobs.len() > 1

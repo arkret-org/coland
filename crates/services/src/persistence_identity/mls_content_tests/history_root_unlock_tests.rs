@@ -459,19 +459,6 @@ pub(super) async fn exercise(
         let entry = &inventory.entries[0];
         assert_eq!(entry.effective_scope, original.event.scope_ref);
         assert_eq!(entry.genesis_event_ref, genesis.event.event_id);
-        assert_eq!(entry.base_group_state_ref, genesis.event.event_id);
-        assert_eq!(entry.epoch, 0);
-        assert_eq!(entry.old_leaves.len(), 1);
-        assert_eq!(entry.old_leaves[0].leaf_index, 0);
-        assert_eq!(
-            entry.old_leaves[0].endpoint.authorization_event_ref,
-            genesis
-                .event
-                .as_mls_genesis()
-                .unwrap()
-                .creator_leaf_authority
-                .authorization_event_ref
-        );
     }
     recovery_source::exercise(pool, &replacement_reader, &reader).await;
     history_material::exercise(pool, &replacement_reader, &reader, genesis).await;

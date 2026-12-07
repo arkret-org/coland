@@ -76,8 +76,7 @@ fn pin_payload(note: Value) -> Value {
         "pin_scope": {"kind": "realm", "id": REALM_ID},
         "target_ref": STRAND_ID,
         "rank": "a0",
-        "sender": "ak:did_core:web:alice.example",
-        "note": note
+        "encrypted_note": note
     })
 }
 

@@ -718,9 +718,6 @@ pub(crate) async fn managed_subject_role(
         arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
             arkret_models_collaboration::governance::grant_constraint::ManagedActorRole::Bot
         }
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Ghost => {
-            arkret_models_collaboration::governance::grant_constraint::ManagedActorRole::Ghost
-        }
     }))
 }
 

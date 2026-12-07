@@ -23,9 +23,16 @@ use super::{
     clippy::too_many_arguments,
     reason = "The fixture independently varies envelope time, payload time and accepted custody."
 )]
+#[derive(Clone, Debug)]
+pub struct AgentHistoryCustody {
+    pub custodian_actor_id: arkret_wire::ActorId,
+    pub recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef,
+    pub recipient_key_ref: DidUrl,
+}
+
 pub fn agent_provision_event(
     controller: &device_history_fixture::DeviceHistoryFixture,
-    history_custody: &arkret_models_crypto::AgentHistoryCustody,
+    _history_custody: &AgentHistoryCustody,
     realm_id: &RealmId,
     agent_id: &DidCoreId,
     agent_pcr_id: &RealmId,
@@ -52,7 +59,6 @@ pub fn agent_provision_event(
             selector_visibility: arkret_models_identity::handle::HandleVisibility::Private,
             selector_audience: None,
             created_at: payload_created_at,
-            history_custody: history_custody.clone(),
         }).unwrap(),
         created_at,
     )
@@ -74,7 +80,7 @@ pub async fn admit_controller_history_custody(
     station_key: &SigningKey,
 ) -> (
     arkret_wire::RealmCommit,
-    arkret_models_crypto::AgentHistoryCustody,
+    AgentHistoryCustody,
 ) {
     let account = &principal.history.account;
     let realm = &principal.unit.transactions[0].event.realm_id;
@@ -165,7 +171,7 @@ pub async fn admit_controller_history_custody(
         }),
         _ => None,
     }).expect("the accepted fixture policy has a live real backup-HPKE recipient");
-    let custody = arkret_models_crypto::AgentHistoryCustody {
+    let custody = AgentHistoryCustody {
         custodian_actor_id: arkret_wire::ActorId::account(account.clone()),
         recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef {
             policy_id: policy.policy_id.clone(),
@@ -327,7 +333,7 @@ pub struct OriginFixture {
     pub history: arkret_models_identity::AuthenticatedServiceResolution,
     pub inception_log: serde_json::Value,
     pub directory: arkret_models_identity::AccountDeviceSignerEvidence,
-    pub history_custody: arkret_models_crypto::AgentHistoryCustody,
+    pub history_custody: AgentHistoryCustody,
     pub agent: arkret_wire::AccountId,
     pub agent_did: Did,
     pub agent_inception: arkret_signatures::webvh::PreparedPrincipalInception,

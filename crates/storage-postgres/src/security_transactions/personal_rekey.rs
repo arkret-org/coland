@@ -76,9 +76,7 @@ async fn verify_remote_removal(
     if previous.replacement != binding.replacement
         || previous.authorization_event_ref != binding.authorization_event_ref
         || previous.inventory_digest != binding.inventory_digest
-        || previous.base_group_state_ref != entry.base_group_state_ref
-        || previous.expected_epoch != entry.epoch
-        || entry.epoch.checked_add(1) != Some(binding.expected_epoch)
+        || previous.expected_epoch.checked_add(1) != Some(binding.expected_epoch)
         || external.next_epoch() != binding.expected_epoch
         || predecessor.stream_position >= commit.stream_position
     {
@@ -142,9 +140,6 @@ pub(crate) async fn finish_root(
             .iter()
             .find(|entry| entry.effective_scope == ctx.effective_scope)
             .ok_or_else(|| invalid("scope is absent from prepared inventory"))?;
-        if binding.base_group_state_ref == entry.base_group_state_ref {
-            continue;
-        }
         if entry.genesis_event_ref != ctx.genesis_event_ref || payload.next_epoch() != ctx.epoch {
             return Err(invalid("root and winning epoch differ"));
         }

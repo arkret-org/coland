@@ -98,6 +98,11 @@ fn bind_effect(submission: &ActorPrivateEventSubmission) -> PersistenceResult<()
                 && submission.event.actor_id.as_account_id() == Some(owner)
                 && payload.request_id == *request_id
         }
+        ActorPrivateEventEffect::AgentParticipationSet(payload) => {
+            submission.event.kind == EventKind::AgentParticipationSet
+                && submission.event.actor_id.as_account_id() == Some(owner)
+                && payload.validate().is_ok()
+        }
     };
     if !bound || submission.canonical_event_digest.len() != 32 {
         return Err(PersistenceError::SchemaViolation(
@@ -205,6 +210,9 @@ async fn submit_in_connection(
             payload,
             request_id,
         } => reject(conn, submission, &owner_key, payload, request_id).await?,
+        ActorPrivateEventEffect::AgentParticipationSet(payload) => {
+            participation_set(conn, submission, payload).await?
+        }
     };
     let outcome = match decided {
         Ok(outcome) => outcome,
@@ -226,6 +234,83 @@ async fn submit_in_connection(
     .execute(&mut *conn)
     .await?;
     Ok(ActorPrivateEventSubmitResult::Accepted(outcome))
+}
+
+#[derive(QueryableByName)]
+struct ParticipationVersionRow {
+    #[diesel(sql_type = BigInt)]
+    version: i64,
+}
+
+async fn participation_set(
+    conn: &mut AsyncPgConnection,
+    submission: &ActorPrivateEventSubmission,
+    payload: &arkret_models_collaboration::events_payloads::agent::AgentParticipationSetPayload,
+) -> Result<Result<ActorPrivateEventSubmitResponseBody, ActorPrivateEventRefusal>, PgTransactionError>
+{
+    let expected_version = i64::try_from(payload.expected_server_revision)
+        .map_err(|_| internal("agent participation expected_server_revision overflow"))?;
+    let next_version = expected_version
+        .checked_add(1)
+        .ok_or_else(|| internal("agent participation version overflow"))?;
+    let agent_id = payload.agent_id.as_str();
+    let scope_key = payload.target_scope.scope_key();
+    let (scope_kind, realm_id) = match &payload.target_scope {
+        arkret_models_identity::ParticipationScope::Realm { realm_id } => {
+            ("realm", realm_id.as_str())
+        }
+        arkret_models_identity::ParticipationScope::Strand { realm_id, .. } => {
+            ("strand", realm_id.as_str())
+        }
+    };
+    let scope = serde_json::to_value(&payload.target_scope).map_err(internal)?;
+    crate::agent_participation_admission::lock_selection(conn, agent_id, false).await?;
+    let present =
+        sql_query("SELECT version FROM agent_participation WHERE agent_id=$1 AND scope_key=$2")
+            .bind::<Text, _>(agent_id)
+            .bind::<Text, _>(&scope_key)
+            .get_result::<ParticipationVersionRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+    if present.map(|row| row.version).unwrap_or(0) != expected_version {
+        return Ok(Err(ActorPrivateEventRefusal::CasConflict));
+    }
+    crate::realm_identity::ensure_realm_pk(conn, realm_id).await?;
+    sql_query(
+        "INSERT INTO agent_participation \
+         (id, agent_id, scope_kind, scope_key, realm_id, scope, version, message_creation_allowed, \
+          reaction_addition_allowed, reaction_removal_allowed, third_party_mention_delivery_allowed, acting_on_behalf_allowed, updated_at) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW() \
+         WHERE $13=0 OR EXISTS(SELECT 1 FROM agent_participation WHERE agent_id=$2 AND scope_key=$4 AND version=$13) \
+         ON CONFLICT (agent_id, scope_key) DO UPDATE SET \
+         scope_kind = EXCLUDED.scope_kind, realm_id = EXCLUDED.realm_id, \
+         scope = EXCLUDED.scope, version = EXCLUDED.version, \
+         message_creation_allowed = EXCLUDED.message_creation_allowed, \
+         reaction_addition_allowed = EXCLUDED.reaction_addition_allowed, \
+         reaction_removal_allowed = EXCLUDED.reaction_removal_allowed, \
+         third_party_mention_delivery_allowed = EXCLUDED.third_party_mention_delivery_allowed, \
+         acting_on_behalf_allowed = EXCLUDED.acting_on_behalf_allowed, updated_at = NOW() \
+         WHERE agent_participation.version = $13",
+    )
+    .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
+    .bind::<Text, _>(agent_id)
+    .bind::<Text, _>(scope_kind)
+    .bind::<Text, _>(&scope_key)
+    .bind::<Text, _>(realm_id)
+    .bind::<Jsonb, _>(&scope)
+    .bind::<BigInt, _>(next_version)
+    .bind::<diesel::sql_types::Bool, _>(payload.selection.message_creation_allowed)
+    .bind::<diesel::sql_types::Bool, _>(payload.selection.reaction_addition_allowed)
+    .bind::<diesel::sql_types::Bool, _>(payload.selection.reaction_removal_allowed)
+    .bind::<diesel::sql_types::Bool, _>(payload.selection.third_party_mention_delivery_allowed)
+    .bind::<diesel::sql_types::Bool, _>(payload.selection.acting_on_behalf_allowed)
+    .bind::<BigInt, _>(expected_version)
+    .execute(&mut *conn)
+    .await?;
+    Ok(Ok(ActorPrivateEventSubmitResponseBody::AgentParticipationSet {
+        accepted_event_id: submission.event.event_id.clone(),
+    }))
 }
 
 /// `server_revision_cas`: the route is replaced as a whole value only when

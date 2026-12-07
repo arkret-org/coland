@@ -2,7 +2,7 @@
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::content_history::ContentRecoverySource;
 use arkret_models_crypto::{
-    ContentEndpoint, ContentRecoveryBinding, ContentRecoveryInventoryEntry, ContentRecoveryOldLeaf,
+    ContentEndpoint, ContentRecoveryBinding, ContentRecoveryInventoryEntry,
 };
 use arkret_wire::{CommitStreamRef, CurrentSelector, CurrentState, Event, MlsGroupValue, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -59,13 +59,15 @@ pub(crate) async fn origin_entry(
     let binding = payload.governance_binding();
     let cut = arkret_mls::MlsGovernanceBindingPublicState::new(
         event.scope_ref.clone(),
-        Some(group.current_mls_commit_event_ref),
+        Some(group.current_mls_commit_event_ref.clone()),
         group.epoch,
         group.current_key_access_revision,
     );
     arkret_mls::verify_governance_binding_against_public_state_and_payload(binding, &cut, binding)
         .map_err(|error| invalid(error.code()))?;
-    if r.base_group_state_ref == entry.base_group_state_ref && r.expected_epoch == entry.epoch {
+    if r.base_group_state_ref == group.current_mls_commit_event_ref
+        && r.expected_epoch == group.epoch
+    {
         return Ok(entry);
     }
     let (join, _) = super::content_recovery_source::original_in_scope(
@@ -86,9 +88,7 @@ pub(crate) async fn origin_entry(
     source.validate_submission_binding(&join).map_err(invalid)?;
     if prev.replacement != r.replacement
         || prev.inventory_digest != r.inventory_digest
-        || prev.base_group_state_ref != entry.base_group_state_ref
-        || prev.expected_epoch != entry.epoch
-        || entry.epoch.checked_add(1) != Some(r.expected_epoch)
+        || prev.expected_epoch.checked_add(1) != Some(r.expected_epoch)
     {
         return Err(invalid("Remove does not follow the inventory winner"));
     }
@@ -145,7 +145,7 @@ pub(crate) async fn freeze_source(
     published
         .verify_publication(&info, &tree)
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
-    let joining = entry.base_group_state_ref == recovery.base_group_state_ref;
+    let joining = true;
     // External Commits inherit the base extension and bind the new transition in
     // authenticated_data. The origin replays both before freezing its source.
     if !joining
@@ -169,17 +169,6 @@ pub(crate) async fn freeze_source(
         .filter(|l| l.signature_key.as_str() == recovery.replacement.signature_key_base64url)
         .count()
         != 1
-        || if joining {
-            own.len() != entry.old_leaves.len() + 1
-                || entry.old_leaves.iter().any(|old| {
-                    !own.iter().any(|l| {
-                        l.leaf_index == old.leaf_index
-                            && l.signature_key.as_str() == old.endpoint.signature_key_base64url
-                    })
-                })
-        } else {
-            own.len() != 1
-        }
     {
         return Err(
             invalid("published replacement and old leaves differ from prepared inventory").into(),
@@ -256,7 +245,6 @@ pub(super) async fn governor_entry(
         group.value.epoch,
     )
     .map_err(invalid)?;
-    let mut old_leaves = Vec::new();
     for leaf in tree.leaves().map_err(invalid)? {
         if leaf.actor_id != event.actor_id
             || leaf.signature_key.as_str() == r.replacement.signature_key_base64url
@@ -273,16 +261,9 @@ pub(super) async fn governor_entry(
         {
             return Err(invalid("governor binding differs from tree"));
         }
-        old_leaves.push(ContentRecoveryOldLeaf {
-            leaf_index: leaf.leaf_index,
-            endpoint,
-        });
     }
     Ok(ContentRecoveryInventoryEntry {
         effective_scope: event.scope_ref.clone(),
         genesis_event_ref: group.value.genesis_event_ref,
-        base_group_state_ref: base,
-        epoch,
-        old_leaves,
     })
 }

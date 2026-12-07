@@ -261,23 +261,6 @@ async fn load_realm_actors(state: &AppState, record: &mut AppletRecord) -> Resul
                     creation_ref,
                 })
             }
-            arkret_models_integration::RealmActorCreatePayloadActorRole::Ghost => {
-                record.ghosts.push(super::types::GhostActorRecord {
-                    ghost_actor_id: candidate.actor_id,
-                    external_ref: {
-                        let external = candidate.external_ref.ok_or_else(|| {
-                            AppError::internal("accepted Ghost omits external tuple")
-                        })?;
-                        arkret_models_integration::GhostExternalTuple {
-                            protocol: external.protocol,
-                            instance_id: external.instance_id,
-                            external_id: external.external_id,
-                        }
-                    },
-                    display_name: None,
-                    creation_ref,
-                })
-            }
         }
     }
     Ok(())

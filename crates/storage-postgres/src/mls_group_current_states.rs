@@ -725,7 +725,6 @@ async fn qualified_pcr_genesis(
                 || provision.agent_id != agent.principal_id
                 || provision.principal_control_realm_id != event.realm_id
                 || provision.controller_principal_id != controller.principal_id
-                || provision.history_custody.custodian_actor_id.as_account_id() != Some(controller)
                 || event.authorization_ref.as_ref().map(|r| r.as_str())
                     != Some(provision.controller_authorization_ref.as_str())
             {

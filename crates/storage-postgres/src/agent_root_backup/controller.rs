@@ -55,12 +55,7 @@ pub(crate) async fn put_controller(
         || provision.agent_id != actor.principal_id
         || provision.controller_principal_id != owner.principal_id
         || provision.principal_control_realm_id != *pcr
-        || provision.history_custody.custodian_actor_id != ActorId::account(owner.clone())
         || backup.custody_authorization_ref.as_ref() != Some(&reference.event_id)
-        || backup.recovery_policy_ref.as_ref()
-            != Some(&provision.history_custody.recovery_policy_ref)
-        || backup.encryption.recipient_key_ref.as_deref()
-            != Some(provision.history_custody.recipient_key_ref.as_str())
         || crate::agent_interaction_current_states::owned_provenance_in_connection(
             conn, actor, owner, now, true,
         )

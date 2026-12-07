@@ -693,13 +693,17 @@ pub fn describe(
         authentication_metadata,
         receive_policy_constraints: None,
         limits: arkret_models_discovery::service_description::ServerLimits {
+            blob_max_bytes: u64::try_from(crate::routing::MAX_BLOB_UPLOAD_BYTES).ok(),
+            unreferenced_blob_ttl_seconds: Some(3600),
+            resumable_upload_incomplete_ttl_seconds: Some(
+                u64::try_from(resumable_upload_incomplete_ttl_seconds.max(3600)).unwrap_or(3600),
+            ),
+            resumable_upload_max_bytes: u64::try_from(crate::routing::MAX_BLOB_UPLOAD_BYTES).ok(),
+            resumable_upload_min_chunk_bytes: None,
+            signal_session_max_ttl_seconds: Some(120),
             extensions: serde_json::from_value(serde_json::json!({
             "storage": storage,
             "max_limit": 100,
-            // Spec media-and-blob.md §2.1 limits keys for the resumable
-            // (tus) upload binding.
-            "resumable_upload_incomplete_ttl_seconds": resumable_upload_incomplete_ttl_seconds,
-            "resumable_upload_max_bytes": crate::routing::MAX_BLOB_UPLOAD_BYTES,
             "registries": artifacts::registry_summary(),
             "plaintext_visible_service_capability": {
                 "supported": true,

@@ -539,9 +539,6 @@ async fn business_basis_source(
     }
     let role = match provision.actor_role {
         arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Ghost => {
-            ManagedActorRole::Ghost
-        }
     };
     let definition = CapabilityGrantCreateBody {
         schema: child.schema.clone(),

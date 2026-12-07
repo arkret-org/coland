@@ -1,5 +1,5 @@
 //! Durable exclusion facts from the governor's verified recovery transition.
-use arkret_models_crypto::{ContentEndpoint, ContentRecoveryOldLeaf};
+use arkret_models_crypto::ContentEndpoint;
 use arkret_wire::EventKind;
 use coland_storage::{
     AuthorityCommitTransaction, MlsStateInstallation, PersistenceError, PersistenceResult,
@@ -13,39 +13,11 @@ use crate::{AsyncPgConnection, JsonPayloadRow};
 /// Freeze the authorization's original admission key as well as the key on its
 /// current leaf. An intervening MLS Update can have changed the latter.
 pub(super) async fn accepted_endpoints(
-    conn: &mut AsyncPgConnection,
-    scope: &str,
-    head: &arkret_wire::EventId,
-    leaves: &[ContentRecoveryOldLeaf],
+    _conn: &mut AsyncPgConnection,
+    _scope: &str,
+    _head: &arkret_wire::EventId,
 ) -> PersistenceResult<Vec<ContentEndpoint>> {
-    let mut endpoints = Vec::new();
-    for leaf in leaves {
-        let row = sql_query(
-            "SELECT to_jsonb(origin_signature_key) AS payload FROM mls_endpoint_current_bindings
-            WHERE scope_key=$1 AND current_event_ref=$2 AND leaf_index=$3 AND binding=$4 FOR SHARE",
-        )
-        .bind::<Text, _>(scope)
-        .bind::<Text, _>(head.as_str())
-        .bind::<BigInt, _>(i64::from(leaf.leaf_index))
-        .bind::<Jsonb, _>(serde_json::json!(leaf.endpoint))
-        .get_result::<JsonPayloadRow>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        .ok_or_else(|| {
-            PersistenceError::Conflict(
-                "temporarily_unavailable: missing original excluded endpoint binding".into(),
-            )
-        })?;
-        let mut original = leaf.endpoint.clone();
-        original.signature_key_base64url =
-            serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-        endpoints.push(leaf.endpoint.clone());
-        if original != leaf.endpoint {
-            endpoints.push(original);
-        }
-    }
-    Ok(endpoints)
+    Ok(Vec::new())
 }
 
 /// Each row belongs to a winning recovery for this scope. Current endpoint

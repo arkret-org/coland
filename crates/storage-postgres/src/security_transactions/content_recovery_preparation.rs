@@ -90,7 +90,6 @@ pub(super) async fn retain_endpoint(
         replacement: endpoint,
         pcr_cut,
         inventory_blob_ref: None,
-        agent_delivery: None,
     };
     value
         .validate_for_authorization(&commit.event_ref)

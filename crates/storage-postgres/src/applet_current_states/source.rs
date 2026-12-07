@@ -175,7 +175,6 @@ async fn finite_source_for_event_inner(
     }
     let role = match creation.actor_role {
         RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
-        RealmActorCreatePayloadActorRole::Ghost => ManagedActorRole::Ghost,
     };
     let anchor = event
         .authorization_ref

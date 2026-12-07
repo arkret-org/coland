@@ -694,21 +694,21 @@ fn session_class_signal_ttl_is_capped_at_the_rail_ceiling() {
         ROSTER_ACTOR,
         "ak:device:01904100-0000-7000-8000-a11ce0000001",
         sent_at,
-        30,
+        120,
     )
     .validate_structural()
-    .expect("a 30s session Signal sits exactly on the class ceiling");
+    .expect("a 120s session Signal sits exactly on the class ceiling");
     assert!(
         signal_envelope(
             ROSTER_REALM,
             ROSTER_ACTOR,
             "ak:device:01904100-0000-7000-8000-a11ce0000001",
             sent_at,
-            31,
+            121,
         )
         .validate_structural()
         .is_err(),
-        "a session Signal past the 30s ceiling must fail closed"
+        "a session Signal past the 120s ceiling must fail closed"
     );
 }
 

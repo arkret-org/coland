@@ -326,7 +326,7 @@ mod tests {
     fn operation_registry_supplies_lower_signal_limits() {
         assert_eq!(
             operation_canonical_body_limit("POST", "/_arkret/self/signal"),
-            Some(65_536)
+            Some(1_048_576)
         );
         assert_eq!(
             operation_canonical_body_limit("POST", "/_arkret/peer/signal"),

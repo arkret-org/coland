@@ -5,7 +5,7 @@
 //! them and nothing here reads or writes a Realm stream.
 
 use arkret_models_collaboration::events_payloads::agent::{
-    AgentActionRejectPayload, AgentActionRequestPayload,
+    AgentActionRejectPayload, AgentActionRequestPayload, AgentParticipationSetPayload,
 };
 use arkret_models_identity::device_push_route::DevicePushRoutePayload;
 use arkret_wire::{AccountId, ActorPrivateEventSubmitResponseBody, Event};
@@ -29,6 +29,9 @@ pub enum ActorPrivateEventEffect {
         payload: AgentActionRejectPayload,
         request_id: String,
     },
+    /// `ak.agent.participation.set`: `expected_server_revision` CAS replacement
+    /// of one `(agent_id, target_scope)` selection.
+    AgentParticipationSet(AgentParticipationSetPayload),
 }
 
 /// One producer-verified actor-private Event ready for its private

@@ -39,23 +39,12 @@ pub(super) async fn read(
         ));
     }
     let (genesis, _) = original_in_scope(conn, &entry.genesis_event_ref, scope).await?;
-    let (base, base_commit) = original_in_scope(conn, &entry.base_group_state_ref, scope).await?;
+    let (base, base_commit) =
+        original_in_scope(conn, &group.value.current_mls_commit_event_ref, scope).await?;
     let (head, head_commit) =
         original_in_scope(conn, &group.value.current_mls_commit_event_ref, scope).await?;
     let group_id = scope.canonical_mls_group_id().map_err(unavailable)?;
-    let epoch = match base.kind {
-        EventKind::MlsGenesis if base.event_id == genesis.event_id => 0,
-        EventKind::MlsCommit => {
-            let commit = base.as_mls_commit().map_err(unavailable)?;
-            if commit.mls_group_id().map_err(unavailable)? != group_id {
-                return Err(unavailable("basis has another MLS group"));
-            }
-            commit.next_epoch()
-        }
-        _ => return Err(unavailable("missing accepted inventory basis")),
-    };
-    if epoch != entry.epoch
-        || head_commit.stream_ref != base_commit.stream_ref
+    if head_commit.stream_ref != base_commit.stream_ref
         || head_commit.stream_position < base_commit.stream_position
     {
         return Err(unavailable(
@@ -189,17 +178,6 @@ pub(super) async fn read(
             if !excluded.contains(&current) {
                 excluded.push(current);
             }
-        }
-    }
-    for leaf in &entry.old_leaves {
-        if !excluded.iter().any(|e| {
-            e.actor_id == leaf.endpoint.actor_id
-                && e.endpoint == leaf.endpoint.endpoint
-                && e.authorization_event_ref == leaf.endpoint.authorization_event_ref
-        }) {
-            return Err(unavailable(
-                "inventory names a leaf without original authorization",
-            ));
         }
     }
     // A departure advances key_access_revision at the membership Commit without

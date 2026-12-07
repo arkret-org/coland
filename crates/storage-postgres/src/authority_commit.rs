@@ -2234,6 +2234,31 @@ async fn commit_transaction_with_device_guard_inner(
         .into());
     }
 
+    if matches!(
+        transaction.event.kind,
+        arkret_wire::EventKind::MlsGenesis
+            | arkret_wire::EventKind::MlsCommit
+            | arkret_wire::EventKind::MlsHistoryRequest
+            | arkret_wire::EventKind::MlsHistoryGrant
+    ) {
+        #[derive(QueryableByName)]
+        struct PresentRow {
+            #[diesel(sql_type = diesel::sql_types::Bool)]
+            present: bool,
+        }
+        let is_pcr = sql_query(
+            "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_genesis' AND value->>'purpose' IN ('principal_control','agent_control','organization_control')) AS present",
+        )
+        .bind::<Text, _>(transaction.event.realm_id.as_str())
+        .get_result::<PresentRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?
+        .present;
+        if is_pcr {
+            return Err(invalid("PCR does not admit MLS content or history events").into());
+        }
+    }
+
     transaction.validate().map_err(invalid)?;
     if signature_service_id(&transaction.commit.signature)?
         != transaction.expected_authority.service_id

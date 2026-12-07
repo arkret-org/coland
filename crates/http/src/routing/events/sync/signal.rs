@@ -19,7 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::SignalStreamFrame;
-use arkret_models_collaboration::signal_operations::SignalSubmitResponseBody;
+use arkret_models_collaboration::signal_operations::{
+    SignalBatchItemOutcome, SignalBatchSubmitRequestBody, SignalBatchSubmitResponseBody,
+    SignalSubmitResponseBody,
+};
 use arkret_wire::{SignalEnvelope, SignalRelayRequestBody};
 use coland_http::error::AppError;
 use coland_services::identity::SessionIdentityState;
@@ -47,16 +50,20 @@ const SIGNAL_SUBSCRIBE_RECONNECT_AFTER_MS: u64 = 250;
 /// not carried on the durable event broadcast, so the live rail polls.
 const SIGNAL_SUBSCRIBE_POLL_MS: u64 = 250;
 
+const MAX_SIGNAL_BATCH_ITEMS: usize = 64;
+const MAX_SIGNAL_BATCH_BYTES: usize = 1024 * 1024;
+const MAX_SIGNAL_ENVELOPE_BYTES: usize = 64 * 1024;
+
 /// `ak.self.signal.command.send.v1`.
 ///
-/// The body is an `ak.schema.signal_envelope.v1` [`SignalEnvelope`].
+/// The body is a batch of `1..=64` `ak.schema.signal_envelope.v1` [`SignalEnvelope`] items.
 #[endpoint(operation_id = "ak.self.signal.command.send")]
 #[tracing::instrument(skip_all, fields(op = "ak.self.signal.command.send.v1"))]
 pub(super) async fn submit_signal(
     aa: crate::routing::system::extract::AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
-) -> coland_http::result::JsonResult<SignalSubmitResponseBody> {
+) -> coland_http::result::JsonResult<SignalBatchSubmitResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     super::super::require_agent_session_scope(
@@ -64,19 +71,76 @@ pub(super) async fn submit_signal(
         arkret_wire::ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1,
     )?;
 
-    let envelope: SignalEnvelope = req.parse_json().await.map_err(|error| {
+    let body_bytes = req
+        .payload_with_max_size(MAX_SIGNAL_BATCH_BYTES)
+        .await
+        .map_err(|error| {
+            AppError::json_invalid(format!(
+                "signal batch body exceeds 1 MiB or could not be read: {error}"
+            ))
+        })?;
+    let batch: SignalBatchSubmitRequestBody = serde_json::from_slice(body_bytes).map_err(|error| {
         AppError::json_invalid(format!(
-            "signal envelope does not match ak.schema.signal_envelope.v1: {error}"
+            "signal batch does not match ak.self.signal.command.send.v1: {error}"
         ))
     })?;
+    if batch.signals.is_empty() || batch.signals.len() > MAX_SIGNAL_BATCH_ITEMS {
+        return Err(signal_invalid(format!(
+            "signal batch must contain 1..={MAX_SIGNAL_BATCH_ITEMS} envelopes"
+        )));
+    }
 
-    admit_signal(state, &session, &envelope).await?;
     let sender_actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
+    let mut outcomes = Vec::with_capacity(batch.signals.len());
+    for envelope in &batch.signals {
+        let serialized_len = serde_json::to_vec(envelope)
+            .map(|bytes| bytes.len())
+            .map_err(|error| signal_invalid(format!("signal envelope serialization: {error}")))?;
+        let digest = envelope
+            .envelope_digest()
+            .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?;
+        if serialized_len > MAX_SIGNAL_ENVELOPE_BYTES {
+            let err = signal_invalid(format!(
+                "signal envelope exceeds {MAX_SIGNAL_ENVELOPE_BYTES} bytes"
+            ));
+            outcomes.push(SignalBatchItemOutcome::Rejected {
+                accepted: false,
+                realm_id: envelope.realm_id.clone(),
+                envelope_digest: digest,
+                error_code: err.code.as_str().to_owned(),
+                reason_code: err.reason_code.as_deref().map(str::to_owned),
+            });
+            continue;
+        }
+        let item_result = async {
+            admit_signal(state, &session, envelope).await?;
+            let scope_authority =
+                verify_signal_scope_authority(state, envelope, &sender_actor).await?;
+            publish_admitted_signal(state, envelope, &scope_authority).await
+        }
+        .await;
+        match item_result {
+            Ok(accepted) => outcomes.push(SignalBatchItemOutcome::Accepted {
+                accepted: accepted.accepted,
+                realm_id: accepted.realm_id,
+                envelope_digest: accepted.envelope_digest,
+                dispatched_recipient_count: accepted.dispatched_recipient_count,
+            }),
+            Err(err) => outcomes.push(SignalBatchItemOutcome::Rejected {
+                accepted: false,
+                realm_id: envelope.realm_id.clone(),
+                envelope_digest: digest,
+                error_code: err.code.as_str().to_owned(),
+                reason_code: err.reason_code.as_deref().map(str::to_owned),
+            }),
+        }
+    }
 
-    let scope_authority = verify_signal_scope_authority(state, &envelope, &sender_actor).await?;
-
-    coland_http::result::json_ok(publish_admitted_signal(state, &envelope, &scope_authority).await?)
+    coland_http::result::json_ok(SignalBatchSubmitResponseBody {
+        outcomes,
+        server_received_at: chrono::Utc::now(),
+    })
 }
 
 /// Applet transport is not a bearer identity or a peer Station. The independent

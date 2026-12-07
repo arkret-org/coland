@@ -569,9 +569,6 @@ async fn require_applet_producer_inner(
             arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
                 arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION
             }
-            arkret_models_integration::RealmActorCreatePayloadActorRole::Ghost => {
-                arkret_wire::CapabilityActionId::APPLET_GHOST_PROVISION
-            }
         };
         if !native_service {
             return Err(denied(

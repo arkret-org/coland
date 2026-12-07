@@ -415,9 +415,6 @@ pub(super) async fn select_current_creation(
                 arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
                     AppletPolicyOperation::CreateBot
                 }
-                arkret_models_integration::RealmActorCreatePayloadActorRole::Ghost => {
-                    AppletPolicyOperation::MapGhost
-                }
             },
             content_action: None,
             resources: Some(&resources),

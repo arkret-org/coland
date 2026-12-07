@@ -388,6 +388,7 @@ pub(super) fn typed_recovery_session_state(
         expires_at: record.expires_at,
         created_at: record.created_at,
         updated_at: record.updated_at,
+        frozen_core_backups: Vec::new(),
     };
     state
         .validate_shape()
@@ -419,10 +420,10 @@ async fn current_recovery_root_authority(
         .map_err(|e| AppError::internal(format!("principal authority lookup failed: {e}")))?
         .ok_or_else(|| recovery_proof_authority_error("accepted principal resolution missing"))?;
     if proof_submission && !authority.projection.did.as_str().starts_with("did:webvh:") {
-        return Err(
-            AppError::conflict("this DID method has no native recovery verifier")
-                .with_wire_code("recovery_proof_kind_unimplemented"),
-        );
+        return Err(crate::app_error!(
+            RecoveryProofKindUnimplemented,
+            "this DID method has no native recovery verifier",
+        ));
     }
     let pinned = state
         .dids()

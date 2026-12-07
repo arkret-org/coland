@@ -3,8 +3,8 @@
 
 use arkret_event_draft::EventContentEnvelopesExt as _;
 use arkret_models_crypto::{
-    ContentCoverageEntry, ContentHistoryBackupAccess, EncryptedEnvelopeEncryptionContext,
-    KeyBackup, KeyBackupUnlockAuthority, KeyBackupUnlockProof, KeysBackupsUnlockChallenge,
+    ContentHistoryBackupAccess, EncryptedEnvelopeEncryptionContext, KeyBackup,
+    KeyBackupUnlockAuthority, KeyBackupUnlockProof, KeysBackupsUnlockChallenge,
     KeysBackupsUnlockRequestBody, RecoveryMethod, RecoveryPolicy, RecoveryPolicyRef,
 };
 use arkret_wire::{ActorId, CommitStreamRef};
@@ -199,7 +199,7 @@ pub(crate) async fn qualify(
         .bind::<Text,_>(history.source.event_id.as_str()).bind::<Text,_>(history.source.commit_id.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("retained coverage unavailable"))?;
-    let coverage: ContentCoverageEntry =
+    let coverage: crate::content_dependencies::StoredContentCoverage =
         serde_json::from_value(coverage.payload).map_err(PersistenceError::database)?;
     let carriers = original.event.event_content_envelopes().map_err(denied)?;
     if coverage.source != history.source
@@ -307,7 +307,7 @@ pub(crate) async fn qualify(
         if owner_pcr != owned_realm
             || provision.agent_id != account.principal_id
             || provision.controller_principal_id != reader.account_id.principal_id
-            || provision.history_custody.custodian_actor_id != actor
+            || actor.as_account_id().map(|a| &a.principal_id) != Some(&provision.controller_principal_id)
             || backup.custody_authorization_ref.as_ref() != Some(&reference.event_id)
             || !matches!(
                 crate::agent_control::accepted_lifecycle(conn, &pcr, &backup.actor_id)

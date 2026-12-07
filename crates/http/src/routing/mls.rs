@@ -252,10 +252,6 @@ pub fn protocol_router() -> Router {
             Router::with_path("mls/content-recoveries/{authorization_event_ref}")
                 .get(read_content_recovery_preparation),
         )
-        .push(
-            Router::with_path("mls/content-recoveries/{authorization_event_ref}/manifest")
-                .put(stage_agent_recovery_manifest),
-        )
 }
 
 #[salvo::oapi::endpoint(
@@ -335,53 +331,6 @@ async fn read_content_recovery_preparation(
         HumanPcrHistoryRead::CurrentStatusRequired => Err(unavailable()),
         HumanPcrHistoryRead::NotApplicable => Err(missing()),
     }
-}
-
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.mls.content_recovery.command.stage_manifest",
-    tags("mls.rs")
-)]
-#[tracing::instrument(skip_all)]
-async fn stage_agent_recovery_manifest(
-    aa: AuthArgs,
-    body: JsonBody<arkret_models_crypto::SealedManifestWrite>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<arkret_models_crypto::SealedManifestAddress> {
-    let missing = || AppError::indistinguishable_not_found("Agent recovery manifest not found");
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let authorization = req
-        .param::<String>("authorization_event_ref")
-        .and_then(|v| arkret_wire::EventId::new(v).ok())
-        .ok_or_else(missing)?;
-    let session = aa
-        .authenticated_session(state, req)
-        .await
-        .map_err(|_| missing())?;
-    if session.human_device_id().is_none() {
-        return Err(missing());
-    }
-    let reader = crate::routing::events::pcr_history::current_reader(state, &session).await?;
-    let bytes =
-        arkret_canonical::base64url_decode(body.into_inner().sealed_bytes_base64url.as_str())
-            .map_err(|_| crate::app_error!(ParamInvalid, "invalid sealed bytes"))?;
-    if bytes.is_empty() || bytes.len() > crate::routing::interop::MAX_BLOB_UPLOAD_BYTES {
-        return Err(crate::app_error!(
-            ParamInvalid,
-            "invalid sealed manifest length"
-        ));
-    }
-    let reference = state
-        .security_transactions()
-        .stage_agent_recovery_manifest(&reader, &authorization, &bytes)
-        .await
-        .map_err(|_| {
-            crate::app_error!(RevisionUnavailable, "private manifest storage unavailable")
-        })?
-        .ok_or_else(missing)?;
-    json_ok(arkret_models_crypto::SealedManifestAddress {
-        sealed_manifest_ref: reference,
-    })
 }
 
 pub(crate) fn peer_router() -> Router {

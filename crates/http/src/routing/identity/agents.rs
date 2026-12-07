@@ -45,7 +45,7 @@ use arkret_models_collaboration::governance::agent_artifacts::{AgentGrantView, P
 use arkret_models_collaboration::governance::agent_participation::{
     AgentParticipationResponseBody, AgentParticipationView,
     MAX_PARTICIPATION_REPLACE_EXPECTED_VERSION, ParticipationBits, ParticipationNextReplaceInput,
-    ParticipationReplaceRequestBody, ParticipationScope,
+    ParticipationScope,
 };
 use arkret_models_identity::validate_agent_slug;
 use base64::Engine as _;
@@ -210,8 +210,7 @@ pub(super) fn protocol_router() -> Router {
                 .push(Router::with_path("{agent_id}/renew-pairing").post(renew_agent_pairing))
                 .push(
                     Router::with_path("{agent_id}/participation")
-                        .get(get_agent_participation)
-                        .put(set_agent_participation),
+                        .get(get_agent_participation),
                 ),
         )
         .push(Router::with_path("agent-sidecars:ensure").post(ensure_sidecar))

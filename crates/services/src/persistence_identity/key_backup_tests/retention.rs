@@ -12,11 +12,19 @@ struct CoverageRow {
     coverage: Value,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredContentCoverage {
+    source: arkret_wire::CommittedEventRef,
+    root_refs: Vec<arkret_wire::Hash>,
+    blob_refs: Vec<arkret_wire::BlobRef>,
+}
+
 #[tokio::test]
 async fn pcr_control_coverage_starts_at_genesis_without_mls_activation() {
     let database = database().await;
     let fixture = RootFixture::new(database.pool()).await;
     let mut conn = database.pool().get().await.unwrap();
+
     for (event, commit) in fixture
         .pcr
         .history
@@ -27,7 +35,7 @@ async fn pcr_control_coverage_starts_at_genesis_without_mls_activation() {
         let row = diesel::sql_query("SELECT coverage FROM content_originals WHERE event_id=$1 AND commit_id=$2 AND retain_full_history=true")
             .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
             .get_result::<CoverageRow>(&mut *conn).await.unwrap();
-        let coverage: arkret_models_crypto::ContentCoverageEntry =
+        let coverage: StoredContentCoverage =
             serde_json::from_value(row.coverage).unwrap();
         assert_eq!(coverage.source.event_id, event.event_id);
         assert_eq!(coverage.source.commit_id, commit.commit_id);
@@ -159,7 +167,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
     .get_result::<CoverageRow>(&mut *conn)
     .await
     .unwrap();
-    let coverage: arkret_models_crypto::ContentCoverageEntry =
+    let coverage: StoredContentCoverage =
         serde_json::from_value(coverage.coverage).unwrap();
     assert_eq!(
         coverage.blob_refs,
@@ -226,7 +234,7 @@ fn sealed(mut package: KeyBackup) -> KeyBackup {
 async fn seed_retained_original(pool: &PgPool, fixture: &RootFixture, package: &KeyBackup) {
     let source = &fixture.pcr.history.commits[0];
     let root = &package.contents[0];
-    let coverage = arkret_models_crypto::ContentCoverageEntry {
+    let coverage = StoredContentCoverage {
         source: arkret_wire::CommittedEventRef {
             event_id: source.event_ref.clone(),
             commit_id: source.commit_id.clone(),

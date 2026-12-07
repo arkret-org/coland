@@ -275,9 +275,6 @@ pub(crate) async fn prepare_control(
         arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
             arkret_wire::ActorKind::Bot
         }
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Ghost => {
-            arkret_wire::ActorKind::Integration
-        }
     };
     if profile.actor_id.as_ref() != Some(&event.actor_id)
         || profile.principal_id.is_some()

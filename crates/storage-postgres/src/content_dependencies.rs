@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use arkret_event_draft::{EventContentEnvelopesExt as _, EventPayloadExt as _};
 use arkret_models_collaboration::events_payloads::RealmPurpose;
 use arkret_models_crypto::{
-    ContentContext, ContentCoverageEntry, ContentRootContext, EncryptedEnvelopeEncryptionContext,
-    KeyBackup, SecretStorageItemKind,
+    ContentContext, ContentRootContext, EncryptedEnvelopeEncryptionContext, KeyBackup,
+    SecretStorageItemKind,
 };
 use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, MlsGroupValue, RealmId};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
@@ -17,6 +17,13 @@ use horme::{OptionalExtension, RunQueryDsl};
 use serde_json::Value;
 
 use crate::{AsyncPgConnection, PgTransactionError};
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredContentCoverage {
+    pub source: CommittedEventRef,
+    pub root_refs: Vec<arkret_wire::Hash>,
+    pub blob_refs: Vec<arkret_wire::BlobRef>,
+}
 
 fn invalid(detail: impl Into<String>) -> PersistenceError {
     PersistenceError::SchemaViolation(detail.into())
@@ -642,7 +649,7 @@ pub(crate) async fn commit_in_connection(
         stream_ref: transaction.commit.stream_ref.clone(),
         stream_position: transaction.commit.stream_position,
     };
-    let coverage = ContentCoverageEntry {
+    let coverage = StoredContentCoverage {
         source,
         root_refs: required_roots.into_values().collect(),
         blob_refs: blob_refs.into_values().collect(),
@@ -714,7 +721,7 @@ pub(crate) async fn commit_in_connection(
 async fn freeze_coverage(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
-    coverage: &ContentCoverageEntry,
+    coverage: &StoredContentCoverage,
     retain_full_history: bool,
 ) -> Result<(), PgTransactionError> {
     let event = &transaction.event;
@@ -790,7 +797,7 @@ async fn commit_plain_pcr_coverage(
             return Err(missing("PCR original references an unavailable durable Blob").into());
         }
     }
-    let coverage = ContentCoverageEntry {
+    let coverage = StoredContentCoverage {
         source: CommittedEventRef {
             event_id: event.event_id.clone(),
             commit_id: transaction.commit.commit_id.clone(),

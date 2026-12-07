@@ -723,9 +723,6 @@ async fn operation_context(
     }
     let role = match creation.actor_role {
         arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => ManagedActorRole::Bot,
-        arkret_models_integration::RealmActorCreatePayloadActorRole::Ghost => {
-            ManagedActorRole::Ghost
-        }
     };
     let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1 FOR SHARE")
         .bind::<Text,_>(scope.realm_id().as_str()).get_result::<RealmAuthorityRootReadRow>(conn).await.map_err(PersistenceError::database)?;

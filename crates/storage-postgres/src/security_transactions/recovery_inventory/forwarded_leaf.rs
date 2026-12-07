@@ -68,10 +68,7 @@ pub(super) async fn resolve(
             ));
         }
         if !inventory.entries.iter().any(|item| {
-            &item.effective_scope == scope
-                && &item.genesis_event_ref == genesis
-                && item.base_group_state_ref == binding.base_group_state_ref
-                && item.epoch == binding.expected_epoch
+            &item.effective_scope == scope && &item.genesis_event_ref == genesis
         }) {
             continue;
         }

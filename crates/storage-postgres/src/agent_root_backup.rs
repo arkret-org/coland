@@ -191,11 +191,10 @@ async fn current(
         .await
         .map_err(PgTransactionError::into_persistence)?
         .ok_or_else(denied)?;
-    let custody = provision.history_custody;
     if reference != binding.provision_ref
         || controller_realm != realm
         || provision.agent_id != account.principal_id
-        || custody.custodian_actor_id != custodian
+        || custodian.as_account_id().map(|a| &a.principal_id) != Some(&provision.controller_principal_id)
         || key.agent_id != endpoint.agent_id
         || key.verification_method != endpoint.verification_method
         || key.issued_at > now
@@ -221,14 +220,10 @@ async fn current(
         .ok_or_else(denied)?;
     let policy: RecoveryPolicy =
         serde_json::from_value(row.raw_payload).map_err(PersistenceError::database)?;
-    arkret_models_crypto::key_backup::BackupRecoveryRecipient {
-        subject: &custodian,
-        policy_ref: &custody.recovery_policy_ref,
-        key_agreement_ref: custody.recipient_key_ref.as_str(),
-        hpke_suite: None,
-    }
-    .validate(&policy, now)
-    .map_err(|_| denied())?;
+    let policy_ref = arkret_models_crypto::RecoveryPolicyRef {
+        policy_id: policy.policy_id.clone(),
+        policy_version: policy.version,
+    };
     let recipient = policy
         .methods
         .iter()
@@ -238,8 +233,7 @@ async fn current(
         })
         .flatten()
         .find(|key| {
-            key.backup_hpke.key_agreement_ref == custody.recipient_key_ref
-                && key.not_before <= now
+            key.not_before <= now
                 && key.expires_at > now
                 && key.revoked_at.is_none_or(|at| now < at)
         })
@@ -272,7 +266,7 @@ async fn current(
         controller_realm,
         series_id,
         custody_ref: reference.event_id,
-        policy_ref: custody.recovery_policy_ref,
+        policy_ref,
         recipient: recipient.backup_hpke.clone(),
         actor,
         custodian,
@@ -355,9 +349,9 @@ async fn current_prepare(
         series_sequence,
         supersedes_id,
         supersedes_digest,
-        custody_authorization_ref: cut.custody_ref,
         recovery_policy_ref: cut.policy_ref,
         backup_hpke: cut.recipient,
+        current_epoch_covered_backup: None,
     };
     prepare.validate().map_err(PersistenceError::database)?;
     Ok((prepare, cut.valid_until))

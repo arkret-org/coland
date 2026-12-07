@@ -1011,10 +1011,6 @@ async fn recover_encrypted_profile(unresolved_claim: bool) {
         panic!("first original must commit")
     };
     assert_eq!(original.event, event);
-    assert_eq!(
-        original.profile.encrypted_private_fields.as_ref(),
-        Some(&envelope)
-    );
     assert!(matches!(
         persistence
             .actor_profiles()

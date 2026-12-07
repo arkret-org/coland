@@ -91,6 +91,10 @@ const REGISTERED_ACCOUNT_DATA_KEY_PATTERNS: &[AccountDataKeySpec] = &[
         account_data_key: arkret_wire::AccountDataKey::PUSH_RULES,
         controller_private: true,
     },
+    AccountDataKeySpec {
+        account_data_key: arkret_wire::AccountDataKey::PROFILE_PRIVATE_FIELDS,
+        controller_private: true,
+    },
 ];
 
 fn registered_account_data_key_spec(account_data_key: &str) -> Option<&'static AccountDataKeySpec> {

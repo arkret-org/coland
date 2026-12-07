@@ -1177,6 +1177,7 @@ mod tests {
                 "ak.account_data.set",
                 "ak.agent.action_reject",
                 "ak.agent.action_request",
+                "ak.agent.participation.set",
                 "ak.device.push_route",
                 "ak.read_cursor.advance",
             ]

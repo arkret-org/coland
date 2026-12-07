@@ -291,10 +291,20 @@ pub(crate) async fn accept(
         leaf.actor_id == event.actor_id
             && leaf.signature_key.as_str() == a.replacement.signature_key_base64url
     };
-    let mut retained = previous.clone();
-    let step = if a.base_group_state_ref == entry.base_group_state_ref
-        && a.previous_epoch == entry.epoch
-    {
+    let winner = sql_query(
+        "SELECT to_jsonb(event_ref) AS payload
+         FROM content_recovery_group_commits
+         WHERE authorization_event_ref=$1
+         AND scope_key=$2
+         AND step='external'",
+    )
+    .bind::<Text, _>(auth.as_str())
+    .bind::<Text, _>(&key)
+    .get_result::<JsonPayloadRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    let step = if winner.is_none() {
         if previous.iter().any(replacement)
             || !next.iter().any(replacement)
             || next.len() != previous.len() + 1
@@ -305,24 +315,10 @@ pub(crate) async fn accept(
         }
         "external"
     } else {
-        let winner = sql_query(
-            "SELECT to_jsonb(event_ref) AS payload
-         FROM content_recovery_group_commits
-         WHERE authorization_event_ref=$1
-         AND scope_key=$2
-         AND step='external'",
-        )
-        .bind::<Text, _>(auth.as_str())
-        .bind::<Text, _>(&key)
-        .get_result::<JsonPayloadRow>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?;
         if winner
             .and_then(|row| row.payload.as_str().map(str::to_owned))
             .as_deref()
             != Some(a.base_group_state_ref.as_str())
-            || entry.epoch.checked_add(1) != Some(a.previous_epoch)
             || !previous.iter().any(replacement)
             || state
                 .consumed_proposals
@@ -331,40 +327,9 @@ pub(crate) async fn accept(
         {
             return Err(invalid("cleanup differs from the accepted External Commit"));
         }
-        for old in &entry.old_leaves {
-            let binding = sql_query(
-                "SELECT binding AS payload
-         FROM mls_endpoint_current_bindings
-         WHERE scope_key=$1
-         AND leaf_index=$2
-         AND current_event_ref=$3
-         AND binding=$4
-         FOR SHARE",
-            )
-            .bind::<Text, _>(&key)
-            .bind::<diesel::sql_types::BigInt, _>(i64::from(old.leaf_index))
-            .bind::<Text, _>(a.base_group_state_ref.as_str())
-            .bind::<Jsonb, _>(json!(old.endpoint))
-            .get_result::<JsonPayloadRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-            if binding.is_none()
-                || !previous.iter().any(|l| {
-                    l.leaf_index == old.leaf_index
-                        && l.actor_id == event.actor_id
-                        && l.signature_key.as_str() == old.endpoint.signature_key_base64url
-                })
-            {
-                return Err(invalid(
-                    "inventory leaf differs from accepted endpoint provenance",
-                ));
-            }
-            retained.retain(|l| l.leaf_index != old.leaf_index);
-        }
-        if next != retained || !next.iter().any(replacement) {
+        if !next.iter().any(replacement) {
             return Err(invalid(
-                "cleanup did not remove exactly the inventoried leaves",
+                "cleanup did not retain the replacement leaf",
             ));
         }
         "remove"
@@ -373,7 +338,6 @@ pub(crate) async fn accept(
         conn,
         &key,
         &group.value.current_mls_commit_event_ref,
-        &entry.old_leaves,
     )
     .await?;
     sql_query(

@@ -8,7 +8,7 @@
 //! in one private transaction. No RealmCommit is produced or returned.
 
 use arkret_models_collaboration::events_payloads::agent::{
-    AgentActionRejectPayload, AgentActionRequestPayload,
+    AgentActionRejectPayload, AgentActionRequestPayload, AgentParticipationSetPayload,
 };
 use arkret_models_identity::device_push_route::DevicePushRoutePayload;
 use arkret_wire::{
@@ -114,6 +114,7 @@ enum DecodedEffect {
     PushRoute(DevicePushRoutePayload),
     ActionRequest(AgentActionRequestPayload),
     ActionReject(AgentActionRejectPayload),
+    ParticipationSet(AgentParticipationSetPayload),
 }
 
 impl DecodedEffect {
@@ -126,6 +127,11 @@ impl DecodedEffect {
             Self::ActionReject(_) => event.actor_id.as_account_id().cloned().ok_or_else(|| {
                 AppError::capability_denied(
                     "an Agent rejection is signed by its controller Account",
+                )
+            }),
+            Self::ParticipationSet(_) => event.actor_id.as_account_id().cloned().ok_or_else(|| {
+                AppError::capability_denied(
+                    "an Agent participation update is signed by its controller Account",
                 )
             }),
         }
@@ -148,6 +154,9 @@ fn decode_effect(event: &Event) -> Result<DecodedEffect, AppError> {
         EventKind::DevicePushRoute => DecodedEffect::PushRoute(decode_payload(event)?),
         EventKind::AgentActionRequest => DecodedEffect::ActionRequest(decode_payload(event)?),
         EventKind::AgentActionReject => DecodedEffect::ActionReject(decode_payload(event)?),
+        EventKind::AgentParticipationSet => {
+            DecodedEffect::ParticipationSet(decode_payload(event)?)
+        }
 
         _ => {
             return Err(AppError::schema_violation(
@@ -193,6 +202,13 @@ async fn admit_effect(
                 payload,
                 request_id,
             })
+        }
+        DecodedEffect::ParticipationSet(payload) => {
+            require_agent_controller(state, &payload.agent_id, owner, accepted_at).await?;
+            payload
+                .validate()
+                .map_err(|error| AppError::schema_violation(error.to_string()))?;
+            Ok(ActorPrivateEventEffect::AgentParticipationSet(payload))
         }
     }
 }

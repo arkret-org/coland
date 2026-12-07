@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::{
-    ContentCleanupInventory, ContentCoveragePage, ContentRecoveryInventory, ContentScopeCleanup,
+    ContentCleanupInventory, ContentRecoveryInventory, ContentScopeCleanup,
 };
 use arkret_wire::{ActorId, BackupId, BlobRef, EventId, Hash, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -166,7 +166,6 @@ pub(super) async fn confirm(
     inv: &ContentRecoveryInventory,
     cleanup_reference: Option<&BlobRef>,
     cleanup_digest: Option<&Hash>,
-    pages: &[ContentCoveragePage],
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
     let Some((cleanup, reference, digest)) = publish(conn, inv).await? else {
@@ -174,32 +173,6 @@ pub(super) async fn confirm(
     };
     if cleanup_reference != Some(&reference) || cleanup_digest != Some(&digest) {
         return Err(invalid("signed checkpoint identifies a different cleanup"));
-    }
-    for page in pages {
-        let wanted = page.entries.iter().flat_map(|e| &e.root_refs).collect();
-        roots(
-            conn,
-            &inv.actor_id,
-            &page.effective_scope,
-            wanted,
-            &page.backup_refs,
-            None,
-        )
-        .await?;
-        let blobs: BTreeSet<_> = page
-            .entries
-            .iter()
-            .flat_map(|e| e.blob_refs.iter().map(ToString::to_string))
-            .collect();
-        if !blobs.is_empty() {
-            let expected = blobs.len();
-            let ids = blobs.into_iter().collect::<Vec<_>>();
-            let rows = sql_query("SELECT to_jsonb(id) AS payload FROM blobs WHERE id=ANY($1) AND NOT redacted AND NOT legal_hold FOR SHARE")
-                .bind::<diesel::sql_types::Array<Text>,_>(&ids).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-            if rows.len() != expected {
-                return Err(invalid("missing protected Blob"));
-            }
-        }
     }
     for item in &cleanup.scope_cleanups {
         match item {

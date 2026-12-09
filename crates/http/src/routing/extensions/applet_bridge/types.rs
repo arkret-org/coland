@@ -346,20 +346,53 @@ impl AppletRecord {
                     constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority)
                 })
                 .collect::<Vec<_>>();
-            let authority_root_is_exact = matches!(
-                grant.issuer_authority_refs.as_slice(),
-                [IssuerAuthorityRef::RealmRoot { realm_id, .. }]
-                    if realm_id == &self.portal_realm_id
-            );
+            let creates_ghost = grant
+                .actions
+                .iter()
+                .any(|action| action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE);
+            let mut expected_binding = expected_constraint.clone();
+            let authority_source_is_valid = if creates_ghost {
+                let [binding] = applet_authority_constraints.as_slice() else {
+                    return Err("stored Ghost grant has no exact Applet authority binding".into());
+                };
+                let namespace = binding
+                    .ghost_external_namespace
+                    .as_ref()
+                    .ok_or_else(|| "stored Ghost grant has no external namespace".to_owned())?;
+                namespace.validate().map_err(|error| error.to_string())?;
+                expected_binding.ghost_external_namespace = Some(namespace.clone());
+                // The accepting Grant unit checks the explicit Realm admin
+                // source. The retained record must preserve that signed edge.
+                grant
+                    .issuer_authority_refs
+                    .iter()
+                    .any(|source| matches!(source, IssuerAuthorityRef::Grant { .. }))
+                    && grant
+                        .issuer_authority_refs
+                        .iter()
+                        .all(|source| match source {
+                            IssuerAuthorityRef::Grant { .. } => true,
+                            IssuerAuthorityRef::RealmRoot { realm_id, .. } => {
+                                realm_id == &self.portal_realm_id
+                            }
+                            _ => false,
+                        })
+            } else {
+                matches!(
+                    grant.issuer_authority_refs.as_slice(),
+                    [IssuerAuthorityRef::RealmRoot { realm_id, .. }]
+                        if realm_id == &self.portal_realm_id
+                )
+            };
             if grant.schema != arkret_wire::SchemaId::CAPABILITY_V1
                 || grant.issuer_id != self.owner_actor_id
                 || grant.realm_id.as_ref() != Some(&self.portal_realm_id)
                 || !matches!(&grant.subject, CapabilitySubject::Actor(subject)
                 if subject == &ActorId::service(self.package.service_id.clone()))
                 || grant.resources.as_slice() != [expected_resource.clone()]
-                || applet_authority_constraints.as_slice() != [&expected_constraint]
+                || applet_authority_constraints.as_slice() != [&expected_binding]
                 || grant.actions.is_empty()
-                || !authority_root_is_exact
+                || !authority_source_is_valid
             {
                 return Err(
                     "stored capability grant authority, resource, or constraint is invalid"
@@ -382,7 +415,7 @@ impl AppletRecord {
                 != self
                     .capabilities
                     .iter()
-                    .any(|action| action == arkret_wire::CapabilityActionId::APPLET_GHOST_PROVISION)
+                    .any(|action| action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE)
         {
             return Err(
                 "stored capability grant Events drift from the install outcome or projection"

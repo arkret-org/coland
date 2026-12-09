@@ -127,6 +127,8 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::MlsHistoryRecovery
             | arkret_wire::EventKind::RealmActorStatusSet
             | arkret_wire::EventKind::RealmActorRecoverySet
+            | arkret_wire::EventKind::RealmGhostCreate
+            | arkret_wire::EventKind::PollClose
             | arkret_wire::EventKind::ProfileCreate
             | arkret_wire::EventKind::ProfileUpdate
             | arkret_wire::EventKind::SidecarCreate
@@ -464,7 +466,10 @@ async fn prepare_self_event_unit(
     crate::boxed_future(|| verify_join_admission(state, submission, &producer)).await?;
     let event = &submission.event;
     let private_governance = matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. });
+    let ghost_creation = event.kind == arkret_wire::EventKind::RealmGhostCreate
+        && matches!(&producer, AdmittedProducer::Applet(_));
     if private_governance
+        && !ghost_creation
         && (!matches!(
             event.kind,
             arkret_wire::EventKind::RealmActorStatusSet
@@ -1019,6 +1024,7 @@ pub(crate) async fn submit_applet_event(
             | arkret_wire::EventKind::InviteAccept
             | arkret_wire::EventKind::CapabilityRelinquish
             | arkret_wire::EventKind::AppletBridgeError
+            | arkret_wire::EventKind::RealmGhostCreate
             | arkret_wire::EventKind::CapabilityGrant
             | arkret_wire::EventKind::CapabilityRevoke
     ) {
@@ -1029,6 +1035,31 @@ pub(crate) async fn submit_applet_event(
     commit_event_unit(
         state,
         &submission,
+        AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
+            service_did_document,
+        }),
+        SelfEventUnitEffects::default(),
+    )
+    .await
+}
+
+/// Admit the same Ghost creation unit with the self-submit approval carrier.
+pub(crate) async fn submit_applet_ghost_creation(
+    state: &AppState,
+    submission: &EventAdmissionSubmission,
+    service_did_document: arkret_identity::DidDocument,
+) -> ServiceResult<AuthoritySubmitResponseBody> {
+    if submission.event.kind != arkret_wire::EventKind::RealmGhostCreate {
+        return Err(ServiceError::SchemaViolation(
+            "Ghost creation requires its exact Event kind".into(),
+        ));
+    }
+    submission
+        .validate()
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    commit_event_unit(
+        state,
+        submission,
         AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
             service_did_document,
         }),

@@ -5,17 +5,16 @@ use arkret_models_collaboration::governance::grant_constraint::{
 };
 use arkret_models_discovery::ServiceDescribe;
 use arkret_models_integration::{
-    AppletCapabilityRevokeIntent, AppletGhostAuthoringRequestBasis,
-    AppletInstallPreviewRequestBody, AppletInstallPreviewResponseBody, AppletInstallRequestBody,
-    AppletInstallResponseBody, AppletManagedActorAuthoringRequest, AppletManagedActorPurpose,
-    AppletManagedMembershipRemoval, AppletMembershipRemoveIntent, AppletPingResponseBody,
-    AppletRevokeCommittedEventStatus, AppletRevokeCommittedEventStep, AppletRevokeEffectRef,
-    AppletRevokeEventEffectKind, AppletRevokeLocalEffectKind, AppletRevokeLocalEffectRef,
-    AppletRevokeLocalEffectStatus, AppletRevokeLocalEffectStep, AppletRevokePlan,
-    AppletRevokePreviewRequestBody, AppletRevokePreviewResponseBody, AppletRevokeRequestBody,
-    AppletRevokeResponseBody, AppletRevokeSagaStatus, AppletRevokeStep,
-    AppletRevokeSubmittedEventStatus, AppletRevokeSubmittedEventStep, AppletTransactionRequestBody,
-    AppletTransactionResponseBody, GhostPreviewRequestBody, GhostPreviewResponseBody,
+    AppletCapabilityRevokeIntent, AppletInstallPreviewRequestBody,
+    AppletInstallPreviewResponseBody, AppletInstallRequestBody, AppletInstallResponseBody,
+    AppletManagedActorAuthoringRequest, AppletManagedMembershipRemoval,
+    AppletMembershipRemoveIntent, AppletPingResponseBody, AppletRevokeCommittedEventStatus,
+    AppletRevokeCommittedEventStep, AppletRevokeEffectRef, AppletRevokeEventEffectKind,
+    AppletRevokeLocalEffectKind, AppletRevokeLocalEffectRef, AppletRevokeLocalEffectStatus,
+    AppletRevokeLocalEffectStep, AppletRevokePlan, AppletRevokePreviewRequestBody,
+    AppletRevokePreviewResponseBody, AppletRevokeRequestBody, AppletRevokeResponseBody,
+    AppletRevokeSagaStatus, AppletRevokeStep, AppletRevokeSubmittedEventStatus,
+    AppletRevokeSubmittedEventStep, AppletTransactionRequestBody, AppletTransactionResponseBody,
 };
 use arkret_wire::{AppletRevokeMode, CommittedEventRef, EventId, EventKind, ProtocolOperationId};
 use coland_http::error::AppError;
@@ -25,7 +24,7 @@ use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
-use super::ghost::{ghost_provision_authorization_ref, revoke_applet_record_after_admin_gate};
+use super::ghost::revoke_applet_record_after_admin_gate;
 use super::install::{
     approved_scopes_from_formal_install_events, build_install_plan, effective_scope_realm_id,
     register_package_install, registration_epoch_evidence_from_event, require_realm_admin,
@@ -35,8 +34,8 @@ use super::record::{
     applet_id_param, applet_record, ensure_not_revoked, idempotency_key, persist_applet_record,
 };
 use super::signature::{
-    VerifiedAppletProvisionService, VerifiedAppletServiceSignature,
-    require_inbound_transaction_signature, require_provision_preview_signature,
+    VerifiedAppletServiceSignature, require_inbound_transaction_signature,
+    require_provision_preview_signature,
 };
 use super::transaction::process_verified_transaction;
 use super::types::{AppletRecord, COLAND_EDGE_APPLET_ID};
@@ -66,7 +65,7 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
                 Router::with_path("applets")
                     .push(
                         Router::with_path("install")
-                            .push(Router::with_path("preview").post(install_preview_endpoint))
+                            .push(Router::with_path("prepare").post(install_preview_endpoint))
                             .post(install_endpoint),
                     )
                     .push(
@@ -83,15 +82,7 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
                             .push(
                                 Router::with_path("bots/provision")
                                     .hoop(require_provision_preview_signature)
-                                    .push(Router::with_path("preview").post(super::bot::preview)),
-                            )
-                            .push(
-                                Router::with_path("ghosts/provision")
-                                    .hoop(require_provision_preview_signature)
-                                    .push(
-                                        Router::with_path("preview")
-                                            .post(preview_ghost_actor_endpoint),
-                                    ),
+                                    .push(Router::with_path("prepare").post(super::bot::preview)),
                             )
                             .push(
                                 Router::with_path("revoke")
@@ -132,7 +123,7 @@ async fn protocol_describe_endpoint(depot: &mut Depot) -> JsonResult<ServiceDesc
 }
 
 #[salvo::oapi::endpoint(
-    operation_id = "ak.self.applet.install.command.preview",
+    operation_id = "ak.self.applet.install.command.prepare",
     tags("extensions")
 )]
 #[tracing::instrument(skip_all, fields(op = "ak.self.applet.install.command.prepare.v1"))]
@@ -1565,120 +1556,6 @@ fn revoke_outcome_ready_for_local_effect(outcome: &AppletRevokeResponseBody) -> 
         }
     }
     local_fence_pending
-}
-
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.applet.ghost.command.preview",
-    tags("extensions")
-)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.applet.ghost.command.prepare.v1"))]
-async fn preview_ghost_actor_endpoint(
-    body: JsonBody<GhostPreviewRequestBody>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<GhostPreviewResponseBody> {
-    let verified = depot
-        .remove_typed::<VerifiedAppletProvisionService>()
-        .map_err(|_| AppError::unauthenticated("Applet service signature verification missing"))?;
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let path_applet_id = applet_id_param(req)?;
-    let preview = body.into_inner();
-    let record = applet_record(
-        state,
-        &path_applet_id,
-        verified.install.package.service_id.as_str(),
-        &preview.effective_scope,
-    )
-    .await?
-    .ok_or_else(|| AppError::not_found("applet is not installed"))?;
-    ensure_not_revoked(&record)?;
-    if verified.install.applet_id.as_str() != path_applet_id
-        || verified.install.package.service_id != record.package.service_id
-        || preview.effective_scope != record.effective_scope
-    {
-        return Err(AppError::capability_denied(
-            "authenticated Applet service or realm does not match the installed Applet",
-        )
-        .with_wire_code("applet_registration_unauthorized"));
-    }
-    for (field, value) in [
-        (
-            "external_ref.protocol",
-            preview.external_ref.protocol.as_str(),
-        ),
-        (
-            "external_ref.instance_id",
-            preview.external_ref.instance_id.as_str(),
-        ),
-        (
-            "external_ref.external_id",
-            preview.external_ref.external_id.as_str(),
-        ),
-    ] {
-        if value.trim().is_empty() {
-            return Err(AppError::param_missing(format!("{field} is required")));
-        }
-    }
-    if preview
-        .display_name
-        .as_deref()
-        .is_some_and(|value| value.trim().is_empty())
-    {
-        return Err(AppError::param_invalid(
-            "display_name must be omitted or non-empty",
-        ));
-    }
-    let registration_epoch_evidence =
-        registration_epoch_evidence_from_event(&record.registration_event)?;
-    let package_digest = record.package.package_digest.clone().ok_or_else(|| {
-        AppError::internal("installed Applet package has no canonical package_digest")
-    })?;
-    let authorization_ref = arkret_wire::GrantId::new(ghost_provision_authorization_ref(&record)?)
-        .map_err(|error| {
-            AppError::internal(format!("stored Ghost grant id is invalid: {error}"))
-        })?;
-    let existing_managed_actor =
-        super::ghost_reuse::find_existing(state, &record, &preview.external_ref)
-            .await?
-            .map(|ghost| super::ghost_reuse::anchors(&ghost));
-    let basis = AppletGhostAuthoringRequestBasis {
-        schema: AppletGhostAuthoringRequestBasis::SCHEMA.to_owned(),
-        purpose: AppletManagedActorPurpose::ProvisionGhost,
-        target_station_id: arkret_wire::DidCoreId::new(state.service_id().clone()).map_err(
-            |error| AppError::internal(format!("configured service_id is invalid: {error}")),
-        )?,
-        applet_id: record.applet_id.clone(),
-        service_id: record.package.service_id,
-        effective_scope: preview.effective_scope,
-        external_ref: preview.external_ref,
-        display_name: preview.display_name,
-        registration_event_ref: record.registration_event.event_id,
-        authorization_ref,
-        registration_epoch_evidence,
-        package_digest,
-        existing_managed_actor: existing_managed_actor.clone(),
-    };
-    let issued_at = arkret_canonical::canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let signer = arkret_signatures::Ed25519PayloadSigner::new(
-        state.notary_signing_key().as_ref().clone(),
-        state.service_did(),
-        state
-            .service_verification_method("notary-key")
-            .map_err(AppError::internal)?,
-    );
-    let authoring_request = AppletManagedActorAuthoringRequest::sign_ghost(
-        basis,
-        state.service_core_id(),
-        issued_at,
-        issued_at + chrono::Duration::minutes(5),
-        &signer,
-    )
-    .map_err(|error| AppError::internal(format!("Ghost authoring request sign failed: {error}")))?;
-    let authoring_request = issue_applet_authoring_preview(state, authoring_request).await?;
-    json_ok(GhostPreviewResponseBody {
-        authoring_request,
-        existing_managed_actor,
-    })
 }
 
 #[salvo::oapi::endpoint(

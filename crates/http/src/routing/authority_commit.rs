@@ -263,6 +263,13 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             );
         }
         if let Some((status, code, reason)) = match token {
+            arkret_wire::ReasonCode::POLL_CLOSE_NOT_CREATOR => {
+                Some((StatusCode::FORBIDDEN, ErrorCode::CAPABILITY_DENIED, token))
+            }
+            arkret_wire::ReasonCode::POLL_ALREADY_CLOSED
+            | arkret_wire::ReasonCode::POLL_CLOSE_REDACTION_FORBIDDEN => {
+                Some((StatusCode::CONFLICT, ErrorCode::FAILED_PRECONDITION, token))
+            }
             arkret_wire::ReasonCode::RECOVERY_PRINCIPAL_ISOLATION => Some((
                 StatusCode::FORBIDDEN,
                 ErrorCode::CAPABILITY_DENIED,
@@ -859,6 +866,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
         if !matches!(
             event.kind,
             arkret_wire::EventKind::RealmActorCreate
+                | arkret_wire::EventKind::RealmGhostCreate
                 | arkret_wire::EventKind::RealmActorRecoveryBegin
                 | arkret_wire::EventKind::RealmActorControlReset
         ) || event.actor_id != arkret_wire::ActorId::service(service.service_id.clone())
@@ -868,6 +876,14 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
             return Err(ServiceError::Conflict(
                 "capability_denied: creation does not match its authenticated Service".into(),
             ));
+        }
+        if event.kind == arkret_wire::EventKind::RealmGhostCreate {
+            let outcome = crate::state::submit_applet_ghost_creation(
+                state, submission, service.authenticated_document,
+            ).await?;
+            let outcome = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome);
+            outcome.validate_for_request(&request).map_err(invalid_application_output)?;
+            return Ok(outcome);
         }
         let digest = arkret_wire::Hash::new(
             arkret_canonical::canonical_sha256(&request)

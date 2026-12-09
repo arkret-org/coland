@@ -5950,6 +5950,27 @@ CREATE TABLE realm_actor_private_signer_facts (
     CHECK ((fact->>'kind' IN ('realm_control', 'realm_recovery_service')) OR (fact ? 'actor' AND NOT fact ? 'kind'))
 );
 
+-- Lightweight Ghost creation and state share the exact external identity key.
+CREATE TABLE realm_ghost_current_states (
+    realm_id TEXT NOT NULL,
+    ghost_id TEXT COLLATE "C" NOT NULL,
+    protocol TEXT COLLATE "C" NOT NULL,
+    instance_id TEXT COLLATE "C" NOT NULL,
+    external_user_id TEXT COLLATE "C" NOT NULL,
+    current_commit_id TEXT NOT NULL REFERENCES realm_commits(commit_id),
+    value JSONB NOT NULL CHECK (jsonb_typeof(value) = 'object'),
+    PRIMARY KEY (realm_id, ghost_id),
+    UNIQUE (realm_id, protocol, instance_id, external_user_id)
+);
+
+-- Keep the accepted Service proof private and independent of the current row.
+CREATE TABLE realm_ghost_private_signer_facts (
+    commit_id TEXT PRIMARY KEY REFERENCES realm_commits(commit_id),
+    realm_id TEXT NOT NULL,
+    event_id TEXT NOT NULL UNIQUE,
+    fact JSONB NOT NULL CHECK (jsonb_typeof(fact) = 'object')
+);
+
 -- The command result is distinct from its immutable private revoke proposal.
 -- Absence is pending, never a successful revocation or an active override.
 CREATE TABLE public.realm_actor_device_revoke_results (

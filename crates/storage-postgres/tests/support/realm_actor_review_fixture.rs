@@ -553,7 +553,7 @@ async fn realm_review_creation_case(pool: PgPool, bot: bool) {
     let action = if bot {
         Action::AppletBotProvision
     } else {
-        Action::AppletGhostProvision
+        Action::RealmGhostCreate
     };
     let operation = if bot {
         ManagementOperation::CreateBot

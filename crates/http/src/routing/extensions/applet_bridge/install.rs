@@ -1045,7 +1045,7 @@ pub(super) fn ghost_actors_allowed_for_install(
     let package_allows = package.ghost_policy.enabled;
     let scope_approved = approved_actions
         .iter()
-        .any(|action| action == CapabilityActionId::APPLET_GHOST_PROVISION);
+        .any(|action| action == CapabilityActionId::REALM_GHOST_CREATE);
     let actor_policy_allows = actor_policy.is_none_or(|policy| {
         matches!(
             policy.ghost_actor_mode,
@@ -1257,7 +1257,7 @@ mod tests {
         let mut package = signed_did_key_package(controller_seed, controller_seed, &controller_vm);
         package.requested_scopes = vec![
             "ak.message.create".to_owned(),
-            "ak.applet.ghost.provision".to_owned(),
+            "ak.realm.ghost.create".to_owned(),
         ];
 
         validate_requested_capability_actions(&package)
@@ -1348,7 +1348,7 @@ mod tests {
         };
         assert!(ghost_actors_allowed_for_install(
             &package,
-            &[CapabilityActionId::APPLET_GHOST_PROVISION.to_owned()],
+            &[CapabilityActionId::REALM_GHOST_CREATE.to_owned()],
             Some(&actor_policy)
         ));
 
@@ -1359,7 +1359,7 @@ mod tests {
         };
         assert!(!ghost_actors_allowed_for_install(
             &package,
-            &[CapabilityActionId::APPLET_GHOST_PROVISION.to_owned()],
+            &[CapabilityActionId::REALM_GHOST_CREATE.to_owned()],
             Some(&actor_policy)
         ));
     }

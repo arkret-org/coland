@@ -3,11 +3,15 @@
 //! canonical Event facts. Its SQL view recomputes winners by stream position.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 
+use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::events_payloads::message::PollResponseHead;
-use arkret_models_collaboration::events_payloads::poll::PollContentBlock;
+use arkret_models_collaboration::events_payloads::poll::{PollClosePayload, PollContentBlock};
 use arkret_models_collaboration::poll::{PollPartition, VerifiedPollVote};
-use arkret_wire::{CommittedEventRef, Event, EventId, RealmCommit};
+use arkret_wire::{
+    CommittedEventRef, Event, EventId, EventKind, MessageId, RealmCommit, ReasonCode,
+};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Binary, Jsonb, Text};
 use diesel_async::AsyncPgConnection;
@@ -88,6 +92,132 @@ async fn accepted_event(
         .ok_or_else(|| refusal("target is not an accepted poll input"))
 }
 
+pub(crate) async fn admit_control_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &RealmCommit,
+    approvals: Option<&coland_storage::EventApprovalCommit>,
+) -> PersistenceResult<()> {
+    match event.kind {
+        EventKind::PollClose => {
+            let payload = event
+                .as_poll_close()
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+            let strand_id = match &payload {
+                PollClosePayload::Plaintext { strand_id, .. }
+                | PollClosePayload::Encrypted { strand_id, .. } => strand_id,
+            };
+            crate::message_revision_current_states::require_active_discussion_strand(
+                conn,
+                &event.realm_id,
+                strand_id,
+                &event.scope_ref,
+            )
+            .await?;
+            if let PollClosePayload::Plaintext {
+                strand_id,
+                poll_ref,
+            } = payload
+            {
+                let original = accepted_event(conn, &poll_ref.event_id(), false).await?;
+                let (poll, accepted) = original.facts()?;
+                let body =
+                    serde_json::to_value(&poll.payload).map_err(PersistenceError::database)?;
+                if poll.realm_id != event.realm_id
+                    || poll.scope_ref != event.scope_ref
+                    || accepted.stream_ref != commit.stream_ref
+                    || accepted.stream_position >= commit.stream_position
+                    || body["strand_id"].as_str() != Some(strand_id.as_str())
+                    || !matches!(
+                        supported_plaintext_poll(&body),
+                        Some(PollContentBlock::Definition(_))
+                    )
+                {
+                    return Err(refusal("close target is not a Poll in the same discussion"));
+                }
+                if poll.actor_id != event.actor_id {
+                    return Err(PersistenceError::Conflict(
+                        ReasonCode::POLL_CLOSE_NOT_CREATOR.into(),
+                    ));
+                }
+            }
+            crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+                conn, event, commit, approvals,
+            )
+            .await?;
+            Ok(())
+        }
+        EventKind::Redaction => {
+            if let Some(target) = event.payload.get("target_ref").and_then(Value::as_str)
+                && let Some(token) = crate::ids::parse_event_id(target)
+            {
+                let row = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed' AND e.kind='ak.poll.close' AND c.realm_id=$2 AND c.stream_ref=$3) AS present")
+                    .bind::<Binary,_>(token.to_vec()).bind::<Text,_>(event.realm_id.as_str())
+                    .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
+                    .get_result::<crate::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
+                if row.present {
+                    return Err(PersistenceError::Conflict(
+                        ReasonCode::POLL_CLOSE_REDACTION_FORBIDDEN.into(),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn require_open(
+    conn: &mut AsyncPgConnection,
+    commit: &RealmCommit,
+    poll_ref: &MessageId,
+    poll_source: &CommittedEventRef,
+    closes_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> PersistenceResult<()> {
+    static PROCESS_MONOTONIC_UTC_MS: AtomicI64 = AtomicI64::new(i64::MIN);
+    let stream = serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?;
+    let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
+    let start = i64::try_from(poll_source.stream_position).map_err(PersistenceError::database)?;
+    let candidate = diesel::sql_query(
+        "SELECT GREATEST(clock_timestamp(), COALESCE((SELECT committed_at FROM realm_commits
+         WHERE realm_id=$1 AND stream_ref=$2 AND stream_position<$3 ORDER BY stream_position DESC LIMIT 1),
+         '-infinity'::timestamptz)) AS candidate
+         , EXISTS (SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk
+         LEFT JOIN moderation_state_current_states m ON m.realm_id=c.realm_id AND m.target_ref=e.envelope->>'event_id'
+         WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$4 AND c.stream_position<$3
+           AND e.state='committed' AND e.kind='ak.poll.close' AND e.envelope#>>'{payload,poll_ref}'=$5
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(m.value->'assertions') q
+             WHERE q#>>'{value,decision}'='quarantine'
+             AND COALESCE((q#>>'{value,effective_at}')::timestamptz,'-infinity')<=clock_timestamp()
+             AND COALESCE((q#>>'{value,expires_at}')::timestamptz,'infinity')>clock_timestamp()
+             AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(m.value->'assertions') l
+                WHERE (l#>>'{value,decision_ref}')||':0'=q->>'tag_id'
+                  AND COALESCE((l#>>'{value,effective_at}')::timestamptz,'-infinity')<=clock_timestamp())
+           )) AS manual_closed",
+    )
+    .bind::<Text,_>(commit.realm_id.as_str()).bind::<Jsonb,_>(stream)
+    .bind::<BigInt,_>(position).bind::<BigInt,_>(start).bind::<Text,_>(poll_ref.as_str())
+    .get_result::<PollCut>(conn).await.map_err(PersistenceError::database)?;
+    let now = candidate.candidate.timestamp_millis();
+    let monotonic = now.max(PROCESS_MONOTONIC_UTC_MS.fetch_max(now, Ordering::Relaxed));
+    if candidate.manual_closed
+        || closes_at.is_some_and(|deadline| monotonic > deadline.timestamp_millis())
+    {
+        return Err(PersistenceError::Conflict(
+            ReasonCode::POLL_ALREADY_CLOSED.into(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(diesel::QueryableByName)]
+struct PollCut {
+    #[diesel(sql_type = diesel::sql_types::Timestamptz)]
+    candidate: chrono::DateTime<chrono::Utc>,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    manual_closed: bool,
+}
+
 /// Returns true only for a response, whose MessageState materialization is forbidden.
 pub(crate) async fn admit_poll_in_connection(
     conn: &mut AsyncPgConnection,
@@ -116,6 +246,17 @@ pub(crate) async fn admit_poll_in_connection(
             "target does not contain an admitted plaintext PollBlock",
         ));
     };
+    if poll_event.payload.get("strand_id") != event.payload.get("strand_id") {
+        return Err(refusal("response is outside the poll's discussion Strand"));
+    }
+    require_open(
+        conn,
+        commit,
+        &response.poll_response.poll_ref,
+        &poll_commit,
+        definition.poll.closes_at,
+    )
+    .await?;
     let partition = PollPartition {
         realm_id: event.realm_id.clone(),
         stream_ref: commit.stream_ref.clone(),

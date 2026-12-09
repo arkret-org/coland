@@ -374,25 +374,28 @@ impl ActorRealmAuthorization {
     ) -> PersistenceResult<
         Vec<&'a arkret_models_collaboration::governance::grant_constraint::CapabilityGrant>,
     > {
+        use arkret_wire::ResourceSelectorKind;
+
         let unbound = || {
             PersistenceError::Conflict(
                 "capability_denied: actual target does not bind the current source cut".into(),
             )
         };
         target.validate().map_err(|_| unbound())?;
-        // A closed RealmActor selector has only kind + its full actor_id.
-        // Its Realm is embedded in that identity, never a redundant member.
-        let target_realm = if target.kind == arkret_wire::ResourceSelectorKind::RealmActor {
-            target
+        // Private actor selectors embed their Realm in the complete identity.
+        let target_realm = match target.kind {
+            ResourceSelectorKind::RealmActor => target
                 .realm_actor_id()
                 .and_then(arkret_wire::ActorId::as_realm_actor_id)
-                .map(|actor| &actor.realm_id)
-        } else {
-            target.realm_id.as_ref()
+                .map(|actor| &actor.realm_id),
+            ResourceSelectorKind::RealmGhost => {
+                target.realm_ghost_id.as_ref().map(|ghost| &ghost.realm_id)
+            }
+            _ => target.realm_id.as_ref(),
         };
         if self.realm_id != self.source_cut.realm_id
             || target_realm != Some(&self.realm_id)
-            || target.kind == arkret_wire::ResourceSelectorKind::All
+            || target.kind == ResourceSelectorKind::All
         {
             return Err(unbound());
         }
@@ -1476,6 +1479,29 @@ mod capability_grant_current_state_tests {
         );
         assert!(!allows(&authorization, "ak.message.create", &other));
         assert!(!authorization.holds_realm_owner());
+    }
+
+    #[test]
+    fn ghost_audit_is_bound_to_both_parts_of_the_named_identity() {
+        use arkret_wire::{CapabilityActionId, EventId, RealmGhostId, WireResourceSelector};
+        let mut audit = grant(CapabilityGrantCurrentStatus::Active);
+        let first = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x56; 32]);
+        let second = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x57; 32]);
+        let ghost = WireResourceSelector::realm_ghost(RealmGhostId::from_creation(realm(), &first));
+        audit.actions = vec![CapabilityActionId::REALM_GHOST_AUDIT.into()];
+        audit.resources = vec![ghost.clone()];
+        let authorization = authorization(vec![audit]);
+        let other_ghost =
+            WireResourceSelector::realm_ghost(RealmGhostId::from_creation(realm(), &second));
+        let other_realm = "ak:realm:ASm71QhtF54BxHBvRFcIhmLfPFYTrXhTcLnVAEMmqZ5t"
+            .parse()
+            .unwrap();
+        let foreign_ghost =
+            WireResourceSelector::realm_ghost(RealmGhostId::from_creation(other_realm, &first));
+        let action = CapabilityActionId::REALM_GHOST_AUDIT;
+        assert!(allows(&authorization, action, &ghost));
+        assert!(!allows(&authorization, action, &other_ghost));
+        assert!(!allows(&authorization, action, &foreign_ghost));
     }
 
     #[test]

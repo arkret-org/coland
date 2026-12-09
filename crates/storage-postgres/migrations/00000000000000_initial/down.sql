@@ -42,6 +42,8 @@ DROP TABLE IF EXISTS public.realm_actor_mls_cleanup;
 DROP TABLE IF EXISTS public.realm_actor_recovery_intents;
 DROP TABLE IF EXISTS public.realm_actor_device_revoke_results;
 DROP TABLE IF EXISTS realm_actor_private_signer_facts;
+DROP TABLE IF EXISTS realm_ghost_private_signer_facts;
+DROP TABLE IF EXISTS realm_ghost_current_states;
 DROP TABLE IF EXISTS public.realm_actor_current_states;
 DROP TABLE IF EXISTS public.realm_actor_creations;
 DROP TABLE IF EXISTS call_participant_issuer_sources;

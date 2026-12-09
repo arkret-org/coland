@@ -67,6 +67,9 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
 }
 
 pub(crate) fn effective_scope(event: &Event) -> PersistenceResult<ScopeRef> {
+    if event.kind == EventKind::RealmGhostCreate {
+        return Ok(ScopeRef::realm(event.realm_id.clone()));
+    }
     Ok(creation(event)?.map_or_else(
         || event.scope_ref.clone(),
         |candidate| candidate.creation_scope,

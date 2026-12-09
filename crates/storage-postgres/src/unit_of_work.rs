@@ -2711,6 +2711,13 @@ async fn commit_prepared_event_authority(
             event_approvals,
         )
         .await?
+    } else if event.kind == arkret_wire::EventKind::RealmGhostCreate {
+        crate::authority_commit::commit_realm_ghost_creation_in_connection(
+            conn,
+            &request.authority_commit,
+            event_approvals,
+        )
+        .await?
     } else if matches!(
         event.kind,
         arkret_wire::EventKind::MlsHistoryRequest
@@ -3208,6 +3215,13 @@ async fn commit_content_current_states_inner(
     let commit = &request.authority_commit.commit;
     Box::pin(crate::mls_group_current_states::require_mls_send_gate_in_connection(conn, event))
         .await?;
+    Box::pin(crate::poll_state::admit_control_in_connection(
+        conn,
+        event,
+        commit,
+        event_approvals,
+    ))
+    .await?;
     Box::pin(crate::member_identity_current_states::commit_in_connection(
         conn, event, commit,
     ))
@@ -3720,7 +3734,9 @@ async fn commit_one_inner(
         .into());
     }
     if matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
-        && (!crate::realm_actor_governance::is_command(event)
+        && (!(crate::realm_actor_governance::is_command(event)
+            || (event.kind == arkret_wire::EventKind::RealmGhostCreate
+                && request.applet_producer_guard.is_some()))
             || !request.projections.is_empty()
             || !request.outbox.is_empty()
             || request.realm_fanout_source.is_some())

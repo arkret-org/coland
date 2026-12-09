@@ -869,6 +869,7 @@ struct RealmActorMaterialGuard {
     expires_at: chrono::DateTime<chrono::Utc>,
     local_cut: Option<crate::realm_authorization_cut::RealmAuthorizationCut>,
     target: arkret_wire::WireResourceSelector,
+    action: CapabilityActionId,
 }
 
 #[async_trait::async_trait]
@@ -883,7 +884,7 @@ impl AccountContentDeliveryGuard for RealmActorMaterialGuard {
                 .is_none_or(|clock| clock.permits_at(now))
             && self.local_cut.as_ref().is_none_or(|cut| {
                 !cut.evaluate(
-                    &[CapabilityActionId::REALM_ACTOR_AUDIT],
+                    &[self.action.as_str()],
                     &self.target,
                     &coland_storage::OperationFacts::default(),
                     now,
@@ -912,10 +913,12 @@ async fn acquire_realm_actor_material(
     outcome
         .validate_for_request(request, &actor, chrono::Utc::now())
         .map_err(|_| unavailable("invalid material witness"))?;
+    let (realm_id, generation, authority_ref) = outcome.realm_authority_cut();
+    let (issued_at, expires_at) = outcome.validity_window();
     if account.station_id != *station
-        || outcome.realm_id != authority.realm_id
-        || outcome.governance_generation != authority.generation
-        || outcome.authority_ref != authority.authority_ref
+        || realm_id != &authority.realm_id
+        || generation != authority.generation
+        || authority_ref != &authority.authority_ref
         || input.applet_endpoint.is_some()
         || input.remote_watch_read.is_some()
         || input.governed_exact_read.is_some()
@@ -973,16 +976,28 @@ async fn acquire_realm_actor_material(
     {
         return Err(unavailable("material authority changed before delivery"));
     }
-    let target = arkret_wire::WireResourceSelector::realm_actor(request.actor_id().clone())
-        .map_err(PersistenceError::database)?;
+    let (action, target) = request.audit_target().map_err(PersistenceError::database)?;
     let local_cut = if authority.service_id == *station {
-        crate::realm_actor_material::require_account_audit(
-            held.connection(),
-            request.actor_id(),
-            &actor,
-            chrono::Utc::now(),
-        )
-        .await?;
+        match request {
+            arkret_models_integration::AccountRealmMaterialRequest::Actor(request) => {
+                crate::realm_actor_material::require_account_audit(
+                    held.connection(),
+                    request.actor_id(),
+                    &actor,
+                    chrono::Utc::now(),
+                )
+                .await?;
+            }
+            arkret_models_integration::AccountRealmMaterialRequest::Ghost(request) => {
+                crate::realm_ghost::require_account_audit(
+                    held.connection(),
+                    request.realm_ghost_id(),
+                    &actor,
+                    chrono::Utc::now(),
+                )
+                .await?;
+            }
+        }
         Some(
             crate::realm_authorization_cut::RealmAuthorizationCut::read(
                 held.connection(),
@@ -994,7 +1009,7 @@ async fn acquire_realm_actor_material(
     } else {
         let revoked = sql_query("SELECT EXISTS(SELECT 1 FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2 AND membership<>'join' AND updated_at >= $3) AS present")
             .bind::<Text,_>(authority.realm_id.as_str()).bind::<Text,_>(actor.to_string())
-            .bind::<diesel::sql_types::Timestamptz,_>(outcome.issued_at)
+            .bind::<diesel::sql_types::Timestamptz,_>(issued_at)
             .get_result::<crate::ExistsRow>(held.connection()).await.map_err(PersistenceError::database)?.present;
         if revoked {
             return Err(PersistenceError::NotFound(
@@ -1007,7 +1022,7 @@ async fn acquire_realm_actor_material(
             &actor,
         )
         .await?;
-        cut.require_no_observed_audit_revocation(held.connection(), &target, outcome.issued_at)
+        cut.require_no_observed_audit_revocation(held.connection(), &target, issued_at)
             .await?;
         None
     };
@@ -1019,16 +1034,17 @@ async fn acquire_realm_actor_material(
         PrivateDeliveryOperation {
             target: target.clone(),
             facts: coland_storage::OperationFacts::default(),
-            action: CapabilityActionId::RealmActorAudit,
+            action,
         },
         credential_expiry,
     )
     .await?;
     let guard = Box::new(RealmActorMaterialGuard {
         held,
-        expires_at: std::cmp::min(credential_expiry, outcome.expires_at),
+        expires_at: std::cmp::min(credential_expiry, expires_at),
         local_cut,
         target,
+        action,
     });
     if !guard.permits_handoff() {
         return Err(unavailable("material expired before delivery"));

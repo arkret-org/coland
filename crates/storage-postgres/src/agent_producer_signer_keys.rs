@@ -1109,6 +1109,23 @@ pub(crate) async fn retain_prepared_applet_in_connection(
     fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
 ) -> PersistenceResult<()> {
     use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    if event.kind == arkret_wire::EventKind::RealmGhostCreate {
+        if !matches!(fact, Fact::Service(_)) {
+            return Err(PersistenceError::Conflict(
+                "Ghost creation requires its original Service signer fact".into(),
+            ));
+        }
+        validate_producer_fact_binding(event, commit, Some(fact))?;
+        sql_query("INSERT INTO realm_ghost_private_signer_facts(commit_id,realm_id,event_id,fact) VALUES($1,$2,$3,$4)")
+            .bind::<Text, _>(commit.commit_id.as_str())
+            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event.event_id.as_str())
+            .bind::<Jsonb, _>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        return Ok(());
+    }
     let created_subject =
         crate::realm_actor_control::creation(event)?.map(|candidate| candidate.actor_id);
     let governed_subject: Option<arkret_wire::ActorId> =
@@ -1188,7 +1205,16 @@ pub(crate) async fn producer_source_for_commit_in_connection(
         validate_producer_fact_binding(event, commit, fact.as_ref())?;
         return Ok(fact);
     }
-    let row = if matches!(
+    let row = if event.kind == arkret_wire::EventKind::RealmGhostCreate {
+        sql_query("SELECT fact AS payload FROM realm_ghost_private_signer_facts WHERE commit_id=$1 AND realm_id=$2 AND event_id=$3")
+            .bind::<Text, _>(commit.commit_id.as_str())
+            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(event.event_id.as_str())
+            .get_result::<JsonPayloadRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?
+    } else if matches!(
         commit.stream_ref,
         arkret_wire::CommitStreamRef::RealmControl { .. }
     ) {

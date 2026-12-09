@@ -1917,6 +1917,7 @@ pub(crate) async fn commit_verified_pcr_typed_current_in_connection(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VerifiedPcrUnit {
     RealmActorCreation,
+    RealmGhostCreation,
     RealmActorDevice,
     RealmActorRecovery,
     RealmActorOwner,
@@ -2089,12 +2090,18 @@ async fn commit_transaction_with_device_guard_inner(
     {
         return Err(PersistenceError::Conflict("realm_actor_creation_unit_required".into()).into());
     }
+    if transaction.event.kind == arkret_wire::EventKind::RealmGhostCreate
+        && verified_unit != VerifiedPcrUnit::RealmGhostCreation
+    {
+        return Err(PersistenceError::Conflict("realm_ghost_creation_unit_required".into()).into());
+    }
     if matches!(
         transaction.event.scope_ref,
         arkret_wire::ScopeRef::RealmControl { .. }
     ) && !matches!(
         verified_unit,
         VerifiedPcrUnit::RealmActorCreation
+            | VerifiedPcrUnit::RealmGhostCreation
             | VerifiedPcrUnit::RealmActorDevice
             | VerifiedPcrUnit::RealmActorRecovery
             | VerifiedPcrUnit::RealmActorOwner
@@ -3422,6 +3429,24 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             crate::realm_actor_material::read(conn, request, caller, governor, sign)
+                .await
+                .map_err(Into::into)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn read_realm_ghost_material(
+        &self,
+        request: &arkret_models_integration::RealmGhostMaterialRequestBody,
+        account: &arkret_wire::AccountId,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        governor: &arkret_wire::DidCoreId,
+        sign: coland_storage::RealmGhostMaterialSigner<'_>,
+    ) -> PersistenceResult<arkret_models_integration::RealmGhostMaterialResponseBody> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            crate::realm_ghost::read(conn, request, account, expires_at, governor, sign)
                 .await
                 .map_err(Into::into)
         })
@@ -7256,6 +7281,28 @@ pub(crate) async fn commit_realm_actor_creation_in_connection(
     .await?;
     if matches!(outcome, AuthorityCommitWriteOutcome::Committed) {
         crate::realm_actor_control::commit_creation(conn, &transaction.event, &transaction.commit)
+            .await?;
+    }
+    Ok(outcome)
+}
+
+/// Called after the Applet producer was authorized at the locked Realm cut.
+pub(crate) async fn commit_realm_ghost_creation_in_connection(
+    conn: &mut AsyncPgConnection,
+    transaction: &AuthorityCommitTransaction,
+    prepared: Option<&coland_storage::EventApprovalCommit>,
+) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
+    let payload = crate::realm_ghost::creation(&transaction.event)?
+        .ok_or_else(|| invalid("Ghost creation unit requires its exact Event kind"))?;
+    let outcome = commit_transaction_in_connection_with_device_guard(
+        conn,
+        transaction,
+        VerifiedPcrUnit::RealmGhostCreation,
+        prepared,
+    )
+    .await?;
+    if matches!(outcome, AuthorityCommitWriteOutcome::Committed) {
+        crate::realm_ghost::commit_creation(conn, &transaction.event, &transaction.commit, payload)
             .await?;
     }
     Ok(outcome)

@@ -490,6 +490,14 @@ pub enum RealmActorMaterialCaller {
     },
 }
 
+pub type RealmGhostMaterialSigner<'a> = &'a (
+        dyn Fn(
+    &arkret_models_integration::RealmGhostMaterialSignatureInput,
+) -> PersistenceResult<arkret_wire::DetachedObjectSignature>
+            + Send
+            + Sync
+    );
+
 pub type RealmActorMaterialSigner<'a> = &'a (
         dyn Fn(
     &arkret_models_integration::RealmActorMaterialSignatureInput,
@@ -1767,8 +1775,8 @@ pub struct AccountContentDeliveryInput {
     pub watch_delivery_device: Option<crate::DeviceRevocationGateSelector>,
     /// Authenticated exact private material, verified before entering delivery.
     pub realm_actor_material: Option<Box<(
-        arkret_models_integration::RealmActorMaterialRequestBody,
-        arkret_models_integration::RealmActorMaterialResponseBody,
+        arkret_models_integration::AccountRealmMaterialRequest,
+        arkret_models_integration::AccountRealmMaterialResponse,
         CurrentRealmAuthority,
     )>>,
     /// Local bearer sessions retain their exact stored Account through handoff.
@@ -2133,6 +2141,20 @@ pub trait AuthorityCommitStore: Send + Sync {
         sign: RealmActorMaterialSigner<'_>,
     ) -> PersistenceResult<arkret_models_integration::RealmActorMaterialResponseBody> {
         let _ = (request, caller, governor, sign);
+        Err(PersistenceError::Conflict(
+            "dependency_missing: private Realm material reader unavailable".into(),
+        ))
+    }
+
+    async fn read_realm_ghost_material(
+        &self,
+        request: &arkret_models_integration::RealmGhostMaterialRequestBody,
+        account: &arkret_wire::AccountId,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        governor: &arkret_wire::DidCoreId,
+        sign: RealmGhostMaterialSigner<'_>,
+    ) -> PersistenceResult<arkret_models_integration::RealmGhostMaterialResponseBody> {
+        let _ = (request, account, expires_at, governor, sign);
         Err(PersistenceError::Conflict(
             "dependency_missing: private Realm material reader unavailable".into(),
         ))

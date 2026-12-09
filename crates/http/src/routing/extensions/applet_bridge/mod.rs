@@ -9,7 +9,6 @@ mod bot;
 mod configuration;
 mod endpoints;
 mod ghost;
-mod ghost_reuse;
 mod install;
 mod management_review;
 pub(crate) mod record;

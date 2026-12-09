@@ -1,10 +1,8 @@
-//! Installation revocation and exact Ghost creation permission selection.
-use arkret_wire::CapabilityActionId;
+//! Applet installation revocation.
 use coland_http::error::AppError;
 use serde_json::json;
 
 use super::record::{applet_record, fence_applet_record};
-use super::types::AppletRecord;
 use crate::state::AppState;
 
 pub(super) async fn revoke_applet_record_after_admin_gate(
@@ -68,42 +66,4 @@ async fn revoke_applet_record_inner(
     )
     .await;
     Ok(())
-}
-
-pub(super) fn ghost_provision_authorization_ref(record: &AppletRecord) -> Result<String, AppError> {
-    if !record
-        .capabilities
-        .iter()
-        .any(|action| action == CapabilityActionId::APPLET_GHOST_PROVISION)
-    {
-        return Err(AppError::capability_denied(
-            "applet install does not grant ak.applet.ghost.provision",
-        ));
-    }
-    for event in &record.capability_grant_events {
-        let payload = serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::CapabilityGrantPayload,
-        >(serde_json::to_value(&event.payload).map_err(|error| {
-            AppError::internal(format!(
-                "stored Applet capability grant payload cannot be encoded: {error}"
-            ))
-        })?)
-        .map_err(|error| {
-            AppError::internal(format!(
-                "stored Applet capability grant payload is invalid: {error}"
-            ))
-        })?;
-        if payload
-            .grant
-            .actions
-            .iter()
-            .any(|action| action == CapabilityActionId::APPLET_GHOST_PROVISION)
-        {
-            return Ok(arkret_identifiers::GrantId::from_event_id(&event.event_id).to_string());
-        }
-    }
-    Err(
-        AppError::conflict("applet ghost provisioning grant projection is incomplete")
-            .with_internal_reason("applet_install_projection_incomplete"),
-    )
 }

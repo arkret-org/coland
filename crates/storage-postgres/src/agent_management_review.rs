@@ -1012,7 +1012,7 @@ async fn qualify(
             ManagementOperation::Join => arkret_wire::CapabilityActionId::AgentJoin,
             ManagementOperation::Publish => arkret_wire::CapabilityActionId::AgentPublish,
             ManagementOperation::CreateBot => arkret_wire::CapabilityActionId::AppletBotProvision,
-            ManagementOperation::MapGhost => arkret_wire::CapabilityActionId::AppletGhostProvision,
+            ManagementOperation::MapGhost => arkret_wire::CapabilityActionId::RealmGhostCreate,
         };
         let ManagementReviewTarget::Event { event } = &request.target;
         arkret_identity::principal_control::verify_native_control_management_event_approval(

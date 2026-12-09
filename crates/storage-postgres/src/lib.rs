@@ -79,6 +79,7 @@ mod organization_pcr_genesis;
 mod organization_pcr_governance_change;
 mod realm_actor_control_transport;
 mod realm_actor_material;
+mod realm_ghost;
 pub use consent_current::PgConsentCurrentStore;
 mod contacts;
 mod content_backup_source;

@@ -1400,7 +1400,7 @@ impl RealmAuthorizationCut {
         }
         let now = chrono::Utc::now();
         if coland_storage::evaluate_grants(&AuthorizationOperation {
-            actor: &self.actor, actions: &[CapabilityActionId::REALM_ACTOR_AUDIT],
+            actor: &self.actor, actions: &[material_audit_action(target)],
             target, at: now, facts: &OperationFacts::default(),
         }, self.grants.iter().filter(|(id, grant)| recent.contains(*id)
             && matches!(&grant.subject, CapabilitySubject::Actor(actor) if actor == &self.actor)
@@ -1416,12 +1416,13 @@ impl RealmAuthorizationCut {
             EventKind::RealmPolicyBundle.as_str(),
             EventKind::PolicySet.as_str(),
         ];
-        let revoked = sql_query("SELECT (EXISTS(SELECT 1 FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=ANY($2) AND status<>'active' AND updated_at >= $3) OR EXISTS(SELECT 1 FROM realm_authority_root_current_states WHERE realm_id=$1 AND updated_at >= $3) OR EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND updated_at >= $3 AND ((selector->>'kind'='capability_grant' AND selector->>'grant_id'=ANY($2) AND value->>'status'<>'active') OR selector->>'kind' IN ('realm_authority_root','realm_policy_bundle','policy') OR (selector->>'kind'='policy_action' AND value->>'action'='ak.realm.actor.audit'))) OR EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND GREATEST(e.received_at,c.committed_at) >= $3 AND (e.kind=ANY($4) OR (e.kind='ak.policy.action' AND e.envelope#>>'{payload,action}'='ak.realm.actor.audit') OR (e.kind IN ('ak.capability.revoke','ak.capability.relinquish') AND (e.envelope#>>'{payload,grant_id}'=ANY($2) OR NOT(e.envelope#>>'{payload,grant_id}'=ANY($5))))))) AS present")
+        let revoked = sql_query("SELECT (EXISTS(SELECT 1 FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=ANY($2) AND status<>'active' AND updated_at >= $3) OR EXISTS(SELECT 1 FROM realm_authority_root_current_states WHERE realm_id=$1 AND updated_at >= $3) OR EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND updated_at >= $3 AND ((selector->>'kind'='capability_grant' AND selector->>'grant_id'=ANY($2) AND value->>'status'<>'active') OR selector->>'kind' IN ('realm_authority_root','realm_policy_bundle','policy') OR (selector->>'kind'='policy_action' AND value->>'action'=$6))) OR EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND GREATEST(e.received_at,c.committed_at) >= $3 AND (e.kind=ANY($4) OR (e.kind='ak.policy.action' AND e.envelope#>>'{payload,action}'=$6) OR (e.kind IN ('ak.capability.revoke','ak.capability.relinquish') AND (e.envelope#>>'{payload,grant_id}'=ANY($2) OR NOT(e.envelope#>>'{payload,grant_id}'=ANY($5))))))) AS present")
             .bind::<Text,_>(self.realm_id.as_str())
             .bind::<diesel::sql_types::Array<Text>,_>(&ids)
             .bind::<diesel::sql_types::Timestamptz,_>(signed_at)
             .bind::<diesel::sql_types::Array<Text>,_>(&authority_changes)
             .bind::<diesel::sql_types::Array<Text>,_>(&known)
+            .bind::<Text,_>(material_audit_action(target))
             .get_result::<crate::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
         if revoked {
             return Err(PersistenceError::NotFound(
@@ -1437,7 +1438,7 @@ impl RealmAuthorizationCut {
     ) -> std::collections::BTreeSet<GrantId> {
         let pending: Vec<_> = self.grants.iter().filter(|(_, grant)| {
             matches!(&grant.subject, CapabilitySubject::Actor(subject) if subject == &self.actor)
-                && grant.actions.iter().any(|action| action == CapabilityActionId::REALM_ACTOR_AUDIT)
+                && grant.actions.iter().any(|action| action == material_audit_action(target))
                 && grant.resources.iter().any(|resource| coland_storage::resource_selector_covers(resource, target))
         }).map(|(id,_)| id.clone()).collect();
         self.audit_grant_ancestors(pending)
@@ -3521,6 +3522,32 @@ impl RealmAuthorizationCut {
         Ok((markers, accepted, missing_approvals, dependencies))
     }
 
+    pub(crate) async fn require_ghost_creation(
+        conn: &mut AsyncPgConnection,
+        event: &arkret_wire::Event,
+        commit: &arkret_wire::RealmCommit,
+        prepared: Option<&coland_storage::EventApprovalCommit>,
+        grant_id: &GrantId,
+        target: &WireResourceSelector,
+        facts: &OperationFacts,
+    ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
+        let mut cut = Self::read_for_event(conn, event).await?;
+        cut.require_open_lifecycle(event)?;
+        cut.native_operation = Some((CapabilityActionId::RealmGhostCreate, target.clone()));
+        cut.selected_grant = Some(grant_id.clone());
+        cut.require_selected_action_with_approvals(
+            conn,
+            event,
+            commit,
+            prepared,
+            CapabilityActionId::RealmGhostCreate,
+            target,
+            facts,
+            &[CapabilityActionId::REALM_GHOST_CREATE],
+        )
+        .await
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "One accepting cut binds action, resource, approvals and evaluator checks."
@@ -5155,5 +5182,13 @@ mod operation_fact_tests {
                 "avatar_blob_ref".to_owned(),
             ])
         );
+    }
+}
+
+fn material_audit_action(target: &WireResourceSelector) -> &'static str {
+    if target.kind == arkret_wire::ResourceSelectorKind::RealmGhost {
+        CapabilityActionId::REALM_GHOST_AUDIT
+    } else {
+        CapabilityActionId::REALM_ACTOR_AUDIT
     }
 }

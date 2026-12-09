@@ -260,6 +260,7 @@ async fn require_applet_producer_inner(
         None => crate::realm_actor_control::effective_scope(event)?,
     };
     let creation = crate::realm_actor_control::creation(event)?;
+    let ghost = crate::realm_ghost::creation(event)?;
     let applet = event
         .applet_id
         .as_ref()
@@ -454,6 +455,9 @@ async fn require_applet_producer_inner(
         ));
     }
     if !grant_is_active_at(grant, at) && !revoking_own_child {
+        if ghost.is_some() {
+            return Err(denied("Ghost creation grant is no longer active"));
+        }
         return Err(PersistenceError::Conflict(
             "applet_revoked: Applet authorization grant is no longer active".into(),
         ));
@@ -505,6 +509,12 @@ async fn require_applet_producer_inner(
                 && constraint.applet_id.as_ref() == Some(&registration.applet_id)
                 && constraint.executed_by.as_ref() == Some(&service)
                 && constraint.registration_epoch.as_ref() == Some(&registration.registration_epoch)
+                && ghost.as_ref().is_none_or(|ghost| {
+                    constraint
+                        .ghost_external_namespace
+                        .as_ref()
+                        .is_some_and(|namespace| namespace.contains(&ghost.external_ref))
+                })
         })
     {
         return Err(denied(
@@ -564,12 +574,23 @@ async fn require_applet_producer_inner(
             );
         }
     }
-    if let Some(candidate) = creation.as_ref() {
-        let action = match candidate.actor_role {
-            arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
-                arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION
-            }
-        };
+    let creation_action = if ghost.is_some() {
+        if !native_service || grant.resources.as_slice() != std::slice::from_ref(&resource) {
+            return Err(denied(
+                "Ghost creation requires its exact Service and Realm grant",
+            ));
+        }
+        Some(arkret_wire::CapabilityActionId::REALM_GHOST_CREATE)
+    } else {
+        creation
+            .as_ref()
+            .map(|candidate| match candidate.actor_role {
+                arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
+                    arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION
+                }
+            })
+    };
+    if let Some(action) = creation_action {
         if !native_service {
             return Err(denied(
                 "creation requires its exact Service provisioning permission",
@@ -585,39 +606,53 @@ async fn require_applet_producer_inner(
             applet_id: Some(registration.applet_id.to_string()),
             executed_by: Some(service.clone()),
             registration_epoch: Some(registration.registration_epoch.to_string()),
+            ghost_external_namespace: ghost.as_ref().map(|ghost| {
+                arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
+                    protocol: ghost.external_ref.protocol.clone(),
+                    instance_id: ghost.external_ref.instance_id.clone(),
+                }
+            }),
             ..Default::default()
         };
         if let Some((commit, prepared)) = acceptance {
-            accepted.extend(
-                require_producer_grant(
-                    conn,
-                    event,
-                    commit,
-                    prepared,
-                    grant,
-                    &service,
-                    &[action],
-                    &resource,
-                    &facts,
-                )
-                .await?,
-            );
-            // Creation is private, but its actual creation scope still consumes
-            // the independent Realm governance quorum at this accepting cut.
-            accepted.extend(
-                crate::approval_admission::require_governance(
-                    conn,
-                    event,
-                    commit,
-                    prepared,
-                    arkret_wire::CapabilityActionId::from_wire(action)
-                        .ok_or_else(|| denied("creation action is unregistered"))?,
-                    &resource,
-                    &facts,
-                    std::slice::from_ref(&grant_id),
-                )
-                .await?,
-            );
+            if ghost.is_some() {
+                accepted.extend(
+                    crate::realm_authorization_cut::RealmAuthorizationCut::require_ghost_creation(
+                        conn, event, commit, prepared, &grant_id, &resource, &facts,
+                    )
+                    .await?,
+                );
+            } else {
+                accepted.extend(
+                    require_producer_grant(
+                        conn,
+                        event,
+                        commit,
+                        prepared,
+                        grant,
+                        &service,
+                        &[action],
+                        &resource,
+                        &facts,
+                    )
+                    .await?,
+                );
+                // The creation scope consumes the independent Realm governance quorum.
+                accepted.extend(
+                    crate::approval_admission::require_governance(
+                        conn,
+                        event,
+                        commit,
+                        prepared,
+                        arkret_wire::CapabilityActionId::from_wire(action)
+                            .ok_or_else(|| denied("creation action is unregistered"))?,
+                        &resource,
+                        &facts,
+                        std::slice::from_ref(&grant_id),
+                    )
+                    .await?,
+                );
+            }
         }
     }
 
@@ -692,6 +727,11 @@ async fn require_applet_producer_inner(
             at,
         )?
     {
+        if ghost.is_some() {
+            return Err(PersistenceError::Conflict(
+                "capability_denied: Ghost creation grant dependency is no longer current".into(),
+            ));
+        }
         return Err(PersistenceError::Conflict(
             "applet_revoked: Applet authorization source is no longer current".into(),
         ));

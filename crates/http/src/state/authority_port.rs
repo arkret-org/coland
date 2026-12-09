@@ -125,6 +125,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::CapabilityGrant
         | EventKind::MessageRevise
         | EventKind::MessageRedact
+        | EventKind::PollClose
         | EventKind::ModerationDecision
         | EventKind::ModerationDecisionLift
         | EventKind::RealmInviteLinkCreate
@@ -1022,6 +1023,7 @@ mod tests {
             EventKind::CapabilityGrant,
             EventKind::MessageRevise,
             EventKind::MessageRedact,
+            EventKind::PollClose,
             EventKind::ModerationDecision,
             EventKind::ModerationDecisionLift,
             EventKind::InviteCreate,

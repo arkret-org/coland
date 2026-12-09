@@ -73,6 +73,7 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::MessageCreate,
     EventKind::MessageRevise,
     EventKind::MessageRedact,
+    EventKind::PollClose,
     EventKind::ReactionAdd,
     EventKind::ReactionRemove,
     EventKind::PinAdd,
@@ -101,6 +102,7 @@ pub(crate) fn member_shared_event_kind(kind: &EventKind) -> bool {
             | arkret_wire::CapabilityActionId::AGENT_KEY_REVOKE
             | arkret_wire::event_kind_str::SIDECAR_CREATE
     ) && !kind.as_str().starts_with("ak.realm.actor.")
+        && !kind.as_str().starts_with("ak.realm.ghost.")
         && !kind.as_str().starts_with("ak.device.")
         && !kind.as_str().starts_with("ak.self.agent.")
         && !kind.as_str().starts_with("ak.consent.")
@@ -112,6 +114,7 @@ pub(crate) fn member_shared_event_kind(kind: &EventKind) -> bool {
 const AUDITED_FAMILIES: &[&str] = &[
     // Private control currents are excluded from ordinary snapshot SQL.
     "realm_actor_current_states",
+    "realm_ghost_current_states",
     "relation_current_states",
     // A reaction set is state disclosed with its target Message's exact scope.
     "message_reactions_current_states",

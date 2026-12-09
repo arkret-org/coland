@@ -565,19 +565,23 @@ fn finite_global_expiry(
     arkret_policy::grant_evaluation::capability_constraints_expires_at(constraints)
 }
 
-/// The one `non_event_grant_authority_rules[]` row across compiled profiles
-/// whose `grantable_action` is `action`.
-fn non_event_grant_authority_rule(
+/// Resolve an action’s exact installation issuance rule across compiled profiles.
+fn profile_grant_authority_rule(
     action: &str,
 ) -> PersistenceResult<Option<&'static arkret_wire::NonEventGrantAuthorityRule>> {
     let mut rules = arkret_wire::PROFILE_REQUIREMENTS
         .values()
-        .flat_map(|profile| profile.non_event_grant_authority_rules.iter())
+        .flat_map(|profile| {
+            profile
+                .non_event_grant_authority_rules
+                .iter()
+                .chain(profile.event_grant_authority_rules)
+        })
         .filter(|rule| rule.grantable_action == action);
     let rule = rules.next();
     if rules.next().is_some() {
         return Err(corrupt(format!(
-            "non-event grant authority for {action} is registered more than once"
+            "profile grant authority for {action} is registered more than once"
         )));
     }
     Ok(rule)
@@ -589,9 +593,9 @@ struct RegistrationCurrentRow {
     value: serde_json::Value,
 }
 
-/// Enforce the registration-side bindings of a non-event grant authority rule
+/// Enforce the registration-side bindings of a profile grant authority rule
 /// against the accepted Applet registration current result of this Realm.
-async fn require_non_event_registration_binding(
+async fn require_profile_registration_binding(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
@@ -605,7 +609,7 @@ async fn require_non_event_registration_binding(
         || rule.requested_action_binding != "grant.action_in_registration.requested_scopes"
     {
         return Err(corrupt(format!(
-            "non-event grant authority rule for {} has an unimplemented binding",
+            "profile grant authority rule for {} has an unimplemented binding",
             rule.grantable_action
         )));
     }
@@ -632,6 +636,15 @@ async fn require_non_event_registration_binding(
     let [binding] = bindings.as_slice() else {
         return Err(exceeds());
     };
+    if rule.grantable_action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE
+        && (binding.ghost_external_namespace.is_none()
+            || body.resources.as_slice()
+                != [arkret_wire::WireResourceSelector::realm(
+                    event.realm_id.clone(),
+                )])
+    {
+        return Err(exceeds());
+    }
     let Some(applet_id) = binding.applet_id.as_ref() else {
         return Err(exceeds());
     };
@@ -1381,12 +1394,10 @@ async fn materialize_capability_grant_inner(
                 && *authority_generation == root.authority_generation),
     ).map_err(authority_error)?;
 
-    // A profile-registered non-event action is grantable only through its
-    // `non_event_grant_authority_rules[]` row: the issuer must hold the rule's
-    // issuer action and the grant must bind the accepted registration.
+    // Profile-specific grants bind the issuer authority and accepted registration.
     for action in &body.actions {
-        if let Some(rule) = non_event_grant_authority_rule(action)? {
-            require_non_event_registration_binding(conn, event, &body, rule).await?;
+        if let Some(rule) = profile_grant_authority_rule(action)? {
+            require_profile_registration_binding(conn, event, &body, rule).await?;
         }
     }
 
@@ -1664,7 +1675,7 @@ async fn commit_capability_grant_current_state_inner(
                 )
                 .await?;
                 for action in &value.actions {
-                    if non_event_grant_authority_rule(action)?.is_some_and(|rule| {
+                    if profile_grant_authority_rule(action)?.is_some_and(|rule| {
                         rule.scope_binding == "grant.resource_exact_installation_effective_scope"
                     }) && source.is_none()
                     {

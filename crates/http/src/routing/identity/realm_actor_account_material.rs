@@ -1,7 +1,6 @@
 //! Account-originated private audit reads, with a separate final delivery cut.
 use arkret_models_integration::{
-    PeerRealmActorMaterialRequestBody, RealmActorMaterialRequestBody,
-    RealmActorMaterialResponseBody,
+    AccountRealmMaterialRequest, AccountRealmMaterialResponse, PeerAccountRealmMaterialRequest,
 };
 use arkret_wire::{ActorId, ServiceOperationId};
 use coland_http::error::AppError;
@@ -32,6 +31,7 @@ async fn body<T: serde::de::DeserializeOwned>(
             .and_then(|v| v.to_str().ok())
             != Some(operation.as_str())
     {
+        tracing::debug!(phase = "operation_header", "Realm audit request refused");
         return Err(hidden());
     }
     let bytes = req.payload().await.map_err(|_| hidden())?;
@@ -60,18 +60,22 @@ pub(crate) async fn peer_read(req: &mut Request, depot: &mut Depot, res: &mut Re
 async fn peer_material(
     state: &AppState,
     req: &mut Request,
-) -> Result<RealmActorMaterialResponseBody, AppError> {
+) -> Result<AccountRealmMaterialResponse, AppError> {
     crate::routing::events::peer::validate_peer_request(state, req, true).await?;
-    let request: PeerRealmActorMaterialRequestBody =
+    let request: PeerAccountRealmMaterialRequest =
         body(req, ServiceOperationId::PeerRealmActorReadMaterialV1).await?;
     let source = crate::routing::events::peer::source_id_from_request(req)?;
-    let source = source.parse().map_err(|_| hidden())?;
-    request.validate_source(&source).map_err(|_| hidden())?;
-    let caller = coland_storage::RealmActorMaterialCaller::Account {
-        account_id: request.requester_account_id,
-        expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
-    };
-    super::realm_actor_material::supply(state, &request.request, &caller).await
+    let source: arkret_wire::DidCoreId = source.parse().map_err(|_| hidden())?;
+    if source != request.requester_account_id.station_id {
+        return Err(hidden());
+    }
+    supply(
+        state,
+        &request.request,
+        &request.requester_account_id,
+        chrono::Utc::now() + chrono::Duration::seconds(60),
+    )
+    .await
 }
 
 pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut Response) {
@@ -90,14 +94,13 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
         if account.station_id != state.service_core_id() {
             return Err(hidden());
         }
-        let request: RealmActorMaterialRequestBody =
+        let request: AccountRealmMaterialRequest =
             body(req, ServiceOperationId::SelfRealmActorReadMaterialV1).await?;
-        request.validate().map_err(|_| hidden())?;
-        let realm = &request
-            .actor_id()
-            .as_realm_actor_id()
-            .ok_or_else(hidden)?
-            .realm_id;
+        request.validate().map_err(|_| {
+            tracing::debug!(phase = "request_binding", "Realm audit request refused");
+            hidden()
+        })?;
+        let realm = request.realm_id().map_err(|_| hidden())?;
         let observed = state
             .authority_commits()
             .current_authority(realm)
@@ -106,12 +109,8 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             .ok_or_else(hidden)?;
         let actor = ActorId::account(account.clone());
         let (outcome, authority) = if observed.service_id == state.service_core_id() {
-            let caller = coland_storage::RealmActorMaterialCaller::Account {
-                account_id: account.clone(),
-                expires_at: session.expires_at,
-            };
             (
-                super::realm_actor_material::supply(state, &request, &caller).await?,
+                supply(state, &request, &account, session.expires_at).await?,
                 observed,
             )
         } else {
@@ -148,7 +147,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
                 .record_remote_authority(&authority, &state.service_core_id())
                 .await
                 .map_err(|_| unavailable())?;
-            let peer = PeerRealmActorMaterialRequestBody {
+            let peer = PeerAccountRealmMaterialRequest {
                 requester_account_id: account.clone(),
                 request: request.clone(),
             };
@@ -174,7 +173,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             if response.status != 200 {
                 return Err(unavailable());
             }
-            let outcome: RealmActorMaterialResponseBody =
+            let outcome: AccountRealmMaterialResponse =
                 serde_json::from_slice(&response.body).map_err(|_| unavailable())?;
             let resolution = super::agents::evidence::fetch_service_resolution(
                 state,
@@ -186,7 +185,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
                 tracing::warn!(?error, "Realm audit issuer resolution failed");
                 unavailable()
             })?;
-            let verified = arkret_identity::realm_actor_material::verify_realm_actor_material(
+            let verified = arkret_identity::realm_actor_material::verify_account_realm_material(
                 outcome,
                 &request,
                 &actor,
@@ -199,7 +198,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
                 tracing::warn!(%error, "Realm audit signed material validation failed");
                 unavailable()
             })?;
-            (verified.into_material(), authority)
+            (verified, authority)
         };
         outcome
             .validate_for_request(&request, &actor, chrono::Utc::now())
@@ -209,6 +208,7 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             .await
             .is_err()
         {
+            tracing::debug!(phase = "session_recheck", "Realm audit delivery refused");
             return Err(hidden());
         }
         let device = if let Some(device) = session.human_device_id() {
@@ -219,7 +219,10 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
                     device,
                 )
                 .await
-                .map_err(|_| hidden())?,
+                .map_err(|_| {
+                    tracing::debug!(phase = "device_recheck", "Realm audit delivery refused");
+                    hidden()
+                })?,
             )
         } else {
             None
@@ -247,5 +250,52 @@ pub(super) async fn read_account(req: &mut Request, depot: &mut Depot, res: &mut
             salvo::Scribe::render(response, res);
         }
         Err(error) => error.write(req, depot, res).await,
+    }
+}
+
+async fn supply(
+    state: &AppState,
+    request: &AccountRealmMaterialRequest,
+    account: &arkret_wire::AccountId,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> Result<AccountRealmMaterialResponse, AppError> {
+    request.validate().map_err(|_| hidden())?;
+    match request {
+        AccountRealmMaterialRequest::Actor(request) => {
+            let caller = coland_storage::RealmActorMaterialCaller::Account {
+                account_id: account.clone(),
+                expires_at,
+            };
+            super::realm_actor_material::supply(state, request, &caller)
+                .await
+                .map(AccountRealmMaterialResponse::Actor)
+        }
+        AccountRealmMaterialRequest::Ghost(request) => {
+            let method = arkret_wire::DidUrl::new(
+                crate::routing::federation::federation_service_signature_key_id(
+                    state.service_did().as_str(),
+                ),
+            )
+            .map_err(|_| unavailable())?;
+            state
+                .authority_commits()
+                .read_realm_ghost_material(
+                    request,
+                    account,
+                    expires_at,
+                    &state.service_core_id(),
+                    &method,
+                    state.notary_signing_key().as_ref(),
+                )
+                .await
+                .map(AccountRealmMaterialResponse::Ghost)
+                .map_err(|error| match error {
+                    coland_services::ServiceError::NotFound(_) => hidden(),
+                    _ => {
+                        tracing::warn!(?error, "private Realm Ghost material supply failed");
+                        unavailable()
+                    }
+                })
+        }
     }
 }

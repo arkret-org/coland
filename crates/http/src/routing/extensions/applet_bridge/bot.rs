@@ -37,7 +37,7 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
 }
 
 #[salvo::oapi::endpoint(
-    operation_id = "ak.self.applet.bot.command.preview",
+    operation_id = "ak.self.applet.bot.command.prepare",
     tags("extensions")
 )]
 pub(super) async fn preview(

@@ -1715,6 +1715,31 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn read_realm_ghost_material(
+        &self,
+        request: &arkret_models_integration::RealmGhostMaterialRequestBody,
+        account: &arkret_wire::AccountId,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        governor: &DidCoreId,
+        verification_method: &DidUrl,
+        signing_key: &SigningKey,
+    ) -> ServiceResult<arkret_models_integration::RealmGhostMaterialResponseBody> {
+        let sign = |body: &arkret_models_integration::RealmGhostMaterialSignatureInput| {
+            arkret_signatures::detached_object::sign_detached_object(
+                body,
+                DetachedSignatureContext::RealmActorMaterial,
+                verification_method.clone(),
+                body.issued_at,
+                signing_key,
+            )
+            .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
+        };
+        Ok(self
+            .store()
+            .read_realm_ghost_material(request, account, expires_at, governor, &sign)
+            .await?)
+    }
+
     pub async fn prepare_applet_authoring_completion(
         &self,
         completion: &coland_storage::AppletAuthoringCompletion,

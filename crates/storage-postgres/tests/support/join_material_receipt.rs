@@ -44,7 +44,7 @@ pub(super) fn signed_submission(
             .clone(),
         issued_at: now,
         expires_at: now + chrono::Duration::minutes(4),
-        post_join_claim_limit: Some(1),
+        post_join_claim_max_count: Some(1),
         signature: arkret_wire::KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(target.verification_method.as_str()).unwrap(),
             signature_algorithm: None,

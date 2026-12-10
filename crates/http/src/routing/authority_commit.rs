@@ -2060,6 +2060,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn poll_close_by_non_creator_renders_canonical_forbidden_problem() {
+        let mut res = Response::new();
+        render_service_error(
+            &mut res,
+            ServiceError::Conflict(arkret_wire::ReasonCode::POLL_CLOSE_NOT_CREATOR.into()),
+        );
+        assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
+        let problem: arkret_wire::Problem = res.take_json().await.unwrap();
+        assert_eq!(problem.error_code(), Some(ErrorCode::CapabilityDenied));
+        assert_eq!(problem.extensions["reason_code"], "poll_close_not_creator");
+    }
+
+    #[tokio::test]
     async fn direct_handoff_eligibility_refusal_retains_failed_precondition() {
         let mut res = Response::new();
         render_service_error(

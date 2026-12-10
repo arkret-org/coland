@@ -155,7 +155,7 @@ pub(super) async fn issue_receipt(
         || r.committer.actor_id.as_account_id() != Some(&account)
         || !matches!(&r.committer.endpoint, arkret_wire::MlsWelcomeRecipientEndpoint::Device {device_id} if Some(device_id.as_str()) == session.human_device_id().map(String::as_str))
         || r.issuer_station_id != state.service_core_id()
-        || r.post_join_claim_limit != Some(1)
+        || r.post_join_claim_max_count != Some(1)
         || r.effective_scope.canonical_mls_group_id().ok().as_ref() != Some(&r.mls_group_id)
     {
         return Err(denied());

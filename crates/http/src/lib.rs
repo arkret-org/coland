@@ -94,7 +94,7 @@ use crate::routing::{cors_handler_for_origin_spec, error_catcher};
 use crate::state::AppState;
 
 fn finish_service(router: salvo::Router, cors_allow_origin: Option<String>) -> Service {
-    let mut service = Service::new(router);
+    let mut service = Service::new(router).hoop(crate::routing::interop::normalize_blob_head_errors);
     if let Some(origin) = cors_allow_origin {
         service = service.hoop(cors_handler_for_origin_spec(&origin));
     }

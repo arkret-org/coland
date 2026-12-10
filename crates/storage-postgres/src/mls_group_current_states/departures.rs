@@ -235,7 +235,7 @@ pub(super) async fn require_current_claim_generation(
                 && approved.authorization_event_ref == sender.key.authorization_ref.event_id
                 && matches!(&approved.endpoint, MlsWelcomeRecipientEndpoint::Device { device_id } if device_id == &sender.device_id)
         });
-        if reservation.post_join_claim_limit != Some(1)
+        if reservation.post_join_claim_max_count != Some(1)
             || reservation.effective_scope != proof.effective_scope
             || reservation.mls_group_id != proof.mls_group_id
             || reservation.issuer_station_id != proof.source_station_id

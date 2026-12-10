@@ -50,6 +50,17 @@ pub(super) fn router() -> Router {
 }
 
 #[handler]
+pub(crate) async fn normalize_blob_head_errors(req: &mut Request, res: &mut Response) {
+    if req.method() == Method::HEAD && req.uri().path() == "/_arkret/self/blob/get" {
+        res.after_response_hook(|_, res| {
+            if res.status_code.is_some_and(|status| status.is_client_error() || status.is_server_error()) {
+                clear_blob_content_headers(res);
+            }
+        });
+    }
+}
+
+#[handler]
 async fn native_blob_credentials(
     req: &mut Request,
     depot: &mut Depot,
@@ -587,7 +598,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     return;
                 };
                 if let Err(error) =
-                    recovery_inventory_get(state, session, blob, &blob_ref, req, res).await
+                    recovery_inventory_get(state, session, blob, &blob_ref, &purpose, req, res).await
                 {
                     clear_blob_content_headers(res);
                     render_error(res, error.http_status(), error.wire_code(), &error.message);
@@ -724,13 +735,9 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 if !direct_member_e2ee_download
                     && !(custody_read && matches!(block, PresignBlobBlock::ActorPrivate))
                 {
-                    let error = block.as_error();
-                    render_error(
-                        res,
-                        error.http_status(),
-                        error.wire_code(),
-                        error.message.as_ref(),
-                    );
+                    // This is a read, including reads using a previously minted
+                    // presign. A newly invisible object has the missing response.
+                    render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                     return;
                 }
             }
@@ -807,12 +814,10 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 salvo::http::header::HeaderName::from_static("accept-ranges"),
                 "bytes".parse().unwrap(),
             );
-            if let Some(disposition) = blob_content_disposition(blob, &purpose) {
-                res.headers_mut().insert(
-                    salvo::http::header::CONTENT_DISPOSITION,
-                    disposition.parse().unwrap(),
-                );
-            }
+            res.headers_mut().insert(
+                salvo::http::header::CONTENT_DISPOSITION,
+                blob_content_disposition(blob, &purpose).parse().unwrap(),
+            );
             if let Some(content_range) = content_range {
                 res.headers_mut().insert(
                     salvo::http::header::CONTENT_RANGE,
@@ -856,6 +861,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     Ok(stream) => stream,
                     Err(error) => {
                         tracing::error!(%error, storage_key = %blob.storage_key, "failed to read blob object");
+                        clear_blob_content_headers(res);
                         render_error(
                             res,
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -888,17 +894,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     res.stream(stream);
                 }
             } else if let Some(guard) = delivery_guard {
-                // A HEAD response publishes the same protected metadata.
-                res.stream(async_stream::stream! {
-                    if !guard.permits_handoff() {
-                        yield Err(std::io::Error::other("attachment metadata time authority changed"));
-                        return;
-                    }
-                    yield Ok::<bytes::Bytes,std::io::Error>(bytes::Bytes::new());
-                    if guard.finish().await.is_err() {
-                        yield Err(std::io::Error::other("attachment metadata cut could not be released"));
-                    }
-                });
+                close_blob_head_cut(res, guard);
             }
         }
         None => render_error(res, StatusCode::NOT_FOUND, "not_found", "not found"),
@@ -954,6 +950,7 @@ async fn recovery_inventory_get(
     session: &SessionRecord,
     blob: &BlobRecord,
     blob_ref: &str,
+    purpose: &str,
     req: &Request,
     res: &mut Response,
 ) -> Result<(), AppError> {
@@ -1045,20 +1042,38 @@ async fn recovery_inventory_get(
         salvo::http::header::CONTENT_TYPE,
         blob.media_type.parse().map_err(|_| missing())?,
     );
-    let head = req.method() == Method::HEAD;
+    res.headers_mut().insert(
+        salvo::http::header::CONTENT_DISPOSITION,
+        blob_content_disposition(blob, purpose).parse().unwrap(),
+    );
+    if req.method() == Method::HEAD {
+        close_blob_head_cut(res, guard);
+        return Ok(());
+    }
     res.stream(async_stream::stream! {
-        if head {
+        for offset in (0..bytes.len()).step_by(65536) {
             if !guard.permits_handoff(){yield Err(std::io::Error::other("inventory authority expired"));return;}
-            yield Ok(bytes::Bytes::new());
-        } else {
-            for offset in (0..bytes.len()).step_by(65536) {
-                if !guard.permits_handoff(){yield Err(std::io::Error::other("inventory authority expired"));return;}
-                yield Ok(bytes.slice(offset..(offset+65536).min(bytes.len())));
-            }
+            yield Ok(bytes.slice(offset..(offset+65536).min(bytes.len())));
         }
         if guard.finish().await.is_err(){yield Err(std::io::Error::other("inventory cut could not be released"));}
     });
     Ok(())
+}
+
+fn close_blob_head_cut(res: &mut Response, guard: Box<dyn coland_storage::AccountContentDeliveryGuard>) {
+    // Salvo strips HEAD bodies before handing them over to the transport. An
+    // empty streaming frame would therefore never check the cut or release it.
+    res.after_response_hook(move |_, res| {
+        if !guard.permits_handoff() {
+            render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+            clear_blob_content_headers(res);
+        }
+        tokio::spawn(async move {
+            if let Err(error) = guard.finish().await {
+                tracing::warn!(%error, "failed to release Blob metadata authorization cut");
+            }
+        });
+    });
 }
 
 fn clear_blob_content_headers(res: &mut Response) {
@@ -1069,6 +1084,8 @@ fn clear_blob_content_headers(res: &mut Response) {
         "content-disposition",
         "digest",
         "accept-ranges",
+        "cache-control",
+        "referrer-policy",
     ] {
         res.headers_mut().remove(name);
     }
@@ -1464,7 +1481,7 @@ fn query_escape(value: &str) -> String {
         .replace('=', "%3D")
 }
 
-fn blob_content_disposition(blob: &BlobRecord, purpose: &str) -> Option<String> {
+fn blob_content_disposition(blob: &BlobRecord, purpose: &str) -> String {
     let dangerous_types = ["text/html", "application/javascript", "image/svg+xml"];
     let force_attachment =
         dangerous_types.contains(&blob.media_type.as_str()) || purpose != "profile_avatar";
@@ -1478,9 +1495,8 @@ fn blob_content_disposition(blob: &BlobRecord, purpose: &str) -> Option<String> 
         .as_deref()
         .and_then(|filename| sanitize_blob_filename_value(filename).ok())
     {
-        Some(filename) => Some(format!("{disposition}; filename=\"{filename}\"")),
-        None if force_attachment => Some("attachment".to_owned()),
-        None => None,
+        Some(filename) => format!("{disposition}; filename=\"{filename}\""),
+        None => disposition.to_owned(),
     }
 }
 
@@ -1778,6 +1794,9 @@ pub(super) fn blob_content_digest_matches(declared: &str, bytes: &[u8]) -> bool 
 }
 
 fn parse_range(req: &Request, total_len: usize) -> Option<Result<(usize, usize), &'static str>> {
+    if req.method() != Method::GET {
+        return None;
+    }
     let header = req
         .headers()
         .get(salvo::http::header::RANGE)?
@@ -2169,6 +2188,79 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn head_errors_keep_status_and_retry_header_without_representation_metadata() {
+        use salvo::test::TestClient;
+
+        #[handler]
+        async fn unavailable(res: &mut Response) {
+            res.headers_mut().insert(
+                salvo::http::header::RETRY_AFTER,
+                salvo::http::HeaderValue::from_static("1"),
+            );
+            render_error(res, StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "retry later");
+        }
+
+        let service = crate::finish_service(
+            Router::with_path("_arkret/self/blob/get").head(unavailable),
+            None,
+        );
+        let response = TestClient::head("http://server/_arkret/self/blob/get")
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::SERVICE_UNAVAILABLE));
+        assert_eq!(response.headers()["Retry-After"], "1");
+        assert!(!response.headers().contains_key("Content-Type"));
+        assert!(response.body.is_none());
+    }
+
+    #[tokio::test]
+    async fn head_checks_metadata_cut_at_the_response_boundary() {
+        use salvo::test::TestClient;
+
+        struct ExpiredCut;
+
+        #[async_trait::async_trait]
+        impl coland_storage::AccountContentDeliveryGuard for ExpiredCut {
+            async fn finish(self: Box<Self>) -> coland_storage::PersistenceResult<()> {
+                Ok(())
+            }
+        }
+
+        #[handler]
+        async fn preview(req: &mut Request, res: &mut Response) {
+            assert!(parse_range(req, 32).is_none(), "HEAD ignores Range");
+            res.status_code(StatusCode::OK);
+            for (name, value) in [
+                ("content-type", "image/png"),
+                ("content-length", "32"),
+                ("content-disposition", "inline"),
+                ("cache-control", "private, no-store"),
+                ("accept-ranges", "bytes"),
+            ] {
+                res.headers_mut().insert(
+                    salvo::http::HeaderName::from_static(name),
+                    salvo::http::HeaderValue::from_static(value),
+                );
+            }
+            close_blob_head_cut(res, Box::new(ExpiredCut));
+        }
+
+        let service = crate::finish_service(
+            Router::with_path("_arkret/self/blob/get").head(preview),
+            None,
+        );
+        let response = TestClient::head("http://server/_arkret/self/blob/get")
+            .add_header("Range", "bytes=0-3", true)
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+        assert!(response.body.is_none());
+        for header in ["Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "Accept-Ranges"] {
+            assert!(!response.headers().contains_key(header), "{header}");
+        }
+    }
+
+    #[tokio::test]
     async fn agent_uploaded_realm_blob_cannot_bypass_unavailable_current_reader() {
         let state = AppState::new(
             crate::config::AppConfig::test_default(),
@@ -2351,8 +2443,8 @@ mod tests {
     fn content_disposition_for_message_attachment_sanitizes_filename() {
         let blob = blob_record("text/plain", Some("..\\report final.txt"));
         assert_eq!(
-            blob_content_disposition(&blob, "message_attachment").as_deref(),
-            Some("attachment; filename=\"report_final.txt\"")
+            blob_content_disposition(&blob, "message_attachment"),
+            "attachment; filename=\"report_final.txt\""
         );
     }
 
@@ -2360,17 +2452,19 @@ mod tests {
     fn content_disposition_for_safe_profile_avatar_can_inline() {
         let blob = blob_record("image/png", Some("avatar.png"));
         assert_eq!(
-            blob_content_disposition(&blob, "profile_avatar").as_deref(),
-            Some("inline; filename=\"avatar.png\"")
+            blob_content_disposition(&blob, "profile_avatar"),
+            "inline; filename=\"avatar.png\""
         );
+        let nameless = blob_record("image/png", None);
+        assert_eq!(blob_content_disposition(&nameless, "profile_avatar"), "inline");
     }
 
     #[test]
     fn content_disposition_for_dangerous_profile_avatar_forces_attachment() {
         let blob = blob_record("image/svg+xml", Some("avatar.svg"));
         assert_eq!(
-            blob_content_disposition(&blob, "profile_avatar").as_deref(),
-            Some("attachment; filename=\"avatar.svg\"")
+            blob_content_disposition(&blob, "profile_avatar"),
+            "attachment; filename=\"avatar.svg\""
         );
     }
 

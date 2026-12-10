@@ -211,9 +211,7 @@ pub async fn error_catcher(res: &mut Response, ctrl: &mut FlowCtrl) {
     // `ParseError::SerdeJson`):
     //   * body parses as JSON but violates the declared schema contract (missing field / bad typed
     //     value) → 422 `schema_violation`;
-    //   * body is not valid JSON at all (syntax / EOF) → 400 `param_invalid` — it never parsed, so
-    //     `schema_violation` ("parsed input…") does not apply, and `bad_request` is not a
-    //     registered code.
+    //   * invalid JSON syntax or EOF → 400 `json_invalid`.
     if status == StatusCode::BAD_REQUEST
         && let salvo::http::ResBody::Error(status_error) = &res.body
         && let Some(parse_error) = status_error
@@ -232,7 +230,7 @@ pub async fn error_catcher(res: &mut Response, ctrl: &mut FlowCtrl) {
             );
         } else {
             let detail = format!("request body is not valid JSON: {serde_error}");
-            render_error(res, StatusCode::BAD_REQUEST, "param_invalid", &detail);
+            render_error(res, StatusCode::BAD_REQUEST, "json_invalid", &detail);
         }
         ctrl.skip_rest();
         return;

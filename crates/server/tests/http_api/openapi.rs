@@ -43,6 +43,26 @@ async fn served_openapi_is_generated_from_the_router_body() {
     assert_operation_ids_are_unique(&spec);
     assert_component_refs_resolve(&spec, &spec);
     assert_session_grant_security(&spec);
+    assert_blob_download_contract(&spec);
+    assert_eq!(
+        spec["paths"]["/_arkret/self/invites/dispatch"]["post"]["x-arkret-idempotency-carrier"],
+        json!({"kind": "body", "json_pointer": "/idempotency_key"})
+    );
+}
+
+fn assert_blob_download_contract(root: &Value) {
+    let blob_path = &root["paths"]["/_arkret/self/blob/get"];
+    let get = blob_path["get"]["responses"].as_object().unwrap();
+    assert!(get["200"]["content"]["application/octet-stream"].is_object());
+    assert!(get["404"]["content"]["application/problem+json"].is_object());
+    for status in ["307", "308"] {
+        assert_eq!(get[status]["headers"]["Location"]["required"], true);
+    }
+    let head = blob_path["head"]["responses"].as_object().unwrap();
+    assert!(head.values().all(|response| response.get("content").is_none()));
+    assert_eq!(head["200"]["headers"]["Content-Disposition"]["required"], true);
+    assert!(head["404"].get("headers").is_none());
+    assert!(head["429"]["headers"].get("Retry-After").is_some());
 }
 
 fn assert_session_grant_security(root: &Value) {

@@ -39,6 +39,75 @@ fn response(
         "poll_ref":arkret_wire::MessageId::from_event_id(&poll.authority_commit.event.event_id),"selections":selections}}})
 }
 
+#[tokio::test]
+async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
+    use arkret_wire::{ActorId, EventKind, MessageId, ReasonCode};
+    use coland_storage::PersistenceError;
+
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = Box::pin(ordinary_realm::open_human_discussion(&pool, "poll-close-owner")).await;
+    let founder = discussion.head.authority_commit.event.actor_id.clone();
+    let member = Box::pin(ordinary_realm::human_profile::admit(
+        &pool,
+        &ordinary_realm::station(),
+        "poll-close-other-human",
+    ))
+    .await;
+    let at = chrono::Utc::now();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let join = ordinary_realm::next_request(
+        &discussion.head.authority_commit,
+        EventKind::MemberState,
+        &member.principal_id,
+        json!({"member_id": ActorId::account(member.clone()), "membership": "join"}),
+        at,
+    );
+    let join = Box::pin(ordinary_realm::source_request(&pool, join)).await;
+    uow.commit_event(join.clone()).await.unwrap();
+    let poll = ordinary_realm::next_request(
+        &join.authority_commit,
+        EventKind::MessageCreate,
+        founder.signing_principal_id(),
+        definition(&discussion),
+        at,
+    );
+    let poll = Box::pin(ordinary_realm::source_request(&pool, poll)).await;
+    uow.commit_event(poll.clone()).await.unwrap();
+    let close = json!({
+        "strand_id": discussion.strand_id,
+        "poll_ref": MessageId::from_event_id(&poll.authority_commit.event.event_id),
+    });
+    let before = footprint(&pool).await;
+    let refused = ordinary_realm::next_request(
+        &poll.authority_commit,
+        EventKind::PollClose,
+        &member.principal_id,
+        close.clone(),
+        at,
+    );
+    let refused = Box::pin(ordinary_realm::source_request(&pool, refused)).await;
+    assert!(matches!(
+        uow.commit_event(refused).await,
+        Err(PersistenceError::Conflict(detail)) if detail == ReasonCode::POLL_CLOSE_NOT_CREATOR
+    ));
+    assert_eq!(footprint(&pool).await, before);
+
+    let accepted = ordinary_realm::next_request(
+        &poll.authority_commit,
+        EventKind::PollClose,
+        founder.signing_principal_id(),
+        close,
+        at,
+    );
+    let accepted = Box::pin(ordinary_realm::source_request(&pool, accepted)).await;
+    uow.commit_event(accepted).await.unwrap();
+    let after = footprint(&pool).await;
+    assert_eq!(after["commits"].as_u64(), Some(before["commits"].as_u64().unwrap() + 1));
+    assert_eq!(after["events"].as_u64(), Some(before["events"].as_u64().unwrap() + 1));
+    assert_eq!(after["votes"], before["votes"]);
+}
+
 #[derive(diesel::QueryableByName)]
 struct CurrentVote {
     #[diesel(sql_type = Text)]

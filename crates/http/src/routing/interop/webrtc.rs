@@ -68,7 +68,7 @@ pub(super) fn protocol_router() -> Router {
 #[derive(Clone, Debug)]
 struct IceConfigRequestContext {
     pub realm_id: RealmId,
-    pub call_id: String,
+    pub call_id: CallId,
     pub actor_id: arkret_wire::ActorId,
     pub device_id: DeviceId,
     pub turn_required: bool,
@@ -207,7 +207,7 @@ async fn issue_ice_config(
     }
     let mut response = MediaIceConfigurationResponseBody {
         realm_id: body.realm_id,
-        call_id: call_id.to_owned(),
+        call_id: body.call_id,
         actor_id: body.actor_id,
         device_id: body.device_id,
         ice_servers,

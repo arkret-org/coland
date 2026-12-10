@@ -802,187 +802,6 @@ pub(super) async fn provision_agent(
 /// through the same anti-enumeration lookup; the PRINCIPAL is not one-time):
 ///
 /// - Bootstrap re-open (never-keyed agent): the derived runtime_state returns to
-///   `pending_runtime_key` without changing the lifecycle intent or Realm grants.
-/// - Runtime replacement (agent already holds an active key, lifecycle `active` or `paused`): the
-///   lifecycle intent, existing keys, sessions, and grants all stay untouched and runtime_state
-///   projects `replacing`; completing the new pairing supersedes every old active key
-///   (reason=`superseded_by_repairing`) in the pair transaction, preserving the lifecycle intent —
-///   an `active` agent needs no resume.
-///
-/// Re-opening is never a lifecycle transition and never requires a forced
-/// pause; `deactivated` is terminal.
-#[endpoint(
-    operation_id = "ak.self.agent.command.renew_pairing",
-    summary = "Renew an agent's pairing",
-    tags("agents")
-)]
-#[tracing::instrument(skip_all, fields(op = "ak.self.agent.command.renew_pairing.v1"))]
-pub(super) async fn renew_agent_pairing(
-    aa: AuthArgs,
-    agent_id: PathParam<String>,
-    body: JsonBody<AgentRenewPairingRequestBody>,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<AgentRenewPairingResponseBody> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let agent_id = agent_id.into_inner();
-    let body = body.into_inner();
-    let record = require_agent_controller(state, &session, &agent_id).await?;
-    let mut keys = req.headers().get_all("idempotency-key").iter();
-    let key = keys
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .filter(|key| !key.is_empty() && key.len() <= 128)
-        .filter(|_| keys.next().is_none())
-        .ok_or_else(|| AppError::param_invalid("exactly one Idempotency-Key is required"))?;
-    let owner = crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
-        state, &session,
-    )
-    .await?;
-    let actor = arkret_wire::ActorId::account(owner);
-    let operation = arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_RENEW_PAIRING_V1;
-    let request_hash = arkret_canonical::canonical_sha256(&(&agent_id, &body))
-        .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    if let Some(original) = state
-        .jobs()
-        .scoped_idempotency_record(&actor, operation, key)
-        .await
-        .map_err(PairingRenewalError::service)?
-    {
-        if original.request_hash != request_hash {
-            return Err(crate::app_error!(
-                DuplicateConflict,
-                "Agent renewal changed its exact request"
-            ));
-        }
-        let outcome = serde_json::from_value(original.response_body)
-            .map_err(PairingRenewalError::stored_outcome)?;
-        return json_ok(outcome);
-    }
-    // Lazy-expire first so a stale pending record renews through the same
-    // state path as an observed-expired one.
-    let mut record = lazily_expire_pairing(state, record).await?;
-    let expected = record.clone();
-    crate::routing::identity::agent_pcr::validate_agent_controller_binding(
-        state,
-        &record,
-        chrono::Utc::now(),
-    )
-    .await?;
-    let (_, _, lifecycle) = accepted_agent_key_authorization_snapshot(state, &record).await?;
-    record.state = projected_agent_lifecycle(record.state, lifecycle)?;
-    if record.state == AgentLifecycleState::Deactivated {
-        return Err(
-            pairing_failed_precondition("agent is deactivated; deactivation is terminal")
-                .with_reason_code(arkret_wire::ReasonCode::AGENT_DEACTIVATED),
-        );
-    }
-    let now_utc = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .ok_or_else(|| AppError::internal("current agent pairing timestamp is out of range"))?;
-    let pairing_request_id =
-        arkret_wire::OpaqueLocalId::new(format!("agent_pairing_request:{}", uuid::Uuid::now_v7()))
-            .expect("generated pairing request id must be valid");
-    let pairing_code = generate_pairing_code();
-    let pairing_ttl_ms = body
-        .pairing_ttl_ms
-        .unwrap_or(15 * 60 * 1000)
-        .min(12 * 60 * 60 * 1000);
-    let expires_at = now_utc + chrono::Duration::milliseconds(pairing_ttl_ms as i64);
-    let terminal_notification = account_notification_context(&record);
-    // Re-opening pairing is never a lifecycle transition (key-management.md
-    // §3.6.1): the lifecycle intent stays exactly as it was and only the
-    // derived runtime_state moves (to pending_runtime_key for bootstrap, or
-    // replacing for runtime replacement) while the fresh handle is open.
-    record.pairing_request_id = Some(pairing_request_id.clone());
-    record.pairing_code = Some(pairing_code.clone());
-    record.pairing_expires_at = Some(expires_at);
-    // A runtime-key request submitted against the dead handle must not
-    // survive into the renewed pairing.
-    record.approval_request_id = None;
-    record.runtime_key_request = None;
-    record.approval_requested_at = None;
-    record.runtime_key_binding_digest = None;
-    record.runtime_public_key_digest = None;
-    record.runtime_attestation_digest = None;
-    record.runtime_proof_verified_at = None;
-    record.pending_pairing_commit_intent = None;
-    record.approval_notification_id = None;
-    record.updated_at = now_utc;
-    let agent_id = arkret_identifiers::DidCoreId::new(agent_id)
-        .map_err(|err| AppError::internal(format!("persisted agent id invalid: {err}")))?;
-    let principal_control_realm_id = RealmId::new(record.principal_control_realm_id.clone())
-        .map_err(|error| AppError::internal(format!("persisted Agent PCR invalid: {error}")))?;
-    let controller_authorization_ref = record.controller_authorization_ref.clone();
-    let requested_scope_digest =
-        crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?;
-    let outcome = AgentRenewPairingResponseBody {
-        agent_id: agent_id.clone(),
-        principal_control_realm_id,
-        controller_authorization_ref,
-        requested_scope_digest,
-        pairing_request_id: pairing_request_id.clone(),
-        pairing_code,
-        expires_at,
-    };
-    let notice = terminal_notification.map(|context| super::pairing::terminal_account_notification_delta(
-        context,
-        arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Renewed,
-    )).transpose()?;
-    let outcome_record = coland_storage::IdempotencyRecord {
-        authenticated_actor: actor,
-        operation_id: operation.to_owned(),
-        idempotency_key: key.to_owned(),
-        request_hash,
-        response_status: 200,
-        response_body: serde_json::to_value(&outcome)
-            .map_err(PairingRenewalError::stored_outcome)?,
-        created_at: now_utc,
-        expires_at: now_utc + chrono::Duration::hours(24),
-    };
-    let accepted = state
-        .agent_pairings()
-        .put_pairing_renewal(expected, record, &outcome_record, notice)
-        .await
-        .map_err(PairingRenewalError::service)?;
-    if accepted.response_body == outcome_record.response_body {
-        append_audit_log(
-            state,
-            Some(&session.actor),
-            arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_RENEW_PAIRING_V1,
-            json!({
-                "agent_id": agent_id,
-                "controller_principal_id": session.actor,
-                "pairing_request_id": pairing_request_id,
-            }),
-            "accepted",
-        )
-        .await;
-    }
-    json_ok(
-        serde_json::from_value(accepted.response_body)
-            .map_err(PairingRenewalError::stored_outcome)?,
-    )
-}
-
-struct PairingRenewalError;
-impl PairingRenewalError {
-    fn service(error: coland_services::ServiceError) -> AppError {
-        match error.conflict_code() {
-            Some(coland_storage::ConflictCode::FailedPrecondition) => {
-                pairing_failed_precondition(error.detail())
-            }
-            _ => crate::state::actor_private_refusal(error),
-        }
-    }
-
-    fn stored_outcome(error: serde_json::Error) -> AppError {
-        AppError::internal(format!("invalid stored Agent renewal outcome: {error}"))
-    }
-}
-
 #[endpoint(
     operation_id = "ak.self.agent.read.list",
     summary = "List agents",
@@ -1091,7 +910,7 @@ pub(super) async fn get_agent(
     agent_id: PathParam<String>,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<AgentView> {
+) -> JsonResult<AgentGetResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let service_authorized =
         agent_projection_service_authorized(state, req, GET_AGENT_SERVICE_OPERATION, false).await?;
@@ -1111,12 +930,19 @@ pub(super) async fn get_agent(
     if !agent_record_is_materialized(&record) {
         return Err(AppError::not_found("agent not found"));
     }
-    // Controller-self only: hide others' agents behind 404 to avoid enumeration.
-    if let Some(session) = session.as_ref()
-        && record.controller_principal_id != session.actor
-    {
-        return Err(AppError::not_found("agent not found"));
+
+    if let Some(session) = session.as_ref() {
+        if session.agent_session().is_some() {
+            // Runtime-self branch: non-enumerable boundary for cross-subject queries.
+            if session.actor != agent_id {
+                return Err(AppError::not_found("agent not found"));
+            }
+        } else if record.controller_principal_id != session.actor {
+            // Controller-self only: hide others' agents behind 404 to avoid enumeration.
+            return Err(AppError::not_found("agent not found"));
+        }
     }
+
     let record = reconcile_accepted_agent_authorization(state, record).await?;
     let record = lazily_expire_pairing(state, record).await?;
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
@@ -1125,21 +951,125 @@ pub(super) async fn get_agent(
         chrono::Utc::now(),
     )
     .await?;
-    // This Station owns the pairing candidate and verifies its raw possession
-    // proof here. The Account Authority consumes the authenticated exact
-    // outcome and never reads verifier-only raw material through this
-    // operation, so no response carries it.
-    let mut view = agent_view_from_record(state, &record).await?;
+
+    let (mut view, lifecycle) = agent_controller_view_from_record(state, &record).await?;
+    let agent_core_id = arkret_wire::DidCoreId::new(agent_id.clone())
+        .map_err(|error| AppError::internal(format!("invalid agent id: {error}")))?;
+    let agent_account_id =
+        arkret_wire::AccountId::new(agent_core_id, state.service_core_id().clone());
+
+    if service_authorized {
+        let current_key_authorization =
+            view.key_state
+                .current_key_authorization
+                .ok_or_else(|| {
+                    crate::app_error!(
+                        FailedPrecondition,
+                        "Agent has no active key authorization for issuer projection"
+                    )
+                })?;
+        let current_signer_evidence =
+            view.key_state.current_signer_evidence.ok_or_else(|| {
+                crate::app_error!(
+                    FailedPrecondition,
+                    "Agent has no current signer evidence for issuer projection"
+                )
+            })?;
+        let signer_resolution_evidence_ref =
+            view.key_state
+                .signer_resolution_evidence_ref
+                .ok_or_else(|| {
+                    crate::app_error!(
+                        FailedPrecondition,
+                        "Agent has no signer resolution evidence ref for issuer projection"
+                    )
+                })?;
+        let provision_event_ref_str = record
+            .provision_event_refs
+            .as_ref()
+            .and_then(|refs| refs.get("provision_event_id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::internal("Agent provision_event_id is unavailable"))?;
+        let provision_event_ref = EventId::new(provision_event_ref_str)
+            .map_err(|error| AppError::internal(format!("invalid provision_event_id: {error}")))?;
+        let resolution = state
+            .persistence()
+            .principal_resolution_by_account_id(&agent_account_id)
+            .await
+            .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
+            .ok_or_else(|| AppError::internal("Agent PCR genesis resolution is unavailable"))?;
+        let requested_scope_digest =
+            crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?;
+        return json_ok(AgentGetResponseBody::Issuer(AgentIssuerView {
+            projection_kind: AgentIssuerProjectionKind::Issuer,
+            agent_account_id,
+            controller_account_id: view.key_state.controller_account_id,
+            principal_control_realm_id: view.key_state.principal_control_realm_id,
+            control_commit_id: view.key_state.control_commit_id,
+            lifecycle,
+            current_key_authorization,
+            current_signer_evidence,
+            signer_resolution_evidence_ref,
+            verified_birth: AgentVerifiedBirth {
+                provision_event_ref,
+                genesis_event_ref: resolution.genesis_event.event_id,
+                requested_scope_digest,
+            },
+        }));
+    }
+
+    if let Some(agent_session) = session.as_ref().and_then(|s| s.agent_session()) {
+        let arkret_models_identity::SessionGrantHolderBinding::AgentRuntime {
+            agent_id: session_agent_id,
+            agent_key_authorization_ref,
+            verification_method,
+        } = &agent_session.metadata.holder_binding
+        else {
+            return Err(AppError::capability_denied(
+                "Agent runtime_self projection requires an Agent runtime session",
+            ));
+        };
+        if agent_session.metadata.account_id != agent_account_id
+            || session_agent_id.as_str() != agent_id
+            || view.key_state.authorized_event_ref.as_ref() != Some(agent_key_authorization_ref)
+            || view.key_state.authorized_verification_method.as_ref() != Some(verification_method)
+        {
+            return Err(AppError::capability_denied(
+                "Agent session does not match current key authorization",
+            ));
+        }
+        let current_signer_evidence =
+            view.key_state.current_signer_evidence.ok_or_else(|| {
+                crate::app_error!(
+                    TemporarilyUnavailable,
+                    "Agent current signer evidence is unavailable"
+                )
+            })?;
+        let signer_resolution_evidence_ref =
+            view.key_state
+                .signer_resolution_evidence_ref
+                .ok_or_else(|| {
+                    crate::app_error!(
+                        TemporarilyUnavailable,
+                        "Agent signer resolution evidence ref is unavailable"
+                    )
+                })?;
+        return json_ok(AgentGetResponseBody::RuntimeSelf(AgentRuntimeSelfView {
+            projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
+            agent_account_id,
+            principal_control_realm_id: view.key_state.principal_control_realm_id,
+            verification_method: verification_method.clone(),
+            authorized_event_ref: agent_key_authorization_ref.clone(),
+            current_signer_evidence,
+            signer_resolution_evidence_ref,
+        }));
+    }
 
     // Surface every durable `active` grant so terminal deactivation can
     // author complete revocation coverage. Lifecycle alone decides the row:
     // a grant whose window has not opened or has elapsed is still active and
     // must not disappear from the controller's revocation surface.
-    let agent_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        arkret_wire::DidCoreId::new(agent_id.clone())
-            .map_err(|error| AppError::internal(format!("invalid agent id: {error}")))?,
-        state.service_core_id().clone(),
-    ));
+    let agent_actor = arkret_wire::ActorId::account(agent_account_id);
     view.grants = state
         .persistence()
         .active_capability_grants_for_subject(&agent_actor)
@@ -1159,7 +1089,7 @@ pub(super) async fn get_agent(
                 "agent grant snapshot serialization failed: {error}"
             ))
         })?;
-    json_ok(view)
+    json_ok(AgentGetResponseBody::Controller(view))
 }
 
 /// Lazily clean up an agent whose open pairing window has elapsed. Pairing is
@@ -1181,8 +1111,6 @@ pub(super) async fn lazily_expire_pairing(
     if !expired {
         return Ok(record);
     }
-    let agent_id = record.id.clone();
-    let terminal_notification = account_notification_context(&record);
     let now = chrono::Utc::now();
     // Pairing expiry is not a lifecycle transition (key-management.md §3.6.1):
     // the lifecycle intent is untouched, and the derived runtime_state falls to
@@ -1205,15 +1133,5 @@ pub(super) async fn lazily_expire_pairing(
         .map_err(|error| {
             AppError::internal(format!("failed to persist expired Agent pairing: {error}"))
         })?;
-    if let Some(context) = terminal_notification
-        && let Err(error) = persist_terminal_account_notification(
-            state,
-            context,
-            arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Expired,
-        )
-        .await
-    {
-        tracing::error!(message = %error.message, agent_id, "failed to persist expired Agent approval notification");
-    }
     Ok(record)
 }

@@ -393,47 +393,4 @@ pub(crate) async fn projection_record_visible_to_session(
     true
 }
 
-#[cfg(test)]
-mod account_notification_tests {
-    use super::*;
 
-    #[test]
-    fn typed_agent_approval_uses_discriminator_free_notification_delta() {
-        let delta =
-            arkret_models_collaboration::sync_frames::account_subscribe::NotificationDelta::try_new(
-                arkret_models_collaboration::objects::read_receipts::NotificationIdentity::AgentApproval(
-                    arkret_wire::NotificationId::new(
-                        "ak:notification:019fa1ef-00ee-77e0-9f06-2f2d36bf2475".to_owned(),
-                    )
-                    .expect("test notification id"),
-                ),
-                arkret_models_collaboration::sync_frames::account_subscribe::NotificationDeltaAction::Upsert,
-                Some(
-                    arkret_models_collaboration::sync_frames::account_subscribe::NotificationData::AgentRuntimeApproval(
-                        arkret_models_collaboration::account_subscribe_projections::AgentRuntimeApprovalNotificationData {
-                            approval_request_id: arkret_models_collaboration::account_subscribe_projections::AgentRuntimeApprovalRequestId::new(
-                                "agent_runtime_approval:019fa1ef-00ee-77e0-9f06-2f1d9ed5e3fa",
-                            )
-                            .unwrap(),
-                            agent_id: arkret_wire::DidCoreId::new(
-                                "ak:did_core:web:agent.example".to_owned(),
-                            )
-                            .expect("test Agent core id"),
-                            requested_at: "2026-07-27T04:57:02.959Z"
-                                .parse()
-                                .expect("test requested_at"),
-                            expires_at: "2026-07-27T05:07:02.959Z"
-                                .parse()
-                                .expect("test expires_at"),
-                        },
-                    ),
-                ),
-            )
-            .expect("typed Agent approval must be valid");
-        let wire = serde_json::to_value(delta).expect("NotificationDelta must serialize");
-
-        assert!(wire.get("notification_kind").is_none());
-        assert!(wire["data"].get("kind").is_none());
-        assert_eq!(wire.get("action").and_then(Value::as_str), Some("upsert"));
-    }
-}

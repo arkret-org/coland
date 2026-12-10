@@ -82,7 +82,7 @@ pub(crate) async fn recipient_for_policy(
         .ok_or_else(|| denied("policy reference"))?;
     let old = sql_query("SELECT p.raw_payload AS payload FROM recovery_policies p JOIN policy_current_states c ON c.policy_id=('ak:policy:' || p.id::text) AND c.current_commit_id=(p.acceptance_basis #>> '{}') AND c.value=p.raw_payload WHERE p.raw_payload->>'policy_id'=$1 AND p.version=$2 AND p.principal_id=$3 AND p.station_id=$4 FOR SHARE OF p")
         .bind::<Text,_>(reference.policy_id.as_str())
-        .bind::<crate::Integer,_>(i32::try_from(reference.policy_version).map_err(PersistenceError::database)?)
+        .bind::<crate::Integer,_>(i32::try_from(reference.policy_revision).map_err(PersistenceError::database)?)
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("original accepted policy unavailable"))?;
@@ -98,7 +98,7 @@ pub(crate) async fn recipient_for_policy(
         .ok_or_else(|| denied("HPKE recipient"))?;
     let current_ref = RecoveryPolicyRef {
         policy_id: current.policy_id.clone(),
-        policy_version: current.version,
+        policy_revision: current.policy_revision,
     };
     arkret_models_crypto::key_backup::BackupRecoveryRecipient {
         subject,

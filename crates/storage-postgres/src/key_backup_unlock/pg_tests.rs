@@ -36,7 +36,7 @@ async fn insert_policy(pool: &crate::PgPool, policy: &Value) {
     let mut conn = pg_conn(pool).await.unwrap();
     sql_query("INSERT INTO recovery_policies(id,principal_id,station_id,version,acceptance_basis,trust_domain,expires_at,issued_at,verification_method,raw_payload,accepted_at) VALUES($1,$2,$3,$4,$5,'ak:trust_domain:station.example',$6,$7,'did:web:unlock-test.example#root',$8,$7)")
         .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(typed.policy_id.as_str()))
-        .bind::<Text,_>(PRINCIPAL).bind::<Text,_>(STATION).bind::<crate::Integer,_>(typed.version as i32)
+        .bind::<Text,_>(PRINCIPAL).bind::<Text,_>(STATION).bind::<crate::Integer,_>(typed.policy_revision as i32)
         .bind::<Jsonb,_>(serde_json::to_value(&acceptance_basis).unwrap())
         .bind::<Nullable<Timestamptz>,_>(typed.expires_at).bind::<Timestamptz,_>(typed.issued_at)
         .bind::<Jsonb,_>(policy.clone()).execute(&mut conn).await.unwrap();
@@ -271,7 +271,7 @@ impl Fixture {
             .unwrap(),
             trust_domain: typed_policy.trust_domain.clone(),
             policy_id: typed_policy.policy_id.clone(),
-            policy_version: typed_policy.version,
+            policy_revision: typed_policy.policy_revision,
             identity_model: crypto::RecoveryIdentityModel::PcrPolicy,
             current_device_generation_ref: 1,
             realm_stream_head: wire::CommitStreamHead {
@@ -298,6 +298,7 @@ impl Fixture {
             expires_at: now + chrono::Duration::minutes(15),
             created_at: now,
             updated_at: now,
+            frozen_core_backups: Default::default(),
         };
         public_session.validate_shape().unwrap();
         let mut session = serde_json::to_value(&public_session).unwrap();

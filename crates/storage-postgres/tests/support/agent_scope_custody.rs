@@ -58,24 +58,31 @@ impl Drop for DeliveryScopeVault {
     }
 }
 // Freeze supplementary native custody metadata before the controller signs.
+fn deterministic_pairing_uuid(
+    key: &arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload,
+) -> uuid::Uuid {
+    let digest = arkret_canonical::sha256_bytes(
+        format!(
+            "{}:{}:{}",
+            key.agent_id,
+            key.verification_method,
+            key.issued_at.timestamp_millis()
+        )
+        .as_bytes(),
+    );
+    let random: [u8; 10] = digest[..10].try_into().unwrap();
+    uuid::Builder::from_unix_timestamp_millis(
+        u64::try_from(key.issued_at.timestamp_millis()).unwrap_or(0),
+        &random,
+    )
+    .into_uuid()
+}
+
 pub(crate) fn native_pairing_instance(
     key: &arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload,
 ) -> (arkret_wire::OpaqueLocalId, chrono::DateTime<chrono::Utc>) {
-    let pairing = key.approval_evidence.pairing_request_id.as_ref().unwrap();
-    let uuid = pairing
-        .as_str()
-        .strip_prefix("agent_pairing_request:")
-        .unwrap();
-    // Historical control Events can predate today's supplementary native
-    // request. Freeze its live window at the fresh fixture handle allocation.
-    let (seconds, nanos) = uuid::Uuid::parse_str(uuid)
-        .unwrap()
-        .get_timestamp()
-        .unwrap()
-        .to_unix();
-    let allocated_at = arkret_canonical::normalize_timestamp_canonical(
-        chrono::DateTime::from_timestamp(seconds as i64, nanos).unwrap(),
-    );
+    let uuid = deterministic_pairing_uuid(key);
+    let allocated_at = arkret_canonical::normalize_timestamp_canonical(key.issued_at);
     (
         arkret_wire::OpaqueLocalId::new(format!("agent_runtime_approval:{uuid}")).unwrap(),
         allocated_at + chrono::TimeDelta::minutes(5),
@@ -84,33 +91,10 @@ pub(crate) fn native_pairing_instance(
 
 pub(crate) fn bind_native_pairing_approval(
     payload: &mut serde_json::Value,
-    station: &arkret_wire::DidCoreId,
+    _station: &arkret_wire::DidCoreId,
 ) {
-    let mut key: arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload =
+    let key: arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload =
         serde_json::from_value(payload.clone()).unwrap();
-    let (approval, expiry) = native_pairing_instance(&key);
-    let pairing = key.approval_evidence.pairing_request_id.as_ref().unwrap();
-    let binding = arkret_models_collaboration::agent_scope::agent_runtime_key_binding_digest(
-        &key.agent_id,
-        pairing,
-        &key.verification_method,
-        &key.public_key,
-        key.runtime_attestation.as_ref(),
-    )
-    .unwrap();
-    key.approval_evidence.request_canonical_digest = Some(
-        arkret_models_collaboration::agent_operations::agent_key_pairing_request_binding_digest(
-            arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1,
-            &key.accountable_principal_id,
-            &key.agent_id,
-            pairing,
-            &approval,
-            expiry,
-            station,
-            &binding,
-        )
-        .unwrap(),
-    );
     *payload = serde_json::to_value(key).unwrap();
 }
 
@@ -248,7 +232,11 @@ async fn prepare_delivery_scope_custody(
             key_event,
         )
         .unwrap();
-    let pairing_request_id = key.approval_evidence.pairing_request_id.clone().unwrap();
+    let pairing_request_id = arkret_wire::OpaqueLocalId::new(format!(
+        "agent_pairing_request:{}",
+        deterministic_pairing_uuid(&key)
+    ))
+    .unwrap();
     let (approval_request_id, pairing_expires_at) = native_pairing_instance(&key);
     let now = chrono::Utc::now();
     let runtime_key = ed25519_dalek::SigningKey::from_bytes(runtime_seed);
@@ -365,10 +353,8 @@ async fn prepare_delivery_scope_custody(
         controller_principal_id: principal.account.principal_id.clone(),
         requested_scope: scope.clone(),
         verifier_id: station.core.clone(),
-        audience: arkret_wire::NonEmptyString::new(
-            arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1,
-        )
-        .unwrap(),
+        audience: arkret_wire::NonEmptyString::new("ak.gate.account.command.pair_agent_key.v1")
+            .unwrap(),
         challenge: arkret_wire::NonEmptyString::new(pairing_request_id.as_str()).unwrap(),
         issued_at: now - chrono::TimeDelta::seconds(1),
         expires_at: now + chrono::TimeDelta::seconds(5),

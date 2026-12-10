@@ -896,14 +896,14 @@ pub(crate) async fn request_in_connection(
     }
     let lifetime = requirements
         .iter()
-        .map(|r| r.max_age_seconds)
+        .map(|r| r.max_age_ms)
         .min()
         .ok_or_else(hidden)?
-        .min(86400);
+        .min(86_400_000);
     if applet::creation(request) {
         applet::require_fresh_creation_preview(conn, request, at).await?;
     }
-    let expires_at = at + chrono::Duration::seconds(i64::try_from(lifetime).map_err(invalid)?);
+    let expires_at = at + chrono::Duration::milliseconds(i64::try_from(lifetime).map_err(invalid)?);
     let target_digest = request
         .target
         .canonical_target_digest()

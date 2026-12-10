@@ -362,6 +362,7 @@ impl Fixture {
         .admit_agent_control_event(AgentControlAdmissionWrite {
             commit: tx.clone(),
             queued_at: at,
+            agent_runtime_key_claim: None,
         })
         .await
         .unwrap();
@@ -796,6 +797,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         .admit_agent_control_event(AgentControlAdmissionWrite {
             commit: pause_transaction.clone(),
             queued_at: Utc::now(),
+            agent_runtime_key_claim: None,
         })
         .await
         .unwrap_err();

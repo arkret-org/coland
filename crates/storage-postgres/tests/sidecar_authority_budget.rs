@@ -144,7 +144,11 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         );
         event.payload.insert(
             "history_custody".into(),
-            serde_json::to_value(&history_custody).unwrap(),
+            serde_json::json!({
+                "custodian_actor_id": history_custody.custodian_actor_id,
+                "recovery_policy_ref": history_custody.recovery_policy_ref,
+                "recipient_key_ref": history_custody.recipient_key_ref,
+            }),
         );
         let event = device_authorization_history::sign_event(
             event,

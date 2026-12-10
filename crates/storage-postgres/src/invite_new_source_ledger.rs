@@ -140,8 +140,8 @@ pub(crate) async fn admit_in_connection(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let retained = now - chrono::Duration::seconds(quota.retention_seconds as i64);
-    let window = now - chrono::Duration::seconds(quota.window_seconds as i64);
+    let retained = now - chrono::Duration::milliseconds(quota.retention_ms as i64);
+    let window = now - chrono::Duration::milliseconds(quota.window_ms as i64);
     let seen=sql_query("SELECT count(*) AS seen FROM invite_new_source_ledgers l JOIN accounts a ON a.pk=l.account_pk WHERE a.principal_id=$1 AND a.station_id=$2 AND l.source_digest=$3 AND l.first_admitted_at>$4")
         .bind::<Text,_>(holder.principal_id.as_str()).bind::<Text,_>(holder.station_id.as_str()).bind::<Text,_>(source_digest).bind::<Timestamptz,_>(retained)
         .get_result::<SeenRow>(&mut *conn).await.map_err(PersistenceError::database)?;

@@ -362,7 +362,7 @@ pub(super) fn typed_recovery_session_state(
         requesting_device_public_key_did: transcript.requesting_device_public_key_did,
         trust_domain: transcript.trust_domain,
         policy_id: transcript.policy_id,
-        policy_version: transcript.policy_version,
+        policy_revision: transcript.policy_version,
         identity_model: transcript.identity_model,
         current_device_generation_ref: transcript.model_generation_ref,
         realm_stream_head: record.accepted_stream_head.clone(),
@@ -1050,7 +1050,7 @@ pub(super) async fn recovery_session_create(
     // racing a policy rotation → recovery_policy_mismatch.
     if let Some(expected) = payload.expected_recovery_policy_ref.as_ref()
         && (expected.policy_id.as_str() != active.policy_id
-            || expected.policy_version != active.version as u64)
+            || expected.policy_revision != active.version as u64)
     {
         return Err(AppError::conflict(format!(
             "expected_recovery_policy_ref does not match active policy `{}` v{}",
@@ -1259,11 +1259,11 @@ pub(super) async fn recovery_session_proof_submit(
         ))
         .with_wire_code("recovery_proof_kind_not_allowed"));
     }
-    if bound_policy.cooldown_seconds.is_some_and(|seconds| {
+    if bound_policy.cooldown_ms.is_some_and(|ms| {
         chrono::Utc::now()
             .signed_duration_since(record.created_at)
-            .num_seconds()
-            < i64::try_from(seconds).unwrap_or(i64::MAX)
+            .num_milliseconds()
+            < i64::try_from(ms).unwrap_or(i64::MAX)
     }) {
         return Err(recovery_proof_authority_error(
             "policy recovery cooldown has not elapsed",
@@ -1750,7 +1750,7 @@ pub(super) fn did_root_recovery_proof_transcript(
         requesting_device_public_key_did: context.requesting_device_public_key_did,
         trust_domain: context.trust_domain,
         policy_id: context.policy_id,
-        policy_version: context.policy_version,
+        policy_revision: context.policy_version,
         recovery_session_id: context.recovery_session_id,
         identity_model: context.identity_model,
         model_generation_ref: context.model_generation_ref,
@@ -1787,7 +1787,7 @@ pub(super) fn generic_recovery_proof_transcript(
         requesting_device_public_key_did: context.requesting_device_public_key_did,
         trust_domain: context.trust_domain,
         policy_id: context.policy_id,
-        policy_version: context.policy_version,
+        policy_revision: context.policy_version,
         recovery_session_id: context.recovery_session_id,
         identity_model: context.identity_model,
         model_generation_ref: context.model_generation_ref,

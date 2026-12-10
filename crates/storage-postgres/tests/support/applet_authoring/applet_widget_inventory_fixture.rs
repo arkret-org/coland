@@ -28,7 +28,7 @@ impl Fixture {
                 resources: vec![arkret_wire::WireResourceSelector::realm(self.realm.clone())],
                 realm_ids: Some(vec![self.realm.clone()]),
                 expires_at: chrono::Utc::now() + chrono::Duration::minutes(30),
-                max_ttl_seconds: Some(600),
+                max_ttl_ms: Some(600_000),
                 extra: Default::default(),
             },
             extra: Default::default(),
@@ -491,6 +491,7 @@ impl Fixture {
                         .unwrap(),
                     ),
                     approval_signatures: None,
+                    agent_runtime_key_claim: None,
                 })
                 .collect();
             let members=preview.revoke_plan.membership_removals.iter().map(|intent| arkret_wire::EventAdmissionSubmission {
@@ -498,7 +499,7 @@ impl Fixture {
                 mls_group_state_material: None,
                 mls_join_admission_receipt: None,
                 membership_compensation_delegation: None,
-            event:self.admin_event(EventKind::MemberState,ScopeRef::Realm {realm_id:self.realm.clone()},json!({"member_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code})), approval_signatures:None,
+            event:self.admin_event(EventKind::MemberState,ScopeRef::Realm {realm_id:self.realm.clone()},json!({"member_id":intent.member_id,"membership":intent.membership,"reason":intent.reason_code})), approval_signatures:None, agent_runtime_key_claim:None,
         }).collect();
             let body = serde_json::to_value(AppletRevokeRequestBody {
                 service_id: install.package.service_id.clone(),

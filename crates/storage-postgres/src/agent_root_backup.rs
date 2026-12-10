@@ -222,7 +222,7 @@ async fn current(
         serde_json::from_value(row.raw_payload).map_err(PersistenceError::database)?;
     let policy_ref = arkret_models_crypto::RecoveryPolicyRef {
         policy_id: policy.policy_id.clone(),
-        policy_version: policy.version,
+        policy_revision: policy.policy_revision,
     };
     let recipient = policy
         .methods

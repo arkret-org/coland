@@ -1013,6 +1013,7 @@ pub(crate) async fn submit_applet_event(
         membership_compensation_delegation: None,
         event,
         approval_signatures: None,
+        agent_runtime_key_claim: None,
     };
     submission
         .validate()

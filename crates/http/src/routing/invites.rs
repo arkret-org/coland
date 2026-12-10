@@ -88,7 +88,7 @@ fn new_invite_locator(
         .validate_minimal()
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let issued_at = now();
-    let expires_at = issued_at + Duration::seconds(i64::from(options.effective_ttl_seconds()));
+    let expires_at = issued_at + Duration::milliseconds(i64::try_from(options.effective_ttl_ms()).unwrap_or(i64::MAX));
     let (token, token_digest) = new_invite_locator_secret();
     let record = InviteLocatorRecord {
         locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
@@ -194,7 +194,7 @@ async fn rotate_invite_locator(
         locator_id: format!("ak:invite_locator:{}", uuid::Uuid::now_v7()),
         token_digest,
         issued_at: now(),
-        ttl_seconds: body.ttl_seconds,
+        ttl_ms: body.ttl_ms,
         one_time_use: body.one_time_use,
         display_hint: body.display_hint,
     };

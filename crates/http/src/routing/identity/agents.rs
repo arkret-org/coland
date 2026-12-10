@@ -12,7 +12,7 @@
 //!   `ak.self.agent.command.provision.v1`
 //! - `GET    /_arkret/self/agents`                             — `ak.self.agent.read.list.v1`
 //! - `GET    /_arkret/self/agents/{id}`                        — `ak.self.agent.resource.get.v1`
-//! - `POST   /_arkret/self/agent-sidecars:ensure`              —
+//! - `POST   /_arkret/self/agent-sidecars/ensure`              —
 //!   `ak.self.agent.sidecar.command.ensure.v1`
 //! - `GET    /_arkret/self/agent-sidecars[/{sidecar_id}]`      — dedicated reads
 //!
@@ -27,19 +27,16 @@ use std::collections::BTreeSet;
 use arkret_identifiers::Did;
 use arkret_identifiers::{BlobRef, DidCoreId, EventId, Hash, RealmId};
 use arkret_models_collaboration::agent_operations::{
-    AgentKeyPairActivationState, AgentKeyPairRequestBody, AgentKeyPairResponseBody,
-    AgentLifecycleState, AgentPage, AgentPairingBootstrap, AgentPairingResolveRequestBody,
-    AgentPresence, AgentPresenceState, AgentProjection, AgentProvisionAwaitingControllerEvent,
+    AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
+    AgentIssuerProjectionKind, AgentIssuerView, AgentLifecycleState, AgentPage, AgentPresence,
+    AgentPresenceState, AgentProjection, AgentProvisionAwaitingControllerEvent,
     AgentProvisionAwaitingControllerEventStatus, AgentProvisionAwaitingDidBinding,
     AgentProvisionAwaitingDidBindingStatus, AgentProvisionAwaitingPcrGenesis,
     AgentProvisionAwaitingPcrGenesisStatus, AgentProvisionComplete, AgentProvisionCompleteStatus,
     AgentProvisionPreparePhase, AgentProvisionRequestBody, AgentProvisionResponseBody,
-    AgentReadiness, AgentReadinessBlocker, AgentReadinessState, AgentRenewPairingRequestBody,
-    AgentRenewPairingResponseBody, AgentRuntimeApprovalResponseBody,
-    AgentRuntimeApprovalStatusRequestBody, AgentRuntimeApprovalStatusResponseBody,
-    AgentRuntimeState, AgentView, KeyState,
+    AgentReadiness, AgentReadinessBlocker, AgentReadinessState, AgentRuntimeSelfProjectionKind,
+    AgentRuntimeSelfView, AgentRuntimeState, AgentVerifiedBirth, KeyState,
 };
-use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
 use arkret_models_collaboration::governance::agent_artifacts::{AgentGrantView, PublicKey};
 use arkret_models_collaboration::governance::agent_participation::{
@@ -86,8 +83,6 @@ use sidecar::*;
 
 const GET_AGENT_SERVICE_OPERATION: &str =
     arkret_wire::ServiceOperationId::SELF_AGENT_RESOURCE_GET_V1;
-const PAIR_AGENT_KEY_SERVICE_OPERATION: &str =
-    arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1;
 
 fn agent_service_signature_present(req: &Request) -> bool {
     [
@@ -207,33 +202,16 @@ pub(super) fn protocol_router() -> Router {
                 .post(provision_agent)
                 .get(list_agents)
                 .push(Router::with_path("{agent_id}").get(get_agent))
-                .push(Router::with_path("{agent_id}/renew-pairing").post(renew_agent_pairing))
                 .push(
                     Router::with_path("{agent_id}/participation")
                         .get(get_agent_participation),
                 ),
         )
-        .push(Router::with_path("agent-sidecars:ensure").post(ensure_sidecar))
         .push(
             Router::with_path("agent-sidecars")
                 .get(list_sidecars)
+                .push(Router::with_path("ensure").post(ensure_sidecar))
                 .push(Router::with_path("{sidecar_id}").get(get_sidecar)),
-        )
-}
-
-/// `/_arkret/gate/account/agent-key-pair` lives under the auth router, not
-/// `/_arkret/self/agents`. Registered separately in `routing::identity::auth`.
-pub(crate) fn agent_key_pair_router() -> Router {
-    Router::with_path("agent-key-pair").post(agent_key_pair)
-}
-
-/// Mounted under `/_arkret/open`.
-pub(crate) fn open_router() -> Router {
-    Router::with_path("agent-pairing")
-        .push(Router::with_path("resolve").post(resolve_agent_pairing))
-        .push(Router::with_path("runtime-key-requests").post(submit_agent_runtime_key_request))
-        .push(
-            Router::with_path("runtime-key-requests/status").post(agent_runtime_key_request_status),
         )
 }
 

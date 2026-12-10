@@ -1604,7 +1604,7 @@ mod capability_grant_current_state_tests {
             GrantConstraint::new(GrantConstraintKind::Quota, GrantConstraintEffect::Allow);
         quota.constraint_subkind = Some(GrantConstraintSubkind::Rate);
         quota.max_operation_count = Some(1);
-        quota.period = Some("PT1M".into());
+        quota.period_ms = Some(60_000);
         quota.constraint_scope = Some(arkret_models_collaboration::governance::grant_constraint::GrantConstraintScope::PerActor);
         change_source(&mut controller, &parent_id, |grant| {
             grant.constraints.push(quota)

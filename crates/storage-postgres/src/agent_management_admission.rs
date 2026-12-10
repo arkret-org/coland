@@ -1690,7 +1690,7 @@ mod key_scope_content_tests {
         quota.constraint_subkind = Some(GrantConstraintSubkind::Rate);
         quota.constraint_scope = Some(GrantConstraintScope::PerActor);
         quota.max_operation_count = Some(3);
-        quota.period = Some("PT1H".into());
+        quota.period_ms = Some(3_600_000);
         scoped.constraints.push(quota);
         assert!(check(&scoped, &target, &facts).is_err());
     }

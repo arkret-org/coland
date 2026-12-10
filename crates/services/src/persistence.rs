@@ -757,6 +757,17 @@ impl PersistenceHandle {
             .await
     }
 
+    /// Return the current derived control Commit id of an Agent PCR.
+    pub async fn agent_control_commit_id(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+    ) -> PersistenceResult<Option<arkret_wire::RealmCommitId>> {
+        self.persistence
+            .actor_profiles()
+            .agent_control_commit_id(realm_id)
+            .await
+    }
+
     /// Admit one issuer-signed accountability grant through its PCR unit.
     pub async fn admit_accountability_grant(
         &self,

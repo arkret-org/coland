@@ -183,13 +183,13 @@ impl RateLimiterConfig {
                 rate_limit_scope: Some(arkret_models_discovery::RateLimitScope::Single(
                     "ip".to_owned(),
                 )),
-                window_seconds: Some(window_seconds),
+                window_ms: Some(u64::from(window_seconds) * 1000),
                 max_request_count: Some(max_request_count.max(1)),
                 ..arkret_models_discovery::service_description::RateLimitEntry::default()
             }
         };
         arkret_models_discovery::service_description::RateLimitPolicy {
-            policy_version: Some("1".to_owned()),
+            policy_tag: Some("1".to_owned()),
             entries: vec![
                 entry(DESCRIBE_PROBE_PATH.to_owned(), self.probe_max_requests),
                 entry(AUTH_REGISTER_PATH.to_owned(), self.auth_max_requests),

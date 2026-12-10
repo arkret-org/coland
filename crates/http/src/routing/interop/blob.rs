@@ -1266,9 +1266,9 @@ async fn blob_presign(
         .await;
         return Err(AppError::not_found("blob not found").with_rejection_code(reason));
     }
-    let ttl_seconds = u64::from(body.max_age_seconds.unwrap_or(300)).clamp(1, 300);
+    let ttl_ms = body.max_age_ms.unwrap_or(300_000).clamp(1_000, 300_000);
     let issued_at = now();
-    let expires_at = issued_at + chrono::Duration::seconds(ttl_seconds as i64);
+    let expires_at = issued_at + chrono::Duration::milliseconds(ttl_ms as i64);
     let presign = issue_presign_envelope(
         state,
         blob_ref,

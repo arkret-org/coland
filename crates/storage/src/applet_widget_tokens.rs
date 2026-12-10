@@ -61,11 +61,11 @@ pub fn validate_applet_widget_scope(
     {
         return Err(reject("widget token action exceeds its declaration"));
     }
-    if let Some(maximum) = declared.max_ttl_seconds {
+    if let Some(maximum) = declared.max_ttl_ms {
         let maximum =
             i64::try_from(maximum).map_err(|_| reject("widget maximum lifetime is too large"))?;
         let limit = issued_at
-            .checked_add_signed(chrono::Duration::seconds(maximum))
+            .checked_add_signed(chrono::Duration::milliseconds(maximum))
             .ok_or_else(|| reject("widget maximum lifetime is outside the clock range"))?;
         if requested.expires_at > limit {
             return Err(reject("widget token exceeds its maximum lifetime"));

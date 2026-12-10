@@ -776,7 +776,6 @@ async fn realm_profile_control_and_writer_atomicity(
         "actor_id":candidate.actor_id,
         "actor_kind": match candidate.actor_role {
             RealmActorCreatePayloadActorRole::Bot => "bot",
-            RealmActorCreatePayloadActorRole::Ghost => "integration",
         },
         "display_name":"Original Realm actor private Profile"
     }}))

@@ -891,7 +891,7 @@ fn public_entry_skips_c_axis_but_still_enforces_cooldown() {
                         "gate_id": "cooldown",
                         "kind": "cooldown",
                         "auto_resolve": true,
-                        "min_interval_since_leave": "PT1H"
+                        "min_interval_since_leave_ms": 3_600_000
                     },
                     {
                         "gate_id": "parent",

@@ -7,6 +7,10 @@ fn event_admission_rejects_bare_and_legacy_batch_carriers() {
         json!({"event": {}, "unregistered_sidecar": {}}),
         json!({"events": [], "unregistered_sidecar": {}}),
         json!({"unit_kind": "direct_conversation_founding", "events": []}),
+        json!({
+            "event": {"kind": "ak.agent.key.authorize"},
+            "expected_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4"
+        }),
     ] {
         assert!(serde_json::from_value::<arkret_wire::EventAdmissionSubmission>(body).is_err());
     }

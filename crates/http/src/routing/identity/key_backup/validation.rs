@@ -280,7 +280,7 @@ pub(super) fn validate_key_backup_kdf_typed(backup: &KeyBackup) -> Result<(), Ap
 
 pub(super) fn typed_recovery_policy_ref(backup: &KeyBackup) -> Option<(&str, u64)> {
     let policy_ref = backup.recovery_policy_ref.as_ref()?;
-    Some((policy_ref.policy_id.as_str(), policy_ref.policy_version))
+    Some((policy_ref.policy_id.as_str(), policy_ref.policy_revision))
 }
 
 pub(super) fn validate_recovery_policy_ref_shape_typed(backup: &KeyBackup) -> Result<(), AppError> {

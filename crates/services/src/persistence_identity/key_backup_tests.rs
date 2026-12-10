@@ -208,7 +208,7 @@ impl RootFixture {
         successor.policy_id =
             arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
         successor.supersedes_id = Some(self.policy.policy_id.clone());
-        successor.version += 1;
+        successor.policy_revision += 1;
         successor.methods.clear();
         self.policy = Self::publish(&PgPersistenceStore::new(pool), &mut self.pcr, successor).await;
     }

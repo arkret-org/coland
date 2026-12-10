@@ -114,6 +114,7 @@ pub enum AgentPcrGenesisAdmissionOutcome {
 pub struct AgentControlAdmissionWrite {
     pub commit: AuthorityCommitTransaction,
     pub queued_at: chrono::DateTime<chrono::Utc>,
+    pub agent_runtime_key_claim: Option<arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim>,
 }
 
 pub type AgentControlOriginSource = (
@@ -217,6 +218,16 @@ pub trait ActorProfileStore: Send + Sync {
         Err(crate::PersistenceError::Internal(
             "atomic Agent same-key renewal unavailable".to_owned(),
         ))
+    }
+
+    /// Return the current derived control Commit id of an Agent PCR
+    /// (`ak.realm.create` genesis or the latest accepted key/lifecycle control
+    /// Commit).
+    async fn agent_control_commit_id(
+        &self,
+        _realm_id: &arkret_wire::RealmId,
+    ) -> PersistenceResult<Option<arkret_wire::RealmCommitId>> {
+        Ok(None)
     }
 
     /// The current profile of the account's local PCR, with the exact Event

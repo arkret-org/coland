@@ -221,6 +221,7 @@ fn validate_candidate_with_operation_digest<'a>(
                     membership_compensation_delegation: None,
                     event: event.clone(),
                     approval_signatures: None,
+                    agent_runtime_key_claim: None,
                 };
                 let digest = match operation_digest {
                     Some(digest) => digest.to_owned(),

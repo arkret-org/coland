@@ -72,7 +72,7 @@ fn next_policy(fixture: &RootFixture) -> RecoveryPolicy {
     let mut policy = fixture.policy.clone();
     policy.policy_id =
         arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
-    policy.version += 1;
+    policy.policy_revision += 1;
     policy.supersedes_id = Some(fixture.policy.policy_id.clone());
     policy.issued_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     policy
@@ -203,7 +203,7 @@ pub(super) async fn exercise(
     replacement.created_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     replacement.recovery_policy_ref = Some(RecoveryPolicyRef {
         policy_id: fixture.policy.policy_id.clone(),
-        policy_version: fixture.policy.version,
+        policy_revision: fixture.policy.policy_revision,
     });
     replacement.device_id = Some(reader.device_id.clone());
     replacement.signature_proof.device_id = Some(reader.device_id.clone());

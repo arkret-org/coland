@@ -152,6 +152,7 @@ async fn commit_inner(
                 event: event.clone(),
                 approval_signatures: prepared
                     .map(|p| p.methods.iter().map(|m| m.signature.clone()).collect()),
+                agent_runtime_key_claim: None,
             },
         );
     let digest =

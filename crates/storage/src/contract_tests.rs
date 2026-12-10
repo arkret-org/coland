@@ -4197,9 +4197,9 @@ pub async fn assert_invite_new_source_ledger_contract(
 ) {
     let now = database_timestamp_now();
     let quota = arkret_wire::receive_policy::EffectiveNewSourceQuota {
-        window_seconds: 3_600,
+        window_ms: 3_600_000,
         source_count_per_window: 2,
-        retention_seconds: 7_200,
+        retention_ms: 7_200_000,
         source_count_per_retention: 3,
     };
 

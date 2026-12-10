@@ -1240,7 +1240,7 @@ mod admission_tests {
             arkret_models_collaboration::governance::operation_wire::ManagementReviewRequirement {
                 approver_actor_ids: vec![policy.created_by.clone()],
                 min_approver_count: 1,
-                max_age_seconds: 60,
+                max_age_ms: 60_000,
             },
         );
         review.validate().unwrap();

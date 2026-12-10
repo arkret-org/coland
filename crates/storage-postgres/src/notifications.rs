@@ -238,20 +238,11 @@ impl NotificationRow {
                     value,
                 )?))
             }
-            (
-                NotificationIdentity::AgentApproval(_),
-                NotificationDeltaAction::Upsert,
-                Some(value),
-            ) => Some(NotificationData::AgentRuntimeApproval(
-                decode_notification_data(value)?,
-            )),
-            (
-                NotificationIdentity::AgentApproval(_),
-                NotificationDeltaAction::Remove,
-                Some(value),
-            ) => Some(NotificationData::AgentRuntimeApprovalRemoval(
-                decode_notification_data(value)?,
-            )),
+            (NotificationIdentity::AgentApproval(_), _, _) => {
+                return Err(PersistenceError::Internal(
+                    "agent runtime approval notifications are retired".to_owned(),
+                ));
+            }
         };
         NotificationDelta::try_new(id, action, data).map_err(|error| {
             PersistenceError::Internal(format!("account notification delta is invalid: {error}"))

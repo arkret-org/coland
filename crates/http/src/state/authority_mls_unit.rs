@@ -338,6 +338,7 @@ async fn admit_mls_event_inner(
                 .as_ref()
                 .and_then(|request| request.approval_signatures())
                 .map(<[_]>::to_vec),
+            agent_runtime_key_claim: None,
         },
         producer,
         SelfEventUnitEffects {

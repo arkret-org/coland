@@ -380,6 +380,7 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
         .admit_agent_control_event(AgentControlAdmissionWrite {
             queued_at: late.commit.committed_at,
             commit: late,
+            agent_runtime_key_claim: None,
         })
         .await
         .unwrap_err();
@@ -609,6 +610,7 @@ async fn agent_origin_current_pause_rejects_prepared_gate_intent_without_retaini
     .admit_agent_control_event(AgentControlAdmissionWrite {
         queued_at: tx.commit.committed_at,
         commit: tx,
+        agent_runtime_key_claim: None,
     })
     .await
     .unwrap();

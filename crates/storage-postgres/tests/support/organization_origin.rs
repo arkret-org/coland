@@ -517,6 +517,7 @@ impl OrganizationFixture {
             membership_compensation_delegation: None,
             event: event.clone(),
             approval_signatures: approvals,
+            agent_runtime_key_claim: None,
         };
         if let Some(votes) = submission.approval_signatures.as_mut() {
             votes.sort_by_key(|vote| arkret_canonical::canonical_json_string(&vote.input).unwrap());

@@ -2322,6 +2322,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
                     key_commit.clone(),
                 ),
                 queued_at: key_commit.committed_at,
+                agent_runtime_key_claim: None,
             }
         )
         .await

@@ -257,6 +257,7 @@ pub(super) async fn submit_signed_agent_event(
         .admit_agent_control_event(coland_storage::AgentControlAdmissionWrite {
             commit: transaction,
             queued_at: committed_at,
+            agent_runtime_key_claim: None,
         })
         .await
         .map_err(|error| {

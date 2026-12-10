@@ -632,9 +632,10 @@ pub(crate) async fn check_invitation_policy(
                 }
             }
             Some("cooldown") => {
-                let interval = gate["min_interval_since_leave"]
-                    .as_str()
-                    .and_then(coland_domain::reducer::parse_iso8601_duration)
+                let interval = gate["min_interval_since_leave_ms"]
+                    .as_u64()
+                    .and_then(|ms| i64::try_from(ms).ok())
+                    .and_then(chrono::Duration::try_milliseconds)
                     .ok_or_else(gate_check_failed)?;
                 let threshold = cut_at
                     .checked_sub_signed(interval)

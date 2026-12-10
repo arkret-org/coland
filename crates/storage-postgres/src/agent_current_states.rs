@@ -252,7 +252,7 @@ pub(crate) async fn project_agent_key_in_connection(
                 let audit = json!({
                     "action": arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE,
                     "outcome": "accepted",
-                    "reason_code": arkret_wire::ReasonCode::SUPERSEDED_BY_REPAIRING,
+                    "reason_code": arkret_wire::ReasonCode::SUPERSEDED,
                     "event_id": event.event_id,
                     "commit_id": commit.commit_id,
                     "realm_id": event.realm_id,

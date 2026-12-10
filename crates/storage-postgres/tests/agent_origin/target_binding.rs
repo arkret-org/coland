@@ -76,7 +76,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         let profile = origin_tx(profile_create, profile_commit, &origin.station);
         origin.stage(&profile).await;
         let accepted_profile = profiles.admit_agent_control_event(AgentControlAdmissionWrite {
-            commit: profile.clone(), queued_at: profile.commit.committed_at,
+            commit: profile.clone(), queued_at: profile.commit.committed_at, agent_runtime_key_claim: None,
         }).await.expect("the correct native H-to-J path must remain usable");
         assert!(matches!(accepted_profile, AgentControlAdmissionOutcome::Committed(_)));
 
@@ -127,7 +127,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         let first_wrong = wrong.clone();
         let mut native = tokio::spawn(async move {
             profiles.admit_agent_control_event(AgentControlAdmissionWrite {
-                queued_at: first_wrong.commit.committed_at, commit: first_wrong,
+                queued_at: first_wrong.commit.committed_at, commit: first_wrong, agent_runtime_key_claim: None,
             }).await
         });
         // The wrong request must complete while R is still held. Old code
@@ -145,7 +145,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
             let mut task = tokio::spawn(async move {
                 PgActorProfileStore { pool: retry_pool }
                     .admit_agent_control_event(AgentControlAdmissionWrite {
-                        queued_at: wrong.commit.committed_at, commit: wrong,
+                        queued_at: wrong.commit.committed_at, commit: wrong, agent_runtime_key_claim: None,
                     }).await
             });
             let result = tokio::time::timeout(Wait::from_secs(5), &mut task).await;

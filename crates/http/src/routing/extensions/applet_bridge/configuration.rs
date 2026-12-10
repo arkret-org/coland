@@ -577,6 +577,7 @@ async fn govern(
         membership_compensation_delegation: None,
         event: event.clone(),
         approval_signatures: (!approval_signatures.is_empty()).then_some(approval_signatures),
+        agent_runtime_key_claim: None,
     };
     let prepared = crate::approval_admission::prepare_event_approvals(state, &submission, at)
         .await

@@ -273,7 +273,7 @@ pub(super) async fn exercise(
     successor.policy_id =
         arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
     successor.supersedes_id = Some(fixture.policy.policy_id.clone());
-    successor.version += 1;
+    successor.policy_revision += 1;
     fixture.policy = RootFixture::publish(&persistence, &mut fixture.pcr, successor).await;
     let (retained, guard) = store
         .human_pcr_history_unlock_delivery(&reader, &valid, "authenticated-session:jkt")

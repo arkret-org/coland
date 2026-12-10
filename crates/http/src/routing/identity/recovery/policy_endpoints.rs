@@ -46,7 +46,7 @@ pub(super) fn typed_recovery_policy_summary(
         policy_id: PolicyId::new(record.policy_id.clone())
             .map_err(|error| stored_recovery_type_error("policy id", error))?,
         account_id: record.account_id.clone(),
-        version: u64::from(record.version),
+        policy_revision: u64::from(record.version),
         acceptance_basis_ref: record.acceptance_basis.clone(),
         recovery_policy_ref: None,
         trust_domain: TrustDomainId::new(record.trust_domain.clone())
@@ -76,7 +76,7 @@ pub(super) fn recovery_policy_ref_from_summary(
         .clone()
         .unwrap_or_else(|| RecoveryPolicyRef {
             policy_id: summary.policy_id.clone(),
-            policy_version: summary.version,
+            policy_revision: summary.policy_revision,
         })
 }
 

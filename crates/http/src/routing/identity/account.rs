@@ -428,13 +428,13 @@ fn account_registration_retry_after_ms(
     rate_limit: Option<&AccountRegistrationRateLimitPolicy>,
 ) -> Option<u64> {
     let rate_limit = rate_limit?;
-    if rate_limit.max_attempt_count == 0 || rate_limit.window_seconds == 0 {
+    if rate_limit.max_attempt_count == 0 || rate_limit.window_ms == 0 {
         return Some(0);
     }
     state.identities().account_registration_retry_after_ms(
         did,
         rate_limit.max_attempt_count,
-        rate_limit.window_seconds,
+        rate_limit.window_ms,
         now(),
     )
 }

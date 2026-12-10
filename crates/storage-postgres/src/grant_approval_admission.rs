@@ -74,8 +74,10 @@ pub(crate) fn grant_vote_is_current(
                         .iter()
                         .any(|entry| entry.as_str() == action.as_str()))
         })
-        .all(|constraint| match constraint.timeout.as_deref() {
-            Some(value) => coland_storage::fixed_duration(value)
+        .all(|constraint| match constraint.timeout_ms {
+            Some(ms) => i64::try_from(ms)
+                .ok()
+                .and_then(chrono::TimeDelta::try_milliseconds)
                 .filter(|age| *age > chrono::TimeDelta::zero())
                 .is_some_and(|age| approval_deadline(signature.input.approved_at, at, Some(age))),
             None => true,
@@ -176,9 +178,11 @@ async fn require_with_source(
         if !constraint.extensions.is_empty() || constraint.condition.is_some() {
             return Err(missing(action, 0, 0));
         }
-        let timeout = match constraint.timeout.as_deref() {
-            Some(value) => Some(
-                coland_storage::fixed_duration(value)
+        let timeout = match constraint.timeout_ms {
+            Some(ms) => Some(
+                i64::try_from(ms)
+                    .ok()
+                    .and_then(chrono::TimeDelta::try_milliseconds)
                     .filter(|age| *age > chrono::TimeDelta::zero())
                     .ok_or_else(|| missing(action, 0, 0))?,
             ),

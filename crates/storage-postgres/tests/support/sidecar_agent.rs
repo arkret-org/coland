@@ -9,7 +9,7 @@ pub(super) async fn history_custody(
     principal: &super::pcr_genesis::PcrGenesisFixture,
 ) -> (
     arkret_wire::RealmCommit,
-    arkret_models_crypto::AgentHistoryCustody,
+    coland_test_support::agent_origin::AgentHistoryCustody,
 ) {
     use coland_storage::{AuthorityCommitStore, RecoveryPolicyStore};
     use ed25519_dalek::Signer as _;
@@ -43,7 +43,7 @@ pub(super) async fn history_custody(
         let mut policy: arkret_models_crypto::RecoveryPolicy = serde_json::from_value(serde_json::json!({
             "schema":"ak.schema.recovery_policy.v1",
             "policy_id":format!("ak:policy:{}",uuid::Uuid::now_v7()),
-            "account_id":account,"version":1,"supersedes_id":null,
+            "account_id":account,"policy_revision":1,"supersedes_id":null,
             "trust_domain":"ak:trust_domain:station.example","issued_at":timestamp,
             "signature_proof":{"verification_method":method,"signature_algorithm":"Ed25519","signature":"AA"},
             "methods":[{"kind":"recovery_unlock","keys":[{
@@ -110,11 +110,11 @@ pub(super) async fn history_custody(
             _ => None,
         })
         .unwrap();
-    let custody = arkret_models_crypto::AgentHistoryCustody {
+    let custody = coland_test_support::agent_origin::AgentHistoryCustody {
         custodian_actor_id: ActorId::account(account.clone()),
         recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef {
             policy_id: policy.policy_id,
-            policy_version: policy.version,
+            policy_revision: policy.policy_revision,
         },
         recipient_key_ref: recipient.backup_hpke.key_agreement_ref.clone(),
     };

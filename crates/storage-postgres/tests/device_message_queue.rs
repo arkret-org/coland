@@ -618,9 +618,7 @@ struct CommittedAgent {
 
 impl CommittedAgent {
     async fn provision(pool: &PgPool) -> (Self, DeviceRevocationGateSelector) {
-        use arkret_models_collaboration::events_payloads::agent::{
-            AgentKeyApprovalEvidence, AgentKeyApprovalEvidenceKind, AgentKeyAuthorizePayload,
-        };
+        use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
         use coland_storage::ActorProfileStore as _;
 
         let historical_station = historical_control_source::HistoricalControlStation::new(
@@ -879,27 +877,10 @@ impl CommittedAgent {
             audience: vec![station.to_string()],
             issued_at: at,
             expires_at: None,
-            approval_evidence: AgentKeyApprovalEvidence {
-                kind: AgentKeyApprovalEvidenceKind::PairingRequest,
-                evidence_ref: None,
-                request_canonical_digest: Some(
-                    arkret_wire::Hash::new(arkret_canonical::sha256_digest(
-                        b"queue-agent-pairing-request",
-                    ))
-                    .unwrap(),
-                ),
-                pairing_request_id: Some(
-                    arkret_wire::OpaqueLocalId::new(format!(
-                        "agent_pairing_request:{}",
-                        uuid::Uuid::now_v7()
-                    ))
-                    .unwrap(),
-                ),
-                approved_by: Some(controller.account.principal_id.clone()),
-            },
             supersedes: Vec::new(),
             revocation_check_ref: None,
             runtime_attestation: None,
+            expected_control_commit_id: arkret_wire::RealmCommitId::from_digest([42; 32]),
         };
         let mut payload = serde_json::to_value(payload).unwrap();
         agent_scope_custody::bind_native_pairing_approval(&mut payload, &station);
@@ -1092,6 +1073,7 @@ async fn admit(
     .admit_agent_control_event(coland_storage::AgentControlAdmissionWrite {
         commit: transaction,
         queued_at: committed_at,
+        agent_runtime_key_claim: None,
     })
     .await
     .unwrap();

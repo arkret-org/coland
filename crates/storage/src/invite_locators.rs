@@ -23,7 +23,7 @@ pub struct InviteLocatorRotateMutation {
     pub locator_id: String,
     pub token_digest: String,
     pub issued_at: DateTime<Utc>,
-    pub ttl_seconds: Option<u32>,
+    pub ttl_ms: Option<u64>,
     pub one_time_use: Option<bool>,
     pub display_hint: Option<Option<PrincipalLocatorDisplayHint>>,
 }
@@ -32,8 +32,8 @@ impl InviteLocatorRotateMutation {
     pub fn apply_to(&self, old: &InviteLocatorRecord) -> InviteLocatorRecord {
         let granted_lifetime = old.expires_at - old.issued_at;
         let lifetime = self
-            .ttl_seconds
-            .map(|seconds| chrono::Duration::seconds(i64::from(seconds)))
+            .ttl_ms
+            .map(|ms| chrono::Duration::milliseconds(i64::try_from(ms).unwrap_or(i64::MAX)))
             .unwrap_or(granted_lifetime);
         InviteLocatorRecord {
             locator_id: self.locator_id.clone(),

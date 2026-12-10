@@ -5979,8 +5979,8 @@ mod realm_native_fixture {
         };
         let input = coland_storage::AccountContentDeliveryInput {
             realm_actor_material: Some(Box::new((
-                request.clone(),
-                material.clone(),
+                arkret_models_integration::AccountRealmMaterialRequest::Actor(request.clone()),
+                arkret_models_integration::AccountRealmMaterialResponse::Actor(material.clone()),
                 authority.clone(),
             ))),
             watch_delivery_device: Some(coland_storage::DeviceRevocationGateSelector {
@@ -6004,6 +6004,11 @@ mod realm_native_fixture {
         for fault in ["nonce", "audience", "authority", "device", "expired"] {
             let mut rejected = input.clone();
             let (_, response, authority) = rejected.realm_actor_material.as_deref_mut().unwrap();
+            let arkret_models_integration::AccountRealmMaterialResponse::Actor(response) =
+                response
+            else {
+                unreachable!()
+            };
             match fault {
                 "nonce" => response.request_nonce = "Z".repeat(22),
                 "audience" => response.requester_actor_id = wrong.clone(),
@@ -8563,7 +8568,7 @@ mod realm_native_fixture {
                 &arkret_models_collaboration::objects::blob::BlobPresignRequestBody {
                     blob_ref: descriptor.blob_ref().clone(),
                     realm_id: Some(factory.fixture.realm.clone()),
-                    max_age_seconds: Some(30),
+                    max_age_ms: Some(30_000),
                     purpose: Some("media_inline".into()),
                 },
             )

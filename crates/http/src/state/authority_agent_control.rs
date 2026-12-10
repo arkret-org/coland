@@ -41,6 +41,8 @@ pub(super) async fn submit_self_agent_controller_event(
         || request.mls_join_admission_receipt.is_some()
         || request.membership_compensation_delegation.is_some()
         || request.mls_group_state_material.is_some()
+        || (event.kind != arkret_wire::EventKind::AgentKeyAuthorize
+            && request.agent_runtime_key_claim.is_some())
     {
         return Err(ServiceError::SchemaViolation(
             "an Agent controller Event requires a single signed Event without additional evidence"
@@ -96,18 +98,12 @@ pub(super) async fn submit_self_agent_controller_event(
     let write = AgentControlAdmissionWrite {
         commit: transaction,
         queued_at: committed_at,
+        agent_runtime_key_claim: request.agent_runtime_key_claim.as_deref().cloned(),
     };
-    let outcome = if event.kind == arkret_wire::EventKind::AgentKeyAuthorize {
-        state
-            .persistence()
-            .admit_agent_same_key_renewal(write, origin_source)
-            .await?
-    } else {
-        state
-            .persistence()
-            .admit_agent_control_event_with_origin(write, origin_source)
-            .await?
-    };
+    let outcome = state
+        .persistence()
+        .admit_agent_control_event_with_origin(write, origin_source)
+        .await?;
     Ok(match outcome {
         AgentControlAdmissionOutcome::Committed(commit) => AuthoritySubmitResponseBody::Accepted {
             status: AuthorityCommitStatus::Committed,

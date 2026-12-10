@@ -1101,7 +1101,7 @@ pub(super) async fn publish_human_root(
         recipient_key_ref: recipient,
         recovery_policy_ref: RecoveryPolicyRef {
             policy_id,
-            policy_version: 1,
+            policy_revision: 1,
         },
         domain_separation: KeyBackupDomainSeparation {
             subdomain: "key_backup".into(),

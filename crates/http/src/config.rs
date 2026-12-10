@@ -1912,7 +1912,8 @@ fn load_new_source_quota(
     values: &BTreeMap<String, String>,
 ) -> anyhow::Result<Option<arkret_wire::receive_policy::NewSourceQuotaConstraints>> {
     let quota = arkret_wire::receive_policy::NewSourceQuotaConstraints {
-        window_seconds: env_u64(values, "COLAND_RECEIVE_POLICY_NEW_SOURCE_WINDOW_SECONDS")?,
+        window_ms: env_u64(values, "COLAND_RECEIVE_POLICY_NEW_SOURCE_WINDOW_SECONDS")?
+            .map(|s| s.saturating_mul(1000)),
         default_source_count_per_window: env_u64(
             values,
             "COLAND_RECEIVE_POLICY_NEW_SOURCE_DEFAULT_PER_WINDOW",
@@ -1921,7 +1922,8 @@ fn load_new_source_quota(
             values,
             "COLAND_RECEIVE_POLICY_NEW_SOURCE_MAX_PER_WINDOW",
         )?,
-        retention_seconds: env_u64(values, "COLAND_RECEIVE_POLICY_NEW_SOURCE_RETENTION_SECONDS")?,
+        retention_ms: env_u64(values, "COLAND_RECEIVE_POLICY_NEW_SOURCE_RETENTION_SECONDS")?
+            .map(|s| s.saturating_mul(1000)),
         default_source_count_per_retention: env_u64(
             values,
             "COLAND_RECEIVE_POLICY_NEW_SOURCE_DEFAULT_PER_RETENTION",
@@ -2051,7 +2053,7 @@ fn load_receive_policy_constraints(
 
     Ok(Some(
         arkret_wire::receive_policy::ReceivePolicyConstraints {
-            policy_version: Some("env".to_owned()),
+            policy_tag: Some("env".to_owned()),
             applies_to,
             deployment_allowed_introduction_kinds,
             deployment_denied_introduction_kinds,

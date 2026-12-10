@@ -867,6 +867,7 @@ async fn case_private_sidecar_enrollment_survives_project_member_generation_chan
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
+            agent_runtime_key_claim: None,
         },
     )
     .await
@@ -1257,6 +1258,7 @@ async fn pending_sidecar_handshake_scenario(checks: PendingHandshakeChecks) {
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
+            agent_runtime_key_claim: None,
         },
     )
     .await
@@ -1342,6 +1344,7 @@ async fn pending_sidecar_handshake_scenario(checks: PendingHandshakeChecks) {
                 recipient_queue_capacity: 0,
             },
             queued_at: renewal_commit.committed_at,
+            agent_runtime_key_claim: None,
         },
     )
     .await
@@ -1635,6 +1638,7 @@ async fn owned_welcome_held_delivery_scenario(
                     recipient_queue_capacity: 0,
                 },
                 queued_at: commit.committed_at,
+                agent_runtime_key_claim: None,
             },
         ))
         .await
@@ -1903,6 +1907,7 @@ async fn consumed_sidecar_agent_scenario(
                     recipient_queue_capacity: 0,
                 },
                 queued_at: key_commit.committed_at,
+                agent_runtime_key_claim: None,
             },
         )
         .await
@@ -3598,7 +3603,11 @@ async fn provision_owned_agent_binding_phase_at_head(
         let mut provision = provision;
         provision.payload.insert(
             "history_custody".into(),
-            serde_json::to_value(history_custody).unwrap(),
+            serde_json::json!({
+                "custodian_actor_id": history_custody.custodian_actor_id,
+                "recovery_policy_ref": history_custody.recovery_policy_ref,
+                "recipient_key_ref": history_custody.recipient_key_ref,
+            }),
         );
         provision.payload.insert(
             "requested_scope_digest".into(),
@@ -4172,6 +4181,7 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
+            agent_runtime_key_claim: None,
         },
     )
     .await
@@ -4615,6 +4625,7 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
+            agent_runtime_key_claim: None,
         },
     )
     .await
@@ -5245,6 +5256,7 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
                 recipient_queue_capacity: 0,
             },
             queued_at: renewal_commit.committed_at,
+            agent_runtime_key_claim: None,
         },
     )
     .await
@@ -5480,6 +5492,7 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
             recipient_queue_capacity: 0,
         },
         queued_at: pause_commit.committed_at,
+        agent_runtime_key_claim: None,
     };
     historical_control_source::stage_registered(pool, &pause_write.commit).await;
     let mut parent_writer = pool.get().await.unwrap();
@@ -5895,6 +5908,7 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
+            agent_runtime_key_claim: None,
         },
     )
     .await
@@ -6327,7 +6341,7 @@ async fn import_agent_management_policy(
             arkret_models_collaboration::governance::operation_wire::ManagementReviewRequirement {
                 approver_actor_ids: vec![arkret_wire::ActorId::account(controller.clone())],
                 min_approver_count: 1,
-                max_age_seconds: 60,
+                max_age_ms: 60_000,
             },
         );
     }
@@ -9159,6 +9173,7 @@ async fn owned_consumer_fixture_with_prepared_scope(
                 recipient_queue_capacity: 0,
             },
             queued_at: committed.committed_at,
+            agent_runtime_key_claim: None,
         };
         fixture_agent_control_step(pool.clone(), key_write)
             .await
@@ -13066,6 +13081,7 @@ async fn native_reply_key_revoke_request(
             recipient_queue_capacity: 0,
         },
         queued_at: commit.committed_at,
+        agent_runtime_key_claim: None,
     }
 }
 

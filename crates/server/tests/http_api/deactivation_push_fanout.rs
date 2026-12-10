@@ -289,7 +289,7 @@ impl ReceiptGateway {
         let thread_exchanges = exchanges.clone();
         let source = station.service_core_id();
         let source_key = station.notary_signing_key().verifying_key();
-        let target = format!("{base}_arkret/edge/push/registrations:apply");
+        let target = format!("{base}_arkret/edge/push/registrations/apply");
         let authority = listener.local_addr().unwrap().to_string();
         let thread = std::thread::spawn(move || {
             let mut receipts = std::collections::BTreeMap::new();
@@ -344,7 +344,7 @@ impl ReceiptGateway {
                 let mut lines = header.lines();
                 assert_eq!(
                     lines.next().unwrap(),
-                    "POST /_arkret/edge/push/registrations:apply HTTP/1.1"
+                    "POST /_arkret/edge/push/registrations/apply HTTP/1.1"
                 );
                 let headers = lines
                     .map(|line| line.split_once(':').unwrap())
@@ -376,7 +376,7 @@ impl ReceiptGateway {
                     "POST",
                     &target,
                     &authority,
-                    "/_arkret/edge/push/registrations:apply",
+                    "/_arkret/edge/push/registrations/apply",
                     headers.iter().map(|(n, v)| (n.as_str(), v.as_str())),
                     body,
                     &source_key,

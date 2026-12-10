@@ -857,7 +857,7 @@ async fn fixture_with_damage(
         .unwrap(),
         trust_domain: policy.trust_domain.clone(),
         policy_id: policy_id.clone(),
-        policy_version: 1,
+        policy_revision: 1,
         recovery_session_id: session_id.clone(),
         identity_model: RecoveryIdentityModel::PcrPolicy,
         model_generation_ref: 1,
@@ -919,7 +919,7 @@ async fn fixture_with_damage(
         account_id: account.clone(),
         recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
         recovery_policy_id: policy_id.clone(),
-        recovery_policy_version: 1,
+        recovery_policy_revision: 1,
         recovery_session_id: session_id.clone(),
         previous_device_generation: 1,
         new_device_generation: 2,
@@ -975,7 +975,7 @@ async fn fixture_with_damage(
         session_grant_ref: grant_ref.clone(),
         session_grant_cnf_jkt: Base64UrlString::new("A".repeat(43)).unwrap(),
         policy_id: policy_id.clone(),
-        policy_version: policy.version,
+        policy_revision: policy.policy_revision,
         trust_domain: policy.trust_domain.clone(),
         new_device_id: device_id.clone(),
         identity_model: RecoveryIdentityModel::PcrPolicy,
@@ -1914,7 +1914,7 @@ async fn policy_revocation_write(fixture: &mut Fixture) -> RecoveryPolicyPublica
     let mut revoke: RecoveryPolicy = serde_json::from_value(active.raw_payload).unwrap();
     revoke.supersedes_id = Some(revoke.policy_id.clone());
     revoke.policy_id = PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
-    revoke.version = 2;
+    revoke.policy_revision = 2;
     revoke.methods.clear();
     revoke.signature_proof.signature = signature(
         fixture.pcr.history.founding_device_signing_seed,

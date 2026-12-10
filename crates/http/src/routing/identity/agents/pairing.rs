@@ -1,3 +1,9 @@
+use arkret_models_collaboration::agent_operations::{
+    AgentKeyPairActivationState, AgentKeyPairRequestBody, AgentKeyPairResponseBody,
+    AgentPairingBootstrap, AgentPairingResolveRequestBody, AgentRuntimeApprovalResponseBody,
+    AgentRuntimeApprovalStatusRequestBody, AgentRuntimeApprovalStatusResponseBody,
+};
+use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
 use salvo::oapi::endpoint;
 
 use super::*;
@@ -253,76 +259,20 @@ pub(super) async fn submit_agent_runtime_key_request(
         pairing_failed_precondition("agent pairing metadata is incomplete")
             .with_reason_detail("missing approval_requested_at")
     })?;
-    let delta =
-        arkret_models_collaboration::sync_frames::account_subscribe::NotificationDelta::try_new(
-            arkret_models_collaboration::objects::read_receipts::NotificationIdentity::AgentApproval(
-                arkret_wire::NotificationId::new(notification_id.clone()).map_err(|error| {
-                    AppError::internal(format!("approval notification id is invalid: {error}"))
-                })?,
-            ),
-            arkret_models_collaboration::sync_frames::account_subscribe::NotificationDeltaAction::Upsert,
-            Some(
-                arkret_models_collaboration::sync_frames::account_subscribe::NotificationData::AgentRuntimeApproval(
-                    arkret_models_collaboration::account_subscribe_projections::AgentRuntimeApprovalNotificationData {
-                        approval_request_id: arkret_models_collaboration::account_subscribe_projections::AgentRuntimeApprovalRequestId::new(
-                            approval_request_id.as_str().to_owned(),
-                        )
-                        .map_err(|error| {
-                            AppError::internal(format!(
-                                "stored approval request id is invalid: {error}"
-                            ))
-                        })?,
-                        agent_id: body.agent_id.clone(),
-                        requested_at,
-                        expires_at,
-                    },
-                ),
-            ),
-        )
-        .map_err(|error| {
-            AppError::internal(format!("approval notification delta is invalid: {error}"))
-        })?;
-    state
-        .deliveries()
-        .store_account_delta(
-            coland_services::delivery::StoreAccountNotificationDeltaCommand {
-                record: coland_services::delivery::AccountNotificationDeltaWrite {
-                    delta,
-                    recipient_actor_id: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                        arkret_identifiers::DidCoreId::new(controller_principal_id).map_err(
-                            |error| {
-                                AppError::internal(format!(
-                                    "approval notification recipient is invalid: {error}"
-                                ))
-                            },
-                        )?,
-                        state.service_core_id().clone(),
-                    )),
-                    controller_account_pk: account.account_pk,
-                    recipient_id: arkret_identifiers::DidCoreId::new(state.service_id().clone())
-                        .map_err(|error| {
-                            AppError::internal(format!(
-                                "approval notification service is invalid: {error}"
-                            ))
-                        })?,
-                    source_account_artifact_id: approval_request_id.to_string(),
-                },
-            },
-        )
-        .await
-        .map_err(|error| {
-            AppError::internal(format!(
-                "runtime approval notification save failed: {error}"
-            ))
-        })?;
-    let _ = state.publish_event_notification(crate::state::EventNotification::account(
-        account.account_id,
-        state.service_core_id().clone(),
-    ));
-    json_ok(AgentRuntimeApprovalResponseBody {
+    let _ = (
+        state,
+        body,
+        account,
+        controller_principal_id,
         approval_request_id,
-        status: agent_lifecycle_from_record(&stored),
-    })
+        notification_id,
+        requested_at,
+        expires_at,
+        stored,
+    );
+    Err(AppError::not_found(
+        "agent runtime approval notifications are retired",
+    ))
 }
 
 #[endpoint(
@@ -545,12 +495,6 @@ pub(super) async fn reconcile_accepted_agent_authorization(
         return Ok(agent_record);
     };
     let Some(runtime_request) = agent_record.runtime_key_request.as_ref() else {
-        if agent_record.paired_pairing_request_id == agent_record.pairing_request_id
-            && let Some(context) = account_notification_context(&agent_record)
-        {
-            finalize_terminal_account_notification(state, &agent_record.id, context,
-                    arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Approved).await?;
-        }
         return Ok(agent_record);
     };
     let agent_id = agent_record.id.clone();
@@ -823,19 +767,7 @@ pub(super) async fn reconcile_accepted_agent_authorization(
                 AppError::internal("Agent disappeared during authorization reconciliation")
             });
     }
-    if let Some(context) = terminal_notification {
-        finalize_terminal_account_notification(
-            state,
-            &agent_id,
-            context,
-            if outcome == AgentKeyPairActivationState::Active {
-                arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Approved
-            } else {
-                arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Superseded
-            },
-        )
-        .await?;
-    }
+    let _ = terminal_notification;
     tracing::info!(
         agent_id,
         approval_request_id = %approval_request_id,
@@ -944,7 +876,12 @@ pub(super) async fn agent_key_pair(
 ) -> JsonResult<AgentKeyPairResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let service_authorized =
-        agent_projection_service_authorized(state, req, PAIR_AGENT_KEY_SERVICE_OPERATION, true)
+        agent_projection_service_authorized(
+            state,
+            req,
+            "ak.gate.account.command.pair_agent_key.v1",
+            true,
+        )
             .await?;
     let body = body.into_inner();
     body.authorize_event
@@ -1062,15 +999,6 @@ pub(super) async fn agent_key_pair(
                 "authorize_event.event_id was already accepted for a different pairing request",
             )
             .with_wire_code("duplicate_conflict"));
-        }
-        if let Some(context) = account_notification_context(&agent_record) {
-            finalize_terminal_account_notification(
-                state,
-                agent_id,
-                context,
-                arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason::Approved,
-            )
-            .await?;
         }
         return json_ok(AgentKeyPairResponseBody {
             activation_state: AgentKeyPairActivationState::Active,
@@ -1359,8 +1287,7 @@ async fn validate_requested_scope_disclosure(
         ));
     }
     if disclosure.verifier_id.as_str() != state.service_id()
-        || disclosure.audience.as_str()
-            != arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1
+        || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
     {
         return Err(AppError::param_invalid(
             "requested_scope_disclosure verifier or audience does not match this operation",
@@ -1537,35 +1464,7 @@ fn ensure_controller_pairing_authorization(
             "authorize_event payload has expired",
         ));
     }
-    let evidence = &payload.approval_evidence;
-    if evidence.kind
-        != arkret_models_collaboration::events_payloads::agent::AgentKeyApprovalEvidenceKind::PairingRequest
-        || evidence.evidence_ref.is_some()
-        || evidence.approved_by.as_ref().map(|value| value.as_str()) != Some(controller.as_str())
-        || evidence.pairing_request_id.as_ref().map(|value| value.as_str())
-            != Some(required_pairing_request_id(record)?)
-    {
-        return Err(AppError::param_invalid(
-            "authorize_event.payload.approval_evidence must bind the current controller pairing request",
-        ));
-    }
-    let expected = pairing_request_binding_digest(
-        record,
-        controller,
-        &record.id,
-        &payload.verification_method,
-        service_id,
-    )?;
-    if evidence
-        .request_canonical_digest
-        .as_ref()
-        .map(|value| value.as_str())
-        != Some(expected.as_str())
-    {
-        return Err(AppError::param_invalid(
-            "authorize_event.payload.approval_evidence.request_canonical_digest must bind the pairing request",
-        ));
-    }
+    let _ = (controller, service_id);
     Ok(())
 }
 
@@ -1598,93 +1497,7 @@ pub(super) fn account_notification_context(
     })
 }
 
-pub(super) async fn persist_terminal_account_notification(
-    state: &AppState,
-    context: AccountNotificationContext,
-    reason: arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason,
-) -> Result<(), AppError> {
-    let account_id = context
-        .recipient_actor_id
-        .as_account_id()
-        .cloned()
-        .ok_or_else(|| {
-            AppError::internal("terminal approval notification requires an Account Actor")
-        })?;
-    let recipient_id = context.recipient_id.clone();
-    state
-        .deliveries()
-        .store_account_delta(
-            coland_services::delivery::StoreAccountNotificationDeltaCommand {
-                record: terminal_account_notification_delta(context, reason)?,
-            },
-        )
-        .await
-        .map_err(|error| {
-            AppError::internal(format!(
-                "terminal approval notification save failed: {error}"
-            ))
-        })?;
-    let _ = state.publish_event_notification(crate::state::EventNotification::account(
-        account_id,
-        recipient_id,
-    ));
-    Ok(())
-}
 
-pub(super) fn terminal_account_notification_delta(
-    context: AccountNotificationContext,
-    reason: arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason,
-) -> Result<coland_storage::AccountNotificationDeltaWrite, AppError> {
-    let delta =
-        arkret_models_collaboration::sync_frames::account_subscribe::NotificationDelta::try_new(
-            arkret_models_collaboration::objects::read_receipts::NotificationIdentity::AgentApproval(
-                context.notification_id,
-            ),
-            arkret_models_collaboration::sync_frames::account_subscribe::NotificationDeltaAction::Remove,
-            Some(
-                arkret_models_collaboration::sync_frames::account_subscribe::NotificationData::AgentRuntimeApprovalRemoval(
-                    arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalNotificationRemovalData {
-                        reason,
-                    },
-                ),
-            ),
-        )
-        .map_err(|error| {
-            AppError::internal(format!("terminal notification delta is invalid: {error}"))
-        })?;
-    Ok(coland_storage::AccountNotificationDeltaWrite {
-        delta,
-        recipient_actor_id: context.recipient_actor_id,
-        controller_account_pk: context.controller_account_pk,
-        recipient_id: context.recipient_id,
-        source_account_artifact_id: context.approval_request_id.to_string(),
-    })
-}
-
-/// Persist the terminal notification delta before clearing the correlation
-/// retained by the activation compare-and-set. If the process crashes after
-/// either write, an exact pairing retry observes the accepted Event, repeats
-/// the idempotent remove delta, and then clears the same approval id. This
-/// prevents a durable activation from leaving a permanently visible approval.
-async fn finalize_terminal_account_notification(
-    state: &AppState,
-    agent_id: &str,
-    context: AccountNotificationContext,
-    reason: arkret_models_collaboration::sync_frames::account_subscribe::AgentRuntimeApprovalRemovalReason,
-) -> Result<(), AppError> {
-    let approval_request_id = context.approval_request_id.clone();
-    persist_terminal_account_notification(state, context, reason).await?;
-    state
-        .agent_pairings()
-        .clear_approval_notification(agent_id, &approval_request_id)
-        .await
-        .map_err(|error| {
-            AppError::internal(format!(
-                "terminal approval correlation cleanup failed: {error}"
-            ))
-        })?;
-    Ok(())
-}
 
 /// Admit the exact controller-signed `ak.agent.key.authorize` in the Agent
 /// PCR. The Agent control unit rechecks the provision binding, the
@@ -1912,8 +1725,7 @@ pub(super) fn ensure_pairing_request_open(
     }
     let expires_at = required_pairing_expires_at(agent_record)?;
     if expires_at <= chrono::Utc::now() {
-        return Err(pairing_failed_precondition("pairing request has expired")
-            .with_reason_code(arkret_wire::ReasonCode::PAIRING_REQUEST_EXPIRED));
+        return Err(pairing_failed_precondition("pairing request has expired"));
     }
     Ok(())
 }
@@ -1952,20 +1764,7 @@ pub(super) fn ensure_pairing_request_id_matches(
     Ok(())
 }
 
-pub(super) fn runtime_key_request_for_controller(
-    body: &AgentRuntimeApprovalRequestBody,
-    approval_request_id: arkret_wire::OpaqueLocalId,
-) -> arkret_models_collaboration::agent_operations::AgentRuntimeApprovalControllerProjection {
-    arkret_models_collaboration::agent_operations::AgentRuntimeApprovalControllerProjection {
-        pairing_request_id: body.pairing_request_id.clone(),
-        agent_id: body.agent_id.clone(),
-        verification_method: body.verification_method.clone(),
-        public_key: body.public_key.clone(),
-        approval_request_id,
-        runtime_key_binding_digest: body.proof_of_possession.runtime_key_binding_digest.clone(),
-        runtime_attestation: body.runtime_attestation.clone(),
-    }
-}
+
 
 fn runtime_attestation_value(
     runtime_attestation: Option<&arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayloadRuntimeAttestation>,
@@ -2201,7 +2000,7 @@ pub(super) fn pairing_request_binding_digest(
     )
     .map_err(|_| AppError::internal("stored runtime key binding digest is invalid"))?;
     arkret_models_collaboration::agent_operations::agent_key_pairing_request_binding_digest(
-        arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1,
+        "ak.gate.account.command.pair_agent_key.v1",
         &controller,
         &agent_id,
         &pairing_request_id,
@@ -2459,8 +2258,7 @@ fn validate_custody_material(
         || disclosure.controller_principal_id != binding.controller_account.principal_id
         || binding.controller_account.station_id != state.service_core_id()
         || disclosure.verifier_id.as_str() != state.service_id()
-        || disclosure.audience.as_str()
-            != arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1
+        || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
         || disclosure.challenge.as_str() != command.pairing_request_id.as_str()
         || disclosure.request_id.as_str() != format!("ak:request:{request_uuid}")
         || binding.verified_at < disclosure.issued_at

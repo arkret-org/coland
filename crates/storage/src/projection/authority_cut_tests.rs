@@ -383,7 +383,7 @@ fn one_source_budget_is_not_duplicated_or_anded_across_authorization_alternative
     quota.constraint_subkind = Some(GrantConstraintSubkind::Rate);
     quota.constraint_id = Some("shared-budget".into());
     quota.max_operation_count = Some(1);
-    quota.period = Some("PT1M".into());
+    quota.period_ms = Some(60_000);
     quota.constraint_scope = Some(GrantConstraintScope::PerActor);
     let source = grant(
         182,
@@ -458,7 +458,7 @@ fn positive_path_order_and_controller_alternatives_match_the_original_sdk() {
         constraint.constraint_subkind = Some(GrantConstraintSubkind::Rate);
         constraint.constraint_id = Some(name.into());
         constraint.max_operation_count = Some(1);
-        constraint.period = Some("PT1M".into());
+        constraint.period_ms = Some(60_000);
         constraint.constraint_scope = Some(GrantConstraintScope::PerActor);
         constraint
     };

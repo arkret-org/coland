@@ -299,7 +299,7 @@ fn parent_membership_gate_never_uses_projection_cache_as_authority() {
                     "auto_resolve": true,
                     "provider_did": CAPTCHA_PROVIDER_DID,
                     "challenge_kinds": ["captcha"],
-                    "max_proof_age": "PT5M"
+                    "max_proof_age_ms": 300_000
                 }
             ],
             "combinator": "any"
@@ -345,7 +345,7 @@ fn all_combinator_requires_parent_membership_and_challenge_proof() {
                     "auto_resolve": true,
                     "provider_did": CAPTCHA_PROVIDER_DID,
                     "challenge_kinds": ["captcha"],
-                    "max_proof_age": "PT5M"
+                    "max_proof_age_ms": 300_000
                 }
             ],
             "combinator": "all"
@@ -400,7 +400,7 @@ fn cooldown_gate_denies_independently_of_any_combinator() {
                     "gate_id": "leave-cooldown",
                     "kind": "cooldown",
                     "auto_resolve": true,
-                    "min_interval_since_leave": "PT1H"
+                    "min_interval_since_leave_ms": 3_600_000
                 },
                 {
                     "gate_id": "g-captcha",
@@ -408,7 +408,7 @@ fn cooldown_gate_denies_independently_of_any_combinator() {
                     "auto_resolve": true,
                     "provider_did": CAPTCHA_PROVIDER_DID,
                     "challenge_kinds": ["captcha"],
-                    "max_proof_age": "PT5M"
+                    "max_proof_age_ms": 300_000
                 }
             ],
             "combinator": "any"
@@ -614,7 +614,7 @@ fn captcha_policy() -> Value {
             "auto_resolve": true,
             "provider_did": CAPTCHA_PROVIDER_DID,
             "challenge_kinds": ["captcha"],
-            "max_proof_age": "PT5M"
+            "max_proof_age_ms": 300_000
         }],
         "combinator": "all"
     })

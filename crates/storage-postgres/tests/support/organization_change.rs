@@ -105,6 +105,7 @@ pub(crate) fn approve_event(
         membership_compensation_delegation: None,
         event,
         approval_signatures: (!votes.is_empty()).then_some(votes),
+        agent_runtime_key_claim: None,
     }
 }
 

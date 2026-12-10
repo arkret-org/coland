@@ -277,7 +277,7 @@ mod tests {
         if body["encryption"]["recipient_method"].as_str() == Some("recovery_public_key") {
             body["recovery_policy_ref"] = json!({
                 "policy_id": "ak:policy:01964137-0000-7000-8000-000000000001",
-                "policy_version": 1
+                "policy_revision": 1
             });
         }
         body

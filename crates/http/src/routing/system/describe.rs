@@ -583,14 +583,6 @@ async fn integration_describe() -> JsonResult<IntegrationManifest> {
                 todo: "plaintext Ed25519 MemberIdentity proofs are verified; encrypted proof verification and ES256/ES384 are unsupported and rejected.".to_owned(),
             },
             IntegrationSurfaceDescriptor {
-                name: "agent_runtime_attestation".to_owned(),
-                method: "POST".to_owned(),
-                path: "/_arkret/gate/account/agent-key-pair".to_owned(),
-                contract: arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1.to_owned(),
-                stability: "unsupported_fail_closed".to_owned(),
-                todo: "runtime_attestation verifier and controller approval ledger are not wired; requests carrying runtime_attestation are rejected.".to_owned(),
-            },
-            IntegrationSurfaceDescriptor {
                 name: "blob_presign".to_owned(),
                 method: "POST".to_owned(),
                 path: "/_arkret/self/blob/presign".to_owned(),

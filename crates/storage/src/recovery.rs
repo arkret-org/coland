@@ -359,7 +359,7 @@ impl RecoveryUnitCommitWrite {
             || session.session_grant_cnf_jkt != receipt.session_grant_cnf_jkt.as_str()
             || session.requesting_device_id != receipt.new_device_id.as_str()
             || session.policy_id != receipt.policy_id.as_str()
-            || u64::from(session.policy_version) != receipt.policy_version
+            || u64::from(session.policy_version) != receipt.policy_revision
             || session.trust_domain != receipt.trust_domain.as_str()
             || session.current_device_generation_ref != receipt.previous_model_generation_ref
             || session.identity_model != receipt.identity_model

@@ -202,8 +202,10 @@ pub struct LocalAccountView {
 // / `CallMediaParticipantBinding` are shared SDK wire types),
 // so coland no longer mints private mirrors that can drift from the spec DTOs.
 pub use arkret_models_collaboration::agent_operations::{
-    AgentKeyPairRequestBody, AgentKeyPairResponseBody, AgentPage, AgentSidecarPage,
-    AgentSidecarView, AgentView,
+    AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
+    AgentIssuerProjectionKind, AgentIssuerView, AgentKeyPairRequestBody, AgentKeyPairResponseBody,
+    AgentPage, AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentSidecarPage,
+    AgentSidecarView, AgentVerifiedBirth, AgentView,
 };
 pub use arkret_models_collaboration::objects::media::{
     CallMediaParticipantBinding, CallMediaTokenExchangeRequestBody,
@@ -603,7 +605,6 @@ pub fn describe(
             let mut bundles = vec![
             // Caller-signed actor-private Events without a dedicated operation
             // (actor-private-effects.md §2.1).
-            arkret_wire::OperationBundleDescriptor::STATION_AGENT_PAIRING_HANDOFF_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_AGENT_RUNTIME_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_MANAGEMENT_REVIEW_V1.to_owned(),
             arkret_wire::OperationBundleDescriptor::STATION_APPLET_V1.to_owned(),
@@ -685,7 +686,6 @@ pub fn describe(
         egress_network_policy: Some(arkret_models_discovery::service_description::EgressNetworkPolicy::deny_private_defaults()),
         resource_kinds: Vec::new(),
         supported_features: vec![
-            arkret_wire::FeatureDescriptor::AGENT_RUNTIME_APPROVAL_NOTIFICATIONS_V1.to_owned(),
             arkret_wire::FeatureDescriptor::BLOB_RESUMABLE_UPLOAD_TUS_V1.to_owned(),
             arkret_models_collaboration::objects::direct_conversation::DIRECT_CONVERSATION_REALM_ROLE_FEATURE.to_owned(),
             arkret_wire::FeatureDescriptor::MLS_LAST_RESORT_KEYPACKAGE_V1.to_owned(),
@@ -694,13 +694,15 @@ pub fn describe(
         receive_policy_constraints: None,
         limits: arkret_models_discovery::service_description::ServerLimits {
             blob_max_bytes: u64::try_from(crate::routing::MAX_BLOB_UPLOAD_BYTES).ok(),
-            unreferenced_blob_ttl_seconds: Some(3600),
-            resumable_upload_incomplete_ttl_seconds: Some(
-                u64::try_from(resumable_upload_incomplete_ttl_seconds.max(3600)).unwrap_or(3600),
+            unreferenced_blob_ttl_ms: Some(3_600_000),
+            resumable_upload_incomplete_ttl_ms: Some(
+                u64::try_from(resumable_upload_incomplete_ttl_seconds.max(3600))
+                    .unwrap_or(3600)
+                    .saturating_mul(1000),
             ),
             resumable_upload_max_bytes: u64::try_from(crate::routing::MAX_BLOB_UPLOAD_BYTES).ok(),
             resumable_upload_min_chunk_bytes: None,
-            signal_session_max_ttl_seconds: Some(120),
+            signal_session_max_ttl_ms: Some(120_000),
             extensions: serde_json::from_value(serde_json::json!({
             "storage": storage,
             "max_limit": 100,
@@ -1080,7 +1082,7 @@ mod tests {
                 .contains(&json!("ak.feature.history_key_recovery.v1"))
         );
         assert!(
-            value["supported_features"]
+            !value["supported_features"]
                 .as_array()
                 .expect("features array")
                 .contains(&json!("ak.feature.agent_runtime_approval_notifications.v1"))

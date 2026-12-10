@@ -237,8 +237,8 @@ async fn admit_under_authority(
 
     // The same holder lock also keeps the policy and the queue decision on
     // one stable admission cut while the source quota is checked below.
-    let retention_floor = input.received_at - Duration::seconds(quota.retention_seconds as i64);
-    let window_floor = input.received_at - Duration::seconds(quota.window_seconds as i64);
+    let retention_floor = input.received_at - Duration::milliseconds(quota.retention_ms as i64);
+    let window_floor = input.received_at - Duration::milliseconds(quota.window_ms as i64);
     let seen = sql_query(
         "SELECT count(*) AS count FROM invite_new_source_ledgers \
          WHERE account_pk=$1 AND source_digest=$2 AND first_admitted_at>$3",

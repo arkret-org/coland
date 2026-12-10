@@ -390,7 +390,6 @@ fn arkret_protocol_router(conformance_harness_enabled: bool) -> Router {
             Router::with_path("open")
                 .push(system::open_router())
                 .push(invites::open_router())
-                .push(identity::agents::open_router())
                 .push(identity::device_pairing_open::open_router())
                 // open/realm-authority/bundle (ak.open.realm_authority.read.bundle.v1).
                 .push(authority_commit::open_router()),

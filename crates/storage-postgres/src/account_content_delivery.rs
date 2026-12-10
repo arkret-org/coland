@@ -466,8 +466,7 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         || disclosure.agent_id != endpoint.agent_id
         || disclosure.controller_principal_id != payload.controller_principal_id
         || disclosure.verifier_id != *station
-        || disclosure.audience.as_str()
-            != arkret_wire::ServiceOperationId::GATE_ACCOUNT_COMMAND_PAIR_AGENT_KEY_V1
+        || disclosure.audience.as_str() != "ak.gate.account.command.pair_agent_key.v1"
         || binding.requested_scope_digest != payload.requested_scope_digest
         || binding.verified_at < disclosure.issued_at
         || binding.verified_at > disclosure.expires_at

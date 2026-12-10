@@ -1105,6 +1105,18 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
+    async fn agent_control_commit_id(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+    ) -> PersistenceResult<Option<arkret_wire::RealmCommitId>> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        crate::agent_control::current_control_commit_id_optional(&mut conn, realm_id)
+            .await
+            .map_err(PgTransactionError::into_persistence)
+    }
+
     async fn current_profile(
         &self,
         account: &AccountId,

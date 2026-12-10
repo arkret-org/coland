@@ -175,7 +175,7 @@ pub async fn admit_controller_history_custody(
         custodian_actor_id: arkret_wire::ActorId::account(account.clone()),
         recovery_policy_ref: arkret_models_crypto::RecoveryPolicyRef {
             policy_id: policy.policy_id.clone(),
-            policy_version: policy.version,
+            policy_revision: policy.policy_revision,
         },
         recipient_key_ref: recipient.backup_hpke.key_agreement_ref.clone(),
     };
@@ -442,6 +442,7 @@ impl OriginFixture {
         .admit_agent_control_event(AgentControlAdmissionWrite {
             commit: tx.clone(),
             queued_at: tx.commit.committed_at,
+            agent_runtime_key_claim: None,
         })
         .await
         .unwrap();
@@ -794,6 +795,7 @@ impl OriginFixture {
         .admit_agent_control_event(AgentControlAdmissionWrite {
             commit: tx.clone(),
             queued_at: tx.commit.committed_at,
+            agent_runtime_key_claim: None,
         })
         .await
         .unwrap();

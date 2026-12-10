@@ -695,9 +695,10 @@ impl ProjectionState {
         now: chrono::DateTime<chrono::Utc>,
     ) -> bool {
         let Some(min_interval) = gate
-            .get("min_interval_since_leave")
-            .and_then(Value::as_str)
-            .and_then(parse_iso8601_duration)
+            .get("min_interval_since_leave_ms")
+            .and_then(Value::as_u64)
+            .and_then(|ms| i64::try_from(ms).ok())
+            .and_then(chrono::Duration::try_milliseconds)
         else {
             return true;
         };

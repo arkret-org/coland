@@ -56,12 +56,12 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
             .unwrap();
     for (path, method, operation_id) in [
         (
-            "/_arkret/root/identity/organization-registrations:prepare",
+            "/_arkret/root/identity/organization-registrations/prepare",
             "post",
             "ak.root.identity.organization_registration.command.prepare",
         ),
         (
-            "/_arkret/root/identity/organization-registrations:ensure",
+            "/_arkret/root/identity/organization-registrations/ensure",
             "post",
             "ak.root.identity.organization_registration.command.ensure",
         ),
@@ -71,12 +71,12 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
             "ak.root.identity.organization_registration.resource.get",
         ),
         (
-            "/_arkret/root/identity/organization-registrations:refresh",
+            "/_arkret/root/identity/organization-registrations/refresh",
             "post",
             "ak.root.identity.organization_registration.command.refresh",
         ),
         (
-            "/_arkret/root/identity/organization-registrations:revoke",
+            "/_arkret/root/identity/organization-registrations/revoke",
             "post",
             "ak.root.identity.organization_registration.command.revoke",
         ),
@@ -88,7 +88,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     }
 
     let mut unsupported_scope =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations:prepare")
+        TestClient::post("http://server/_arkret/root/identity/organization-registrations/prepare")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
             .add_header("content-type", "application/json", true)
             .body(canonical_body(&serde_json::json!({
@@ -110,7 +110,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     );
 
     let mut challenge_response =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations:prepare")
+        TestClient::post("http://server/_arkret/root/identity/organization-registrations/prepare")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
             .add_header("content-type", "application/json", true)
             .body(canonical_body(&serde_json::json!({
@@ -139,7 +139,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
         handle_attestation: None,
     };
     let outcome: OrganizationRegistrationResponseBody =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations:ensure")
+        TestClient::post("http://server/_arkret/root/identity/organization-registrations/ensure")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
             .add_header("content-type", "application/json", true)
             .body(canonical_body(&ensure))
@@ -168,7 +168,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     assert!(!visible.created);
 
     let refresh_challenge: OrganizationRegistrationChallenge =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations:prepare")
+        TestClient::post("http://server/_arkret/root/identity/organization-registrations/prepare")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
             .add_header("content-type", "application/json", true)
             .body(canonical_body(&serde_json::json!({
@@ -183,7 +183,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
             .await
             .unwrap();
     let refreshed: OrganizationRegistrationResponseBody =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations:refresh")
+        TestClient::post("http://server/_arkret/root/identity/organization-registrations/refresh")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
             .add_header("content-type", "application/json", true)
             .body(canonical_body(
@@ -212,7 +212,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     );
 
     let revoked: OrganizationRegistrationResponseBody =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations:revoke")
+        TestClient::post("http://server/_arkret/root/identity/organization-registrations/revoke")
             .add_header("authorization", format!("Bearer {alice_token}"), true)
             .add_header("content-type", "application/json", true)
             .body(canonical_body(&OrganizationRegistrationRevokeRequestBody {

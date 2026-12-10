@@ -500,7 +500,7 @@ pub(crate) async fn commit_recovery_policy_unit_in_connection(
     let record = RecoveryPolicyRecord {
         policy_id: policy.policy_id.as_str().to_owned(),
         account_id: account.clone(),
-        version: u32::try_from(policy.version).map_err(|_| {
+        version: u32::try_from(policy.policy_revision).map_err(|_| {
             rejected(
                 ConflictCode::SchemaViolation,
                 "recovery policy version is out of range",
@@ -583,7 +583,7 @@ fn check_version_ratchet(
 ) -> Result<(), PgTransactionError> {
     match current {
         None => {
-            if policy.version != 1 || policy.supersedes_id.is_some() {
+            if policy.policy_revision != 1 || policy.supersedes_id.is_some() {
                 return Err(rejected(
                     ConflictCode::RecoveryPolicyGenesisNotV1,
                     "the first recovery policy of an account is version 1 without a predecessor",
@@ -597,7 +597,7 @@ fn check_version_ratchet(
             }
         }
         Some(current) => {
-            if policy.version <= u64::from(current.version) {
+            if policy.policy_revision <= u64::from(current.version) {
                 return Err(rejected(
                     ConflictCode::RecoveryPolicyVersionNotMonotonic,
                     "recovery policy version does not advance the accepted policy",

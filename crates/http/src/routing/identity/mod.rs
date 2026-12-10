@@ -52,11 +52,7 @@ pub fn router() -> Router {
 
 pub fn protocol_router() -> Router {
     Router::new()
-        .push(
-            Router::with_path("gate")
-                .push(auth::protocol_account_router())
-                .push(Router::with_path("account").push(agents::agent_key_pair_router())),
-        )
+        .push(Router::with_path("gate").push(auth::protocol_account_router()))
         .push(
             Router::with_path("root").push(
                 Router::with_path("identity")
@@ -65,29 +61,27 @@ pub fn protocol_router() -> Router {
                     .push(Router::with_path("document").get(did::identity_document))
                     .push(Router::with_path("log").get(did::identity_log))
                     .push(
-                        Router::with_path("service-registrations:ensure")
-                            .post(service_registration::ensure),
-                    )
-                    .push(Router::with_path("service-registrations").get(service_registration::get))
-                    .push(
-                        Router::with_path("organization-registrations:prepare")
-                            .post(organization_registration::prepare),
-                    )
-                    .push(
-                        Router::with_path("organization-registrations:ensure")
-                            .post(organization_registration::ensure),
+                        Router::with_path("service-registrations")
+                            .get(service_registration::get)
+                            .push(Router::with_path("ensure").post(service_registration::ensure)),
                     )
                     .push(
                         Router::with_path("organization-registrations")
-                            .get(organization_registration::get),
-                    )
-                    .push(
-                        Router::with_path("organization-registrations:refresh")
-                            .post(organization_registration::refresh),
-                    )
-                    .push(
-                        Router::with_path("organization-registrations:revoke")
-                            .post(organization_registration::revoke),
+                            .get(organization_registration::get)
+                            .push(
+                                Router::with_path("prepare")
+                                    .post(organization_registration::prepare),
+                            )
+                            .push(
+                                Router::with_path("ensure").post(organization_registration::ensure),
+                            )
+                            .push(
+                                Router::with_path("refresh")
+                                    .post(organization_registration::refresh),
+                            )
+                            .push(
+                                Router::with_path("revoke").post(organization_registration::revoke),
+                            ),
                     )
                     .push(
                         Router::with_path("submit-did-operation")

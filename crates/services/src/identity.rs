@@ -2134,13 +2134,13 @@ impl IdentityService {
         &self,
         actor_id: &str,
         max_attempt_count: u32,
-        window_seconds: u64,
+        window_ms: u64,
         now: DateTime<Utc>,
     ) -> Option<u64> {
-        if max_attempt_count == 0 || window_seconds == 0 {
+        if max_attempt_count == 0 || window_ms == 0 {
             return Some(0);
         }
-        let window = chrono::Duration::seconds(window_seconds as i64);
+        let window = chrono::Duration::milliseconds(i64::try_from(window_ms).unwrap_or(i64::MAX));
         let mut attempts = self.account_registration_attempts.lock();
         let entry = attempts.entry(actor_id.to_owned()).or_insert((now, 0));
         if now.signed_duration_since(entry.0) >= window {

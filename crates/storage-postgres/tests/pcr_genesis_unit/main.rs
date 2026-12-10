@@ -6490,6 +6490,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             .admit_agent_control_event(AgentControlAdmissionWrite {
                 commit: transaction,
                 queued_at: previous.committed_at,
+                agent_runtime_key_claim: None,
             })
             .await
     };

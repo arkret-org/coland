@@ -330,12 +330,12 @@ pub(crate) fn validate_challenge_response_gate(
             return Err("challenge_response_kinds_invalid");
         }
     }
-    let Some(max_age) = gate.get("max_proof_age").and_then(Value::as_str) else {
+    let Some(max_age_ms) = gate.get("max_proof_age_ms").and_then(Value::as_u64) else {
         return Err("challenge_response_max_proof_age_invalid");
     };
-    parse_iso8601_duration(max_age)
-        .filter(|duration| *duration > Duration::zero())
-        .ok_or("challenge_response_max_proof_age_invalid")?;
+    if max_age_ms == 0 || i64::try_from(max_age_ms).ok().and_then(Duration::try_milliseconds).is_none() {
+        return Err("challenge_response_max_proof_age_invalid");
+    }
     Ok(())
 }
 
@@ -343,12 +343,17 @@ pub(crate) fn validate_cooldown_gate(
     gate: &serde_json::Map<String, Value>,
 ) -> Result<(), &'static str> {
     validate_auto_resolve(gate)?;
-    let Some(min_interval) = gate.get("min_interval_since_leave").and_then(Value::as_str) else {
+    let Some(min_interval_ms) = gate.get("min_interval_since_leave_ms").and_then(Value::as_u64) else {
         return Err("cooldown_min_interval_invalid");
     };
-    parse_iso8601_duration(min_interval)
-        .filter(|duration| *duration > Duration::zero())
-        .ok_or("cooldown_min_interval_invalid")?;
+    if min_interval_ms == 0
+        || i64::try_from(min_interval_ms)
+            .ok()
+            .and_then(Duration::try_milliseconds)
+            .is_none()
+    {
+        return Err("cooldown_min_interval_invalid");
+    }
     Ok(())
 }
 
@@ -659,13 +664,14 @@ pub fn challenge_response_gate_allows(
         .is_some_and(|kinds| kinds.contains(&challenge_kind))
 }
 
-/// The gate's `max_proof_age`, which bounds how stale a proof may be relative
+/// The gate's `max_proof_age_ms`, which bounds how stale a proof may be relative
 /// to the Event carrying it. A gate that declares an unparseable duration has
 /// no evaluable freshness bound and fails closed at the call site.
 pub fn gate_max_proof_age(gate: &serde_json::Map<String, Value>) -> Option<Duration> {
-    gate.get("max_proof_age")
-        .and_then(Value::as_str)
-        .and_then(parse_iso8601_duration)
+    gate.get("max_proof_age_ms")
+        .and_then(Value::as_u64)
+        .and_then(|ms| i64::try_from(ms).ok())
+        .and_then(Duration::try_milliseconds)
 }
 
 pub fn parse_iso8601_duration(value: &str) -> Option<Duration> {
@@ -723,7 +729,7 @@ mod policy_bundle_component_tests {
             "auto_resolve": true,
             "provider_did": "did:webvh:z6mkfixture:captcha.example",
             "challenge_kinds": ["captcha"],
-            "max_proof_age": "PT5M"
+            "max_proof_age_ms": 300_000
         });
         validate_challenge_response_gate(valid.as_object().unwrap()).unwrap();
 
@@ -731,7 +737,7 @@ mod policy_bundle_component_tests {
             "auto_resolve": true,
             "provider_did": "ak:did_core:webvh:z6mkfixture",
             "challenge_kinds": ["captcha"],
-            "max_proof_age": "PT5M"
+            "max_proof_age_ms": 300_000
         });
         assert_eq!(
             validate_challenge_response_gate(typed_core.as_object().unwrap()),

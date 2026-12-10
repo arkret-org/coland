@@ -569,13 +569,32 @@ pub(super) async fn accepted_agent_projection(
 /// `get_agent` read path overlays it from the durable capability projection so
 /// the controller sees every unrevoked grant that terminal deactivation must
 /// revoke.
-pub(super) async fn agent_view_from_record(
+pub(super) async fn agent_controller_view_from_record(
     state: &AppState,
     record: &AgentPrincipalRecord,
-) -> Result<AgentView, AppError> {
-    let (keys, ..) = accepted_agent_key_authorization_snapshot(state, record).await?;
+) -> Result<(AgentControllerView, AgentLifecycleState), AppError> {
+    let (keys, visible_stream_heads, _) =
+        accepted_agent_key_authorization_snapshot(state, record).await?;
     let realm_id = arkret_wire::RealmId::new(record.principal_control_realm_id.clone())
         .map_err(|error| AppError::internal(format!("persisted Agent PCR is invalid: {error}")))?;
+    let control_commit_id = match state
+        .persistence()
+        .agent_control_commit_id(&realm_id)
+        .await
+        .map_err(|error| AppError::internal(format!("Agent control commit lookup failed: {error}")))?
+    {
+        Some(commit_id) => commit_id,
+        None => visible_stream_heads
+            .into_iter()
+            .find(|head| {
+                head.stream_ref
+                    == arkret_wire::CommitStreamRef::Realm {
+                        realm_id: realm_id.clone(),
+                    }
+            })
+            .map(|head| head.commit_id)
+            .ok_or_else(|| AppError::internal("Agent PCR stream head is unavailable"))?,
+    };
     let agent_id = arkret_wire::DidCoreId::new(record.id.clone())
         .map_err(|error| AppError::internal(format!("persisted Agent DID is invalid: {error}")))?;
     let lifecycle = state
@@ -613,6 +632,7 @@ pub(super) async fn agent_view_from_record(
         controller_account_id,
         active_authorizations,
         runtime_state,
+        control_commit_id,
     )?;
     if key_state.active_authorizations.is_empty() {
         key_state.authorized_event_ref = None;
@@ -655,11 +675,15 @@ pub(super) async fn agent_view_from_record(
                 "Agent current source binding unavailable: {error}"
             )
         })?;
-    Ok(AgentView {
-        agent,
-        grants: Vec::new(),
-        key_state: Some(key_state),
-    })
+    Ok((
+        AgentControllerView {
+            projection_kind: AgentControllerProjectionKind::Controller,
+            agent,
+            grants: Vec::new(),
+            key_state,
+        },
+        projected_record.state,
+    ))
 }
 
 pub(super) fn agent_key_state_from_record(
@@ -668,7 +692,8 @@ pub(super) fn agent_key_state_from_record(
     active_authorizations: Vec<
         arkret_models_collaboration::governance::agent_artifacts::AgentKeyAuthorizationState,
     >,
-    runtime_state: AgentRuntimeState,
+    _runtime_state: AgentRuntimeState,
+    control_commit_id: arkret_wire::RealmCommitId,
 ) -> Result<KeyState, AppError> {
     let runtime_bindings = record.runtime_bindings().map_err(|error| {
         AppError::internal(format!(
@@ -711,26 +736,6 @@ pub(super) fn agent_key_state_from_record(
             "persisted Agent controller account differs from its immutable principal binding",
         ));
     }
-    let pairing_is_open = matches!(
-        runtime_state,
-        AgentRuntimeState::PendingRuntimeKey | AgentRuntimeState::Replacing
-    );
-    let open_handle = pairing_is_open
-        .then_some(runtime_bindings.open_handle.as_ref())
-        .flatten()
-        .ok_or_else(|| {
-            AppError::internal(
-                "derived Agent runtime state requires an open handle, but none is valid",
-            )
-        })
-        .map(Some)
-        .or_else(|error| {
-            if pairing_is_open {
-                Err(error)
-            } else {
-                Ok(None)
-            }
-        })?;
     Ok(KeyState {
         agent_id,
         controller_account_id,
@@ -740,19 +745,6 @@ pub(super) fn agent_key_state_from_record(
             })?,
         controller_authorization_ref: record.controller_authorization_ref.clone(),
         requested_scope,
-        pairing_request_id: open_handle.map(|handle| handle.pairing_request_id.clone()),
-        pairing_code: open_handle.map(|handle| handle.pairing_code.clone()),
-        pairing_expires_at: open_handle.map(|handle| handle.expires_at),
-        approval_request_id: open_handle
-            .and_then(|handle| handle.pending_runtime_key_request.as_ref())
-            .and(record.approval_request_id.clone()),
-        pending_runtime_key_request: open_handle
-            .and_then(|handle| handle.pending_runtime_key_request.as_ref())
-            .zip(record.approval_request_id.clone())
-            .map(|(candidate, approval)| runtime_key_request_for_controller(candidate, approval)),
-        approval_requested_at: open_handle
-            .and_then(|handle| handle.pending_runtime_key_request.as_ref())
-            .and(record.approval_requested_at),
         authorized_event_ref,
         authorized_verification_method,
         authorized_public_key_digest,
@@ -760,6 +752,7 @@ pub(super) fn agent_key_state_from_record(
         signer_resolution_evidence_ref,
         current_signer_evidence,
         current_key_authorization: None,
+        control_commit_id,
     })
 }
 

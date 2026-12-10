@@ -341,9 +341,11 @@ fn accepted_approvals(
                     "approval qualification names another action or family",
                 ));
             }
-            let timeout = match constraint.timeout.as_deref() {
-                Some(value) => Some(
-                    coland_storage::fixed_duration(value)
+            let timeout = match constraint.timeout_ms {
+                Some(ms) => Some(
+                    i64::try_from(ms)
+                        .ok()
+                        .and_then(chrono::TimeDelta::try_milliseconds)
                         .filter(|duration| *duration > chrono::TimeDelta::zero())
                         .ok_or_else(|| denied("approval original timeout is unproved"))?,
                 ),

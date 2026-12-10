@@ -1,4 +1,8 @@
 use super::*;
+use arkret_models_collaboration::agent_operations::{
+    AgentKeyPairActivationState, AgentKeyPairRequestBody, AgentRuntimeApprovalStatusRequestBody,
+};
+use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
 
 const AGENT_CORE: &str = "ak:did_core:web:agent.example";
 const AGENT_DID: &str = "did:web:agent.example";
@@ -243,7 +247,7 @@ fn account_authority_agent_service_claims_are_exactly_bound() {
             "ak:did_core:web:station.example",
             "ak:trust_domain:authority.example",
             "ak:trust_domain:station.example",
-            PAIR_AGENT_KEY_SERVICE_OPERATION,
+            "ak.gate.account.command.pair_agent_key.v1",
             "did:web:station.example#account-authority",
         ),
         validate(
@@ -553,7 +557,7 @@ fn key_pair_request_body(
         json!({"agent_id":agent_id,"key_id":"runtime-key-01999999000070008000000000000001","verification_method":verification_method,
             "public_key":public_key,"accountable_principal_id":controller_principal_id,
             "agent_key_scope":requested_agent_scope(),"audience":[service_id],"issued_at":"2026-07-06T00:00:00.000Z",
-            "approval_evidence":{"kind":"pairing_request","pairing_request_id":pairing_request_id,"approved_by":controller_principal_id,"request_canonical_digest":format!("sha256:{}","0".repeat(64))}}),
+            "expected_control_commit_id": arkret_wire::RealmCommitId::from_digest([42; 32])}),
     )
     .unwrap();
     AgentKeyPairRequestBody {
@@ -683,7 +687,7 @@ fn agent_view_projects_spec_shape_dropping_internal_columns() {
     );
     record.display_name = Some("Summary Assistant".to_owned());
     record.agent_slug = Some("summary".to_owned());
-    let view = AgentView {
+    let view = arkret_models_collaboration::agent_operations::AgentView {
         agent: agent_projection_from_record(&record, AgentRuntimeState::Ready),
         grants: Vec::new(),
         key_state: None,
@@ -892,58 +896,15 @@ fn key_pair_proof_of_possession_verifies_runtime_key() {
 }
 
 #[test]
-fn runtime_approval_request_for_controller_omits_pairing_code() {
-    let verification_method = "did:web:agent.example#runtime-key-1";
-    let service_id = SERVICE_CORE;
-    let key_pair = runtime_approval_request_body(AGENT_DID, verification_method, service_id);
-    let request = AgentRuntimeApprovalRequestBody {
-        pairing_code: arkret_wire::NonEmptyString::new("01234567").unwrap(),
-        pairing_request_id: key_pair.pairing_request_id.clone(),
-        agent_id: key_pair.agent_id.clone(),
-        verification_method: key_pair.verification_method.clone(),
-        public_key: key_pair.public_key.clone(),
-        proof_of_possession: key_pair.proof_of_possession.clone(),
-        runtime_attestation: None,
-    };
-
-    let controller_request = runtime_key_request_for_controller(
-        &request,
-        arkret_wire::OpaqueLocalId::new("agent_runtime_approval:01999999").unwrap(),
-    );
-
-    assert_eq!(
-        controller_request.pairing_request_id,
-        key_pair.pairing_request_id
-    );
-    assert_eq!(
-        controller_request.verification_method.as_str(),
-        verification_method,
-    );
-}
-
-#[test]
-fn agent_key_state_projects_pending_runtime_approval() {
-    let mut record = pending_pairing_record(
+fn agent_key_state_projects_control_commit_id() {
+    let record = pending_pairing_record(
         AGENT_CORE,
         CONTROLLER_CORE,
         requested_agent_scope(),
         "01234567",
         "2999-01-01T00:00:00.000Z",
     );
-    record.approval_request_id =
-        Some(arkret_wire::OpaqueLocalId::new("agent_runtime_approval:01999999").unwrap());
-    record.approval_requested_at = Some(
-        chrono::DateTime::parse_from_rfc3339("2026-07-08T00:00:00.000Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc),
-    );
-    let runtime_request = runtime_approval_request_body(
-        AGENT_DID,
-        "did:web:agent.example#runtime-key-1",
-        SERVICE_CORE,
-    );
-    record.runtime_proof_verified_at = Some(runtime_request.proof_of_possession.created_at);
-    record.runtime_key_request = Some(runtime_request);
+    let control_commit_id = arkret_wire::RealmCommitId::from_digest([42; 32]);
 
     let key_state = agent_key_state_from_record(
         &record,
@@ -953,25 +914,11 @@ fn agent_key_state_projects_pending_runtime_approval() {
         ),
         Vec::new(),
         AgentRuntimeState::PendingRuntimeKey,
+        control_commit_id.clone(),
     )
     .expect("key state projection");
 
-    assert_eq!(
-        key_state.approval_request_id.as_deref(),
-        Some("agent_runtime_approval:01999999")
-    );
-    assert_eq!(
-        key_state
-            .pending_runtime_key_request
-            .as_ref()
-            .map(|request| request.verification_method.as_str()),
-        Some("did:web:agent.example#runtime-key-1")
-    );
-    assert_eq!(
-        key_state.approval_requested_at,
-        record.approval_requested_at
-    );
-    assert_eq!(key_state.pairing_code.as_deref(), Some("01234567"));
+    assert_eq!(key_state.control_commit_id, control_commit_id);
 }
 
 fn status_request_body(
@@ -1812,4 +1759,209 @@ pub(super) fn imported_scope_custody_fixture(
         )
         .unwrap();
     (command, accepted, runtime_binding.to_string())
+}
+
+#[test]
+fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
+    use arkret_models_collaboration::agent_operations::{
+        AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
+        AgentIssuerProjectionKind, AgentIssuerView, AgentRuntimeSelfProjectionKind,
+        AgentRuntimeSelfView, AgentVerifiedBirth,
+    };
+
+    let mut record = agent_record(AGENT_CORE, CONTROLLER_CORE);
+    record.display_name = Some("Summary Assistant".to_owned());
+    record.agent_slug = Some("summary".to_owned());
+    record.requested_scope = Some(requested_agent_scope());
+    let controller_account_id = arkret_wire::AccountId::new(
+        DidCoreId::new(CONTROLLER_CORE).unwrap(),
+        crate::test_event::station_id(),
+    );
+    let agent_account_id = arkret_wire::AccountId::new(
+        DidCoreId::new(AGENT_CORE).unwrap(),
+        crate::test_event::station_id(),
+    );
+    let realm_id = RealmId::new(record.principal_control_realm_id.clone()).unwrap();
+    let control_commit_id = arkret_wire::RealmCommitId::from_digest([42; 32]);
+    let key_state = agent_key_state_from_record(
+        &record,
+        controller_account_id.clone(),
+        Vec::new(),
+        AgentRuntimeState::Ready,
+        control_commit_id.clone(),
+    )
+    .unwrap();
+
+    let controller_body = AgentGetResponseBody::Controller(AgentControllerView {
+        projection_kind: AgentControllerProjectionKind::Controller,
+        agent: agent_projection_from_record(&record, AgentRuntimeState::Ready),
+        grants: Vec::new(),
+        key_state,
+    });
+    let controller_json = serde_json::to_value(&controller_body).unwrap();
+    assert_eq!(controller_json["projection_kind"], "controller");
+    assert_eq!(controller_json["agent"]["agent_id"], AGENT_CORE);
+
+    let method = arkret_wire::DidUrl::new(format!("{AGENT_DID}#runtime-1")).unwrap();
+    let auth_event_ref = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [7; 32]);
+    let seed = [55; 32];
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let key_b64 = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
+        signing_key.verifying_key().as_bytes(),
+    ))
+    .unwrap();
+    let jwk = arkret_signatures::jwk::JsonWebKey::ed25519(key_b64);
+    let evidence =
+        arkret_models_identity::authenticated_signer_resolution_evidence::build_agent_signer_evidence(
+            DidCoreId::new(AGENT_CORE).unwrap(),
+            method.clone(),
+            serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
+            control_commit_id.clone(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    let evidence_ref = evidence.signer_evidence_ref().unwrap();
+    let compact_evidence =
+        arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence {
+            signer_resolution_evidence_ref: evidence_ref.clone(),
+            authenticated_signer_evidence: evidence,
+        };
+
+    let runtime_self_body = AgentGetResponseBody::RuntimeSelf(AgentRuntimeSelfView {
+        projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
+        agent_account_id: agent_account_id.clone(),
+        principal_control_realm_id: realm_id.clone(),
+        verification_method: method,
+        authorized_event_ref: auth_event_ref.clone(),
+        current_signer_evidence: compact_evidence.clone(),
+        signer_resolution_evidence_ref: evidence_ref.clone(),
+    });
+    let runtime_self_json = serde_json::to_value(&runtime_self_body).unwrap();
+    assert_eq!(runtime_self_json["projection_kind"], "runtime_self");
+    assert!(runtime_self_json.get("key_state").is_none());
+    assert!(runtime_self_json.get("grants").is_none());
+
+    let mut auth_event = crate::test_event::raw_event(
+        arkret_wire::EventKind::AgentKeyAuthorize.as_str(),
+        arkret_wire::ScopeRef::Realm {
+            realm_id: realm_id.clone(),
+        },
+        DidCoreId::new(AGENT_CORE).unwrap(),
+        0,
+        arkret_identifiers::Hlc::new("019041000000-0000-aabbccdd").unwrap(),
+        json!({"ok": true}),
+    )
+    .unwrap();
+    auth_event.event_id = auth_event_ref.clone();
+    let sample_hash = |seed: u8| {
+        arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&seed).unwrap()).unwrap()
+    };
+    let commit = arkret_wire::RealmCommit {
+        commit_id: control_commit_id.clone(),
+        realm_id: realm_id.clone(),
+        stream_ref: arkret_wire::CommitStreamRef::Realm {
+            realm_id: realm_id.clone(),
+        },
+        stream_position: 1,
+        previous_commit_ref: Some(arkret_wire::RealmCommitId::from_digest([1; 32])),
+        governance_generation: 0,
+        event_ref: auth_event_ref.clone(),
+        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            auth_event_ref.clone(),
+        ),
+        committed_at: chrono::Utc::now(),
+        producer_signer_fact_digest: Some(sample_hash(9)),
+        signature: arkret_wire::DetachedObjectSignature {
+            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
+            verification_method: arkret_wire::DidUrl::new(
+                "did:web:station.example#notary-key".to_owned(),
+            )
+            .unwrap(),
+            signed_digest: sample_hash(8),
+            created_at: chrono::Utc::now(),
+            signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
+        },
+    };
+    let issuer_body = AgentGetResponseBody::Issuer(AgentIssuerView {
+        projection_kind: AgentIssuerProjectionKind::Issuer,
+        agent_account_id,
+        controller_account_id,
+        principal_control_realm_id: realm_id,
+        control_commit_id,
+        lifecycle: AgentLifecycleState::Active,
+        current_key_authorization: Box::new(arkret_wire::CommittedEventView::Full(
+            arkret_wire::CommittedEventFullView {
+                commit,
+                event: auth_event,
+            },
+        )),
+        current_signer_evidence: compact_evidence,
+        signer_resolution_evidence_ref: evidence_ref,
+        verified_birth: AgentVerifiedBirth {
+            provision_event_ref: EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [11; 32],
+            ),
+            genesis_event_ref: EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [12; 32],
+            ),
+            requested_scope_digest: sample_hash(13),
+        },
+    });
+    let issuer_json = serde_json::to_value(&issuer_body).unwrap();
+    assert_eq!(issuer_json["projection_kind"], "issuer");
+    assert!(issuer_json.get("key_state").is_none());
+}
+
+#[test]
+fn agent_runtime_key_claim_verifies_pop_and_rejects_outer_expected_commit_id() {
+    let station_id = crate::test_event::station_id();
+    let agent_account_id =
+        arkret_wire::AccountId::new(DidCoreId::new(AGENT_CORE).unwrap(), station_id.clone());
+    let controller_account_id =
+        arkret_wire::AccountId::new(DidCoreId::new(CONTROLLER_CORE).unwrap(), station_id);
+    let realm_id = RealmId::from_event_id(&EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [21; 32],
+    ));
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&[77; 32]);
+    let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
+    let claim = arkret_signatures::agent::build_agent_runtime_key_claim(
+        &signing_key,
+        agent_account_id.clone(),
+        controller_account_id,
+        realm_id.clone(),
+        None,
+        now,
+        now + chrono::Duration::seconds(300),
+    )
+    .unwrap();
+    let (raw_pk, _) = arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now).unwrap();
+    assert_eq!(raw_pk, signing_key.verifying_key().to_bytes());
+
+    let authorize_event = crate::test_event::raw_event(
+        arkret_wire::EventKind::AgentKeyAuthorize.as_str(),
+        arkret_wire::ScopeRef::Realm { realm_id },
+        DidCoreId::new(AGENT_CORE).unwrap(),
+        0,
+        arkret_identifiers::Hlc::new("019041000000-0000-aabbccdd").unwrap(),
+        json!({"ok": true}),
+    )
+    .unwrap();
+    let mut submission_json = serde_json::to_value(
+        arkret_wire::EventAdmissionSubmission::with_agent_runtime_key_claim(authorize_event, claim),
+    )
+    .unwrap();
+    assert!(
+        serde_json::from_value::<arkret_wire::EventAdmissionSubmission>(submission_json.clone())
+            .is_ok()
+    );
+    submission_json["expected_commit_id"] =
+        json!(arkret_wire::RealmCommitId::from_digest([99; 32]));
+    assert!(
+        serde_json::from_value::<arkret_wire::EventAdmissionSubmission>(submission_json).is_err(),
+        "outer expected_commit_id must be rejected on AgentKeyAuthorize EventAdmissionSubmission"
+    );
 }

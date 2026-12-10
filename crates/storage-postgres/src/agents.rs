@@ -781,7 +781,7 @@ impl AgentStore for PgAgentStore {
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             let owner = accepted_controller_account(conn, &replacement.id, &replacement.principal_control_realm_id).await?;
             if outcome.authenticated_actor != arkret_wire::ActorId::account(owner.clone())
-                || outcome.operation_id != arkret_wire::ServiceOperationId::SELF_AGENT_COMMAND_RENEW_PAIRING_V1
+                || outcome.operation_id != "ak.self.agent.command.renew_pairing.v1"
                 || expected.id != replacement.id
             {
                 return Err(PersistenceError::SchemaViolation("Agent renewal diverged from its owner or target".into()).into());

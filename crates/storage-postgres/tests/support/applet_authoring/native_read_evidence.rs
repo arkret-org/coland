@@ -62,7 +62,7 @@ pub(super) async fn peer_read(
         authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.into(),
         headers: vec![
-            ("arkret-operation".into(), operation.to_string()),
+
             ("content-type".into(), "application/json".into()),
             ("content-digest".into(), digest.clone()),
             ("source-service-id".into(), source.state.service_id().into()),

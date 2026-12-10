@@ -370,7 +370,7 @@ pub(super) async fn native_boundary_response(
     );
     let url = url::Url::parse(&uri).unwrap();
     let mut headers = vec![
-        ("arkret-operation".into(), operation.to_string()),
+
         (
             "destination-service-id".into(),
             state.service_core_id().to_string(),

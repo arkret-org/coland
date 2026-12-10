@@ -39,7 +39,7 @@ async fn served_openapi_is_generated_from_the_router_body() {
     );
     assert_required_migrated_operations(&spec);
     assert_event_read_query_bindings(&spec);
-    assert_operation_selectors_are_required(&spec);
+    assert_exact_operations_have_no_selector_header(&spec);
     assert_operation_ids_are_unique(&spec);
     assert_component_refs_resolve(&spec, &spec);
     assert_session_grant_security(&spec);
@@ -94,17 +94,12 @@ fn assert_session_grant_security(root: &Value) {
     assert!(session_operation_count > 0);
 }
 
-fn assert_operation_selectors_are_required(root: &Value) {
+fn assert_exact_operations_have_no_selector_header(root: &Value) {
     let operation = &root["paths"]["/_arkret/describe"]["get"];
-    assert_eq!(operation["operationId"], "ak.server.read.describe");
-    let selector = operation["parameters"]
-        .as_array()
-        .expect("describe parameters")
-        .iter()
-        .find(|parameter| parameter["name"] == "Arkret-Operation")
-        .expect("describe Arkret-Operation parameter");
-    assert_eq!(selector["required"], true);
-    assert_eq!(selector["schema"]["const"], "ak.server.read.describe.v1");
+    assert_eq!(operation["operationId"], "ak.server.read.describe.v1");
+    assert!(operation["parameters"].as_array().into_iter().flatten()
+        .all(|parameter| parameter["name"] != "Arkret-Operation"));
+
 }
 
 #[test]

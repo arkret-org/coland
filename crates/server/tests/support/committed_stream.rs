@@ -17,11 +17,6 @@ pub(super) async fn scan(
     .expect("canonical JSON is UTF-8");
     let mut response = TestClient::post(format!("http://server{SCAN_PATH}"))
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
-            true,
-        )
         .raw_json(canonical_body)
         .send(&service(state.clone()))
         .await;

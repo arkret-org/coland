@@ -98,11 +98,6 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
     let mut requested = TestClient::post("http://server/_arkret/self/consent/request")
         .add_header("Authorization", format!("Bearer {alice_token}"), true)
         .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_CONSENT_COMMAND_REQUEST_V1,
-            true,
-        )
-        .add_header(
             "Idempotency-Key",
             format!("ak:idempotency:{}", uuid::Uuid::now_v7()),
             true,
@@ -125,11 +120,6 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
 
     let mut response = TestClient::get("http://server/_arkret/self/consent/results")
         .add_header("Authorization", format!("Bearer {bob_token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
-            true,
-        )
         .send(&app)
         .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
@@ -174,7 +164,6 @@ async fn consent_command(
             .unwrap();
     let mut response = TestClient::post("http://server/_arkret/self/events")
         .add_header("Authorization", format!("Bearer {token}"), true)
-        .add_header("Arkret-Operation", operation, true)
         .add_header("Content-Type", "application/json", true)
         .body(body)
         .send(app)
@@ -252,10 +241,7 @@ fn signed_mimi_consent_wire_request(
         base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&bytes))
     );
     let headers = vec![
-        (
-            "arkret-operation".to_owned(),
-            arkret_wire::ServiceOperationId::OPEN_MIMI_COMMAND_REQUEST_CONSENT_V1.to_owned(),
-        ),
+
         ("content-digest".to_owned(), digest.clone()),
         (
             "source-service-id".to_owned(),
@@ -343,7 +329,6 @@ async fn explicit_four_scope_current_rejects_any_and_future_native_and_mimi_wire
         );
         let mut native = TestClient::post("http://server/_arkret/self/consent/request")
             .add_header("Authorization",format!("Bearer {token}"),true)
-            .add_header("Arkret-Operation",arkret_wire::ServiceOperationId::SELF_CONSENT_COMMAND_REQUEST_V1,true)
             .json(&serde_json::json!({"holder_account_id":holder.history.account,"consent_scope":rejected_scope}))
             .send(&app).await;
         assert_eq!(
@@ -394,11 +379,6 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     assert_ne!(status, StatusCode::OK);
     let mut get = TestClient::get("http://server/_arkret/self/consent/results")
         .add_header("Authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
-            true,
-        )
         .send(&app)
         .await;
     assert_eq!(get.status_code.unwrap(), StatusCode::OK);
@@ -426,11 +406,6 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     assert_eq!(admit_consent_fixture(&state, initial).await, first);
     let mut listed = TestClient::get("http://server/_arkret/self/consent/results")
         .add_header("Authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
-            true,
-        )
         .send(&app)
         .await;
     let list: arkret_models_collaboration::consent_operations::ConsentPage =
@@ -439,11 +414,6 @@ async fn consent_holder_reads_one_peer_current_preserves_empty_and_rejects_local
     assert!(list.consents[0].permission_scopes.is_empty());
     let mut private = TestClient::get("http://server/_arkret/self/consent/results")
         .add_header("Authorization", format!("Bearer {other_token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_CONSENT_READ_LIST_V1,
-            true,
-        )
         .send(&app)
         .await;
     assert!(
@@ -469,11 +439,6 @@ async fn invite_receive_policy_get_set_round_trips() {
     let default_policy: InviteReceivePolicy =
         TestClient::get("http://server/_arkret/self/invite-receive-policy")
             .add_header("Authorization", format!("Bearer {alice_token}"), true)
-            .add_header(
-                "Arkret-Operation",
-                arkret_wire::ServiceOperationId::SELF_INVITE_RECEIVE_POLICY_RESOURCE_GET_V1,
-                true,
-            )
             .send(&app)
             .await
             .take_json()
@@ -500,11 +465,6 @@ async fn invite_receive_policy_get_set_round_trips() {
     ))];
     let mut stored_response = TestClient::put("http://server/_arkret/self/invite-receive-policy")
         .add_header("Authorization", format!("Bearer {alice_token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_INVITE_RECEIVE_POLICY_RESOURCE_REPLACE_V1,
-            true,
-        )
         .add_header("content-type", "application/json", true)
         .body(arkret_canonical::canonical_json_bytes(&custom).unwrap())
         .send(&app)
@@ -518,11 +478,6 @@ async fn invite_receive_policy_get_set_round_trips() {
     let reread: InviteReceivePolicy =
         TestClient::get("http://server/_arkret/self/invite-receive-policy")
             .add_header("Authorization", format!("Bearer {alice_token}"), true)
-            .add_header(
-                "Arkret-Operation",
-                arkret_wire::ServiceOperationId::SELF_INVITE_RECEIVE_POLICY_RESOURCE_GET_V1,
-                true,
-            )
             .send(&app)
             .await
             .take_json()
@@ -535,11 +490,6 @@ async fn invite_receive_policy_get_set_round_trips() {
         invalid[field] = serde_json::json!([format!("{}.example", "a".repeat(64))]);
         let mut rejected = TestClient::put("http://server/_arkret/self/invite-receive-policy")
             .add_header("Authorization", format!("Bearer {alice_token}"), true)
-            .add_header(
-                "Arkret-Operation",
-                arkret_wire::ServiceOperationId::SELF_INVITE_RECEIVE_POLICY_RESOURCE_REPLACE_V1,
-                true,
-            )
             .add_header("content-type", "application/json", true)
             .body(arkret_canonical::canonical_json_bytes(&invalid).unwrap())
             .send(&app)
@@ -562,11 +512,6 @@ async fn invite_receive_policy_get_set_round_trips() {
         let mismatched = InviteReceivePolicy::spec_default(mismatched_account.clone());
         let rejected = TestClient::put("http://server/_arkret/self/invite-receive-policy")
             .add_header("Authorization", format!("Bearer {alice_token}"), true)
-            .add_header(
-                "Arkret-Operation",
-                arkret_wire::ServiceOperationId::SELF_INVITE_RECEIVE_POLICY_RESOURCE_REPLACE_V1,
-                true,
-            )
             .add_header("content-type", "application/json", true)
             .body(arkret_canonical::canonical_json_bytes(&mismatched).unwrap())
             .send(&app)
@@ -581,11 +526,6 @@ async fn invite_receive_policy_get_set_round_trips() {
     let unchanged: InviteReceivePolicy =
         TestClient::get("http://server/_arkret/self/invite-receive-policy")
             .add_header("Authorization", format!("Bearer {alice_token}"), true)
-            .add_header(
-                "Arkret-Operation",
-                arkret_wire::ServiceOperationId::SELF_INVITE_RECEIVE_POLICY_RESOURCE_GET_V1,
-                true,
-            )
             .send(&app)
             .await
             .take_json()

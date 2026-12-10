@@ -493,7 +493,6 @@ mod tests {
             let mut request =
                 TestClient::post("http://server/_arkret/open/mimi/strands/room/notify")
                     .add_header("content-type", "application/json", true)
-                    .add_header("arkret-operation", "ak.open.mimi.command.notify.v1", true)
                     .add_header("source-service-id", "ak:did_core:web:source.example", true)
                     .add_header(
                         "destination-service-id",
@@ -527,7 +526,6 @@ mod tests {
         // The echo target only tests body admission, not provider authority.
         let mut response = TestClient::post("http://server/_arkret/open/mimi/strands/room/notify")
             .add_header("content-type", "application/json", true)
-            .add_header("arkret-operation", "ak.open.mimi.command.notify.v1", true)
             .add_header("source-service-id", "ak:did_core:web:source.example", true)
             .add_header(
                 "destination-service-id",

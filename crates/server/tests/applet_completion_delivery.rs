@@ -100,7 +100,6 @@ async fn durable_completion_retries_real_signed_delivery_before_ack() {
         assert_eq!(lines.next().unwrap(),"POST /_arkret/edge/applet/transactions HTTP/1.1");
         let headers=lines.map(|line|line.split_once(':').unwrap()).map(|(name,value)|(name.to_owned(),value.trim().to_owned())).collect::<Vec<_>>();
         let header=|name:&str| headers.iter().find(|(key,_)|key.eq_ignore_ascii_case(name)).unwrap().1.as_str();
-        assert_eq!(header("Arkret-Operation"),arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1);
         assert_eq!(header("Source-Service-ID"),exact.source_id.as_str());
         assert_eq!(header("Destination-Service-ID"),exact.destination_id.as_str());
         assert_eq!(header("Idempotency-Key"),exact.idempotency_key);
@@ -350,7 +349,6 @@ async fn failing_completion_prefix_does_not_starve_a_later_accepted_creation() {
         let header=|name:&str|headers.iter().find(|(field,_)|field.eq_ignore_ascii_case(name)).unwrap().1.as_str();
         assert_eq!(header("Source-Service-ID"),source.as_str());
         assert_eq!(header("Destination-Service-ID"),destination.as_str());
-        assert_eq!(header("Arkret-Operation"),arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1);
         assert!(!headers.iter().any(|(name,_)|name.eq_ignore_ascii_case("authorization")));
         let target=format!("{}/_arkret/edge/applet/transactions",endpoint.trim_end_matches('/'));
         let url=url::Url::parse(&target).unwrap();

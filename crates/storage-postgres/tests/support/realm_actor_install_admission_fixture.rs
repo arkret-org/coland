@@ -190,7 +190,6 @@ async fn station_excludes_applet_queries(fixture: &Fixture) {
     let base = fixture.state.config().public_base_url.trim_end_matches('/');
     let response = client
         .get(format!("{base}/_arkret/describe"))
-        .header("Arkret-Operation", Op::ServerReadDescribeV1.as_str())
         .send()
         .await
         .unwrap();
@@ -211,7 +210,6 @@ async fn station_excludes_applet_queries(fixture: &Fixture) {
         assert!(!describe.supports_operation(operation));
         let response = client
             .get(format!("{base}/_arkret/edge/applet/{path}"))
-            .header("Arkret-Operation", operation.as_str())
             .send()
             .await
             .unwrap();

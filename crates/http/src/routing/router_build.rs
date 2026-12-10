@@ -1,20 +1,18 @@
 use coland_http::ratelimit::{RateLimiter, RateLimiterConfig, RateLimiterMiddleware};
 use salvo::affix_state;
 use salvo::cors::{Cors, CorsHandler};
+use salvo::http::Method;
 use salvo::http::request::SecureMaxSize;
-use salvo::http::{HeaderValue, Method};
 use salvo::prelude::*;
 
 use super::*;
 use crate::state::AppState;
 
-const ARKRET_OPERATION_HEADER: &str = "Arkret-Operation";
-
 #[derive(Clone)]
-struct OperationSelectorMiddleware;
+struct OperationBindingMiddleware;
 
 #[async_trait]
-impl Handler for OperationSelectorMiddleware {
+impl Handler for OperationBindingMiddleware {
     async fn handle(
         &self,
         req: &mut Request,
@@ -41,70 +39,22 @@ impl Handler for OperationSelectorMiddleware {
             ctrl.call_next(req, depot, res).await;
             return;
         };
-        let candidates = if binding_kind == arkret_wire::BindingKind::Tus {
-            [arkret_wire::ServiceOperationId::SelfBlobUploadCreateV1]
-                .into_iter()
-                .filter(|operation| locally_advertises(state, *operation, binding_kind))
-                .collect::<Vec<_>>()
+        let operation = if binding_kind == arkret_wire::BindingKind::Tus {
+            Some(arkret_wire::ServiceOperationId::SelfBlobUploadCreateV1)
         } else {
-            arkret_wire::ServiceOperationId::ALL
-                .iter()
-                .copied()
-                .filter(|operation| operation.matches_http_request(method, path))
-                .filter(|operation| locally_advertises(state, *operation, binding_kind))
-                .collect::<Vec<_>>()
+            arkret_wire::ServiceOperationId::from_http_request(method, path)
         };
-        if candidates.is_empty()
-            && !arkret_wire::ServiceOperationId::ALL
-                .iter()
-                .copied()
-                .any(|operation| operation.matches_http_request(method, path))
-            && !is_tus_operation_path(method, path)
-        {
-            ctrl.call_next(req, depot, res).await;
-            return;
-        }
-
-        let mut header_values = req.headers().get_all(ARKRET_OPERATION_HEADER).iter();
-        let first = header_values.next();
-        if first.is_none() {
-            let error = crate::app_error!(
-                OperationSelectorRequired,
-                "canonical Arkret HTTP requests require Arkret-Operation",
+        if operation.is_some_and(|operation| !locally_advertises(state, operation, binding_kind)) {
+            crate::error::render_error(
+                res,
+                StatusCode::NOT_FOUND,
+                "unrecognized_endpoint",
+                "no advertised Arkret operation is bound to this method and path",
             );
-            error.write(req, depot, res).await;
-            ctrl.skip_rest();
-            return;
-        }
-        let supplied = first
-            .and_then(|value| value.to_str().ok())
-            .and_then(arkret_wire::ServiceOperationId::from_wire);
-        let duplicate_selector = header_values.next().is_some();
-        let Some(selected) = supplied.filter(|operation| candidates.contains(operation)) else {
-            let error = crate::app_error!(
-                UnsupportedOperationVersion,
-                "Arkret-Operation does not select an advertised operation version for this method and path",
-            );
-            error.write(req, depot, res).await;
-            ctrl.skip_rest();
-            return;
-        };
-        if duplicate_selector {
-            let error = crate::app_error!(
-                UnsupportedOperationVersion,
-                "Arkret-Operation must occur exactly once",
-            );
-            error.write(req, depot, res).await;
             ctrl.skip_rest();
             return;
         }
         ctrl.call_next(req, depot, res).await;
-        if res.status_code.unwrap_or(StatusCode::OK).is_success() {
-            res.headers_mut().insert(
-                ARKRET_OPERATION_HEADER,
-                HeaderValue::from_static(selected.as_str()),
-            );
-        }
     }
 }
 
@@ -328,7 +278,7 @@ fn push_conformance_harness(router: Router, _enabled: bool) -> Router {
 /// here only supplies the shared `_arkret` root.
 fn arkret_protocol_router(conformance_harness_enabled: bool) -> Router {
     let mut router = Router::with_path("_arkret")
-        .hoop(OperationSelectorMiddleware)
+        .hoop(OperationBindingMiddleware)
         .hoop(wait_for_sync_token)
         .push(Router::with_path("ws").get(events::sync::websocket::upgrade))
         // `/_arkret/describe` (root meta). Integration describe is mounted
@@ -551,7 +501,6 @@ pub(crate) fn cors_handler_for_origin_spec(raw: &str) -> CorsHandler {
             "authorization",
             "content-type",
             // Every canonical Arkret HTTP request selects its exact version.
-            "arkret-operation",
             // RFC 9421 message signatures ride on every `/_arkret/self/*` and
             // `/_arkret/root/*` request the SDK signs; without these three the
             // browser preflight rejects the request before it reaches us.
@@ -571,7 +520,6 @@ pub(crate) fn cors_handler_for_origin_spec(raw: &str) -> CorsHandler {
         .allow_credentials(!entries.is_empty());
 
     cors.expose_headers(vec![
-        "arkret-operation",
         "retry-after",
         "x-arkret-wait-for-satisfied",
         "content-range",
@@ -621,7 +569,7 @@ mod tests {
     /// deployment really implements, and the expanded `(operation_id,
     /// binding_kind)` union is the reachability source. Every advertised JSON
     /// member must therefore be mounted, and every mounted canonical route
-    /// must be selectable; a mounted route the selector always refuses is
+    /// must be advertised; a mounted route the binding guard always refuses is
     /// dead, and an advertised member without a route is a false claim.
     #[test]
     fn advertised_operations_and_mounted_routes_agree() {
@@ -662,12 +610,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(
             dead.is_empty(),
-            "mounted operations the selector refuses: {dead:?}"
+            "mounted operations the binding guard refuses: {dead:?}"
         );
     }
 
     #[test]
-    fn peer_stream_scan_and_delivery_status_are_selectable() {
+    fn peer_stream_scan_and_delivery_status_are_advertised() {
         let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
         for operation in [
             arkret_wire::ServiceOperationId::PeerCommittedEventReadScanV1,
@@ -680,10 +628,10 @@ mod tests {
         }
     }
 
-    /// The selector admits the core delivery-status read, so the request is
+    /// The route binding admits the core delivery-status read, so the request is
     /// dispatched and authenticates instead of being refused pre-dispatch.
     #[tokio::test]
-    async fn delivery_status_selector_dispatches_to_the_authenticated_read() {
+    async fn delivery_status_route_dispatches_to_the_authenticated_read() {
         use salvo::test::{ResponseExt as _, TestClient};
 
         let service = crate::service(AppState::new(
@@ -693,11 +641,6 @@ mod tests {
         let mut response = TestClient::get(
             "http://server/_arkret/self/committed-events/ak:event:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0/delivery-status",
         )
-            .add_header(
-                "Arkret-Operation",
-                arkret_wire::ServiceOperationId::SELF_EVENTS_READ_DELIVERY_STATUS_V1,
-                true,
-            )
             .send(&service)
             .await;
         let body: serde_json::Value = response.take_json().await.expect("problem body");
@@ -750,10 +693,7 @@ mod tests {
                 locally_advertises(&state, operation_id, arkret_wire::BindingKind::HttpJson),
                 "{operation}"
             );
-            let mut response = request
-                .add_header("Arkret-Operation", operation, true)
-                .send(&service)
-                .await;
+            let mut response = request.send(&service).await;
             let body: serde_json::Value = response.take_json().await.expect("problem body");
             assert_eq!(
                 response.status_code,
@@ -784,7 +724,6 @@ mod tests {
         let body = serde_json::json!({"realm_id":"ak:realm:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19", "strand_id":"ak:strand:AdP2S6y0Ms7yp9-GNvXZ3sVfvTEo8mtnV3G_RfApIOn0", "watcher_actor_id":arkret_wire::ActorId::account(arkret_wire::AccountId::new(source.clone(),source.clone()))});
         let service = crate::service(state);
         let mut response = TestClient::post("http://server/_arkret/peer/strands/watch/current")
-            .add_header("Arkret-Operation", operation.as_str(), true)
             .add_header("Source-Service-ID", source.as_str(), true)
             .add_header("Destination-Service-ID", destination.as_str(), true)
             .add_header("Source-Trust-Domain", &domain, true)
@@ -812,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn device_pairing_selectors_are_reachable_through_the_registered_bundle() {
+    fn device_pairing_routes_are_reachable_through_the_registered_bundle() {
         let state = AppState::new(crate::config::AppConfig::test_default(), Db { pool: None });
         let operations = [
             arkret_wire::ServiceOperationId::OpenDevicePairingCommandStageV1,

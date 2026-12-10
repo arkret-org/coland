@@ -1962,7 +1962,7 @@ mod account_authority_identity_tests {
                 ("destination-service-id", source.as_str()),
                 ("source-trust-domain", source_domain.as_str()),
                 ("destination-trust-domain", destination_domain.as_str()),
-                ("arkret-operation", "ak.peer.account_status.read.resolve.v1"),
+
             ] {
                 assert!(
                     headers
@@ -2403,10 +2403,6 @@ mod account_status_refresh_http_pg_tests {
                     assert_eq!(
                         arkret_canonical::canonical_json_bytes(&request).unwrap(),
                         body
-                    );
-                    assert_eq!(
-                        header("arkret-operation"),
-                        "ak.peer.account_status.read.resolve.v1"
                     );
                     assert_eq!(header("source-service-id"), state.service_id());
                     assert_eq!(header("destination-service-id"), state.service_id());

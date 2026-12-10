@@ -59,7 +59,7 @@ fn allowlist_preflight_admits_protocol_headers_and_rejects_other_origins() {
                 .add_header("Access-Control-Request-Method", "GET", true)
                 .add_header(
                     "Access-Control-Request-Headers",
-                    "authorization,arkret-operation,dpop,signature,signature-input,content-digest",
+                    "authorization,dpop,signature,signature-input,content-digest",
                     true,
                 )
                 .send(&app)
@@ -73,7 +73,6 @@ fn allowlist_preflight_admits_protocol_headers_and_rejects_other_origins() {
             let headers = header_tokens(response.headers(), "access-control-allow-headers");
             for required in [
                 "authorization",
-                "arkret-operation",
                 "dpop",
                 "signature",
                 "signature-input",
@@ -122,7 +121,6 @@ fn allowlisted_browser_metadata_does_not_bypass_self_authentication() {
         let app = app(Some(ALLOWED));
         for origin in [ALLOWED, DENIED] {
             let mut response = TestClient::get("http://server/_arkret/describe")
-                .add_header("Arkret-Operation", "ak.server.read.describe.v1", true)
                 .add_header("Origin", origin, true)
                 .send(&app)
                 .await;
@@ -132,7 +130,7 @@ fn allowlisted_browser_metadata_does_not_bypass_self_authentication() {
                 assert!(
                     header_tokens(response.headers(), "access-control-expose-headers")
                         .iter()
-                        .any(|header| header == "arkret-operation")
+                        .any(|header| header == "x-arkret-request-id")
                 );
             } else {
                 assert!(
@@ -147,7 +145,6 @@ fn allowlisted_browser_metadata_does_not_bypass_self_authentication() {
                 serde_json::from_value(description).expect("formal metadata remains typed");
         }
         let mut response = TestClient::get(VIEWER)
-            .add_header("Arkret-Operation", "ak.self.account.read.viewer.v1", true)
             .add_header("Origin", ALLOWED, true)
             .add_header("Cookie", "principal=alice; session=browser-cookie", true)
             .send(&app)
@@ -166,7 +163,6 @@ fn absent_cors_configuration_does_not_admit_browser_origins() {
     run(|| async {
         let app = app(None);
         let response = TestClient::get("http://server/_arkret/describe")
-            .add_header("Arkret-Operation", "ak.server.read.describe.v1", true)
             .add_header("Origin", ALLOWED, true)
             .send(&app)
             .await;
@@ -196,7 +192,6 @@ fn browser_metadata_advertises_configured_account_authority_and_oidc() {
             ..coland_test_support::app_config()
         }));
         let mut response = TestClient::get("http://server/_arkret/describe")
-            .add_header("Arkret-Operation", "ak.server.read.describe.v1", true)
             .add_header("Origin", ALLOWED, true)
             .send(&app)
             .await;
@@ -277,7 +272,6 @@ fn directly_constructed_wildcard_config_cannot_admit_private_browser_requests() 
             );
             let response = TestClient::get(VIEWER)
                 .add_header("Origin", ALLOWED, true)
-                .add_header("Arkret-Operation", "ak.self.account.read.viewer.v1", true)
                 .send(&app)
                 .await;
             assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));

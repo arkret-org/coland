@@ -361,10 +361,6 @@ impl ReceiptGateway {
                     get("Destination-Service-ID"),
                     Some("ak:did_core:web:push.deactivation.internal")
                 );
-                assert_eq!(
-                    get("Arkret-Operation"),
-                    Some("ak.edge.push.command.apply_registration.v1")
-                );
                 assert!(
                     get("Authorization").is_none(),
                     "no Account session at Gateway"

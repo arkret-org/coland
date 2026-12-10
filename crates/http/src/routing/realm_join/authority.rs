@@ -149,10 +149,8 @@ async fn fetch_candidate(
     )
     .map_err(unavailable)?;
     let body = arkret_canonical::canonical_json_bytes(request).map_err(unavailable)?;
-    let mut response = crate::routing::with_arkret_operation(
-        client.post(url),
-        arkret_wire::ServiceOperationId::OPEN_REALM_AUTHORITY_READ_BUNDLE_V1,
-    )
+    let mut response = client
+    .post(url)
     .header(reqwest::header::CONTENT_TYPE, "application/json")
     .body(body)
     .send()

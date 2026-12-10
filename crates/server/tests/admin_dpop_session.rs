@@ -199,7 +199,7 @@ impl GrantSession {
         let mut request = TestClient::get(format!("http://server{path}"));
         if path.starts_with(VIEWER_PATH) {
             request =
-                request.add_header("Arkret-Operation", "ak.self.account.read.viewer.v1", true);
+                request;
         }
         if let Some((authorization, dpop)) = headers {
             request = request
@@ -233,7 +233,6 @@ async fn canonical_viewer_rejects_missing_dpop_and_query_credentials() {
     assert_eq!(body["principal_id"], session.principal_id.as_str());
 
     let mut missing_proof = TestClient::get(format!("http://server{VIEWER_PATH}"))
-        .add_header("Arkret-Operation", "ak.self.account.read.viewer.v1", true)
         .add_header(
             "authorization",
             format!("DPoP {}", session.grant_secret),
@@ -250,7 +249,6 @@ async fn canonical_viewer_rejects_missing_dpop_and_query_credentials() {
 
     let (_, proof) = session.headers("GET", VIEWER_PATH);
     let mut bearer_with_proof = TestClient::get(format!("http://server{VIEWER_PATH}"))
-        .add_header("Arkret-Operation", "ak.self.account.read.viewer.v1", true)
         .add_header(
             "authorization",
             format!("Bearer {}", session.grant_secret),

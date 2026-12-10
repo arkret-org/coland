@@ -123,11 +123,6 @@ async fn post_profile_event(
 ) -> (StatusCode, Value) {
     let mut response = TestClient::post("http://server/_arkret/self/events")
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-            true,
-        )
         .add_header("content-type", "application/json", true)
         .body(arkret_canonical::canonical_json_bytes(&json!({"event": event})).unwrap())
         .send(&service(state.clone()))
@@ -140,11 +135,6 @@ async fn post_profile_event(
 async fn viewer(state: &AppState, token: &str) -> (StatusCode, Value) {
     let mut response = TestClient::get("http://server/_arkret/self/account/viewer")
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_READ_VIEWER_V1,
-            true,
-        )
         .send(&service(state.clone()))
         .await;
     let status = response.status_code.expect("viewer status");
@@ -335,11 +325,6 @@ async fn an_authorized_co_member_resolves_the_exact_signed_profile_event() {
         );
     let mut response = TestClient::post("http://server/_arkret/self/actor-profiles/query")
         .add_header("authorization", format!("Bearer {reader_token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_ACTOR_PROFILE_READ_RESOLVE_V1,
-            true,
-        )
         .add_header("content-type", "application/json", true)
         .body(arkret_canonical::canonical_json_bytes(&request).expect("canonical resolve body"))
         .send(&service(state.clone()))
@@ -375,11 +360,6 @@ async fn pcr_cannot_be_used_as_actor_profile_relationship_selector() {
         );
     let mut response = TestClient::post("http://server/_arkret/self/actor-profiles/query")
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_ACTOR_PROFILE_READ_RESOLVE_V1,
-            true,
-        )
         .add_header("content-type", "application/json", true)
         .body(arkret_canonical::canonical_json_bytes(&request).expect("canonical resolve body"))
         .send(&service(state.clone()))

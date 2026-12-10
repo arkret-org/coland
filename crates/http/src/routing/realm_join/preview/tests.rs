@@ -842,11 +842,7 @@ async fn preview_routes_authenticate_before_reading_the_body() {
         coland_storage_postgres::Db { pool: None },
     ));
     let post = |path: &str, operation: &str| {
-        TestClient::post(format!("http://server{path}")).add_header(
-            "Arkret-Operation",
-            operation,
-            true,
-        )
+        TestClient::post(format!("http://server{path}"))
     };
     let mut response = post(
         "/_arkret/self/realm-joins/preview",

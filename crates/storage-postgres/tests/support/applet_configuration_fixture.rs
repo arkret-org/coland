@@ -1082,11 +1082,6 @@ async fn activate_fixture_handoff(
             .public_base_url
             .trim_end_matches('/')
     ))
-    .add_header(
-        "arkret-operation",
-        ServiceOperationId::OPEN_REALM_AUTHORITY_READ_BUNDLE_V1,
-        true,
-    )
     .add_header("content-type", "application/json", true)
     .body(arkret_canonical::canonical_json_bytes(&bundle_request).unwrap())
     .send(&service(previous.state.clone()))
@@ -1107,11 +1102,6 @@ async fn activate_fixture_handoff(
         "{}{resolution_path}",
         next.state.config().public_base_url
     ))
-    .add_header(
-        "arkret-operation",
-        ServiceOperationId::OPEN_SERVICE_READ_RESOLUTION_V1,
-        true,
-    )
     .send(&service(next.state.clone()))
     .await;
     assert_eq!(response.status_code, Some(StatusCode::OK));
@@ -1784,7 +1774,7 @@ async fn configuration_peer_post_wire(
         authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.to_owned(),
         headers: vec![
-            ("arkret-operation".into(), operation.into()),
+
             ("content-type".into(), "application/json".into()),
             (
                 "idempotency-key".into(),

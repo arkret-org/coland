@@ -344,7 +344,6 @@ async fn send_replication(
         headers,
         "POST",
         &url,
-        "/_arkret/peer/events",
     );
     if corrupt_signature {
         let mut signature = headers["signature"].to_str().unwrap().as_bytes().to_vec();

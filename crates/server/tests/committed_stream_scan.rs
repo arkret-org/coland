@@ -73,11 +73,6 @@ async fn authority_bundle_unknown_refuses_and_unavailable_remote_locator_fails_c
         let body =
             String::from_utf8(arkret_canonical::canonical_json_bytes(&request).unwrap()).unwrap();
         let mut response = TestClient::post("http://server/_arkret/open/realm-authority/bundle")
-            .add_header(
-                "Arkret-Operation",
-                arkret_wire::ServiceOperationId::OPEN_REALM_AUTHORITY_READ_BUNDLE_V1,
-                true,
-            )
             .raw_json(body)
             .send(&service(state.clone()))
             .await;

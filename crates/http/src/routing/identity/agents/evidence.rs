@@ -50,10 +50,6 @@ pub(crate) async fn fetch_service_resolution(
     .map_err(|_| missing())?;
     let response = client
         .get(url)
-        .header(
-            "arkret-operation",
-            arkret_wire::ServiceOperationId::OPEN_SERVICE_READ_RESOLUTION_V1,
-        )
         .send()
         .await
         .map_err(|_| missing())?;

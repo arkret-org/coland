@@ -20,7 +20,7 @@ async fn account_read(
         .request(method, &url)
         .header("authorization", format!("DPoP {}", fixture.token))
         .header("dpop", proof.header_value)
-        .header("arkret-operation", operation.as_str());
+        ;
     if let Some(body) = body {
         request = request
             .header("content-type", "application/json")
@@ -54,7 +54,6 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         arkret_models_identity::canonical_service_resolution_path(&fixture.state.service_core_id());
     let station: arkret_models_identity::AuthenticatedServiceResolution = client
         .get(format!("{base}{resolution_path}"))
-        .header("arkret-operation", Op::OpenServiceReadResolutionV1.as_str())
         .send()
         .await
         .unwrap()
@@ -69,10 +68,6 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     );
     let value: Value = client
         .get(format!("{base}{path}"))
-        .header(
-            "arkret-operation",
-            Op::OpenIdentityReadResolutionV1.as_str(),
-        )
         .send()
         .await
         .unwrap()

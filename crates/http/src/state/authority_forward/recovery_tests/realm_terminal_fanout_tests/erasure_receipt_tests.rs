@@ -89,7 +89,7 @@ async fn signed_request(
         std::time::Duration::from_secs(20),
     )
     .unwrap();
-    let headers = outbox::rfc9421_sign(source, headers, method, &url, path);
+    let headers = outbox::rfc9421_sign(source, headers, method, &url);
     let response = client
         .request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), url)
         .headers(headers)

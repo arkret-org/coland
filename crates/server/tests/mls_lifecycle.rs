@@ -223,7 +223,6 @@ impl Member {
     ) -> Response {
         let mut response = TestClient::post(format!("http://server{path}"))
             .add_header("authorization", format!("Bearer {}", self.token), true)
-            .add_header("arkret-operation", operation, true)
             .add_header("content-type", "application/json", true)
             .body(arkret_canonical::canonical_json_bytes(body).expect("canonical body"))
             .send(&service(state.clone()))
@@ -234,11 +233,6 @@ impl Member {
     async fn claim(&self, state: &AppState, body: &KeyPackagesClaimRequestBody) -> Response {
         let mut response = TestClient::post("http://server/_arkret/self/keys/keypackages/claim")
             .add_header("authorization", format!("Bearer {}", self.token), true)
-            .add_header(
-                "arkret-operation",
-                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CLAIM_V1,
-                true,
-            )
             .add_header("idempotency-key", body.claim_request_id.as_str(), true)
             .add_header("content-type", "application/json", true)
             .body(arkret_canonical::canonical_json_bytes(body).expect("canonical claim"))
@@ -263,11 +257,6 @@ impl Member {
     async fn recipient_queue(&self, state: &AppState) -> DeviceMessagesGetResponseBody {
         let mut response = TestClient::get("http://server/_arkret/self/device-messages")
             .add_header("authorization", format!("Bearer {}", self.token), true)
-            .add_header(
-                "arkret-operation",
-                arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
-                true,
-            )
             .send(&service(state.clone()))
             .await;
         assert_eq!(response.status_code, Some(StatusCode::OK));
@@ -522,11 +511,6 @@ async fn native_claim_source(
         "http://localhost/_arkret/open/services/{}/resolution",
         state.service_core_id()
     ))
-    .add_header(
-        "arkret-operation",
-        arkret_wire::ServiceOperationId::OPEN_SERVICE_READ_RESOLUTION_V1,
-        true,
-    )
     .send(&service(state.clone()))
     .await;
     let body = response.take_string().await.unwrap();

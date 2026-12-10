@@ -271,16 +271,11 @@ pub async fn wait_for_sync_token(
         ctrl.call_next(req, depot, res).await;
         return;
     }
-    let operation = req
-        .headers()
-        .get("arkret-operation")
-        .and_then(|value| value.to_str().ok())
-        .and_then(arkret_wire::ServiceOperationId::from_wire);
+    let operation =
+        arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path());
     if query_alias
         || values.len() != 1
-        || operation
-            .filter(|op| op.matches_http_request(req.method().as_str(), req.uri().path()))
-            .and_then(|op| op.wait_for_carrier("http_json"))
+        || operation.and_then(|op| op.wait_for_carrier("http_json"))
             != Some(("header", "X-Arkret-Wait-For"))
     {
         render_error(

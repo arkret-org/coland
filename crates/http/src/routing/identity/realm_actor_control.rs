@@ -64,7 +64,7 @@ pub(crate) async fn verify(
             header(req, name)?;
         }
     }
-    let operation = ServiceOperationId::from_wire(header(req, "arkret-operation")?)
+    let operation = ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
         .filter(|operation| {
             matches!(
                 operation,

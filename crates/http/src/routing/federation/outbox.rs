@@ -213,14 +213,8 @@ pub(crate) fn rfc9421_sign(
     headers: reqwest::header::HeaderMap,
     method: &str,
     target_url: &reqwest::Url,
-    route: &str,
 ) -> reqwest::header::HeaderMap {
-    rfc9421_sign_with_window(state, headers, method, target_url, route, 300)
-}
-
-fn operation_for_canonical_http_request(method: &str, route: &str) -> Option<ServiceOperationId> {
-    let path = route.split_once('?').map_or(route, |(path, _)| path);
-    ServiceOperationId::from_http_request(method, path)
+    rfc9421_sign_with_window(state, headers, method, target_url, 300)
 }
 
 fn rfc9421_sign_with_window(
@@ -228,11 +222,8 @@ fn rfc9421_sign_with_window(
     mut headers: reqwest::header::HeaderMap,
     method: &str,
     target_url: &reqwest::Url,
-    route: &str,
     validity_seconds: i64,
 ) -> reqwest::header::HeaderMap {
-    // Operation IDs use protocol routes. The signature binds the deployed URL.
-    let operation = operation_for_canonical_http_request(method, route);
     let created = now_unix_secs();
     let expires = created + validity_seconds;
     let keyid = super::federation_service_signature_key_id(state.service_did().as_str());
@@ -246,10 +237,6 @@ fn rfc9421_sign_with_window(
         Component::Header("source-trust-domain".to_owned()),
         Component::Header("destination-trust-domain".to_owned()),
     ];
-    if let Some(operation) = operation {
-        insert_header_if_valid(&mut headers, "arkret-operation", operation.as_str());
-        covered.push(Component::Header("arkret-operation".to_owned()));
-    }
     let idempotency_key = header_value(&headers, "idempotency-key");
     if idempotency_key.is_some() {
         covered.push(Component::Header("idempotency-key".to_owned()));
@@ -339,7 +326,7 @@ pub(crate) async fn relay_signal_once(
         "destination-trust-domain",
         &peer_target.trust_domain,
     );
-    let headers = rfc9421_sign_with_window(state, headers, "POST", &parsed_url, route, 5);
+    let headers = rfc9421_sign_with_window(state, headers, "POST", &parsed_url, 5);
     let response = client
         .post(parsed_url)
         .headers(headers)
@@ -421,7 +408,7 @@ pub(crate) async fn submit_authority_forward(
             "destination-trust-domain",
             &peer_target.trust_domain,
         );
-        let headers = rfc9421_sign(state, headers, "POST", &parsed_url, route);
+        let headers = rfc9421_sign(state, headers, "POST", &parsed_url);
         let response = match client
             .post(parsed_url.clone())
             .headers(headers)
@@ -582,7 +569,7 @@ pub(crate) async fn signed_peer_request_to_target(
             reqwest::header::HeaderValue::from_str(key).map_err(|error| error.to_string())?,
         );
     }
-    let headers = rfc9421_sign(state, headers, "POST", &parsed_url, path);
+    let headers = rfc9421_sign(state, headers, "POST", &parsed_url);
     let mut response = client
         .post(parsed_url)
         .headers(headers)
@@ -1438,7 +1425,6 @@ impl FederationDispatcher {
             headers,
             "POST",
             &parsed_url,
-            &row.delivery.endpoint,
         );
 
         let response = client
@@ -2705,16 +2691,4 @@ mod tests {
         assert_eq!(excerpt("short"), "short");
     }
 
-    #[test]
-    fn canonical_http_request_selects_exact_operation_version() {
-        assert_eq!(
-            operation_for_canonical_http_request("POST", "/_arkret/peer/events?ignored=yes")
-                .map(arkret_wire::ServiceOperationId::as_str),
-            Some(arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1)
-        );
-        assert_eq!(
-            operation_for_canonical_http_request("GET", "/_private/not-a-canonical-route"),
-            None
-        );
-    }
 }

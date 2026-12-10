@@ -316,21 +316,8 @@ pub(in crate::routing) fn request_matches_operation(
     req: &Request,
     operation: arkret_wire::ServiceOperationId,
 ) -> bool {
-    let descriptor = operation.descriptor();
-    descriptor.http_method == req.method().as_str()
-        && path_template_matches(descriptor.http_path, req.uri().path())
-}
-
-fn path_template_matches(template: &str, actual: &str) -> bool {
-    let template_segments = template.trim_matches('/').split('/').collect::<Vec<_>>();
-    let actual_segments = actual.trim_matches('/').split('/').collect::<Vec<_>>();
-    template_segments.len() == actual_segments.len()
-        && template_segments
-            .iter()
-            .zip(actual_segments)
-            .all(|(expected, observed)| {
-                (expected.starts_with('{') && expected.ends_with('}')) || *expected == observed
-            })
+    arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        == Some(operation)
 }
 
 /// Parse the stored session signing key JWK into its Ed25519 public key, the
@@ -493,18 +480,18 @@ mod tests {
 
     #[test]
     fn operation_path_templates_match_only_the_registered_shape() {
-        assert!(path_template_matches(
-            "/_arkret/self/realms/{realm_id}/strands",
-            "/_arkret/self/realms/realm-1/strands"
-        ));
-        assert!(!path_template_matches(
-            "/_arkret/self/realms/{realm_id}/strands",
-            "/_arkret/self/realms/realm-1/links"
-        ));
-        assert!(!path_template_matches(
-            "/_arkret/self/realms/{realm_id}/strands",
-            "/_arkret/self/realms/realm-1/strands/extra"
-        ));
+        use arkret_wire::ServiceOperationId;
+
+        let route = "/_arkret/self/realms/realm-1/streams";
+        assert_eq!(
+            ServiceOperationId::from_http_request("GET", route),
+            Some(ServiceOperationId::SelfRealmReadStreamsV1),
+        );
+        assert_eq!(ServiceOperationId::from_http_request("POST", route), None);
+        assert_eq!(
+            ServiceOperationId::from_http_request("GET", &format!("{route}/extra")),
+            None,
+        );
     }
 
     #[test]

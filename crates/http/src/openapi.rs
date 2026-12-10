@@ -103,7 +103,7 @@ fn install_blob_download_bindings(doc: &mut Value, routes: &RegisteredRoutes) {
             continue;
         }
         let mut binding = json!({
-            "operationId": stable_endpoint_operation_id(operation.as_str()),
+            "operationId": operation.as_str(),
             "security": [
                 {"SessionGrantAuth": [], "DpopProof": []},
                 {"PresignParam": []},
@@ -140,7 +140,7 @@ fn install_canonical_operation_contracts(doc: &mut Value) {
     let paths = doc["paths"]
         .as_object_mut()
         .expect("generated OpenAPI paths must be an object");
-    for path_item in paths.values_mut() {
+    for (path, path_item) in paths {
         let Some(path_item) = path_item.as_object_mut() else {
             continue;
         };
@@ -148,51 +148,15 @@ fn install_canonical_operation_contracts(doc: &mut Value) {
             let Some(operation) = path_item.get_mut(*method).and_then(Value::as_object_mut) else {
                 continue;
             };
-            let Some(endpoint_operation_id) = operation
-                .get("operationId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-            else {
+            let Some(operation_id) = arkret_wire::ServiceOperationId::from_http_request(
+                &method.to_ascii_uppercase(),
+                path,
+            )
+            .filter(|operation_id| operation_id.descriptor().http_path == path.as_str()) else {
                 continue;
             };
-            let candidates = arkret_wire::ServiceOperationId::ALL
-                .iter()
-                .filter(|operation_id| {
-                    stable_endpoint_operation_id(operation_id.as_str()) == endpoint_operation_id
-                })
-                .collect::<Vec<_>>();
-            if candidates.is_empty() {
-                continue;
-            }
-            let parameters = operation
-                .entry("parameters".to_owned())
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("OpenAPI operation parameters must be an array");
-            parameters.retain(|parameter| {
-                parameter.get("name").and_then(Value::as_str) != Some("Arkret-Operation")
-            });
-            let selector_schema = if candidates.len() == 1 {
-                json!({
-                    "type": "string",
-                    "const": candidates[0].as_str()
-                })
-            } else {
-                json!({
-                    "type": "string",
-                    "enum": candidates
-                })
-            };
-            parameters.push(json!({
-                "name": "Arkret-Operation",
-                "in": "header",
-                "required": true,
-                "description": "Required exact versioned operation_id selector for every canonical Arkret HTTP request.",
-                "schema": selector_schema
-            }));
-            for candidate in candidates {
-                install_http_response_contract(operation, *candidate, *method == "head");
-            }
+            operation.insert("operationId".into(), json!(operation_id.as_str()));
+            install_http_response_contract(operation, operation_id, *method == "head");
         }
     }
 }
@@ -272,15 +236,6 @@ fn install_http_response_contract(
             }
         }
     }
-}
-
-fn stable_endpoint_operation_id(operation_id: &str) -> &str {
-    operation_id
-        .rsplit_once(".v")
-        .filter(|(_, version)| {
-            !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit())
-        })
-        .map_or(operation_id, |(endpoint_id, _)| endpoint_id)
 }
 
 /// Walk the live salvo router and collect every registered `path -> methods`

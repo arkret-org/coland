@@ -44,12 +44,8 @@ async fn read_material(
     depot: &Depot,
 ) -> Result<arkret_models_integration::RealmActorMaterialResponseBody, AppError> {
     let operation = arkret_wire::ServiceOperationId::SelfRealmActorReadMaterialV1;
-    if req.headers().get_all("arkret-operation").iter().count() != 1
-        || req
-            .headers()
-            .get("arkret-operation")
-            .and_then(|value| value.to_str().ok())
-            != Some(operation.as_str())
+    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        != Some(operation)
     {
         return Err(AppError::not_found("Realm actor material not found"));
     }

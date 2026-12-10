@@ -124,7 +124,6 @@ pub(super) async fn peer_submit(req: &mut Request, depot: &mut Depot, res: &mut 
                         "destination-service-endpoint-digest",
                         "idempotency-key",
                         "content-type",
-                        "arkret-operation",
                     ]
                     .into_iter()
                     .filter_map(|name| {

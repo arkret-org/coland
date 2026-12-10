@@ -395,7 +395,6 @@ impl Fixture {
             let mut request = TestClient::post(format!("http://server{path}"))
                 .add_header("authorization", format!("DPoP {}", self.token), true)
                 .add_header("dpop", dpop.header_value, true)
-                .add_header("Arkret-Operation", operation, true)
                 .add_header("content-type", "application/json", true)
                 .body(arkret_canonical::canonical_json_bytes(body).unwrap());
             if let Some(key) = idempotency {
@@ -448,7 +447,6 @@ impl Fixture {
             .post(url)
             .header("authorization", format!("DPoP {}", self.token))
             .header("dpop", dpop.header_value)
-            .header("Arkret-Operation", operation)
             .header("content-type", "application/json")
             .header("Idempotency-Key", idempotency)
             .body(arkret_canonical::canonical_json_bytes(body).unwrap())
@@ -540,7 +538,7 @@ impl Fixture {
             authority: authority.to_owned(),
             path: path.to_owned(),
             headers: vec![
-                ("arkret-operation".to_owned(), operation.to_owned()),
+
                 ("content-type".to_owned(), "application/json".to_owned()),
                 ("content-digest".to_owned(), digest.clone()),
                 ("source-service-id".to_owned(), source_service_id.clone()),
@@ -599,7 +597,6 @@ impl Fixture {
         )
         .unwrap();
         let mut request = TestClient::post(&request_url)
-            .add_header("Arkret-Operation", operation, true)
             .add_header("content-type", "application/json", true)
             .add_header("Content-Digest", digest, true)
             .add_header("Source-Service-ID", source_service_id, true)
@@ -2138,7 +2135,7 @@ mod realm_native_fixture {
             authority: "server".into(),
             path: path.into(),
             headers: vec![
-                ("arkret-operation".into(), operation.as_str().into()),
+
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 (
@@ -2229,7 +2226,7 @@ mod realm_native_fixture {
             authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
             path: path.into(),
             headers: vec![
-                ("arkret-operation".into(), operation.as_str().into()),
+
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 (
@@ -2317,10 +2314,7 @@ mod realm_native_fixture {
             authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
             path: path.into(),
             headers: vec![
-                (
-                    "arkret-operation".into(),
-                    arkret_wire::ServiceOperationId::PEER_REALM_ACTOR_READ_MATERIAL_V1.into(),
-                ),
+
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 ("source-service-id".into(), source.state.service_id().into()),
@@ -2407,10 +2401,7 @@ mod realm_native_fixture {
             authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
             path: path.into(),
             headers: vec![
-                (
-                    "arkret-operation".into(),
-                    arkret_wire::ServiceOperationId::PEER_KEYS_READ_LOOKUP_V1.into(),
-                ),
+
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 ("source-service-id".into(), source.state.service_id().into()),

@@ -2387,7 +2387,6 @@ mod tests {
             let before = state.identities().account_lifecycles_snapshot();
             let mut response = TestClient::get("http://server/_arkret/self/blob/get?blob_ref=sha256:0000000000000000000000000000000000000000000000000000000000000000")
                 .add_header("Authorization", format!("Bearer {token}"), true)
-                .add_header("Arkret-Operation", arkret_wire::ServiceOperationId::SELF_BLOB_RESOURCE_GET_V1, true)
                 .send(&service).await;
             assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
             for protected in [

@@ -321,11 +321,6 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
             let request =
                 SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(human.unit.submission.clone());
             let response = salvo::test::TestClient::post("http://server/_arkret/self/events")
-                .add_header(
-                    "Arkret-Operation",
-                    arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-                    true,
-                )
                 .json(&serde_json::to_value(&request).unwrap())
                 .send(&http)
                 .await;

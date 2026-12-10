@@ -133,7 +133,7 @@ try {
     # submit_self is intentionally a #[handler] rather than an OAPI endpoint.
     # Probe its real registered path with an invalid, credential-free body;
     # it must reject, rather than disappear or accept a write.
-    $rejected = Invoke-WebRequest -Uri "$base/_arkret/self/events" -Method Post -Headers @{ 'Arkret-Operation' = 'ak.self.events.command.submit.v1' } -ContentType 'application/json' -Body '{}' -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
+    $rejected = Invoke-WebRequest -Uri "$base/_arkret/self/events" -Method Post -ContentType 'application/json' -Body '{}' -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
     if ($rejected.StatusCode -notin @(400, 401, 403)) { throw "Production authority submit rejection route missing: $($rejected.StatusCode)" }
     if ([string]::IsNullOrWhiteSpace($EmbeddedLocalId)) { throw 'EmbeddedLocalId must come from the restored real WebVH record' }
     $encodedLocalId = [Uri]::EscapeDataString($EmbeddedLocalId)

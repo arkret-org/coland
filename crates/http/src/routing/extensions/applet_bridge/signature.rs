@@ -9,7 +9,6 @@ use arkret_signatures::http_signature::{
 };
 use coland_http::error::AppError;
 use coland_http::http_signature;
-use salvo::http::Method;
 use salvo::prelude::*;
 
 use super::record::{applet_id_param, applet_record};
@@ -104,12 +103,8 @@ pub(crate) async fn verify_self_service_grant_read(
     state: &AppState,
     req: &mut Request,
 ) -> Result<VerifiedAppletService, AppError> {
-    if req.method() != Method::GET
-        || req
-            .headers()
-            .get("arkret-operation")
-            .and_then(|h| h.to_str().ok())
-            != Some(arkret_wire::ServiceOperationId::SELF_AUTHZ_GRANTS_READ_EFFECTIVE_V1)
+    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        != Some(arkret_wire::ServiceOperationId::SelfAuthzGrantsReadEffectiveV1)
     {
         return Err(AppError::unauthenticated(
             "Service grant read operation differs",
@@ -125,20 +120,17 @@ pub(crate) async fn verify_native_backup_manager_service(
     state: &AppState,
     req: &mut Request,
 ) -> Result<VerifiedAppletService, AppError> {
-    let operation = req
-        .headers()
-        .get("arkret-operation")
-        .and_then(|value| value.to_str().ok())
-        .and_then(arkret_wire::ServiceOperationId::from_wire)
-        .filter(|operation| {
-            matches!(
+    let operation =
+        arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+            .filter(|operation| {
+                matches!(
                 *operation,
                 arkret_wire::ServiceOperationId::SelfKeysBackupsReadListV1
                     | arkret_wire::ServiceOperationId::SelfKeysBackupsCommandIssueUnlockChallengeV1
                     | arkret_wire::ServiceOperationId::SelfKeysBackupsCommandUnlockV1
             )
-        })
-        .ok_or_else(|| AppError::unauthenticated("Service native archive operation differs"))?;
+            })
+            .ok_or_else(|| AppError::unauthenticated("Service native archive operation differs"))?;
     if !crate::routing::identity::session_pop::request_matches_operation(req, operation) {
         return Err(AppError::unauthenticated(
             "Service native archive operation does not match its method and path",
@@ -929,7 +921,7 @@ mod delivery_freshness_tests {
         .unwrap();
         let input = |created, expires| {
             arkret_signatures::http_signature::parse_signature_input(
-            &format!("sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"arkret-operation\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={created};expires={expires};keyid=\"did:web:app#key\";alg=\"ed25519\""),
+            &format!("sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={created};expires={expires};keyid=\"did:web:app#key\";alg=\"ed25519\""),
         ).unwrap()
         };
         policy

@@ -117,7 +117,7 @@ async fn read_service_grants(
         authority: "server".into(),
         path: path.into(),
         headers: vec![
-            ("arkret-operation".into(), operation.into()),
+
             ("source-service-id".into(), package.service_id.to_string()),
             (
                 "destination-service-id".into(),
@@ -143,7 +143,6 @@ async fn read_service_grants(
             .append_pair("subject_actor_id", &other.to_string());
     }
     let request = TestClient::get(url.as_str())
-        .add_header("Arkret-Operation", operation, true)
         .add_header("Source-Service-ID", package.service_id.as_str(), true)
         .add_header("Destination-Service-ID", fixture.state.service_id(), true)
         .add_header("Signature-Input", signature.signature_input_header, true)
@@ -1881,7 +1880,7 @@ async fn account_request(
         .request(method, url)
         .header("authorization", format!("DPoP {}", account.token))
         .header("dpop", dpop.header_value)
-        .header("arkret-operation", operation.as_str());
+        ;
     if let Some(body) = body {
         if operation == ServiceOperationId::SelfKeysKeypackagesCommandClaimV1 {
             let claim: KeyPackagesClaimRequestBody = serde_json::from_value(body.clone()).unwrap();

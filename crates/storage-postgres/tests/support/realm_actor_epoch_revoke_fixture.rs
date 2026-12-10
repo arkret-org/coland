@@ -21,7 +21,7 @@ async fn epoch_transaction(
         authority: parsed[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.into(),
         headers: vec![
-            ("arkret-operation".into(), operation.into()),
+
             ("content-type".into(), "application/json".into()),
             ("content-digest".into(), digest.clone()),
             ("source-service-id".into(), package.service_id.to_string()),
@@ -45,7 +45,6 @@ async fn epoch_transaction(
     .unwrap();
     let response = native_http_client(std::time::Duration::from_secs(90))
         .post(url)
-        .header("arkret-operation", operation)
         .header("content-type", "application/json")
         .header("content-digest", digest)
         .header("source-service-id", package.service_id.as_str())

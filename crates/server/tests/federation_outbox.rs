@@ -1530,9 +1530,6 @@ fn http_signature_verifies_with_headers(
          \"source-trust-domain\": {source_trust_domain}\n\
          \"destination-trust-domain\": {destination_trust_domain}",
     );
-    if let Some(operation) = headers.get("arkret-operation") {
-        signature_base.push_str(&format!("\n\"arkret-operation\": {operation}"));
-    }
     if let Some(idempotency_key) = headers.get("idempotency-key") {
         signature_base.push_str(&format!("\n\"idempotency-key\": {idempotency_key}"));
     }

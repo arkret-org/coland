@@ -72,7 +72,6 @@ pub(super) async fn peer_mls_reads(
                 &governor.state.service_core_id()
             )
         ))
-        .header("arkret-operation", Op::OpenServiceReadResolutionV1.as_str())
         .send()
         .await
         .unwrap()

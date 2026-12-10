@@ -8370,7 +8370,6 @@ async fn management_review_http_response<T: serde::Serialize>(
         TestClient::post(format!("http://server{path}"))
             .add_header("Authorization", format!("DPoP {token}"), true)
             .add_header("DPoP", dpop.header_value, true)
-            .add_header("Arkret-Operation", operation, true)
             .add_header("Content-Type", "application/json", true)
             .body(bytes)
             .send(service.as_ref())
@@ -8410,10 +8409,6 @@ async fn management_review_http_post<T: serde::Serialize>(
     ))
     .await;
     assert_eq!(response.status_code, Some(salvo::http::StatusCode::OK));
-    assert_eq!(
-        response.headers().get("arkret-operation").unwrap(),
-        operation
-    );
     assert!(
         response
             .headers()
@@ -10084,7 +10079,6 @@ async fn owned_consumer_http_get_at_receiver(
         TestClient::get(request_url)
             .add_header("Authorization", format!("DPoP {token}"), true)
             .add_header("DPoP", dpop.header_value, true)
-            .add_header("Arkret-Operation", operation, true)
             .send(service.as_ref())
             .await
     }))
@@ -10804,7 +10798,7 @@ async fn owned_consumer_http_blob_request(
         request = request
             .add_header("Authorization", format!("DPoP {token}"), true)
             .add_header("DPoP", proof.header_value, true)
-            .add_header("Arkret-Operation", operation, true);
+            ;
         if let Some(range) = range {
             request = request.add_header("Range", range, true);
         }

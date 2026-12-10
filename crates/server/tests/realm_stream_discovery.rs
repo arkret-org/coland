@@ -85,11 +85,6 @@ async fn listing(
     }
     let mut response = TestClient::get(url.as_str())
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_REALM_READ_STREAMS_V1,
-            true,
-        )
         .send(&service(state.clone()))
         .await;
     (
@@ -118,7 +113,6 @@ async fn snapshot(
     };
     let mut response = TestClient::get(url.as_str())
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header("Arkret-Operation", operation, true)
         .send(&service(state.clone()))
         .await;
     (
@@ -364,11 +358,6 @@ async fn issuing_session_scenario() {
     };
     let mut response = TestClient::post("http://server/_arkret/self/account/cursor/revoke")
         .add_header("authorization", format!("Bearer {refreshed}"), true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SELF_ACCOUNT_COMMAND_REVOKE_CURSOR_V1,
-            true,
-        )
         .raw_json(
             String::from_utf8(arkret_canonical::canonical_json_bytes(&body).unwrap()).unwrap(),
         )
@@ -673,11 +662,6 @@ async fn sidecar_http_scenario() {
             };
             let mut response = TestClient::post("http://server/_arkret/self/streams/scan")
                 .add_header("authorization", format!("Bearer {credential}"), true)
-                .add_header(
-                    "Arkret-Operation",
-                    arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
-                    true,
-                )
                 .raw_json(
                     String::from_utf8(arkret_canonical::canonical_json_bytes(&request).unwrap())
                         .unwrap(),

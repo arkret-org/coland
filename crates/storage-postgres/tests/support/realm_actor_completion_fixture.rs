@@ -35,10 +35,7 @@ async fn post_original_completion(
         authority: url[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.into(),
         headers: vec![
-            (
-                "arkret-operation".into(),
-                arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1.into(),
-            ),
+
             ("content-type".into(), "application/json".into()),
             ("content-digest".into(), digest.clone()),
             ("source-service-id".into(), task.source_id.to_string()),

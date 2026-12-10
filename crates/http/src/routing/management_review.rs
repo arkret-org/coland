@@ -274,12 +274,8 @@ async fn review_caller(
     ),
     AppError,
 > {
-    if req.headers().get_all("arkret-operation").iter().count() != 1
-        || req
-            .headers()
-            .get("arkret-operation")
-            .and_then(|value| value.to_str().ok())
-            != Some(operation.as_str())
+    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        != Some(operation)
     {
         return Err(AppError::capability_denied(
             "management operation does not match this route",

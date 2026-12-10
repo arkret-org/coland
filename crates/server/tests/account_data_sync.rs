@@ -618,7 +618,7 @@ impl GrantSession {
         }
         .add_header("authorization", format!("DPoP {}", self.token), true)
         .add_header("dpop", proof.header_value, true)
-        .add_header("Arkret-Operation", operation, true);
+        ;
         let request = if let Some(body) = body {
             request
                 .add_header("content-type", "application/json", true)
@@ -833,7 +833,6 @@ async fn development_bearer_session_cannot_produce_account_data_events() {
     let event = signed_account_data_event(&state, &fixture, key);
     let mut response = TestClient::post(format!("http://server{PRIVATE_EVENT_PATH}"))
         .add_header("authorization", format!("Bearer {token}"), true)
-        .add_header("Arkret-Operation", PRIVATE_EVENT_OPERATION, true)
         .add_header("content-type", "application/json", true)
         .body(
             arkret_canonical::canonical_json_bytes(

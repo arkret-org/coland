@@ -185,7 +185,9 @@ pub(super) async fn agent_projection_service_authorized(
         required_agent_service_header(req, "destination-service-id")?,
         required_agent_service_header(req, "source-trust-domain")?,
         required_agent_service_header(req, "destination-trust-domain")?,
-        required_agent_service_header(req, "arkret-operation")?,
+        arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+            .ok_or_else(|| AppError::unauthenticated("Agent service authentication failed"))?
+            .as_str(),
         &signature_input.key_id,
     )?;
     crate::routing::federation::verify_inbound_peer_http_signature(state, req, has_body).await?;
@@ -202,10 +204,7 @@ pub(super) fn protocol_router() -> Router {
                 .post(provision_agent)
                 .get(list_agents)
                 .push(Router::with_path("{agent_id}").get(get_agent))
-                .push(
-                    Router::with_path("{agent_id}/participation")
-                        .get(get_agent_participation),
-                ),
+                .push(Router::with_path("{agent_id}/participation").get(get_agent_participation)),
         )
         .push(
             Router::with_path("agent-sidecars")

@@ -25,7 +25,6 @@ async fn applet_protocol_describe_smoke() {
     // free-form `ok` flag to assert.
     let ping: arkret_models_integration::AppletPingResponseBody =
         TestClient::get("http://server/_arkret/edge/applet/ping")
-            .add_header("Arkret-Operation", "ak.edge.applet.read.ping.v1", true)
             .send(&app)
             .await
             .take_json()
@@ -35,7 +34,6 @@ async fn applet_protocol_describe_smoke() {
 
     let describe: arkret_models_discovery::ServiceDescribe =
         TestClient::get("http://server/_arkret/edge/applet/describe")
-            .add_header("Arkret-Operation", "ak.edge.applet.read.describe.v1", true)
             .send(&app)
             .await
             .take_json()
@@ -69,11 +67,6 @@ async fn applet_transaction_requires_signature_before_typed_body_validation() {
     let state = coland_test_support::app_state(test_config());
     let app = service(state);
     let mut response = TestClient::post("http://server/_arkret/edge/applet/transactions")
-        .add_header(
-            "Arkret-Operation",
-            "ak.edge.applet.command.transaction.v1",
-            true,
-        )
         .add_header("Authorization", "Bearer bearer-only", true)
         .add_header("Idempotency-Key", "missing-signature-order", true)
         .json(&json!({

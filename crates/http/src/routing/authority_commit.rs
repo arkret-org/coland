@@ -826,12 +826,8 @@ pub(crate) async fn submit_self(req: &mut Request, depot: &Depot, res: &mut Resp
 
 async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &mut Response) {
     let operation = arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1;
-    if req.headers().get_all("arkret-operation").iter().count() != 1
-        || req
-            .headers()
-            .get("arkret-operation")
-            .and_then(|value| value.to_str().ok())
-            != Some(operation.as_str())
+    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        != Some(operation)
     {
         return crate::error::render_error_code(
             ErrorCode::CapabilityDenied,
@@ -2495,13 +2491,7 @@ mod tests {
             crate::config::AppConfig::test_default(),
             coland_storage_postgres::Db { pool: None },
         ));
-        let post = |path: &str, operation: &str| {
-            TestClient::post(format!("http://server{path}")).add_header(
-                "Arkret-Operation",
-                operation,
-                true,
-            )
-        };
+        let post = |path: &str, operation: &str| TestClient::post(format!("http://server{path}"));
         let bundle = arkret_wire::ServiceOperationId::OPEN_REALM_AUTHORITY_READ_BUNDLE_V1;
         let scan = arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1;
 

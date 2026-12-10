@@ -24,12 +24,8 @@ async fn body<T: serde::de::DeserializeOwned>(
     req: &mut Request,
     operation: ServiceOperationId,
 ) -> Result<T, AppError> {
-    if req.headers().get_all("arkret-operation").iter().count() != 1
-        || req
-            .headers()
-            .get("arkret-operation")
-            .and_then(|v| v.to_str().ok())
-            != Some(operation.as_str())
+    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        != Some(operation)
     {
         tracing::debug!(phase = "operation_header", "Realm audit request refused");
         return Err(hidden());

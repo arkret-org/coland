@@ -87,7 +87,7 @@ pub(crate) async fn verify(
             one_header(req, name)?;
         }
     }
-    let operation = ServiceOperationId::from_wire(one_header(req, "arkret-operation")?)
+    let operation = ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
         .filter(|operation| arkret_wire::applet_managed_device_scope_rule(*operation).is_some())
         .ok_or_else(|| refused("operation is outside the managed Device allowlist"))?;
     if !super::session_pop::request_matches_operation(req, operation) {

@@ -104,7 +104,7 @@ pub fn local_router() -> Router {
 /// Deployment-private Account Authority → Station admission boundary.
 ///
 /// These routes deliberately live outside `/_arkret`, carry no
-/// `Arkret-Operation`, and are excluded from protocol OpenAPI/Describe.
+/// Arkret operation bindings and are excluded from protocol OpenAPI/Describe.
 pub fn account_authority_private_router() -> Router {
     Router::with_path("account-authority")
         .push(

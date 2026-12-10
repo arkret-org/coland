@@ -38,11 +38,6 @@ async fn submit(
 ) -> Value {
     let mut response =
         TestClient::post("https://a.example/_arkret/root/identity/submit-did-operation")
-            .add_header(
-                "Arkret-Operation",
-                "ak.root.identity.command.submit_did_operation.v1",
-                true,
-            )
             .add_header("Content-Type", "application/json", true)
             .body(arkret_canonical::canonical_json_bytes(body).unwrap())
             .send(app)
@@ -55,7 +50,6 @@ async fn submit(
 
 async fn assert_alias(app: &salvo::Service, did: &str, head: &str, entries: &[Value]) {
     let mut response = TestClient::post("https://a.example/_arkret/root/identity/resolve")
-        .add_header("Arkret-Operation", "ak.root.identity.read.resolve.v1", true)
         .add_header("Content-Type", "application/json", true)
         .body(
             arkret_canonical::canonical_json_bytes(
@@ -200,11 +194,6 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
             ).await.unwrap();
             let response =
                 TestClient::post("https://a.example/_arkret/root/identity/submit-did-operation")
-                    .add_header(
-                        "Arkret-Operation",
-                        "ak.root.identity.command.submit_did_operation.v1",
-                        true,
-                    )
                     .add_header("Content-Type", "application/json", true)
                     .body(arkret_canonical::canonical_json_bytes(&moved.submit_body).unwrap())
                     .send(&app)

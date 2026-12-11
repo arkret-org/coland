@@ -427,6 +427,31 @@ impl AuthorityCommitApplication {
     ) -> ServiceResult<Option<coland_storage::CallCurrentCut>> {
         Ok(self.store().call_current_cut(realm, call, actor).await?)
     }
+    pub async fn check_livekit_admission(
+        &self,
+        room: &str,
+        identity: &str,
+        media: &arkret_models_collaboration::call_invitation::CallInvitationMedia,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<Option<Vec<String>>> {
+        Ok(self
+            .store()
+            .check_livekit_admission(room, identity, media, issuer)
+            .await?)
+    }
+    pub async fn claim_livekit_stops(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+    ) -> ServiceResult<Vec<coland_storage::VerifiedLiveKitStop>> {
+        Ok(self.store().claim_livekit_stops(governor).await?)
+    }
+    pub async fn confirm_livekit_stop(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+        event: &arkret_wire::EventId,
+    ) -> ServiceResult<()> {
+        Ok(self.store().confirm_livekit_stop(governor, event).await?)
+    }
     pub async fn realm_media_service_current(
         &self,
         realm: &arkret_wire::RealmId,

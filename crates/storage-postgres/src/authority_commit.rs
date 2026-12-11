@@ -3124,7 +3124,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_,PgTransactionError,_>(async |conn| {
-            if !crate::call_state_current_states::release_in_connection(conn,request,issuer).await? {
+            if !crate::call_state_current_states::release_in_connection(conn,request,issuer,None).await? {
                 return Ok(false);
             }
             // The release cut orders once-only voluntary intent with the
@@ -3156,6 +3156,68 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         })
         .await
         .map_err(PgTransactionError::into_persistence)
+    }
+    async fn check_livekit_admission(
+        &self,
+        room: &str,
+        identity: &str,
+        media: &arkret_models_collaboration::call_invitation::CallInvitationMedia,
+        issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Option<Vec<String>>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            // One accepted MVCC snapshot orders the admission decision with
+            // every contributing write, without locking the Realm per heartbeat.
+            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *conn)
+                .await?;
+            crate::call_state_current_states::livekit_admission_in_connection(
+                conn, room, identity, media, issuer,
+            )
+            .await
+            .map_err(Into::into)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+    async fn claim_livekit_stops(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Vec<coland_storage::VerifiedLiveKitStop>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        let rows = sql_query(
+            "WITH due AS (SELECT i.event_id FROM call_media_stop_intents i
+                JOIN realm_authorities a ON a.realm_id=i.realm_id
+                WHERE a.service_id=$1 AND i.executed_at IS NULL AND i.next_attempt_at<=now()
+                ORDER BY i.next_attempt_at, i.event_id LIMIT 8 FOR UPDATE OF i SKIP LOCKED)
+             UPDATE call_media_stop_intents i SET next_attempt_at=now()+interval '30 seconds'
+               FROM due WHERE i.event_id=due.event_id RETURNING i.intent AS payload",
+        )
+        .bind::<Text, _>(governor.as_str())
+        .load::<crate::JsonPayloadRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        rows.into_iter()
+            .map(|row| serde_json::from_value(row.payload).map_err(PersistenceError::database))
+            .collect()
+    }
+    async fn confirm_livekit_stop(
+        &self,
+        governor: &arkret_wire::DidCoreId,
+        event: &arkret_wire::EventId,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool).await?;
+        sql_query(
+            "UPDATE call_media_stop_intents i SET executed_at=now()
+                   FROM realm_authorities a WHERE i.realm_id=a.realm_id AND a.service_id=$1
+                   AND i.event_id=$2 AND i.executed_at IS NULL",
+        )
+        .bind::<Text, _>(governor.as_str())
+        .bind::<Text, _>(event.as_str())
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        Ok(())
     }
     async fn realm_media_service_current(
         &self,

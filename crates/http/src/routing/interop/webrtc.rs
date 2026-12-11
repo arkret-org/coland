@@ -42,7 +42,7 @@ use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
-use super::{hmac_sha256, now, sha256_hex, validate_device_id};
+use super::{hmac_sha256, now, validate_device_id};
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 use crate::wire::{
@@ -63,6 +63,304 @@ pub(super) fn protocol_router() -> Router {
         .push(Router::with_path("rtc/ice-config").post(arkret_ice_config))
         // AKP-0010 — media token exchange (`/_arkret/self/rtc/token`).
         .push(Router::with_path("rtc/token").post(arkret_rtc_token))
+}
+
+pub(crate) const LIVEKIT_ADMISSION_PATH: &str = "/_coland/media/livekit/admission";
+
+pub(super) fn livekit_admission_router() -> Router {
+    Router::with_path(LIVEKIT_ADMISSION_PATH.trim_start_matches("/_coland/"))
+        .post(livekit_admission)
+}
+
+pub(crate) fn authenticated_livekit_admission(req: &Request, state: &AppState) -> bool {
+    use subtle::ConstantTimeEq as _;
+
+    let Some(expected) = state.config().livekit.admission_token.as_deref() else {
+        return false;
+    };
+    req.headers()
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| bool::from(token.as_bytes().ct_eq(expected.as_bytes())))
+}
+
+fn livekit_execution_url(connect_url: &str) -> Option<url::Url> {
+    let mut url = url::Url::parse(connect_url).ok()?;
+    let scheme = match (url.scheme(), url.host()) {
+        ("wss", _) => "https",
+        ("ws", Some(url::Host::Ipv4(address))) if address.is_loopback() => "http",
+        ("ws", Some(url::Host::Ipv6(address))) if address.is_loopback() => "http",
+        _ => return None,
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    url.set_scheme(scheme).ok()?;
+    url.set_path("/_arkret_media/exact_track");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+pub(crate) async fn prepare_verified_livekit_stop(
+    state: &AppState,
+    event: &arkret_wire::Event,
+) -> coland_services::ServiceResult<Option<coland_storage::VerifiedLiveKitStop>> {
+    use arkret_models_collaboration::events_payloads::call::{
+        CallModerationDelta, CallStatePayload,
+    };
+    use coland_services::ServiceError;
+    if event.kind != arkret_wire::EventKind::CallState {
+        return Ok(None);
+    }
+    let payload: CallStatePayload = serde_json::from_value(serde_json::json!(&event.payload))
+        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let Some(CallModerationDelta::StopTrack {
+        actor_id,
+        device_id,
+        track_id,
+        media,
+    }) = payload.moderation_delta
+    else {
+        return Ok(None);
+    };
+    let livekit = &state.config().livekit;
+    let (Some(connect), Some(secret)) = (&livekit.execution_connect_url, &livekit.admission_token)
+    else {
+        return Ok(None);
+    };
+    let Some(url) = livekit_execution_url(connect) else {
+        return Ok(None);
+    };
+    let Some(cut) = state
+        .authority_commits()
+        .call_current_cut(&event.realm_id, &payload.call_id, &event.actor_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(focus) = cut.focus.and_then(|focus| focus.session_focus) else {
+        return Ok(None);
+    };
+    let configured = state
+        .authority_commits()
+        .realm_media_service_current(&event.realm_id)
+        .await?;
+    if !configured.is_some_and(|value| {
+        value.foci.iter().any(|entry| {
+            entry.focus_id.as_str() == focus.as_str()
+                && entry.focus_kind == MediaBackendKind::Livekit
+                && entry.connect_url.as_str() == connect
+        })
+    }) {
+        return Ok(None);
+    }
+    let Some((participant, joined)) = cut.participants.iter().find(|(participant, _)| {
+        participant.actor_id == actor_id
+            && participant.device_id == device_id.as_str()
+            && participant.focus_id.as_deref() == Some(focus.as_str())
+    }) else {
+        return Err(ServiceError::Conflict(
+            "capability_denied: LiveKit control target is not admitted".to_owned(),
+        ));
+    };
+    let Some(identity) = participant.participant_id.as_ref() else {
+        return Ok(None);
+    };
+    let room = coland_storage::livekit_room_name(
+        event.realm_id.as_str(),
+        payload.call_id.as_str(),
+        focus.as_str(),
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|_| {
+            ServiceError::Conflict(
+                "temporarily_unavailable: LiveKit control unavailable".to_owned(),
+            )
+        })?;
+    let response = client
+        .post(url)
+        .header("X-Arkret-Execution-Token", secret)
+        .json(
+            &json!({"room":room,"identity":identity,"participant_sid":"",
+            "track_sid":track_id,"source":media,"operation":"verify"}),
+        )
+        .send()
+        .await
+        .map_err(|_| {
+            ServiceError::Conflict(
+                "temporarily_unavailable: LiveKit control unavailable".to_owned(),
+            )
+        })?;
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+    #[derive(serde::Deserialize)]
+    struct VerifiedPublication {
+        participant_sid: String,
+        capture_ids: Vec<String>,
+    }
+    let proof = response.json::<VerifiedPublication>().await.map_err(|_| {
+        ServiceError::Conflict(
+            "temporarily_unavailable: LiveKit control proof unavailable".to_owned(),
+        )
+    })?;
+    if !proof.participant_sid.starts_with("PA_")
+        || proof.participant_sid.len() > 128
+        || proof.capture_ids.is_empty()
+        || proof.capture_ids.len() > 16
+        || proof
+            .capture_ids
+            .iter()
+            .any(|cid| cid.is_empty() || cid.len() > 256)
+    {
+        return Ok(None);
+    }
+    Ok(Some(coland_storage::VerifiedLiveKitStop {
+        event_id: event.event_id.clone(),
+        realm_id: event.realm_id.clone(),
+        focus_id: focus.to_string(),
+        connect_url: connect.clone(),
+        room,
+        participant_id: identity.clone(),
+        participant_sid: proof.participant_sid,
+        join_commit_id: joined.commit_id.clone(),
+        track_sid: track_id,
+        capture_ids: proof.capture_ids,
+        media,
+    }))
+}
+
+pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let settings = &state.config().livekit;
+        let (Some(connect), Some(secret)) =
+            (&settings.execution_connect_url, &settings.admission_token)
+        else {
+            return;
+        };
+        let Some(url) = livekit_execution_url(connect) else {
+            return;
+        };
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+        else {
+            return;
+        };
+        let governor = state.service_core_id();
+        let mut ticks = tokio::time::interval(std::time::Duration::from_millis(500));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticks.tick().await;
+            let Ok(intents) = state
+                .authority_commits()
+                .claim_livekit_stops(&governor)
+                .await
+            else {
+                continue;
+            };
+            for intent in intents {
+                if intent.connect_url != *connect {
+                    continue;
+                }
+                let Ok(Some(authority)) = state
+                    .authority_commits()
+                    .current_authority(&intent.realm_id)
+                    .await
+                else {
+                    continue;
+                };
+                if authority.service_id != governor {
+                    continue;
+                }
+                let response = client.post(url.clone()).header("X-Arkret-Execution-Token", secret)
+                    .json(&json!({"room":intent.room,"identity":intent.participant_id,"participant_sid":intent.participant_sid,
+                        "track_sid":intent.track_sid,"source":intent.media,"operation":"stop"}))
+                    .send().await;
+                if response
+                    .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
+                {
+                    let _ = state
+                        .authority_commits()
+                        .confirm_livekit_stop(&governor, &intent.event_id)
+                        .await;
+                }
+            }
+        }
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveKitAdmissionRequest {
+    room: String,
+    identity: String,
+    media: arkret_models_collaboration::call_invitation::CallInvitationMedia,
+    #[serde(rename = "operation")]
+    _operation: LiveKitAdmissionOperation,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LiveKitAdmissionOperation {
+    Join,
+    Resume,
+    Active,
+}
+
+#[handler]
+async fn livekit_admission(depot: &mut Depot, req: &mut Request, res: &mut Response) {
+    use salvo::http::StatusCode;
+
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    if state.config().livekit.admission_token.is_none() {
+        res.status_code(StatusCode::NOT_FOUND);
+        return;
+    }
+    if !authenticated_livekit_admission(req, state) {
+        res.status_code(StatusCode::UNAUTHORIZED);
+        return;
+    }
+    let Ok(body) = req.parse_json::<LiveKitAdmissionRequest>().await else {
+        res.status_code(StatusCode::BAD_REQUEST);
+        return;
+    };
+    if body.identity.len() > 64 || body.room.len() != 24 || !body.room.starts_with("ak_call_") {
+        res.status_code(StatusCode::BAD_REQUEST);
+        return;
+    }
+    let result = state
+        .authority_commits()
+        .check_livekit_admission(
+            &body.room,
+            &body.identity,
+            &body.media,
+            &state.service_core_id(),
+        )
+        .await;
+    match result {
+        Ok(Some(retired_cids)) => {
+            res.headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-store"));
+            res.render(salvo::writing::Json(
+                json!({ "retired_cids": retired_cids }),
+            ));
+        }
+        Ok(None) => {
+            res.status_code(StatusCode::FORBIDDEN);
+        }
+        Err(_) => {
+            res.status_code(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -491,6 +789,14 @@ impl MediaTokenIssuer for LiveKitMediaIssuer {
         request: &MediaTokenIssueRequestBody<'_>,
         ctx: &MediaTokenSigningContext<'_>,
     ) -> Result<IssuedMediaToken, AppError> {
+        if ctx.livekit.admission_token.is_none()
+            || ctx.livekit.execution_connect_url.as_deref()
+                != Some(request.focus.connect_url.as_str())
+        {
+            return Err(focus_unavailable_error(
+                "LiveKit execution is unavailable for the selected focus",
+            ));
+        }
         issue_livekit_backend_token(request, ctx.livekit)
     }
 }
@@ -1347,11 +1653,11 @@ fn issue_livekit_backend_token(
     let can_publish = !can_publish_sources.is_empty();
     // LiveKit room name MUST NOT leak the raw Realm/call id into LiveKit logs.
     // Derive a stable opaque backend room handle from the full media tuple.
-    let room_material = format!(
-        "{}\0{}\0{}",
-        request.realm_id, request.call_id, request.focus.focus_id
+    let room = coland_storage::livekit_room_name(
+        request.realm_id,
+        request.call_id,
+        &request.focus.focus_id,
     );
-    let room = format!("ak_call_{}", &sha256_hex(room_material.as_bytes())[..16]);
     // LiveKit JWT registered claims (`iat`/`nbf`/`exp`) are NumericDate —
     // seconds since the Unix epoch — not RFC3339 strings.
     let iat = request.issued_at.timestamp();
@@ -1642,6 +1948,7 @@ mod tests {
         let config = crate::config::LiveKitConfig {
             api_key: Some("2136-test-key".to_owned()),
             api_secret: Some("2136-owned-test-secret-at-least-32-bytes".to_owned()),
+            ..Default::default()
         };
         let issued_at = now();
         let mut tokens = Vec::new();

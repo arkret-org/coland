@@ -513,6 +513,7 @@ async fn racing_realm_commit_accepts_only_one_event_and_rolls_back_the_loser() {
         coland_storage::EventCommitRequest {
             owner_transfer_successor: None,
             verified_media_participant: None,
+            verified_livekit_stop: None,
             authority_commit: coland_storage::AuthorityCommitTransaction {
                 expected_authority: authority.clone(),
                 commit: arkret_wire::RealmCommit {

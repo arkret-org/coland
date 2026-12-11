@@ -1290,6 +1290,7 @@ fn strand_create_request(unit: &OrdinaryRealmBootstrapCommitUnit) -> EventCommit
     let request = EventCommitRequest {
         owner_transfer_successor: None,
         verified_media_participant: None,
+        verified_livekit_stop: None,
         authority_commit: AuthorityCommitTransaction {
             expected_authority: previous.expected_authority.clone(),
             event,

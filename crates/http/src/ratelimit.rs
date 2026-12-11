@@ -383,6 +383,20 @@ impl Handler for RateLimiterMiddleware {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        use crate::routing::interop::webrtc::{
+            LIVEKIT_ADMISSION_PATH, authenticated_livekit_admission,
+        };
+        if req.uri().path() == LIVEKIT_ADMISSION_PATH
+            && req.method() == salvo::http::Method::POST
+            && depot
+                .get_typed::<crate::state::AppState>()
+                .is_ok_and(|state| authenticated_livekit_admission(req, state))
+        {
+            // Authenticated room-node heartbeats are private service traffic.
+            // Missing and invalid credentials still use the public IP bucket.
+            ctrl.call_next(req, depot, res).await;
+            return;
+        }
         // Spec: A.3 — buckets are keyed on `(remote_addr, endpoint_class)`
         // so a hot endpoint (e.g. /auth) cannot starve the rest of the
         // surface for the same peer, and a low ceiling on /auth/* makes

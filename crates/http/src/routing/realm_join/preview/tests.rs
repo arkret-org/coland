@@ -150,6 +150,7 @@ async fn commit_projected_invite(
     let request = EventCommitRequest {
         owner_transfer_successor: None,
         verified_media_participant: None,
+        verified_livekit_stop: None,
         event: CanonicalEventRecord {
             event_id: event_id.clone(),
             actor_id: event.actor_id.to_string(),

@@ -179,7 +179,7 @@ pub(crate) async fn ensure_scope_member_snapshot(
     }
 }
 
-async fn scope_member_at_cut(
+pub(crate) async fn scope_member_at_cut(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     scope: &arkret_wire::ScopeRef,

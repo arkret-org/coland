@@ -1536,6 +1536,7 @@ pub async fn assert_applet_formal_commit_transaction_contract(
         batch.push(EventCommitRequest {
             owner_transfer_successor: None,
             verified_media_participant: None,
+            verified_livekit_stop: None,
             event: CanonicalEventRecord { event_id: event.event_id.to_string(), actor_id: event.actor_id.to_string(),
                 realm_id: Some(event.realm_id.to_string()), kind: event.kind.as_str().to_owned(),
                 schema_id: event.kind.descriptor().and_then(|descriptor| descriptor.payload_schema_ref).unwrap_or(arkret_wire::SchemaId::EVENT_PAYLOAD_V1).to_owned(),
@@ -2149,6 +2150,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
     let contact_commit = EventCommitRequest {
         owner_transfer_successor: None,
         verified_media_participant: None,
+        verified_livekit_stop: None,
         authority_commit: stream.accept(&contact_event),
         self_producer_guard: None,
         applet_producer_guard: None,
@@ -2253,6 +2255,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
         .commit_event(EventCommitRequest {
             owner_transfer_successor: None,
             verified_media_participant: None,
+            verified_livekit_stop: None,
             authority_commit: stream.accept(&failed_contact_event),
             self_producer_guard: None,
             applet_producer_guard: None,

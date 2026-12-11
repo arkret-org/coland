@@ -800,7 +800,7 @@ impl Default for IceServersConfig {
 /// API Key/Secret; that multi-pair mapping is intentionally deferred and a
 /// single configured pair is matched against the focus `issuer_kid` at
 /// sign time.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LiveKitConfig {
     /// LiveKit API Key. In the LiveKit binding the media focus
     /// `issuer_kid` is the LiveKit API Key; the token issuer fails closed
@@ -809,6 +809,24 @@ pub struct LiveKitConfig {
     /// LiveKit API Secret. HMAC-SHA256 signing key for the JWT. Never
     /// surfaced in any public cell, `/health`, or describe payload.
     pub api_secret: Option<String>,
+    /// Shared only with the deployed LiveKit admission hook.
+    pub admission_token: Option<String>,
+    /// The focus URL served by the deployment with the admission hook enabled.
+    pub execution_connect_url: Option<String>,
+}
+
+impl std::fmt::Debug for LiveKitConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveKitConfig")
+            .field("api_key", &self.api_key)
+            .field("api_secret_configured", &self.api_secret.is_some())
+            .field(
+                "admission_token_configured",
+                &self.admission_token.is_some(),
+            )
+            .field("execution_connect_url", &self.execution_connect_url)
+            .finish()
+    }
 }
 
 /// Media token issuer configuration.
@@ -861,6 +879,9 @@ fn load_livekit_config(values: &BTreeMap<String, String>) -> LiveKitConfig {
     LiveKitConfig {
         api_key,
         api_secret,
+        admission_token: env_non_empty(values, "COLAND_LIVEKIT_ADMISSION_TOKEN")
+            .filter(|token| token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic())),
+        execution_connect_url: env_non_empty(values, "COLAND_LIVEKIT_EXECUTION_CONNECT_URL"),
     }
 }
 

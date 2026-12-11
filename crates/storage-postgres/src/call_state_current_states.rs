@@ -153,6 +153,7 @@ pub(crate) fn commit_in_connection<'a>(
     commit: &'a RealmCommit,
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
     verified_media: Option<&'a arkret_signatures::media::VerifiedCallParticipant>,
+    verified_stop: Option<&'a coland_storage::VerifiedLiveKitStop>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     if !matches!(
         event.kind,
@@ -164,7 +165,7 @@ pub(crate) fn commit_in_connection<'a>(
         return Box::pin(std::future::ready(Ok(())));
     }
     crate::boxed_future(|| {
-        commit_in_connection_inner(conn, event, commit, prepared, verified_media)
+        commit_in_connection_inner(conn, event, commit, prepared, verified_media, verified_stop)
     })
 }
 
@@ -174,6 +175,7 @@ async fn commit_in_connection_inner(
     commit: &RealmCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     verified_media: Option<&arkret_signatures::media::VerifiedCallParticipant>,
+    verified_stop: Option<&coland_storage::VerifiedLiveKitStop>,
 ) -> PersistenceResult<()> {
     if event.kind == EventKind::RealmMediaService {
         crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
@@ -197,8 +199,10 @@ async fn commit_in_connection_inner(
         return Ok(());
     }
     if event.kind == EventKind::CallState {
-        return crate::boxed_future(|| commit_state(conn, event, commit, prepared, verified_media))
-            .await;
+        return crate::boxed_future(|| {
+            commit_state(conn, event, commit, prepared, verified_media, verified_stop)
+        })
+        .await;
     }
     if event.kind == EventKind::CallRecordingStart {
         return capture::start(conn, event, commit, prepared).await;
@@ -408,7 +412,7 @@ pub(crate) async fn read_in_connection(
     call: &CallId,
     actor: &arkret_wire::ActorId,
 ) -> PersistenceResult<Option<coland_storage::CallCurrentCut>> {
-    read_before_in_connection(conn, realm, call, actor, None).await
+    read_before_in_connection(conn, realm, call, actor, None, true).await
 }
 
 async fn read_before_in_connection(
@@ -417,8 +421,11 @@ async fn read_before_in_connection(
     call: &CallId,
     actor: &arkret_wire::ActorId,
     excluded: Option<&arkret_wire::EventId>,
+    lock_authorization: bool,
 ) -> PersistenceResult<Option<coland_storage::CallCurrentCut>> {
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
+    if lock_authorization {
+        crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
+    }
     let Some(row) = sql_query("SELECT r.value,r.source_stream_ref,r.current_commit_id,r.current_stream_position FROM call_state_current_states r WHERE r.realm_id=$1 AND r.call_id=$2")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(call.as_str()).get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)? else { return Ok(None) };
     let stream: CommitStreamRef =
@@ -429,7 +436,9 @@ async fn read_before_in_connection(
         },
         _ => return Err(invalid("Call current uses a non-call stream")),
     };
-    if !crate::scope_access::scope_member_in_connection(conn, realm, &scope, actor).await? {
+    if !crate::scope_access::scope_member_at_cut(conn, realm, &scope, actor, lock_authorization)
+        .await?
+    {
         return Ok(None);
     }
     #[derive(QueryableByName)]
@@ -698,6 +707,7 @@ async fn commit_state(
     commit: &RealmCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
     verified: Option<&arkret_signatures::media::VerifiedCallParticipant>,
+    verified_stop: Option<&coland_storage::VerifiedLiveKitStop>,
 ) -> PersistenceResult<()> {
     let payload: CallStatePayload = serde_json::from_value(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
@@ -734,6 +744,7 @@ async fn commit_state(
         &payload.call_id,
         &event.actor_id,
         Some(&event.event_id),
+        true,
     )
     .await?
     .ok_or_else(|| conflict("Call is not visible in exact scope"))?;
@@ -763,19 +774,70 @@ async fn commit_state(
     }
     let media = media_in_connection(conn, &event.realm_id).await?;
     let focus = payload.focus.as_ref().or(current.focus.as_ref());
-    if matches!(
-        payload.moderation_delta,
-        Some(CallModerationDelta::StopTrack { .. })
-    ) {
-        // Token issuance and an SFU label do not prove irreversible control
-        // over one admission-bound publication. Neither installed adapter has
-        // an exact-track verifier and transactional durable control executor.
-        // Refuse before changing any accepted axis instead of acknowledging
-        // a projection that cannot stop forwarding on the real media path.
-        return Err(PersistenceError::Conflict(
-            "unsupported_feature: the installed media backend cannot enforce exact-track stop"
-                .into(),
-        ));
+    if let Some(CallModerationDelta::StopTrack {
+        actor_id,
+        device_id,
+        track_id,
+        media: track_media,
+    }) = &payload.moderation_delta
+    {
+        let proof = verified_stop.ok_or_else(|| {
+            PersistenceError::Conflict(
+                "unsupported_feature: the installed media backend cannot enforce exact-track stop"
+                    .into(),
+            )
+        })?;
+        let matches_focus = current
+            .focus
+            .as_ref()
+            .and_then(|focus| focus.session_focus.as_ref())
+            .is_some_and(|selected| selected.as_str() == proof.focus_id);
+        let matches_participant = current.participants.iter().any(|(participant, joined)| {
+            &participant.actor_id == actor_id
+                && participant.device_id == device_id.as_str()
+                && participant.participant_id.as_deref() == Some(proof.participant_id.as_str())
+                && participant.focus_id.as_deref() == Some(proof.focus_id.as_str())
+                && joined.commit_id == proof.join_commit_id
+        });
+        if proof.event_id != event.event_id
+            || proof.realm_id != event.realm_id
+            || &proof.track_sid != track_id
+            || &proof.media != track_media
+            || proof.capture_ids.is_empty()
+            || proof.capture_ids.len() > 16
+            || proof
+                .capture_ids
+                .iter()
+                .any(|cid| cid.is_empty() || cid.len() > 256)
+            || !matches_focus
+            || !matches_participant
+            || proof.room
+                != coland_storage::livekit_room_name(
+                    event.realm_id.as_str(),
+                    payload.call_id.as_str(),
+                    &proof.focus_id,
+                )
+            || !media.as_ref().is_some_and(|value| {
+                value.foci.iter().any(|focus| {
+                    focus.focus_id.as_str() == proof.focus_id
+                    && focus.connect_url.as_str() == proof.connect_url
+                    && focus.focus_kind
+                        == arkret_models_collaboration::objects::media::MediaBackendKind::Livekit
+                })
+            })
+        {
+            return Err(conflict(
+                "media track control target changed before acceptance",
+            ));
+        }
+        sql_query("INSERT INTO call_media_stop_intents (event_id, realm_id, call_id, commit_id, intent, accepted_at) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind::<Text, _>(event.event_id.as_str())
+            .bind::<Text, _>(event.realm_id.as_str())
+            .bind::<Text, _>(payload.call_id.as_str())
+            .bind::<Text, _>(commit.commit_id.as_str())
+            .bind::<Jsonb, _>(serde_json::to_value(proof).map_err(PersistenceError::database)?)
+            .bind::<Timestamptz, _>(commit.committed_at)
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
     if let Some(next) = &payload.focus {
         if let Some(old) = &current.focus {
@@ -840,6 +902,26 @@ async fn commit_state(
                     {
                         return Err(conflict("participant_binding_invalid"));
                     }
+                    if let Some(identity) = participant.participant_id.as_deref()
+                        && let Some((_, original)) =
+                            first_media_join(conn, identity, Some(&commit.commit_id)).await?
+                        && (original.stream_ref != commit.stream_ref
+                            || !current.participants.iter().any(|(active, _)| {
+                                active.participant_id.as_deref() == Some(identity)
+                                    && active.actor_id == participant.actor_id
+                                    && active.device_id == participant.device_id
+                                    && active.focus_id == participant.focus_id
+                            })
+                            || closed_media_admission(
+                                conn,
+                                &payload.call_id,
+                                participant,
+                                &original,
+                            )
+                            .await?)
+                    {
+                        return Err(conflict("participant_binding_invalid"));
+                    }
                 } else {
                     accept_direct_leg(conn, event, commit, &payload.call_id, participant, &current)
                         .await?;
@@ -900,13 +982,225 @@ async fn commit_state(
 }
 
 /// A final independent media permission cut. No prepared token is stored here.
+async fn closed_media_admission(
+    conn: &mut AsyncPgConnection,
+    call_id: &CallId,
+    participant: &CallParticipant,
+    joined: &RealmCommit,
+) -> PersistenceResult<bool> {
+    #[derive(QueryableByName)]
+    struct Removal {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        exists: bool,
+    }
+    // Accepted renewal and restoration never move the original closure boundary.
+    let removed = sql_query(
+        "SELECT (NOT EXISTS(SELECT 1 FROM member_state_current_states
+         WHERE realm_id=$1 AND member_id=$7 AND membership='join' AND current_stream_position<=$3)
+         OR EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk
+         WHERE c.realm_id=$1 AND c.stream_key=$2 AND c.stream_position>$3 AND e.realm_id=$1
+           AND e.kind='ak.call.state' AND e.state='committed'
+           AND e.envelope#>>'{payload,call_id}'=$4
+           AND ((e.envelope#>>'{payload,moderation_delta,operation}'='remove_participant'
+                AND e.envelope#>'{payload,moderation_delta,removal,actor_id}'=$5
+                AND (e.envelope#>>'{payload,moderation_delta,removal,action}'='ban'
+                     OR (e.envelope#>>'{payload,moderation_delta,removal,action}'='kick'
+                         AND e.envelope#>>'{payload,moderation_delta,removal,device_id}'=$6)))
+                OR (e.envelope#>>'{payload,roster_delta,operation}'='leave'
+                    AND e.envelope#>'{payload,roster_delta,actor_id}'=$5
+                    AND e.envelope#>>'{payload,roster_delta,device_id}'=$6)
+                OR (e.envelope#>>'{payload,roster_delta,operation}'='join'
+                    AND e.envelope#>'{payload,roster_delta,participant,actor_id}'=$5
+                    AND e.envelope#>>'{payload,roster_delta,participant,device_id}'=$6
+                    AND e.envelope#>>'{payload,roster_delta,participant,participant_id}' IS DISTINCT FROM $8)))
+         ) AS exists",
+    )
+    .bind::<Text, _>(joined.realm_id.as_str())
+    .bind::<Text, _>(crate::authority_commit::stream_key(&joined.stream_ref)?)
+    .bind::<BigInt, _>(i64::try_from(joined.stream_position).map_err(PersistenceError::database)?)
+    .bind::<Text, _>(call_id.as_str())
+    .bind::<Jsonb, _>(serde_json::to_value(&participant.actor_id).map_err(PersistenceError::database)?)
+    .bind::<Text, _>(&participant.device_id)
+    .bind::<Text, _>(participant.actor_id.to_string())
+    .bind::<diesel::sql_types::Nullable<Text>, _>(participant.participant_id.as_deref())
+    .get_result::<Removal>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    Ok(removed.exists)
+}
+
+async fn first_media_join(
+    conn: &mut AsyncPgConnection,
+    identity: &str,
+    exclude: Option<&arkret_wire::RealmCommitId>,
+) -> PersistenceResult<Option<(Event, RealmCommit)>> {
+    #[derive(QueryableByName)]
+    struct Admission {
+        #[diesel(sql_type = Jsonb)]
+        envelope: serde_json::Value,
+        #[diesel(sql_type = Jsonb)]
+        commit_json: serde_json::Value,
+    }
+
+    let admission = sql_query(
+        "SELECT e.envelope,c.commit_json FROM canonical_events e
+         JOIN realm_commits c ON c.event_pk=e.pk
+         WHERE e.kind='ak.call.state' AND e.state='committed'
+           AND e.envelope#>>'{payload,roster_delta,operation}'='join'
+           AND e.envelope#>>'{payload,roster_delta,participant,participant_id}'=$1
+           AND ($2::text IS NULL OR c.commit_id<>$2)
+         ORDER BY c.stream_key,c.stream_position LIMIT 1",
+    )
+    .bind::<Text, _>(identity)
+    .bind::<diesel::sql_types::Nullable<Text>, _>(exclude.map(|commit| commit.as_str()))
+    .get_result::<Admission>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    admission
+        .map(|admission| {
+            Ok((
+                serde_json::from_value(admission.envelope).map_err(PersistenceError::database)?,
+                serde_json::from_value(admission.commit_json)
+                    .map_err(PersistenceError::database)?,
+            ))
+        })
+        .transpose()
+}
+
+pub(crate) async fn livekit_admission_in_connection(
+    conn: &mut AsyncPgConnection,
+    room: &str,
+    identity: &str,
+    media: &arkret_models_collaboration::call_invitation::CallInvitationMedia,
+    issuer: &arkret_wire::DidCoreId,
+) -> PersistenceResult<Option<Vec<String>>> {
+    use arkret_models_collaboration::call_invitation::{
+        CallMediaJoinContext, CallRefreshJoinContext, CallRefreshJoinKind,
+    };
+    use arkret_models_collaboration::objects::media::{
+        CallMediaDesiredMedia, CallMediaTokenExchangeRequestBody,
+    };
+
+    // Refresh retains the backend identity and the original device authority.
+    let Some((event, commit)) = first_media_join(conn, identity, None).await? else {
+        return Ok(None);
+    };
+    let payload: CallStatePayload = serde_json::from_value(
+        serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+    )
+    .map_err(PersistenceError::database)?;
+    let Some(CallRosterDelta::Join { participant }) = payload.roster_delta else {
+        return Ok(None);
+    };
+    let Some(focus) = participant.focus_id.as_deref() else {
+        return Ok(None);
+    };
+    if participant.participant_id.as_deref() != Some(identity)
+        || event.event_id != commit.event_ref
+        || event.realm_id != commit.realm_id
+        || room
+            != coland_storage::livekit_room_name(
+                event.realm_id.as_str(),
+                payload.call_id.as_str(),
+                focus,
+            )
+    {
+        return Ok(None);
+    }
+    let Some(account) = participant.actor_id.as_account_id() else {
+        return Ok(None);
+    };
+    let Some(original_device) =
+        crate::agent_producer_signer_keys::account_device_source_for_commit_in_connection(
+            conn, &event, &commit,
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    if original_device.actor != participant.actor_id
+        || original_device.device_id.as_str() != participant.device_id
+    {
+        return Ok(None);
+    }
+    let Some(device) = crate::device_revocations::current_device_binding_in_transaction(
+        conn,
+        &account.principal_id,
+        &account.station_id,
+        &participant.device_id,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if device.authorization_ref != original_device.key.authorization_ref {
+        return Ok(None);
+    }
+    if crate::device_revocations::gate_status_in_transaction(conn, &device).await?
+        != coland_storage::DeviceRevocationGateStatus::Active
+    {
+        return Ok(None);
+    }
+
+    let request = CallMediaTokenExchangeRequestBody {
+        realm_id: event.realm_id,
+        call_id: payload.call_id,
+        actor_id: participant.actor_id,
+        device_id: original_device.device_id,
+        focus_id: focus.to_owned(),
+        capability_refs: None,
+        desired_media: Some(CallMediaDesiredMedia {
+            audio: Some(media.audio),
+            video: Some(media.video),
+            screen: Some(media.screen),
+        }),
+        join_context: CallMediaJoinContext::Refresh(CallRefreshJoinContext {
+            kind: CallRefreshJoinKind::Refresh,
+            participant_id: identity.to_owned(),
+        }),
+    };
+    if !release_in_connection(conn, &request, issuer, Some(&commit)).await? {
+        return Ok(None);
+    }
+    #[derive(QueryableByName)]
+    struct RetiredCapture {
+        #[diesel(sql_type = Text)]
+        cid: String,
+    }
+    let retired = sql_query(
+        "SELECT DISTINCT cid FROM call_media_stop_intents
+         CROSS JOIN LATERAL jsonb_array_elements_text(intent->'capture_ids') AS c(cid)
+         WHERE realm_id=$1 AND call_id=$2 AND intent->>'participant_id'=$3
+         AND intent->>'room'=$4 ORDER BY cid",
+    )
+    .bind::<Text, _>(request.realm_id.as_str())
+    .bind::<Text, _>(request.call_id.as_str())
+    .bind::<Text, _>(identity)
+    .bind::<Text, _>(room)
+    .load::<RetiredCapture>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    Ok(Some(
+        retired.into_iter().map(|capture| capture.cid).collect(),
+    ))
+}
+
 pub(crate) async fn release_in_connection(
     conn: &mut AsyncPgConnection,
     request: &arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody,
     issuer: &arkret_wire::DidCoreId,
+    livekit_join: Option<&RealmCommit>,
 ) -> PersistenceResult<bool> {
-    let Some(cut) =
-        read_in_connection(conn, &request.realm_id, &request.call_id, &request.actor_id).await?
+    let Some(cut) = read_before_in_connection(
+        conn,
+        &request.realm_id,
+        &request.call_id,
+        &request.actor_id,
+        None,
+        livekit_join.is_none(),
+    )
+    .await?
     else {
         return Ok(false);
     };
@@ -923,10 +1217,12 @@ pub(crate) async fn release_in_connection(
         return Ok(false);
     };
     if &media.service_id != issuer
-        || !media
-            .foci
-            .iter()
-            .any(|f| f.focus_id.as_str() == request.focus_id)
+        || !media.foci.iter().any(|f| {
+            f.focus_id.as_str() == request.focus_id
+                && (livekit_join.is_none()
+                    || f.focus_kind
+                        == arkret_models_collaboration::objects::media::MediaBackendKind::Livekit)
+        })
         || cut
             .focus
             .as_ref()
@@ -949,15 +1245,19 @@ pub(crate) async fn release_in_connection(
         }) else {
             return Ok(false);
         };
-        if cut.moderation_current.as_ref().is_some_and(|history| {
-            history.entries.iter().any(|assertion| {
-                matches!(&assertion.value, CallModerationDelta::RemoveParticipant { removal }
-                if removal.action == CallParticipantRemovalAction::Kick
-                    && removal.actor_id == request.actor_id
-                    && removal.device_id.as_deref() == Some(request.device_id.as_str())
-                    && assertion.source_commit.stream_position > joined.stream_position)
-            })
-        }) {
+        let original = if livekit_join.is_none() {
+            first_media_join(conn, &context.participant_id, None)
+                .await?
+                .map(|(_, commit)| commit)
+        } else {
+            None
+        };
+        let original = livekit_join.or(original.as_ref()).unwrap_or(joined);
+        if original.stream_ref != joined.stream_ref
+            || original.realm_id != joined.realm_id
+            || original.stream_position > joined.stream_position
+            || closed_media_admission(conn, &request.call_id, participant, original).await?
+        {
             return Ok(false);
         }
         if participant.participant_binding.is_none()

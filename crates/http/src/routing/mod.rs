@@ -108,6 +108,7 @@ mod operation_conformance_tests;
 mod canonical_conformance_vectors;
 
 pub use consent_private::spawn_effect_publication_worker;
+pub use interop::webrtc::spawn_livekit_control_worker;
 
 /// Account/Service routes are fixed; a Realm subject always uses its accepted current governor.
 pub(crate) async fn actor_delivery_station(

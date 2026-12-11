@@ -721,6 +721,10 @@ async fn prepare_self_event_unit(
         verified_media_participant:
             crate::routing::interop::webrtc::prepare_verified_roster_participant(state, event)
                 .await?,
+        verified_livekit_stop: crate::routing::interop::webrtc::prepare_verified_livekit_stop(
+            state, event,
+        )
+        .await?,
         authority_commit: transaction.clone(),
         self_producer_guard,
         applet_producer_guard,

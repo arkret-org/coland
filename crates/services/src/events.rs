@@ -515,6 +515,7 @@ use crate::federation::FederationDeliveryRecord;
 #[derive(Clone, Debug)]
 pub struct CommitAcceptedEventCommand {
     pub verified_media_participant: Option<arkret_signatures::media::VerifiedCallParticipant>,
+    pub verified_livekit_stop: Option<coland_storage::VerifiedLiveKitStop>,
     /// Current-authority transaction that orders this Event on its Realm
     /// or Sidecar stream. One `RealmCommit` accepts exactly one Event,
     /// so the signed commit travels with the Event it admits.
@@ -1939,6 +1940,7 @@ mod tests {
             .commit_accepted_event(CommitAcceptedEventCommand {
                 owner_transfer_successor: None,
                 verified_media_participant: None,
+                verified_livekit_stop: None,
                 authority_commit,
                 self_producer_guard: None,
                 applet_producer_guard: None,

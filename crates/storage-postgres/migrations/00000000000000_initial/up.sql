@@ -1495,6 +1495,15 @@ CREATE INDEX canonical_events_actor_received_idx ON public.canonical_events USIN
 
 CREATE INDEX canonical_events_kind_idx ON public.canonical_events USING btree (kind);
 
+CREATE INDEX canonical_events_call_media_participant_idx ON public.canonical_events
+    ((envelope #>> '{payload,roster_delta,participant,participant_id}'))
+    WHERE kind = 'ak.call.state' AND state = 'committed'
+      AND envelope #>> '{payload,roster_delta,operation}' = 'join';
+
+CREATE INDEX canonical_events_call_media_call_idx ON public.canonical_events
+    (realm_id, (envelope #>> '{payload,call_id}'))
+    WHERE kind = 'ak.call.state' AND state = 'committed';
+
 CREATE INDEX canonical_events_blob_redaction_target_idx
     ON public.canonical_events (realm_id, ((envelope->'payload'->>'target_ref')))
     WHERE kind = 'ak.redaction' AND state = 'committed';
@@ -4670,6 +4679,22 @@ CREATE TABLE call_component_current_states (
  CHECK(source_stream_ref->>'kind' = 'realm'),
  CHECK(source_stream_ref->>'realm_id'=realm_id)
 );
+
+-- Stop acceptance and its immutable backend target share the same transaction.
+CREATE TABLE call_media_stop_intents (
+ event_id TEXT PRIMARY KEY,
+ realm_id TEXT NOT NULL,
+ call_id TEXT NOT NULL,
+ commit_id TEXT NOT NULL UNIQUE REFERENCES realm_commits(commit_id) ON DELETE CASCADE,
+ intent JSONB NOT NULL CHECK(jsonb_typeof(intent)='object'),
+ accepted_at TIMESTAMPTZ NOT NULL,
+ executed_at TIMESTAMPTZ,
+ next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX call_media_stop_intents_pending_idx ON call_media_stop_intents(next_attempt_at)
+ WHERE executed_at IS NULL;
+CREATE INDEX call_media_stop_intents_admission_idx
+    ON call_media_stop_intents (realm_id, call_id, (intent->>'participant_id'));
 
 -- Original issuer material is retained independently of the effective roster.
 CREATE TABLE call_participant_issuer_sources (

@@ -291,6 +291,7 @@ pub(super) async fn commit(
     let request = coland_storage::EventCommitRequest {
         authority_commit: tx,
         verified_media_participant: None,
+        verified_livekit_stop: None,
         self_producer_guard: None,
         applet_producer_guard: None,
         widget_token_gate: None,

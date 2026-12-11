@@ -75,9 +75,25 @@ pub struct AppletEventProducerGuard {
     pub service_did_document: arkret_identity::DidDocument,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct VerifiedLiveKitStop {
+    pub event_id: arkret_wire::EventId,
+    pub realm_id: arkret_wire::RealmId,
+    pub focus_id: String,
+    pub connect_url: String,
+    pub room: String,
+    pub participant_id: String,
+    pub participant_sid: String,
+    pub join_commit_id: arkret_wire::RealmCommitId,
+    pub track_sid: String,
+    pub capture_ids: Vec<String>,
+    pub media: arkret_models_collaboration::events_payloads::call::CallModeratedTrackMedia,
+}
+
 #[derive(Clone, Debug)]
 pub struct EventCommitRequest {
     pub verified_media_participant: Option<arkret_signatures::media::VerifiedCallParticipant>,
+    pub verified_livekit_stop: Option<VerifiedLiveKitStop>,
     /// Current-authority transaction that orders the producer Event on its
     /// Realm, or Sidecar stream.
     pub authority_commit: crate::AuthorityCommitTransaction,

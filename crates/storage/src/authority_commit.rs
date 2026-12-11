@@ -1585,6 +1585,18 @@ pub struct CallCurrentCut {
     pub moderation: Vec<arkret_models_collaboration::events_payloads::call::CallParticipantRemoval>,
 }
 
+/// The opaque room name shared by the LiveKit token issuer and admission gate.
+pub fn livekit_room_name(realm: &str, call: &str, focus: &str) -> String {
+    let digest = arkret_canonical::canonical::sha256_hex_from_slices(&[
+        realm.as_bytes(),
+        b"\0",
+        call.as_bytes(),
+        b"\0",
+        focus.as_bytes(),
+    ]);
+    format!("ak_call_{}", &digest[..16])
+}
+
 /// One atomic read cut for a member's MLS Genesis material request. A member
 /// Station may authorize from its verified replica without holding Genesis
 /// FullView; the governing Station must return the exact accepted Genesis.
@@ -1976,6 +1988,28 @@ pub trait AuthorityCommitStore: Send + Sync {
         Err(PersistenceError::Conflict(
             "temporarily_unavailable: media release cut is unavailable".to_owned(),
         ))
+    }
+    async fn check_livekit_admission(
+        &self,
+        _room: &str,
+        _identity: &str,
+        _media: &arkret_models_collaboration::call_invitation::CallInvitationMedia,
+        _issuer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Option<Vec<String>>> {
+        Ok(None)
+    }
+    async fn claim_livekit_stops(
+        &self,
+        _governor: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<Vec<crate::VerifiedLiveKitStop>> {
+        Ok(Vec::new())
+    }
+    async fn confirm_livekit_stop(
+        &self,
+        _governor: &arkret_wire::DidCoreId,
+        _event: &arkret_wire::EventId,
+    ) -> PersistenceResult<()> {
+        Ok(())
     }
     async fn realm_media_service_current(
         &self,

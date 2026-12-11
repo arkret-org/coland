@@ -89,6 +89,7 @@ pub(crate) fn persistence_event_commit_request(
     coland_storage::EventCommitRequest {
         owner_transfer_successor: command.owner_transfer_successor,
         verified_media_participant: command.verified_media_participant,
+        verified_livekit_stop: command.verified_livekit_stop,
         authority_commit: command.authority_commit,
         self_producer_guard: command.self_producer_guard,
         applet_producer_guard: command.applet_producer_guard,

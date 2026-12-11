@@ -1317,6 +1317,7 @@ impl CommittedRealm {
             .commit_event(coland_storage::EventCommitRequest {
                 owner_transfer_successor: None,
                 verified_media_participant: None,
+                verified_livekit_stop: None,
                 authority_commit: transaction.clone(),
                 self_producer_guard: None,
                 applet_producer_guard: None,

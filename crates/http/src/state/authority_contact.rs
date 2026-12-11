@@ -140,6 +140,7 @@ pub(crate) async fn commit_contact_event_unit(
     let command = coland_services::events::CommitAcceptedEventCommand {
         owner_transfer_successor: None,
         verified_media_participant: None,
+        verified_livekit_stop: None,
         authority_commit: transaction.clone(),
         self_producer_guard: Some(guard),
         applet_producer_guard: None,

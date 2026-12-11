@@ -261,6 +261,7 @@ pub(super) async fn start(
         &payload.call_id,
         &event.actor_id,
         Some(&event.event_id),
+        true,
     )
     .await?
     .ok_or_else(|| conflict("Capture Call is not visible"))?;

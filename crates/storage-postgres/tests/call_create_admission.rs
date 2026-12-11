@@ -21,7 +21,7 @@ struct ValueRow {
 
 async fn footprint(pool: &PgPool) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'issuer_keys',(SELECT count(*) FROM call_participant_issuer_sources),'calls',(SELECT count(*) FROM call_state_current_states),'axes',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY realm_id,call_id,selector),'[]') FROM call_component_current_states t)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'issuer_keys',(SELECT count(*) FROM call_participant_issuer_sources),'calls',(SELECT count(*) FROM call_state_current_states),'stop_intents',(SELECT count(*) FROM call_media_stop_intents),'axes',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY realm_id,call_id,selector),'[]') FROM call_component_current_states t)) AS value")
         .get_result::<ValueRow>(&mut *conn).await.unwrap().value
 }
 
@@ -86,6 +86,69 @@ async fn three_initial_states_derive_call_ids_and_exact_replay_preserves_current
                 && value == &json!({"from":null,"to":state}))));
         head = request;
     }
+}
+
+#[tokio::test]
+async fn timeout_and_late_answer_cannot_both_commit_from_the_same_head() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = ordinary_realm::open_human_discussion(&pool, "call-timeout-race").await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let actor = discussion.head.authority_commit.event.actor_id.clone();
+    let anchor = discussion.committed_at() + chrono::Duration::seconds(1);
+    let create = ordinary_realm::next_request_for_actor(
+        &discussion.head.authority_commit,
+        EventKind::CallCreate,
+        actor.clone(),
+        json!({"initial_state":"ringing"}),
+        anchor,
+    );
+    uow.commit_event(create.clone()).await.unwrap();
+    let call_id = arkret_wire::CallId::from_event_id(&create.authority_commit.event.event_id);
+    let deadline = anchor + chrono::Duration::seconds(60);
+    let answer = ordinary_realm::next_request_for_actor(
+        &create.authority_commit,
+        EventKind::CallState,
+        actor.clone(),
+        json!({"call_id":call_id,"state_transition":{"from":"ringing","to":"active"}}),
+        deadline,
+    );
+    let expiry = ordinary_realm::next_request_for_actor(
+        &create.authority_commit,
+        EventKind::CallState,
+        actor,
+        json!({"call_id":call_id,"state_transition":{"from":"ringing","to":"missed"}}),
+        deadline,
+    );
+    let (answer_result, expiry_result) = tokio::join!(
+        uow.commit_event(answer.clone()),
+        uow.commit_event(expiry.clone()),
+    );
+    assert_ne!(answer_result.is_ok(), expiry_result.is_ok());
+    let winner = if answer_result.is_ok() {
+        answer
+    } else {
+        expiry
+    };
+    let mut conn = pool.get().await.unwrap();
+    let current = diesel::sql_query(
+        "SELECT jsonb_build_object('commit',current_commit_id,'value',value) AS value
+         FROM call_state_current_states WHERE realm_id=$1 AND call_id=$2",
+    )
+    .bind::<Text, _>(discussion.realm_id().as_str())
+    .bind::<Text, _>(call_id.as_str())
+    .get_result::<ValueRow>(&mut *conn)
+    .await
+    .unwrap()
+    .value;
+    assert_eq!(
+        current["commit"],
+        json!(winner.authority_commit.commit.commit_id)
+    );
+    assert_eq!(
+        current["value"],
+        json!(winner.authority_commit.event.payload["state_transition"])
+    );
 }
 
 #[tokio::test]
@@ -720,14 +783,17 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     );
     uow.commit_event(service.clone()).await.unwrap();
     let realm_id = discussion.realm_id();
-    let join = |previous: &coland_storage::AuthorityCommitTransaction, index: u32| {
+    let join = async |previous: &coland_storage::AuthorityCommitTransaction,
+                      index: u32,
+                      identity_index: u32| {
         let key = if index < 3 { &key } else { &rotated_key };
         let history = if index < 3 {
             &first_history
         } else {
             &rotated_history
         };
-        let participant = format!("ak:rtc_participant:01964137-0000-7000-8000-{index:012x}");
+        let participant =
+            format!("ak:rtc_participant:01964137-0000-7000-8000-{identity_index:012x}");
         let expires_at = at + chrono::Duration::seconds(300 + i64::from(index));
         let fields = arkret_signatures::media::ParticipantBindingContext {
             actor_id: &founder,
@@ -750,7 +816,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             )
             .to_bytes(),
         );
-        let mut request = ordinary_realm::next_request_for_actor(
+        let request = ordinary_realm::next_request_for_actor(
             previous,
             EventKind::CallState,
             founder.clone(),
@@ -763,6 +829,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             }}}),
             at + chrono::Duration::seconds(i64::from(index)),
         );
+        let mut request = ordinary_realm::source_request(&pool, request).await;
         request.verified_media_participant =
             arkret_signatures::media::VerifiedCallParticipant::verify(
                 &request.authority_commit.event,
@@ -775,7 +842,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .map(|verified| verified.with_issuer_history(history.clone()));
         request
     };
-    let joined = join(&service.authority_commit, 1);
+    let joined = join(&service.authority_commit, 1, 1).await;
     let mut missing_native_history = joined.clone();
     missing_native_history.verified_media_participant =
         arkret_signatures::media::VerifiedCallParticipant::verify(
@@ -802,6 +869,49 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     assert_eq!(cut.participants.len(), 1);
     assert_eq!(cut.participants[0].0.actor_id, founder);
     assert_eq!(cut.participants[0].0.device_id, device.as_str());
+    let room =
+        coland_storage::livekit_room_name(realm_id.as_str(), call_id.as_str(), "direct-actor");
+    let original_identity = cut.participants[0].0.participant_id.clone().unwrap();
+    let publish = CallInvitationMedia {
+        audio: true,
+        video: false,
+        screen: false,
+    };
+    assert!(
+        store
+            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !store
+            .check_livekit_admission(
+                "ak_call_0000000000000000",
+                &original_identity,
+                &publish,
+                &issuer
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !store
+            .check_livekit_admission(
+                &room,
+                &original_identity,
+                &CallInvitationMedia {
+                    audio: true,
+                    video: true,
+                    screen: false
+                },
+                &issuer,
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
     let mut refresh = CallMediaTokenExchangeRequestBody {
         realm_id: discussion.realm_id(),
         call_id: call_id.clone(),
@@ -853,8 +963,17 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .await
             .unwrap()
     );
+    let renewed = join(&joined.authority_commit, 2, 1).await;
+    uow.commit_event(renewed.clone()).await.unwrap();
+    assert!(
+        store
+            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .await
+            .unwrap()
+            .is_some()
+    );
     let kick = ordinary_realm::next_request_for_actor(
-        &joined.authority_commit,
+        &renewed.authority_commit,
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
@@ -866,11 +985,20 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     uow.commit_event(kick.clone()).await.unwrap();
     assert!(
         !store
+            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !store
             .check_call_media_release(&refresh, &issuer)
             .await
             .unwrap()
     );
-    let rejoined = join(&kick.authority_commit, 3);
+    let rejected = join(&kick.authority_commit, 3, 1).await;
+    refused(&uow, &pool, rejected).await;
+    let rejoined = join(&kick.authority_commit, 3, 3).await;
     uow.commit_event(rejoined.clone()).await.unwrap();
     assert!(
         !store
@@ -885,7 +1013,21 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         .unwrap();
     if let CallMediaJoinContext::Refresh(context) = &mut refresh.join_context {
         context.participant_id = current.participants[0].0.participant_id.clone().unwrap();
+        assert!(
+            store
+                .check_livekit_admission(&room, &context.participant_id, &publish, &issuer)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
+    assert!(
+        !store
+            .check_livekit_admission(&room, &original_identity, &publish, &issuer)
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(
         store
             .check_call_media_release(&refresh, &issuer)
@@ -894,7 +1036,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     );
     let mut latest = rejoined;
     for index in 4..=35 {
-        let next = join(&latest.authority_commit, index);
+        let next = join(&latest.authority_commit, index, index).await;
         let started = std::time::Instant::now();
         uow.commit_event(next.clone()).await.unwrap();
         let mut conn = pool.get().await.unwrap();
@@ -938,8 +1080,74 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .await
             .unwrap()
     );
-    let banned = ordinary_realm::next_request_for_actor(
+    let mut stop = ordinary_realm::next_request_for_actor(
         &latest.authority_commit,
+        EventKind::CallState,
+        founder.clone(),
+        json!({"call_id":call_id,"moderation_delta":{"operation":"stop_track",
+            "actor_id":founder,"device_id":device,"track_id":"TR_exact","media":"audio"}}),
+        at + chrono::Duration::seconds(36),
+    );
+    let (target, admitted) = &latest_cut.participants[0];
+    let control_focus = store
+        .realm_media_service_current(&realm_id)
+        .await
+        .unwrap()
+        .unwrap();
+    stop.verified_livekit_stop = Some(coland_storage::VerifiedLiveKitStop {
+        event_id: stop.authority_commit.event.event_id.clone(),
+        realm_id: realm_id.clone(),
+        focus_id: "direct-actor".to_owned(),
+        connect_url: control_focus.foci[0].connect_url.to_string(),
+        room: room.clone(),
+        participant_id: target.participant_id.clone().unwrap(),
+        participant_sid: "PA_exact".to_owned(),
+        join_commit_id: admitted.commit_id.clone(),
+        track_sid: "TR_exact".to_owned(),
+        capture_ids: vec!["old-capture".to_owned()],
+        media: arkret_models_collaboration::events_payloads::call::CallModeratedTrackMedia::Audio,
+    });
+    let mut stale = stop.clone();
+    stale.verified_livekit_stop.as_mut().unwrap().join_commit_id =
+        joined.authority_commit.commit.commit_id.clone();
+    refused(&uow, &pool, stale).await;
+    uow.commit_event(stop.clone()).await.unwrap();
+    assert_eq!(
+        store
+            .check_livekit_admission(
+                &room,
+                target.participant_id.as_deref().unwrap(),
+                &publish,
+                &issuer
+            )
+            .await
+            .unwrap(),
+        Some(vec!["old-capture".to_owned()]),
+    );
+    let governor = &stop.authority_commit.expected_authority.service_id;
+    let intent = store
+        .claim_livekit_stops(governor)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(intent.participant_sid, "PA_exact");
+    assert_eq!(intent.track_sid, "TR_exact");
+    assert_eq!(intent.capture_ids, ["old-capture"]);
+    assert_eq!(intent.event_id, stop.authority_commit.event.event_id);
+    assert!(
+        store
+            .claim_livekit_stops(governor)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .confirm_livekit_stop(governor, &intent.event_id)
+        .await
+        .unwrap();
+    let banned = ordinary_realm::next_request_for_actor(
+        &stop.authority_commit,
         EventKind::CallState,
         founder.clone(),
         json!({"call_id":call_id,"moderation_delta":{"operation":"remove_participant","removal":{
@@ -968,10 +1176,26 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     );
     uow.commit_event(restored.clone()).await.unwrap();
     assert!(
-        store
+        !store
             .check_call_media_release(&refresh, &issuer)
             .await
             .unwrap()
+    );
+    assert!(
+        !store
+            .check_livekit_admission(
+                &room,
+                latest_cut.participants[0]
+                    .0
+                    .participant_id
+                    .as_deref()
+                    .unwrap(),
+                &publish,
+                &issuer
+            )
+            .await
+            .unwrap()
+            .is_some()
     );
     let moderation = store
         .call_current_cut(&realm_id, &call_id, &founder)
@@ -980,10 +1204,18 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         .unwrap()
         .moderation_current
         .unwrap();
-    assert_eq!(moderation.entries.len(), 1);
-    assert_eq!(
-        moderation.entries[0].source_commit,
-        kick.authority_commit.commit
+    assert_eq!(moderation.entries.len(), 2);
+    assert!(
+        moderation
+            .entries
+            .iter()
+            .any(|entry| entry.source_commit == kick.authority_commit.commit)
+    );
+    assert!(
+        moderation
+            .entries
+            .iter()
+            .any(|entry| entry.source_commit == stop.authority_commit.commit)
     );
     latest = restored;
     let left = ordinary_realm::next_request_for_actor(
@@ -1003,7 +1235,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         retained["current"]["last_source"]["source_commit"],
         json!(left.authority_commit.commit)
     );
-    assert_eq!(retained["original_keys"], json!(34));
+    assert_eq!(retained["original_keys"], json!(35));
     let original_key=diesel::sql_query("SELECT jsonb_build_object('key',public_key_base64url,'history',issuer_history) AS value FROM call_participant_issuer_sources WHERE source_commit_id=$1")
         .bind::<Text,_>(joined.authority_commit.commit.commit_id.as_str()).get_result::<ValueRow>(&mut *conn).await.unwrap().value;
     assert_eq!(
@@ -1029,7 +1261,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     );
     // A new accepted leg is usable after leave, until the accepted lifecycle
     // becomes terminal. This isolates the terminal gate from the missing leg.
-    let joined_again = join(&left.authority_commit, 39);
+    let joined_again = join(&left.authority_commit, 39, 39).await;
     uow.commit_event(joined_again.clone()).await.unwrap();
     let active = store
         .call_current_cut(&realm_id, &call_id, &founder)

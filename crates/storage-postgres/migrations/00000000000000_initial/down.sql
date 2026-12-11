@@ -76,6 +76,7 @@ DROP TABLE IF EXISTS agent_action_approval_current_states;
 DROP TABLE IF EXISTS public.applet_widget_tokens;
 DROP TABLE IF EXISTS call_state_current_states;
 DROP TABLE IF EXISTS call_component_current_states;
+DROP TABLE IF EXISTS call_media_stop_intents;
 DROP TABLE IF EXISTS call_voluntary_join_nonces;
 DROP TABLE IF EXISTS realm_media_service_current_states;
 DROP TABLE IF EXISTS public.applet_authoring_units;

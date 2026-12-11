@@ -477,8 +477,8 @@ async fn describe_advertises_tus_binding_and_limits_body() {
     assert!(tus_binding["extension_profile_required"].is_null());
     assert_eq!(tus_binding["tus_version"], serde_json::json!(["1.0.0"]));
     assert_eq!(
-        describe["limits"]["resumable_upload_incomplete_ttl_seconds"],
-        86_400
+        describe["limits"]["resumable_upload_incomplete_ttl_ms"],
+        86_400_000
     );
     assert_eq!(
         describe["limits"]["resumable_upload_max_bytes"],

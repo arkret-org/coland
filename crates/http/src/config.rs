@@ -576,7 +576,7 @@ pub struct AppConfig {
     /// Resumable (tus) blob upload — maximum lifetime of an incomplete
     /// upload part, in seconds. Expired parts are garbage-collected and
     /// never produce a referencable `blob_ref`. Advertised in
-    /// `describe.limits.resumable_upload_incomplete_ttl_seconds`.
+    /// `describe.limits.resumable_upload_incomplete_ttl_ms` in milliseconds.
     /// Env: `COLAND_RESUMABLE_UPLOAD_TTL_SECS` (default 86_400 = 24h).
     pub resumable_upload_incomplete_ttl_seconds: u64,
     /// Deployment trust domain id, used to bind peer authorization and

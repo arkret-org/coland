@@ -54,11 +54,18 @@ fn assert_blob_download_contract(root: &Value) {
     let blob_path = &root["paths"]["/_arkret/self/blob/get"];
     let get = blob_path["get"]["responses"].as_object().unwrap();
     assert!(get["200"]["content"]["application/octet-stream"].is_object());
+    assert!(get["206"]["content"]["application/octet-stream"].is_object());
+    assert_eq!(get["206"]["headers"]["Content-Range"]["required"], true);
     assert!(get["404"]["content"]["application/problem+json"].is_object());
-    for status in ["307", "308"] {
-        assert_eq!(get[status]["headers"]["Location"]["required"], true);
-    }
     let head = blob_path["head"]["responses"].as_object().unwrap();
+    for responses in [get, head] {
+        assert!(responses.keys().all(|status| !status.starts_with('3')));
+        assert!(
+            responses
+                .values()
+                .all(|response| response["headers"].get("Location").is_none())
+        );
+    }
     assert!(
         head.values()
             .all(|response| response.get("content").is_none())
@@ -165,9 +172,9 @@ fn assert_required_migrated_operations(root: &Value) {
     let operation_ids = operation_ids(root);
     for expected in [
         "org.arkret.coland.system.health",
-        "ak.server.read.describe",
-        "ak.self.realm_state_snapshot.read.manifest_head",
-        "ak.self.blob.command.presign",
+        "ak.server.read.describe.v1",
+        "ak.self.realm_state_snapshot.read.manifest_head.v1",
+        "ak.self.blob.command.presign.v1",
         "org.arkret.coland.interop.mimi.protocol_directory",
         "org.arkret.coland.well_known.arkret",
     ] {
@@ -182,7 +189,7 @@ fn assert_event_read_query_bindings(root: &Value) {
     {
         let (path, operation_id) = (
             "/_arkret/peer/mls/group-state-material",
-            "ak.peer.mls.read.group_state_material",
+            "ak.peer.mls.read.group_state_material.v1",
         );
         let operation = &root["paths"][path]["post"];
         assert_eq!(operation["operationId"], operation_id);

@@ -1114,8 +1114,8 @@ mod tests {
             .expect("service description advertisement must remain transport-closed");
         assert!(value.get("privacy_derivation").is_none());
         assert_eq!(
-            value["limits"]["resumable_upload_incomplete_ttl_seconds"],
-            json!(86_400)
+            value["limits"]["resumable_upload_incomplete_ttl_ms"],
+            json!(86_400_000)
         );
         assert_eq!(
             value["limits"]["resumable_upload_max_bytes"],

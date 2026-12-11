@@ -1184,7 +1184,7 @@ async fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
 }
 
 /// Background sweeper for expired incomplete resumable upload parts.
-/// Honors `describe.limits.resumable_upload_incomplete_ttl_seconds`:
+/// Honors the lifetime advertised as `describe.limits.resumable_upload_incomplete_ttl_ms`:
 /// staging files whose mtime is older than the TTL are removed and never
 /// produce a referencable `blob_ref` (spec §2.1 expiration/GC rule).
 pub fn spawn_resumable_upload_ttl_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {

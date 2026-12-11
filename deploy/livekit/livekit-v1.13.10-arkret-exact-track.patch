@@ -1,0 +1,248 @@
+diff --git a/pkg/rtc/arkrettrack.go b/pkg/rtc/arkrettrack.go
+new file mode 100644
+index 0000000..66bd463
+--- /dev/null
++++ b/pkg/rtc/arkrettrack.go
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package rtc
++
++import "github.com/livekit/protocol/livekit"
++
++// ArkretTrackControl checks the exact live publication or closes it without
++// exposing a reversible remote mute. The caller already resolved this exact
++// ParticipantImpl in the room that owns it.
++func (p *ParticipantImpl) ArkretTrackControl(id livekit.TrackID, source livekit.TrackSource, stop bool) bool {
++	p.pendingTracksLock.Lock()
++	if prior, stopped := p.arkretStoppedTracks[id]; stopped {
++		p.pendingTracksLock.Unlock()
++		return stop && prior == source && p.GetPublishedTrack(id) == nil
++	}
++	track := p.GetPublishedTrack(id)
++	if track == nil || track.Source() != source || p.IsClosed() {
++		p.pendingTracksLock.Unlock()
++		return false
++	}
++	if stop {
++		if p.arkretStoppedTracks == nil {
++			p.arkretStoppedTracks = make(map[livekit.TrackID]livekit.TrackSource)
++			p.arkretStoppedCids = make(map[string]struct{})
++		}
++		p.arkretStoppedTracks[id] = source
++		for _, codec := range track.ToProto().Codecs {
++			for _, cid := range []string{codec.Cid, codec.SdpCid} {
++				if cid != "" {
++					p.arkretStoppedCids[cid] = struct{}{}
++				}
++			}
++		}
++		p.releasePendingTrackLocked(id)
++		delete(p.pendingPublishingTracks, id)
++	}
++	p.pendingTracksLock.Unlock()
++	if stop {
++		p.removePublishedTrack(track)
++		return p.GetPublishedTrack(id) == nil
++	}
++	return true
++}
++
++func (p *ParticipantImpl) arkretStoppedTrack(id livekit.TrackID) bool {
++	p.pendingTracksLock.RLock()
++	defer p.pendingTracksLock.RUnlock()
++	_, stopped := p.arkretStoppedTracks[id]
++	return stopped
++}
++
++// Preserve the healthy tracks on signal resume. An old client view of a
++// retired publication must never force a full reconnect and republish it.
++func (p *ParticipantImpl) arkretAcknowledgeStoppedTrack(id livekit.TrackID) bool {
++	if !p.arkretStoppedTrack(id) {
++		return false
++	}
++	if p.ProtocolVersion().SupportsUnpublish() {
++		p.sendTrackUnpublished(id)
++	} else {
++		p.sendTrackMuted(id, true)
++	}
++	return true
++}
+diff --git a/pkg/rtc/participant.go b/pkg/rtc/participant.go
+index b0bc076..d52ee5c 100644
+--- a/pkg/rtc/participant.go
++++ b/pkg/rtc/participant.go
+@@ -300,7 +300,9 @@ type ParticipantImpl struct {
+ 	// client ids (signal, codec and SDP) of each pending track released without media, so that
+ 	// media or an offer for them is dropped instead of being matched by type to another pending
+ 	// track, bounded to cMaxReleasedTracks, oldest out first
+-	releasedTrackCids [][]string
++	releasedTrackCids   [][]string
++	arkretStoppedTracks map[livekit.TrackID]livekit.TrackSource // guarded by pendingTracksLock
++	arkretStoppedCids   map[string]struct{}                     // guarded by pendingTracksLock
+ 
+ 	// supported codecs
+ 	enabledPublishCodecs   []*livekit.Codec
+@@ -3071,6 +3073,16 @@ func (p *ParticipantImpl) clearReleasedTrackCidsLocked(req *livekit.AddTrackRequ
+ 
+ func (p *ParticipantImpl) addPendingTrack(req *livekit.AddTrackRequest) *livekit.TrackInfo {
+ 	p.pendingTracksLock.Lock()
++	_, stoppedSID := p.arkretStoppedTracks[livekit.TrackID(req.Sid)]
++	_, stoppedCID := p.arkretStoppedCids[req.Cid]
++	if stoppedSID || stoppedCID {
++		p.pendingTracksLock.Unlock()
++		p.sendRequestResponse(&livekit.RequestResponse{
++			Reason:  livekit.RequestResponse_NOT_ALLOWED,
++			Request: &livekit.RequestResponse_AddTrack{AddTrack: proto.CloneOf(req)},
++		})
++		return nil
++	}
+ 	if req.Sid != "" {
+ 		track := p.GetPublishedTrack(livekit.TrackID(req.Sid))
+ 		if track == nil {
+@@ -3439,6 +3451,10 @@ func (p *ParticipantImpl) mediaTrackReceived(
+ 	rtpReceiver *webrtc.RTPReceiver,
+ ) (*MediaTrack, bool, bool, buffer.VideoLayersRid) {
+ 	p.pendingTracksLock.Lock()
++	if _, stopped := p.arkretStoppedCids[track.ID()]; stopped {
++		p.pendingTracksLock.Unlock()
++		return nil, false, false, buffer.VideoLayersRid{}
++	}
+ 
+ 	mid := p.TransportManager.GetPublisherMid(rtpReceiver)
+ 	p.pubLogger.Debugw(
+@@ -3470,6 +3486,12 @@ func (p *ParticipantImpl) mediaTrackReceived(
+ 		pubTime     time.Duration
+ 	)
+ 	mt, ok := p.getPublishedTrackBySdpCid(track.ID()).(*MediaTrack)
++	if ok {
++		if _, stopped := p.arkretStoppedTracks[mt.ID()]; stopped {
++			p.pendingTracksLock.Unlock()
++			return nil, false, false, buffer.VideoLayersRid{}
++		}
++	}
+ 	if !ok {
+ 		if p.isReleasedTrackCidLocked(track.ID()) {
+ 			p.pendingTracksLock.Unlock()
+@@ -3486,6 +3508,12 @@ func (p *ParticipantImpl) mediaTrackReceived(
+ 			ti        *livekit.TrackInfo
+ 		)
+ 		signalCid, ti, ridsFromSdp, isMigrated, createdAt = p.getPendingTrack(track.ID(), ToProtoTrackKind(track.Kind()), true)
++		if ti != nil {
++			if _, stopped := p.arkretStoppedTracks[livekit.TrackID(ti.Sid)]; stopped {
++				p.pendingTracksLock.Unlock()
++				return nil, false, false, ridsFromSdp
++			}
++		}
+ 		if ti == nil {
+ 			p.pendingRemoteTracks = append(
+ 				p.pendingRemoteTracks,
+diff --git a/pkg/rtc/room.go b/pkg/rtc/room.go
+index 800d17e..061da28 100644
+--- a/pkg/rtc/room.go
++++ b/pkg/rtc/room.go
+@@ -635,6 +635,9 @@ func (r *Room) onSyncState(participant types.LocalParticipant, state *livekit.Sy
+ 			shouldReconnect = true
+ 			break
+ 		}
++		if local, ok := participant.(*ParticipantImpl); ok && local.arkretAcknowledgeStoppedTrack(livekit.TrackID(ti.Sid)) {
++			continue
++		}
+ 
+ 		found := false
+ 		for _, existingPubTrack := range existingPubTracks {
+diff --git a/pkg/service/arkrettrack.go b/pkg/service/arkrettrack.go
+new file mode 100644
+index 0000000..eae4f44
+--- /dev/null
++++ b/pkg/service/arkrettrack.go
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package service
++
++import (
++	"crypto/subtle"
++	"encoding/json"
++	"io"
++	"net/http"
++	"strings"
++
++	"github.com/livekit/protocol/livekit"
++
++	"github.com/livekit/livekit-server/pkg/rtc"
++)
++
++// The route is private to Coland and the room node of the pinned deployment.
++// LiveKit API credentials and participant tokens confer no rights on it.
++func (r *RoomManager) arkretExactTrack(w http.ResponseWriter, req *http.Request) {
++	if r.arkretAdmission == nil {
++		w.WriteHeader(http.StatusNotFound)
++		return
++	}
++	if subtle.ConstantTimeCompare([]byte(req.Header.Get("X-Arkret-Execution-Token")), []byte(r.arkretAdmission.token)) != 1 {
++		w.WriteHeader(http.StatusUnauthorized)
++		return
++	}
++	var body struct {
++		Room           livekit.RoomName            `json:"room"`
++		Identity       livekit.ParticipantIdentity `json:"identity"`
++		ParticipantSID livekit.ParticipantID       `json:"participant_sid"`
++		TrackSID       livekit.TrackID             `json:"track_sid"`
++		Source         string                      `json:"source"`
++		Operation      string                      `json:"operation"`
++	}
++	decoder := json.NewDecoder(http.MaxBytesReader(w, req.Body, 2048))
++	decoder.DisallowUnknownFields()
++	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF ||
++		!strings.HasPrefix(string(body.Room), arkretRoomPrefix) || body.Identity == "" ||
++		(body.Operation == "stop" && body.ParticipantSID == "") || body.TrackSID == "" ||
++		(body.Operation != "verify" && body.Operation != "stop") {
++		w.WriteHeader(http.StatusBadRequest)
++		return
++	}
++	var source livekit.TrackSource
++	switch body.Source {
++	case "audio":
++		source = livekit.TrackSource_MICROPHONE
++	case "screen_share":
++		source = livekit.TrackSource_SCREEN_SHARE
++	default:
++		w.WriteHeader(http.StatusBadRequest)
++		return
++	}
++	room := r.GetRoom(req.Context(), body.Room)
++	if room == nil {
++		w.WriteHeader(http.StatusNotFound)
++		return
++	}
++	participant, ok := room.GetParticipant(body.Identity).(*rtc.ParticipantImpl)
++	if !ok || (body.ParticipantSID != "" && participant.ID() != body.ParticipantSID) {
++		w.WriteHeader(http.StatusNotFound)
++		return
++	}
++	if !participant.ArkretTrackControl(body.TrackSID, source, body.Operation == "stop") {
++		w.WriteHeader(http.StatusConflict)
++		return
++	}
++	if body.Operation == "verify" && body.ParticipantSID == "" {
++		w.Header().Set("Content-Type", "application/json")
++		_ = json.NewEncoder(w).Encode(struct {
++			ParticipantSID livekit.ParticipantID `json:"participant_sid"`
++		}{participant.ID()})
++		return
++	}
++	w.WriteHeader(http.StatusNoContent)
++}
+diff --git a/pkg/service/server.go b/pkg/service/server.go
+index 421ed58..90de1f1 100644
+--- a/pkg/service/server.go
++++ b/pkg/service/server.go
+@@ -131,6 +131,7 @@ func NewLivekitServer(conf *config.Config,
+ 	xtwirp.RegisterServer(mux, sipServer)
+ 	rtcService.SetupRoutes(mux)
+ 	whipService.SetupRoutes(mux)
++	mux.HandleFunc("POST /_arkret_media/exact_track", s.roomManager.arkretExactTrack)
+ 	mux.Handle("/agent", agentWSService)
+ 	mux.HandleFunc("/", s.defaultHandler)
+ 

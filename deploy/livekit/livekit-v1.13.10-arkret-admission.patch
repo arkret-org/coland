@@ -1,0 +1,211 @@
+diff --git a/pkg/service/arkretadmission.go b/pkg/service/arkretadmission.go
+new file mode 100644
+index 0000000..c114da0
+--- /dev/null
++++ b/pkg/service/arkretadmission.go
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package service
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"net"
++	"net/http"
++	"net/url"
++	"strings"
++	"time"
++
++	"github.com/livekit/protocol/auth"
++	"github.com/livekit/protocol/livekit"
++
++	"github.com/livekit/livekit-server/pkg/rtc"
++	"github.com/livekit/livekit-server/pkg/rtc/types"
++)
++
++const (
++	arkretRoomPrefix        = "ak_call_"
++	arkretAdmissionInterval = time.Second
++	arkretAdmissionDeadline = time.Second
++)
++
++var errArkretAdmissionDenied = errors.New("Arkret media admission unavailable or denied")
++
++type arkretAdmission struct {
++	endpoint string
++	token    string
++	client   *http.Client
++}
++
++func newArkretAdmission(endpoint, token string) (*arkretAdmission, error) {
++	if endpoint == "" && token == "" {
++		return nil, nil
++	}
++	u, err := url.Parse(endpoint)
++	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
++		return nil, errors.New("invalid ARKRET_MEDIA_ADMISSION_URL or ARKRET_MEDIA_ADMISSION_TOKEN")
++	}
++	ip := net.ParseIP(u.Hostname())
++	if u.Scheme != "https" && !(u.Scheme == "http" && ip != nil && ip.IsLoopback()) {
++		return nil, errors.New("Arkret media admission URL requires HTTPS or a loopback address")
++	}
++	transport := http.DefaultTransport.(*http.Transport).Clone()
++	transport.Proxy = nil
++	return &arkretAdmission{
++		endpoint: u.String(),
++		token:    token,
++		client: &http.Client{
++			Transport: transport,
++			Timeout:   arkretAdmissionDeadline,
++			CheckRedirect: func(*http.Request, []*http.Request) error {
++				return http.ErrUseLastResponse
++			},
++		},
++	}, nil
++}
++
++func arkretAdmissionOperation(reconnect bool) string {
++	if reconnect {
++		return "resume"
++	}
++	return "join"
++}
++
++type arkretPublishMedia struct {
++	Audio  bool `json:"audio"`
++	Video  bool `json:"video"`
++	Screen bool `json:"screen"`
++}
++
++func (a *arkretAdmission) permits(ctx context.Context, room livekit.RoomName, identity livekit.ParticipantIdentity, operation string, grants *auth.ClaimGrants) bool {
++	if a == nil || grants == nil || grants.Video == nil {
++		return false
++	}
++	video := grants.Video
++	if video.GetCanPublish() {
++		if len(video.CanPublishSources) == 0 {
++			return false
++		}
++		for _, source := range video.CanPublishSources {
++			switch source {
++			case "microphone", "camera", "screen_share":
++			default:
++				return false
++			}
++		}
++	}
++	request := struct {
++		Room      livekit.RoomName            `json:"room"`
++		Identity  livekit.ParticipantIdentity `json:"identity"`
++		Operation string                      `json:"operation"`
++		Media     arkretPublishMedia          `json:"media"`
++	}{room, identity, operation, arkretPublishMedia{
++		Audio:  video.GetCanPublishSource(livekit.TrackSource_MICROPHONE),
++		Video:  video.GetCanPublishSource(livekit.TrackSource_CAMERA),
++		Screen: video.GetCanPublishSource(livekit.TrackSource_SCREEN_SHARE),
++	}}
++	body, err := json.Marshal(request)
++	if err != nil {
++		return false
++	}
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, bytes.NewReader(body))
++	if err != nil {
++		return false
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Authorization", "Bearer "+a.token)
++	resp, err := a.client.Do(req)
++	if err != nil {
++		return false
++	}
++	defer resp.Body.Close()
++	return resp.StatusCode == http.StatusNoContent
++}
++
++func (a *arkretAdmission) watch(room *rtc.Room, participant types.LocalParticipant) {
++	ticker := time.NewTicker(arkretAdmissionInterval)
++	defer ticker.Stop()
++	for range ticker.C {
++		if participant.IsClosed() {
++			return
++		}
++		if !a.permits(context.Background(), room.Name(), participant.Identity(), "active", participant.ClaimGrants()) {
++			// A late refusal belongs to this connection, never the next SID.
++			room.RemoveParticipant(participant.Identity(), participant.ID(), types.ParticipantCloseReasonServiceRequestRemoveParticipant)
++			return
++		}
++	}
++}
+diff --git a/pkg/service/roommanager.go b/pkg/service/roommanager.go
+index 7b38c82..a5d0325 100644
+--- a/pkg/service/roommanager.go
++++ b/pkg/service/roommanager.go
+@@ -25,6 +25,7 @@ import (
+ 	"os"
+ 	"slices"
+ 	"strconv"
++	"strings"
+ 	"sync"
+ 	"time"
+ 
+@@ -73,6 +74,7 @@ type iceConfigCacheKey struct {
+ type RoomManager struct {
+ 	lock sync.RWMutex
+ 
++	arkretAdmission   *arkretAdmission
+ 	config            *config.Config
+ 	rtcConfig         *rtc.WebRTCConfig
+ 	serverInfo        *livekit.ServerInfo
+@@ -123,12 +125,17 @@ func NewLocalRoomManager(
+ 	bus psrpc.MessageBus,
+ 	forwardStats *sfu.ForwardStats,
+ ) (*RoomManager, error) {
++	admission, err := newArkretAdmission(os.Getenv("ARKRET_MEDIA_ADMISSION_URL"), os.Getenv("ARKRET_MEDIA_ADMISSION_TOKEN"))
++	if err != nil {
++		return nil, err
++	}
+ 	rtcConf, err := rtc.NewWebRTCConfig(conf)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
+ 	r := &RoomManager{
++		arkretAdmission:   admission,
+ 		config:            conf,
+ 		rtcConfig:         rtcConf,
+ 		currentNode:       currentNode,
+@@ -303,6 +310,21 @@ func (r *RoomManager) StartSession(
+ 	}
+ 
+ 	createRoom := pi.CreateRoom
++	roomName := livekit.RoomName(createRoom.GetName())
++	arkretRoom := pi.Identity != "" && strings.HasPrefix(string(roomName), arkretRoomPrefix)
++	if arkretRoom {
++		currentRoom := r.GetRoom(ctx, roomName)
++		var current types.LocalParticipant
++		if currentRoom != nil {
++			current = currentRoom.GetParticipant(pi.Identity)
++		}
++		if !r.arkretAdmission.permits(ctx, roomName, pi.Identity, arkretAdmissionOperation(pi.Reconnect), pi.Grants) {
++			if current != nil {
++				currentRoom.RemoveParticipant(current.Identity(), current.ID(), types.ParticipantCloseReasonServiceRequestRemoveParticipant)
++			}
++			return errArkretAdmissionDenied
++		}
++	}
+ 	room, err := r.getOrCreateRoom(ctx, createRoom)
+ 	if err != nil {
+ 		if pi.Identity != "" {
+@@ -639,6 +661,9 @@ func (r *RoomManager) StartSession(
+ 		participant.HandleOffer(pi.PublisherOffer)
+ 	}
+ 
++	if arkretRoom {
++		go r.arkretAdmission.watch(room, participant)
++	}
+ 	go r.rtcSessionWorker(room, participant, requestSource)
+ 	return nil
+ }

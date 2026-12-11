@@ -1,5 +1,6 @@
 use arkret_models_collaboration::events_payloads::call::{
     CallCaptureFailureReasonCode, CallLifecycleState, CallStatePayload, CallStateTransition,
+    CallTimeoutBasis,
 };
 use arkret_wire::{
     ActorId, AuthoredEvent, DidUrl, Event, EventAdmissionSubmission, EventId, EventKind, ScopeRef,
@@ -45,6 +46,7 @@ async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {
             CallLifecycleState::Failed,
             Some(CallCaptureFailureReasonCode::new("media_negotiation_timeout").map_err(schema)?),
         ),
+        CallLifecycleState::Active => (CallLifecycleState::Ended, None),
         _ => return Err(schema("Call does not have a supported lifecycle deadline")),
     };
     let body = CallStatePayload {
@@ -53,6 +55,11 @@ async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {
             from: basis.from,
             to,
             failure_reason_code,
+            timeout_basis: Some(CallTimeoutBasis {
+                expected_commit_id: basis.source_commit.clone(),
+                governance_generation: basis.generation,
+                expected_roster_commit_id: basis.roster_commit.clone(),
+            }),
         }),
         focus: None,
         recording_transition: None,

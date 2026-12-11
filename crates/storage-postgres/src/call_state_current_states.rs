@@ -248,6 +248,13 @@ async fn commit_in_connection_inner(
             "capability_denied: Call creator lacks exact scope membership".to_owned(),
         ));
     }
+    if payload.initial_state == CallLifecycleState::Scheduled {
+        // Until the Calendar cut, disclosure boundary, and canonical
+        // occurrence are wired, do not accept signed-but-unverified intent.
+        return Err(PersistenceError::Conflict(
+            "unsupported_feature: the installed Call executor cannot verify a Calendar schedule source".to_owned(),
+        ));
+    }
     let call_id = CallId::from_event_id(&event.event_id);
     let value = serde_json::to_value(CallStateCurrentValue {
         from: None,
@@ -721,6 +728,15 @@ async fn commit_state(
     )
     .map_err(PersistenceError::database)?;
     payload.validate().map_err(invalid)?;
+    if payload
+        .state_transition
+        .as_ref()
+        .is_some_and(|transition| transition.timeout_basis.is_some())
+    {
+        return Err(invalid(
+            "Call timeout requires the native governance submission path",
+        ));
+    }
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event.realm_id).await?;
     let cut =
         crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
@@ -939,6 +955,18 @@ async fn commit_state(
                 device_id,
                 expected_commit_id,
             } => {
+                let producer = event
+                    .account_device_producer()
+                    .map_err(PersistenceError::database)?
+                    .ok_or_else(|| invalid("Call leave requires the authenticated leg device"))?;
+                if event.actor_id != *actor_id
+                    || actor_id.as_account_id() != Some(&producer.account_id)
+                    || producer.device_id.as_str() != device_id
+                {
+                    return Err(conflict(
+                        "Call leave producer differs from the accepted leg",
+                    ));
+                }
                 if !current
                     .participants
                     .iter()
@@ -995,7 +1023,7 @@ async fn write_lifecycle(
     sql_query("UPDATE call_state_current_states SET current_commit_id=$3,current_stream_position=$4,value=$5,updated_at=$6 WHERE realm_id=$1 AND call_id=$2")
         .bind::<Text,_>(commit.realm_id.as_str()).bind::<Text,_>(call.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64)
-        .bind::<Jsonb,_>(serde_json::to_value(transition).map_err(PersistenceError::database)?)
+        .bind::<Jsonb,_>(serde_json::to_value(CallStateCurrentValue::from(transition)).map_err(PersistenceError::database)?)
         .bind::<Timestamptz,_>(commit.committed_at).execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
 }

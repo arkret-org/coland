@@ -495,12 +495,11 @@ async fn upsert_call_genesis(
                 if payload.call_id != *call {
                     return Err(malformed("Call transition identity differs"));
                 }
-                serde_json::to_value(
-                    payload
-                        .state_transition
-                        .ok_or_else(|| malformed("Call lifecycle transition absent"))?,
-                )
-                .map_err(malformed)?
+                let transition = payload
+                    .state_transition
+                    .as_ref()
+                    .ok_or_else(|| malformed("Call lifecycle transition absent"))?;
+                serde_json::to_value(CallStateCurrentValue::from(transition)).map_err(malformed)?
             }
             _ => return Err(malformed("Call lifecycle source kind differs")),
         };
@@ -1454,7 +1453,9 @@ pub(crate) async fn advance_in_connection(
                     &body.call_id,
                     &commit.stream_ref,
                     &row,
-                    &serde_json::to_value(transition).map_err(malformed)?,
+                    &serde_json::to_value(
+                        arkret_models_collaboration::events_payloads::call::CallStateCurrentValue::from(transition),
+                    ).map_err(malformed)?,
                 )
                 .await?;
             }

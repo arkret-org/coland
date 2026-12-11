@@ -1027,6 +1027,22 @@ fn producer_fact_outcome(
         }
         Fact::AccountDevice(fact) => Ok(human_fact_outcome(fact, commit)),
         Fact::Service(fact) => Ok(service_fact_outcome(fact, commit)),
+        Fact::CallService(fact) => Ok(SignerKeyResolution::HistoricalCallServiceResolved {
+            selector: SignerKeyQuerySelector::HistoricalEvent {
+                sender: HistoricalSignerKeyQuerySender::Service {
+                    actor: fact.actor.clone(),
+                    verification_method: fact.verification_method.clone(),
+                    committed_event_ref: arkret_wire::CommittedEventRef {
+                        event_id: fact.event_id.clone(),
+                        commit_id: commit.commit_id.clone(),
+                        stream_ref: commit.stream_ref.clone(),
+                        stream_position: commit.stream_position,
+                    },
+                },
+            },
+            key: fact.key.clone(),
+            accepted_at: fact.accepted_at,
+        }),
         Fact::RealmDevice(fact) => Ok(SignerKeyResolution::HistoricalRealmDeviceResolved {
             selector: SignerKeyQuerySelector::HistoricalRealmDevice {
                 sender_kind: arkret_models_identity::RealmDeviceSignerKind::RealmDevice,
@@ -1333,6 +1349,21 @@ pub(crate) async fn read_in_connection(
     }
     if matches!(
         &outcome,
+        SignerKeyResolution::HistoricalCallServiceResolved { .. }
+    ) {
+        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        let Some(fact @ HistoricalProducerSignerFact::CallService(_)) =
+            producer_source_for_commit_in_connection(conn, &event, &commit).await?
+        else {
+            return Ok(None);
+        };
+        validate_producer_fact_binding(&event, &commit, Some(&fact))?;
+        if outcome != producer_fact_outcome(&fact, &commit)? {
+            return Ok(None);
+        }
+    }
+    if matches!(
+        &outcome,
         SignerKeyResolution::HistoricalServiceResolved { .. }
     ) {
         let fact = producer_source_for_commit_in_connection(conn, &event, &commit).await?;
@@ -1355,6 +1386,7 @@ pub(crate) async fn read_in_connection(
                 | SignerKeyResolution::CompensationDeviceResolved { .. }
                 | SignerKeyResolution::CompensationStationResolved { .. }
                 | SignerKeyResolution::HistoricalServiceResolved { .. }
+                | SignerKeyResolution::HistoricalCallServiceResolved { .. }
                 | SignerKeyResolution::HistoricalRealmDeviceResolved { .. }
         );
     historical_fact_diagnostic(
@@ -1811,7 +1843,7 @@ pub(crate) async fn retain_prepared_producer_in_connection(
         arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
             fact,
         ) if !matches!(commit.stream_ref, arkret_wire::CommitStreamRef::RealmControl { .. }) => retain_prepared_service_in_connection(conn, event, commit, fact).await,
-        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
+        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?).await?;
             let written = sql_query("UPDATE agent_producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")

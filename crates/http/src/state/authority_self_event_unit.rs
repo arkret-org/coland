@@ -623,6 +623,26 @@ async fn prepare_self_event_unit(
                     .prepare_service_signer_fact(event, guard, committed_at)
                     .await?,
             ),
+            AdmittedProducer::Local(guard) if matches!(guard.as_ref(), SelfProducerCommitGuard::CallDeadline(_)) => {
+                let SelfProducerCommitGuard::CallDeadline(source) = guard.as_ref() else { unreachable!() };
+                use arkret_models_collaboration::authority_commit::{
+                    CallServiceHistoricalSignerFact, CallServiceHistoricalSignerFactKind, HistoricalProducerSignerFact,
+                };
+                Some(HistoricalProducerSignerFact::CallService(CallServiceHistoricalSignerFact {
+                    kind: CallServiceHistoricalSignerFactKind::CallService,
+                    event_id: event.event_id.clone(),
+                    actor: event.actual_signer().clone(),
+                    verification_method: source.method.clone(),
+                    key: arkret_models_identity::CallServiceHistoricalSigningKey {
+                        public_key_base64url: arkret_wire::Base64UrlString::new(
+                            arkret_canonical::base64url_encode(source.public_key),
+                        ).map_err(|error| ServiceError::Internal(error.to_string()))?,
+                        governance_generation: source.basis.generation,
+                        media_assignment_ref: None,
+                    },
+                    accepted_at: arkret_canonical::normalize_timestamp_canonical(committed_at),
+                }))
+            }
             AdmittedProducer::Local(guard) if matches!(guard.as_ref(), SelfProducerCommitGuard::AppletManagedDevice(_)) => Some(
                 arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(
                     state.authority_commits().prepare_realm_device_signer_fact(event, committed_at).await?

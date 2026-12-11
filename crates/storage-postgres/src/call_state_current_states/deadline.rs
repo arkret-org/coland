@@ -3,24 +3,36 @@ use coland_storage::{CallDeadline, CallDeadlineProducer};
 
 use super::*;
 
-// The original lifecycle Event supplies the anchor. Neither the current
+// The original accepted Commit supplies the anchor. Neither the current
 // projection's modification time nor the new governor's tenure can reset it.
 const DEADLINES: &str = "
     SELECT s.realm_id,s.call_id,s.current_commit_id,a.generation,
            s.value->>'to' AS lifecycle,
-           (e.envelope->>'created_at')::timestamptz
-             + CASE s.value->>'to' WHEN 'ringing' THEN interval '60 seconds'
-                                  WHEN 'connecting' THEN interval '120 seconds' END AS expires_at
+           CASE WHEN s.value->>'to'='active' THEN r.current_commit_id END AS roster_commit_id,
+           CASE s.value->>'to'
+             WHEN 'ringing' THEN c.committed_at + interval '60 seconds'
+             WHEN 'connecting' THEN c.committed_at + interval '120 seconds'
+             WHEN 'active' THEN rc.committed_at + interval '120 seconds'
+           END AS expires_at
     FROM call_state_current_states s
     JOIN realm_authorities a ON a.realm_id=s.realm_id
     JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id
         AND c.stream_ref=s.source_stream_ref AND c.stream_position=s.current_stream_position
     JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-    LEFT JOIN call_component_current_states f ON f.realm_id=s.realm_id AND f.call_id=s.call_id
-        AND f.source_stream_ref=s.source_stream_ref
-        AND f.selector=jsonb_build_object('kind','call_focus','call_id',s.call_id)
-    LEFT JOIN realm_media_service_current_states m ON m.realm_id=s.realm_id
-    WHERE a.service_id=$1 AND s.value->>'to' IN ('ringing','connecting')
+    LEFT JOIN call_component_current_states r ON r.realm_id=s.realm_id AND r.call_id=s.call_id
+        AND r.source_stream_ref=s.source_stream_ref
+        AND r.selector=jsonb_build_object('kind','call_roster','call_id',s.call_id)
+    LEFT JOIN realm_commits rc ON rc.commit_id=r.current_commit_id AND rc.realm_id=r.realm_id
+        AND rc.stream_ref=r.source_stream_ref AND rc.stream_position=r.current_stream_position
+    LEFT JOIN canonical_events re ON re.pk=rc.event_pk AND re.state='committed'
+    WHERE a.service_id=$1 AND (
+        s.value->>'to' IN ('ringing','connecting')
+        OR (s.value->>'to'='active' AND r.value->'entries'='[]'::jsonb
+            AND re.kind='ak.call.state' AND re.envelope#>>'{payload,call_id}'=s.call_id
+            AND re.envelope#>'{payload,roster_delta}'=r.value#>'{last_source,value}'
+            AND r.value#>>'{last_source,value,operation}'='leave'
+            AND rc.commit_id=r.value#>>'{last_source,source_commit,commit_id}'))
+
       AND NOT EXISTS(SELECT 1 FROM realm_bootstrap_current_states lifecycle WHERE lifecycle.realm_id=a.realm_id
         AND (lifecycle.state_family='realm_tombstone'
             OR lifecycle.state_family='realm_archive' AND lifecycle.value->>'archived'='true'
@@ -29,9 +41,6 @@ const DEADLINES: &str = "
         JOIN canonical_events change_event ON change_event.pk=change_commit.event_pk
         WHERE change_commit.realm_id=a.realm_id AND change_commit.governance_generation=a.generation
           AND change_event.kind='ak.realm.governance_station.change')
-      AND (f.value->>'session_focus' IS NULL OR
-        (m.value->>'service_id'=$1 AND EXISTS(SELECT 1 FROM jsonb_array_elements(m.value->'foci') focus
-           WHERE focus->>'focus_id'=f.value->>'session_focus')))
       AND (e.kind='ak.call.create' AND e.envelope->>'event_id'=s.create_event_id
              AND e.envelope#>>'{payload,initial_state}'=s.value->>'to'
         OR e.kind='ak.call.state' AND e.envelope#>>'{payload,call_id}'=s.call_id
@@ -46,6 +55,8 @@ struct DeadlineRow {
     call_id: String,
     #[diesel(sql_type=Text)]
     current_commit_id: String,
+    #[diesel(sql_type=diesel::sql_types::Nullable<Text>)]
+    roster_commit_id: Option<String>,
     #[diesel(sql_type=BigInt)]
     generation: i64,
     #[diesel(sql_type=Text)]
@@ -62,6 +73,11 @@ impl DeadlineRow {
             source_commit: self
                 .current_commit_id
                 .parse()
+                .map_err(PersistenceError::database)?,
+            roster_commit: self
+                .roster_commit_id
+                .map(|value| value.parse())
+                .transpose()
                 .map_err(PersistenceError::database)?,
             generation: u64::try_from(self.generation).map_err(PersistenceError::database)?,
             from: serde_json::from_value(serde_json::Value::String(self.lifecycle))
@@ -145,6 +161,11 @@ pub(super) async fn commit(
     };
     if payload.call_id != basis.call_id
         || transition.from != basis.from
+        || transition.timeout_basis.as_ref().is_none_or(|signed| {
+            signed.expected_commit_id != basis.source_commit
+                || signed.governance_generation != basis.generation
+                || signed.expected_roster_commit_id != basis.roster_commit
+        })
         || !matches!(
             (
                 transition.from,
@@ -162,7 +183,7 @@ pub(super) async fn commit(
                 CallLifecycleState::Connecting,
                 CallLifecycleState::Failed,
                 Some("media_negotiation_timeout")
-            )
+            ) | (CallLifecycleState::Active, CallLifecycleState::Ended, None)
         )
     {
         return Err(invalid(

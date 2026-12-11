@@ -2840,7 +2840,7 @@ async fn commit_prepared_event_authority(
                 request.self_producer_guard.as_ref(),
             )
             .await?;
-        } else if let Some(fact @ (arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) = request.authority_commit.producer_signer_fact.as_ref() {
+        } else if let Some(fact @ (arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) = request.authority_commit.producer_signer_fact.as_ref() {
             crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
         } else {
             crate::agent_producer_signer_keys::retain_in_connection(
@@ -3868,6 +3868,33 @@ async fn commit_one_inner(
             )?;
             Some(fact)
         }
+    } else if let Some(coland_storage::SelfProducerCommitGuard::CallDeadline(source)) =
+        request.self_producer_guard.as_ref()
+    {
+        // A Station's native deadline is not an Account Device operation.
+        // Bind the immutable fact to that precise internal guard before checking
+        // the signature and then revalidating tenure and the due cut.
+        let commit = &request.authority_commit.commit;
+        let fact = request.authority_commit.producer_signer_fact.as_ref();
+        use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+        let public_key = arkret_canonical::base64url_encode(source.public_key);
+        if request.forwarded_agent_producer.is_some()
+            || request.applet_producer_guard.is_some()
+            || !matches!(fact, Some(HistoricalProducerSignerFact::CallService(fact))
+                if fact.actor == event.actor_id
+                    && fact.verification_method == source.method
+                    && fact.key.public_key_base64url.as_str() == public_key
+                    && fact.key.governance_generation == source.basis.generation
+                    && fact.key.media_assignment_ref.is_none()
+                    && fact.accepted_at == commit.committed_at)
+        {
+            return Err(PersistenceError::Conflict(
+                "Call deadline historical origin differs from its guarded Station producer".into(),
+            )
+            .into());
+        }
+        crate::agent_producer_signer_keys::validate_producer_fact_binding(event, commit, fact)?;
+        None
     } else {
         Box::pin(
             crate::agent_producer_signer_keys::validate_prepared_local_account_device_in_connection(

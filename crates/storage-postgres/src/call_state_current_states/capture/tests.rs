@@ -499,7 +499,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         );
     }
     assert!(
-        require_recording_service_producer(&mut conn, &ready, &commit, &opening, artifact)
+        require_ready_service_producer(&mut conn, &ready, &commit, &opening, &artifact.produced_by)
             .await
             .is_err(),
         "public ciphertext metadata is not a real Service producer fact"

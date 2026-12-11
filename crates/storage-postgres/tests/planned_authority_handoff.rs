@@ -222,6 +222,12 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
 
 #[test]
 fn handoff_freezes_writes_preserves_current_and_reads_old_snapshots() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "coland_http::state::authority_call_deadline=debug",
+        ))
+        .with_test_writer()
+        .try_init();
     std::thread::spawn(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -232,6 +238,142 @@ fn handoff_freezes_writes_preserves_current_and_reads_old_snapshots() {
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn call_empty_deadline_requires_a_committed_explicit_last_leave() {
+    std::thread::spawn(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(Box::pin(call_empty_deadline_scenario()));
+    })
+    .join()
+    .unwrap();
+}
+
+async fn call_empty_deadline_scenario() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let fixture_pool = pool.clone();
+    let fixture = tokio::spawn(async move {
+        std::sync::Arc::new(
+            Box::pin(HumanFixture::new(
+                &fixture_pool,
+                "did:web:call-empty-current.example".parse().unwrap(),
+            ))
+            .await,
+        )
+    })
+    .await
+    .unwrap();
+    let admitted_pool = pool.clone();
+    let admitted_fixture = fixture.clone();
+    tokio::spawn(async move {
+        Box::pin(admitted_fixture.admit(&admitted_pool)).await;
+    })
+    .await
+    .unwrap();
+
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let account = &fixture.pcr.history.account;
+    let actor = ActorId::account(account.clone());
+    let device = &fixture.pcr.history.founding_device_id;
+    let created = Box::pin(isolated_request(
+        &fixture,
+        &pool,
+        fixture.unit.transactions.last().unwrap(),
+        EventKind::CallCreate,
+        serde_json::json!({"initial_state":"connecting"}),
+    ))
+    .await;
+    Box::pin(isolated_commit(&pool, created.clone()))
+        .await
+        .unwrap();
+    let call = arkret_wire::CallId::from_event_id(&created.authority_commit.event.event_id);
+    let joined = Box::pin(isolated_request(
+        &fixture,
+        &pool,
+        &created.authority_commit,
+        EventKind::CallState,
+        serde_json::json!({
+            "call_id":call,
+            "roster_delta":{"operation":"join","participant":{"actor_id":actor,"device_id":device}},
+            "state_transition":{"from":"connecting","to":"active"}
+        }),
+    ))
+    .await;
+    Box::pin(isolated_commit(&pool, joined.clone()))
+        .await
+        .unwrap();
+    let now = joined.authority_commit.commit.committed_at;
+    let later = now + chrono::TimeDelta::minutes(10);
+    let issuer = &account.station_id;
+    assert!(
+        store
+            .due_call_deadlines(issuer, later)
+            .await
+            .unwrap()
+            .iter()
+            .all(|due| due.call_id != call)
+    );
+
+    let stale = Box::pin(isolated_request(
+        &fixture,
+        &pool,
+        &joined.authority_commit,
+        EventKind::CallState,
+        serde_json::json!({"call_id":call,"roster_delta":{"operation":"leave","actor_id":actor,
+            "device_id":device,"expected_commit_id":created.authority_commit.commit.commit_id}}),
+    ))
+    .await;
+    assert!(Box::pin(isolated_commit(&pool, stale)).await.is_err());
+    assert!(
+        store
+            .due_call_deadlines(issuer, later)
+            .await
+            .unwrap()
+            .iter()
+            .all(|due| due.call_id != call)
+    );
+
+    let left = Box::pin(isolated_request(
+        &fixture,
+        &pool,
+        &joined.authority_commit,
+        EventKind::CallState,
+        serde_json::json!({"call_id":call,"roster_delta":{"operation":"leave","actor_id":actor,
+            "device_id":device,"expected_commit_id":joined.authority_commit.commit.commit_id}}),
+    ))
+    .await;
+    Box::pin(isolated_commit(&pool, left.clone()))
+        .await
+        .unwrap();
+    let expected = left.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(120);
+    let early = expected - chrono::TimeDelta::milliseconds(1);
+    assert!(
+        store
+            .due_call_deadlines(issuer, early)
+            .await
+            .unwrap()
+            .iter()
+            .all(|due| due.call_id != call)
+    );
+    let due = store
+        .due_call_deadlines(issuer, expected)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|due| due.call_id == call)
+        .unwrap();
+    assert_eq!(due.source_commit, joined.authority_commit.commit.commit_id);
+    assert_eq!(
+        due.roster_commit,
+        Some(left.authority_commit.commit.commit_id)
+    );
+    assert_eq!(due.expires_at, expected);
 }
 
 async fn call_current_handoff_scenario() {
@@ -393,7 +535,7 @@ async fn call_current_handoff_scenario() {
         .unwrap();
     let ringing_id = arkret_wire::CallId::from_event_id(&ringing.authority_commit.event.event_id);
     let original_deadline =
-        ringing.authority_commit.event.created_at + chrono::TimeDelta::seconds(60);
+        ringing.authority_commit.commit.committed_at + chrono::TimeDelta::seconds(60);
     let original = store
         .due_call_deadlines(&fixture.pcr.history.account.station_id, original_deadline)
         .await
@@ -601,6 +743,7 @@ async fn call_current_handoff_scenario() {
     assert_eq!(
         resumed,
         coland_storage::CallDeadline {
+            roster_commit: None,
             generation: 1,
             ..original
         }
@@ -852,7 +995,12 @@ async fn call_current_handoff_scenario() {
                 service_id: next.clone(),
             },
             serde_json::json!({"call_id": ringing_id,
-                "state_transition": {"from":"ringing", "to":"missed"}}),
+            "state_transition": {"from":"ringing", "to":"missed",
+                "timeout_basis": {
+                    "expected_commit_id":resumed.source_commit,
+                    "governance_generation":resumed.generation.to_string()
+                }
+            }}),
             at,
         );
         device_authorization_history::sign_event(
@@ -879,13 +1027,33 @@ async fn call_current_handoff_scenario() {
         request
     };
     let mut premature = prepare_timeout(expiry(before_deadline));
+    use arkret_models_collaboration::authority_commit::{
+        CallServiceHistoricalSignerFact, CallServiceHistoricalSignerFactKind,
+        HistoricalProducerSignerFact,
+    };
+    let signer_fact = HistoricalProducerSignerFact::CallService(CallServiceHistoricalSignerFact {
+        kind: CallServiceHistoricalSignerFactKind::CallService,
+        event_id: premature.authority_commit.event.event_id.clone(),
+        actor: premature.authority_commit.event.actual_signer().clone(),
+        verification_method: method.clone(),
+        key: arkret_models_identity::CallServiceHistoricalSigningKey {
+            public_key_base64url: arkret_wire::Base64UrlString::new(
+                arkret_canonical::base64url_encode(successor_key.verifying_key().to_bytes()),
+            )
+            .unwrap(),
+            governance_generation: resumed.generation,
+            media_assignment_ref: None,
+        },
+        accepted_at: before_deadline,
+    });
     premature.authority_commit = application
-        .prepare_self_event_transaction(
+        .prepare_self_event_transaction_with_signer_fact(
             &premature.authority_commit.event,
             &next,
             method.clone(),
             &successor_key,
             before_deadline,
+            Some(&signer_fact),
         )
         .await
         .unwrap();
@@ -949,6 +1117,11 @@ async fn call_current_handoff_scenario() {
     );
     assert_eq!(accepted.event.kind, EventKind::CallState);
     assert!(accepted.event.created_at >= original_deadline);
+    assert_eq!(
+        accepted.event.payload["state_transition"]["timeout_basis"]["expected_commit_id"],
+        resumed.source_commit.as_str()
+    );
+    assert!(accepted.commit.producer_signer_fact_digest.is_some());
     assert_eq!(accepted.commit.governance_generation, 1);
     assert_eq!(
         accepted.commit.previous_commit_ref,

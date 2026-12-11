@@ -1,5 +1,6 @@
 //! Native capture admission. Result production never reopens capture permission.
-use arkret_wire::{CurrentSelector, EventId, RealmId};
+use arkret_models_collaboration::events_payloads::call::CallTranscriptArtifact;
+use arkret_wire::{BlobRef, CurrentSelector, EventId, GrantId, PolicyId, RealmId};
 use serde_json::{Value, json};
 
 use super::*;
@@ -288,6 +289,13 @@ pub(super) async fn start(
             arkret_wire::ReasonCode::RECORDING_DENIED,
         )));
     }
+    if payload.capture_kind == RecordingCaptureKind::Transcript
+        && media.transcription_supported != Some(true)
+    {
+        return Err(conflict(
+            "transcription_denied: current media binding does not permit transcription",
+        ));
+    }
     if current
         .focus
         .as_ref()
@@ -303,9 +311,7 @@ pub(super) async fn start(
         &payload.capture_metadata.retention,
         commit.committed_at,
     )?;
-    if payload.capture_kind == RecordingCaptureKind::Recording {
-        key_source::require_current(conn, event, commit, &payload).await?;
-    }
+    key_source::require_current(conn, event, commit, &payload).await?;
     let occupied = sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM call_component_current_states WHERE realm_id=$1 AND call_id=$2 AND selector->>'recording_id'=$3 FOR UPDATE")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.call_id.as_str()).bind::<Text,_>(payload.recording_id.as_str())
         .load::<Axis>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -364,8 +370,10 @@ pub(super) async fn transitions(
         .await?;
     }
     if let Some(transition) = &payload.transcript_transition {
-        crate::boxed_future(|| transition_transcript(conn, event, commit, payload, transition))
-            .await?;
+        crate::boxed_future(|| {
+            transition_transcript(conn, event, commit, payload, transition, current)
+        })
+        .await?;
     }
     Ok(())
 }
@@ -490,16 +498,15 @@ async fn transition_recording(
         .capture_metadata
         .as_ref()
         .ok_or_else(|| invalid("Recording result details are absent"))?;
-    retained_result(
-        &old.value,
-        details
-            .artifact
-            .as_ref()
-            .map(|artifact| &artifact.retention)
-            .or(details.retention.as_ref()),
-        commit.committed_at,
-    )?;
     if transition.to == CallRecordingState::Ready {
+        retained_result(
+            &old.value,
+            details
+                .artifact
+                .as_ref()
+                .map(|artifact| &artifact.retention),
+            commit.committed_at,
+        )?;
         let artifact = details
             .artifact
             .as_ref()
@@ -508,9 +515,18 @@ async fn transition_recording(
             conn, commit, &start, &opening, current, artifact, &old.value,
         )
         .await?;
-        crate::boxed_future(|| require_recording_initiator(conn, event, commit, &start, artifact))
+        crate::boxed_future(|| {
+            require_capture_initiator(
+                conn,
+                event,
+                commit,
+                &start,
+                &artifact.recording_initiator_capability_ref,
+            )
+        })
+        .await?;
+        require_ready_service_producer(conn, event, commit, &opening, &artifact.produced_by)
             .await?;
-        require_recording_service_producer(conn, event, commit, &opening, artifact).await?;
     } else {
         if old.value.get("status") == Some(&json!("ready")) {
             return Err(conflict(
@@ -527,23 +543,7 @@ async fn transition_recording(
                 "Recording failure source differs from native capture",
             ));
         }
-        if let Some(next) = &details.retention {
-            retention(
-                &opening.capture_metadata.retention,
-                next,
-                commit.committed_at,
-            )?;
-        } else if opening.capture_metadata.retention.audit_lock == Some(true)
-            || opening
-                .capture_metadata
-                .retention
-                .retention_expires_at
-                .is_some()
-        {
-            return Err(conflict(
-                "Recording failure must retain original retention and hold obligations",
-            ));
-        }
+        require_capture_failure_producer(conn, event, commit, &opening).await?;
     }
     let status = if transition.to == CallRecordingState::Ready {
         "ready"
@@ -572,6 +572,7 @@ async fn transition_transcript(
     commit: &RealmCommit,
     payload: &CallStatePayload,
     transition: &CallTranscriptTransition,
+    current: &coland_storage::CallCurrentCut,
 ) -> PersistenceResult<()> {
     if transition.to == CallTranscriptState::Stopped {
         return stop(
@@ -602,46 +603,47 @@ async fn transition_transcript(
         .capture_metadata
         .as_ref()
         .ok_or_else(|| invalid("Transcript result details are absent"))?;
-    retained_result(&old.value, details.retention.as_ref(), commit.committed_at)?;
-    if details.transcript_start_event_id.as_ref() != Some(&start.event_id)
-        || details
-            .transcript_stop_event_id
+    let status = if transition.to == CallTranscriptState::Ready {
+        let artifact = details
+            .artifact
             .as_ref()
-            .is_some_and(|id| id != &stop_id)
-    {
-        return Err(conflict(
-            "Transcript result source differs from native capture",
-        ));
-    }
-    if transition.to == CallTranscriptState::Ready {
-        // The existing transcript carrier does not bind encrypted bytes and
-        // algorithm/context. A digest alone cannot prove that pipeline.
-        return Err(conflict(
-            "transcription_artifact_pipeline_bypassed: encrypted transcript provenance is unavailable",
-        ));
-    }
-    if old.value.get("status") == Some(&json!("ready")) {
-        return Err(conflict(
-            "A transcript failure cannot erase a published artifact",
-        ));
-    }
-    if let Some(next) = &details.retention {
-        retention(
-            &opening.capture_metadata.retention,
-            next,
-            commit.committed_at,
-        )?;
-    } else if opening.capture_metadata.retention.audit_lock == Some(true)
-        || opening
-            .capture_metadata
-            .retention
-            .retention_expires_at
-            .is_some()
-    {
-        return Err(conflict(
-            "Transcript failure must retain original retention and hold obligations",
-        ));
-    }
+            .ok_or_else(|| invalid("Transcript artifact is absent"))?;
+        retained_result(&old.value, Some(&artifact.retention), commit.committed_at)?;
+        crate::boxed_future(|| {
+            validate_transcript_artifact(
+                conn, commit, &start, &opening, current, artifact, &old.value,
+            )
+        })
+        .await?;
+        crate::boxed_future(|| {
+            require_capture_initiator(
+                conn,
+                event,
+                commit,
+                &start,
+                &artifact.transcript_initiator_capability_ref,
+            )
+        })
+        .await?;
+        require_ready_service_producer(conn, event, commit, &opening, &artifact.produced_by)
+            .await?;
+        "ready"
+    } else {
+        if details.transcript_start_event_id.as_ref() != Some(&start.event_id)
+            || details.transcript_stop_event_id.as_ref() != Some(&stop_id)
+        {
+            return Err(conflict(
+                "Transcript result source differs from native capture",
+            ));
+        }
+        if old.value.get("status") == Some(&json!("ready")) {
+            return Err(conflict(
+                "A transcript failure cannot erase a published artifact",
+            ));
+        }
+        require_capture_failure_producer(conn, event, commit, &opening).await?;
+        "failed"
+    };
     write(
         conn,
         event,
@@ -653,9 +655,37 @@ async fn transition_transcript(
             &payload.call_id,
             &transition.recording_id,
         ),
-        json!({"status":"failed","details":details}),
+        json!({"status":status,"details":details}),
     )
     .await
+}
+
+async fn require_capture_failure_producer(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &RealmCommit,
+    start: &CallRecordingStartPayload,
+) -> PersistenceResult<()> {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+    let source = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+        conn, event, commit,
+    )
+    .await?;
+    let actor = match source.as_ref() {
+        Some(Fact::Service(fact)) => &fact.actor,
+        Some(Fact::CallService(fact)) if fact.key.media_assignment_ref.is_some() => &fact.actor,
+        _ => {
+            return Err(conflict(
+                "Capture failure has no actual authorized service producer source",
+            ));
+        }
+    };
+    if actor.signing_principal_id() != &start.recording_agent_id || actor != event.actual_signer() {
+        return Err(conflict(
+            "Capture failure producer differs from the original recorder",
+        ));
+    }
+    Ok(())
 }
 
 async fn validate_recording_artifact(
@@ -713,30 +743,110 @@ async fn validate_recording_artifact(
             ));
         }
     }
-    if let Some(policy) = &artifact.retention_policy_id {
-        let row = sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM (SELECT p.value,c.stream_ref AS source_stream_ref,p.current_commit_id,p.current_stream_position FROM policy_current_states p JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position WHERE p.realm_id=$1 AND p.policy_id=$2) p")
-            .bind::<Text,_>(commit.realm_id.as_str()).bind::<Text,_>(policy.as_str()).get_result::<Axis>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-        if row.is_none() {
+    validate_artifact_storage(
+        conn,
+        commit,
+        &artifact.blob_ref,
+        artifact.size_bytes,
+        artifact.retention_policy_id.as_ref(),
+        artifact.retention.audit_lock,
+    )
+    .await
+}
+
+async fn validate_transcript_artifact(
+    conn: &mut AsyncPgConnection,
+    commit: &RealmCommit,
+    start: &Event,
+    opening: &CallRecordingStartPayload,
+    current: &coland_storage::CallCurrentCut,
+    artifact: &CallTranscriptArtifact,
+    previous: &Value,
+) -> PersistenceResult<()> {
+    artifact.validate().map_err(|e| invalid(&e.to_string()))?;
+    let context = &artifact.encryption.context;
+    let media = media_in_connection(conn, &commit.realm_id)
+        .await?
+        .ok_or_else(|| conflict("Transcript media service is unavailable"))?;
+    if artifact.realm_id != commit.realm_id
+        || artifact.call_id != opening.call_id
+        || artifact.recording_id != opening.recording_id
+        || artifact.transcript_start_event_id != start.event_id
+        || artifact.produced_by != opening.recording_agent_id
+        || context.media_service_id != media.service_id
+        || media.transcription_supported != Some(true)
+        || opening.capture_metadata.key_ref.as_ref() != Some(&artifact.encryption.key_ref)
+        || current
+            .focus
+            .as_ref()
+            .and_then(|f| f.session_focus.as_ref())
+            .is_none_or(|focus| focus.as_str() != context.focus_id)
+        || !media
+            .foci
+            .iter()
+            .any(|f| f.focus_id.as_str() == context.focus_id)
+        || artifact.created_at < start.created_at
+        || artifact.created_at > commit.committed_at
+    {
+        return Err(conflict(
+            "Transcript artifact differs from original capture or assigned media policy",
+        ));
+    }
+    retention(
+        &opening.capture_metadata.retention,
+        &artifact.retention,
+        commit.committed_at,
+    )?;
+    if let Some(old) = previous.pointer("/details/artifact") {
+        let old: CallTranscriptArtifact =
+            serde_json::from_value(old.clone()).map_err(PersistenceError::database)?;
+        if &old != artifact {
             return Err(conflict(
-                "Recording retention policy current is unavailable",
+                "Ordinary transcript result cannot rewrite its original ciphertext or audit obligations",
             ));
         }
     }
-    let blob = crate::blobs::blob_for_delivery_in_connection(conn, &artifact.blob_ref)
+    validate_artifact_storage(
+        conn,
+        commit,
+        &artifact.blob_ref,
+        artifact.size_bytes,
+        artifact.retention_policy_id.as_ref(),
+        artifact.retention.audit_lock,
+    )
+    .await
+}
+
+async fn validate_artifact_storage(
+    conn: &mut AsyncPgConnection,
+    commit: &RealmCommit,
+    blob_ref: &BlobRef,
+    size_bytes: u64,
+    retention_policy: Option<&PolicyId>,
+    audit_lock: Option<bool>,
+) -> PersistenceResult<()> {
+    if let Some(policy) = retention_policy {
+        let row = sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM (SELECT p.value,c.stream_ref AS source_stream_ref,p.current_commit_id,p.current_stream_position FROM policy_current_states p JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position WHERE p.realm_id=$1 AND p.policy_id=$2) p")
+            .bind::<Text,_>(commit.realm_id.as_str()).bind::<Text,_>(policy.as_str()).get_result::<Axis>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+        if row.is_none() {
+            return Err(conflict("Capture retention policy current is unavailable"));
+        }
+    }
+    let blob = crate::blobs::blob_for_delivery_in_connection(conn, blob_ref)
         .await?
-        .ok_or_else(|| conflict("Recording Blob has not entered the Arkret pipeline"))?;
+        .ok_or_else(|| conflict("Capture Blob has not entered the Arkret pipeline"))?;
     if blob.redacted
         || blob.realm_id.as_deref() != Some(commit.realm_id.as_str())
         || blob.visibility != arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound
         || blob.encryption.is_none()
         || blob.size_bytes < 0
-        || blob.size_bytes as u64 != artifact.size_bytes
+        || blob.size_bytes as u64 != size_bytes
         || blob.media_type != "application/octet-stream"
-        || artifact.blob_ref.as_str() != format!("ak:blob:sha256:{}", blob.sha256)
-        || (blob.legal_hold && artifact.retention.audit_lock != Some(true))
+        || blob_ref.as_str() != format!("ak:blob:sha256:{}", blob.sha256)
+        || (blob.legal_hold && audit_lock != Some(true))
     {
         return Err(conflict(
-            "Recording artifact differs from its authenticated encrypted Blob",
+            "Capture artifact differs from its authenticated encrypted Blob",
         ));
     }
     let storage_stream = blob.encryption.is_some_and(|encryption| {
@@ -747,79 +857,104 @@ async fn validate_recording_artifact(
     });
     if !storage_stream {
         return Err(conflict(
-            "Recording encryption algorithm differs from the stored ciphertext envelope",
+            "Capture encryption algorithm differs from the stored ciphertext envelope",
         ));
     }
     // This checks public ciphertext metadata, never the E2EE plaintext or AEAD tag.
     Ok(())
 }
 
-async fn require_recording_service_producer(
+async fn require_ready_service_producer(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &RealmCommit,
     opening: &CallRecordingStartPayload,
-    artifact: &CallRecordingArtifact,
+    produced_by: &arkret_wire::DidCoreId,
 ) -> PersistenceResult<()> {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
     let fact = crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
         conn, event, commit,
     )
     .await?;
-    let Some(arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::Service(
-        fact,
-    )) = fact
-    else {
-        return Err(conflict(
-            "Recording ready has no actual accepted Service producer source",
-        ));
+    let actor = match fact.as_ref() {
+        // The native Applet UoW has already verified the actual Service proof,
+        // installation and current grant before handing us the immutable fact.
+        Some(Fact::Service(fact)) if event.applet_id.is_some() => &fact.actor,
+        Some(Fact::CallService(fact)) if event.applet_id.is_none() => {
+            let Some(assignment) = fact.key.media_assignment_ref.as_ref() else {
+                return Err(conflict(
+                    "Native governor authority cannot publish a media capture",
+                ));
+            };
+            let row = sql_query("SELECT e.envelope,c.commit_json FROM realm_media_service_current_states m
+                 JOIN realm_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id
+                    AND c.stream_position=m.current_stream_position AND c.stream_ref=m.source_stream_ref
+                 JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
+                 WHERE m.realm_id=$1 AND e.kind='ak.realm.media_service'")
+                .bind::<Text,_>(event.realm_id.as_str()).get_result::<Source>(&mut *conn)
+                .await.optional().map_err(PersistenceError::database)?
+                .ok_or_else(|| conflict("Current capture media assignment cannot be resolved"))?;
+            let original: Event =
+                serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
+            let accepted: RealmCommit =
+                serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
+            if assignment.event_id != original.event_id
+                || assignment.event_id != accepted.event_ref
+                || assignment.commit_id != accepted.commit_id
+                || assignment.stream_ref != accepted.stream_ref
+                || assignment.stream_position != accepted.stream_position
+            {
+                return Err(conflict(
+                    "Original capture signature has no exact current media assignment",
+                ));
+            }
+            &fact.actor
+        }
+        _ => {
+            return Err(conflict(
+                "Capture result has no actual accepted Service producer source",
+            ));
+        }
     };
-    if fact.actor.signing_principal_id() != &artifact.produced_by
-        || fact.actor.signing_principal_id() != &opening.recording_agent_id
+    if actor != event.actual_signer()
+        || actor.signing_principal_id() != produced_by
+        || produced_by != &opening.recording_agent_id
     {
         return Err(conflict(
-            "Recording ready producer Service differs from the original recorder",
+            "Capture result signer differs from its original recorder",
         ));
     }
-    // The UoW earned and retained this fact through the real installation,
-    // current grant and signature gates before calling this materializer.
-    // Ciphertext transport identity is not a second producer identity.
     Ok(())
 }
 
-async fn require_recording_initiator(
+async fn require_capture_initiator(
     conn: &mut AsyncPgConnection,
     event: &Event,
     commit: &RealmCommit,
     start: &Event,
-    artifact: &CallRecordingArtifact,
+    grant: &GrantId,
 ) -> PersistenceResult<()> {
     let cited = crate::boxed_future(|| {
-        source_authority::require_source(
-            conn,
-            start,
-            &artifact.recording_initiator_capability_ref,
-            commit.committed_at,
-        )
+        source_authority::require_source(conn, start, grant, commit.committed_at)
     })
     .await?;
     // The cited grant must already have been accepted when capture started;
     // acquiring a grant afterwards cannot retroactively invent provenance.
-    let grant_event = artifact
-        .recording_initiator_capability_ref
-        .as_str()
-        .replacen("ak:grant:", "ak:event:", 1);
+    let grant_event = grant.as_str().replacen("ak:grant:", "ak:event:", 1);
     let existed = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk JOIN canonical_events s ON s.envelope->>'event_id'=$3 AND s.state='committed' JOIN realm_commits sc ON sc.event_pk=s.pk AND sc.realm_id=c.realm_id WHERE e.realm_id=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed' AND c.committed_at<=sc.committed_at")
         .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(grant_event).bind::<Text,_>(start.event_id.as_str())
         .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if start.authorization_ref.as_ref().is_some_and(|reference| {
-        reference.as_str() != artifact.recording_initiator_capability_ref.as_str()
-    }) {
+    if start
+        .authorization_ref
+        .as_ref()
+        .is_some_and(|reference| reference.as_str() != grant.as_str())
+    {
         return Err(conflict(
-            "Recording initiator grant was not an accepted source of the original start",
+            "Capture initiator grant was not an accepted source of the original start",
         ));
     }
     let source = existed
-        .ok_or_else(|| conflict("Recording initiator grant was not accepted before capture"))?;
+        .ok_or_else(|| conflict("Capture initiator grant was not accepted before capture"))?;
     let source_event: Event =
         serde_json::from_value(source.envelope).map_err(PersistenceError::database)?;
     let source_commit: RealmCommit =
@@ -841,8 +976,7 @@ async fn require_recording_initiator(
         || source_event.realm_id != event.realm_id
         || source_commit.event_ref != source_event.event_id
         || source_commit.realm_id != event.realm_id
-        || arkret_wire::GrantId::from_event_id(&source_event.event_id)
-            != artifact.recording_initiator_capability_ref
+        || arkret_wire::GrantId::from_event_id(&source_event.event_id) != *grant
         || source_event.actor_id != current_body.issuer_id
         || arkret_canonical::canonical_json_bytes(&original.grant)
             .map_err(PersistenceError::database)?
@@ -850,7 +984,7 @@ async fn require_recording_initiator(
                 .map_err(PersistenceError::database)?
     {
         return Err(conflict(
-            "Recording initiator capability differs from its immutable accepted grant",
+            "Capture initiator capability differs from its immutable accepted grant",
         ));
     }
     Ok(())

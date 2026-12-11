@@ -558,6 +558,7 @@ pub struct CallDeadline {
     pub realm_id: arkret_wire::RealmId,
     pub call_id: arkret_wire::CallId,
     pub source_commit: arkret_wire::RealmCommitId,
+    pub roster_commit: Option<arkret_wire::RealmCommitId>,
     pub generation: u64,
     pub from: arkret_models_collaboration::events_payloads::call::CallLifecycleState,
     pub expires_at: DateTime<Utc>,

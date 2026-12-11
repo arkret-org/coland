@@ -220,7 +220,6 @@ async fn submit_peer_source(
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in [
         ("content-type", "application/json".to_owned()),
-
         (
             "content-digest",
             crate::http_signature::rfc9530_content_digest(&body),

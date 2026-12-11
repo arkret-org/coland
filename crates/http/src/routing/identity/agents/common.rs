@@ -581,8 +581,9 @@ pub(super) async fn agent_controller_view_from_record(
         .persistence()
         .agent_control_commit_id(&realm_id)
         .await
-        .map_err(|error| AppError::internal(format!("Agent control commit lookup failed: {error}")))?
-    {
+        .map_err(|error| {
+            AppError::internal(format!("Agent control commit lookup failed: {error}"))
+        })? {
         Some(commit_id) => commit_id,
         None => visible_stream_heads
             .into_iter()

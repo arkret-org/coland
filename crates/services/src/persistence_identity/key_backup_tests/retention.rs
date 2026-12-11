@@ -35,8 +35,7 @@ async fn pcr_control_coverage_starts_at_genesis_without_mls_activation() {
         let row = diesel::sql_query("SELECT coverage FROM content_originals WHERE event_id=$1 AND commit_id=$2 AND retain_full_history=true")
             .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
             .get_result::<CoverageRow>(&mut *conn).await.unwrap();
-        let coverage: StoredContentCoverage =
-            serde_json::from_value(row.coverage).unwrap();
+        let coverage: StoredContentCoverage = serde_json::from_value(row.coverage).unwrap();
         assert_eq!(coverage.source.event_id, event.event_id);
         assert_eq!(coverage.source.commit_id, commit.commit_id);
         assert_eq!(coverage.source.stream_position, commit.stream_position);
@@ -167,8 +166,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
     .get_result::<CoverageRow>(&mut *conn)
     .await
     .unwrap();
-    let coverage: StoredContentCoverage =
-        serde_json::from_value(coverage.coverage).unwrap();
+    let coverage: StoredContentCoverage = serde_json::from_value(coverage.coverage).unwrap();
     assert_eq!(
         coverage.blob_refs,
         vec![arkret_wire::BlobRef::new(reference.clone()).unwrap()]

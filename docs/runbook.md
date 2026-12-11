@@ -58,6 +58,7 @@ operator-relevant ones:
 | --- | --- | --- |
 | `migrations_pending` (top-level on `/readyz`) | `routing::system::describe::readyz` | Soft block — wait. If it persists more than 60 s on a healthy Postgres, check the diesel boot log for a partial migration. |
 | `database_unreachable` (top-level on `/readyz`) | same | Verify `DATABASE_URL`, check Postgres logs, confirm the coland process can reach the listed host. |
+| `shutting_down` (top-level on `/readyz`) | same | Replica received a shutdown signal (`SIGTERM`/`SIGINT`) and is draining active connections and background workers. `/health` stays 200 for liveness while `/readyz` returns 503. |
 | `cross_domain_replay_rejected` | Federation intake | A peer replayed an event whose `trust_domain` does not match this deployment's `COLAND_TRUST_DOMAIN`. Confirm the peer's `Source-Trust-Domain` header is correct. |
 | `cursor_expired` | account / events subscribe | Client cursor older than the configured window. Client must re-subscribe with `from=null`. |
 | `handle_in_grace_period` | identity handle claim | Handle was released too recently. Wait out `HANDLE_GRACE_PERIOD_SECONDS` or pick a different handle. |
@@ -198,16 +199,26 @@ is always safe once `/readyz` is green.
 
 1. Drain in-flight requests at the load balancer (LB removes the replica
    from the active pool but keeps existing connections alive).
-2. Send `SIGTERM` (Kubernetes / systemd default). The Salvo server
-   honors the shutdown signal and waits for in-flight requests to
-   finish before closing the listener; the file appender's
-   `_file_guard` flushes pending log writes on Drop.
-3. Wait for the process to exit cleanly (≤ 30 s in normal conditions —
-   the federation dispatcher tick is the long pole).
-4. Start the new binary. Migrations run synchronously on boot; the
+2. Send `SIGTERM` (Kubernetes / systemd default). coland logs `drain_started`,
+   flips `/readyz` immediately to `503` (`reason: "shutting_down"` while
+   keeping `/health` liveness at `200`), pushes canonical drain/dropped control
+   frames to long-lived WebSocket, account-subscribe, committed-event, and
+   signal streams, waits `COLAND_READINESS_DRAIN_DELAY_SECS` before calling
+   `stop_graceful`, and waits up to `COLAND_SHUTDOWN_GRACE_SECS` for in-flight
+   HTTP/WebSocket connections to finish.
+3. After HTTP serving stops, `WorkerRegistry` drains all registered background
+   workers up to the global `COLAND_WORKER_DRAIN_SECS` deadline (default 15 s)
+   and emits `worker_stopped` for each worker; any worker still running at the
+   deadline is aborted and awaited (`worker_drain_timeout` -> `worker_stopped`).
+   Claimed-but-unattempted `federation_outbox` rows are released back to
+   `pending`/`pending_route` with `next_attempt_at = now` so the replacement
+   replica takes over immediately without waiting for the 120 s lease expiry.
+   Finally coland logs `shutdown_complete` and flushes `_tracing_guards`.
+4. Wait for the process to exit cleanly.
+5. Start the new binary. Migrations run synchronously on boot; the
    new replica answers `/readyz` with
    `migrations_pending` until the diesel batch is complete.
-5. Re-enable the replica at the LB only after `/readyz` returns 200.
+6. Re-enable the replica at the LB only after `/readyz` returns 200.
 
 Hard kill (`SIGKILL`) is safe but loses in-flight requests; clients
 will retry against the next replica.

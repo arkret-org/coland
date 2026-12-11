@@ -79,11 +79,12 @@ pub(super) async fn submit_signal(
                 "signal batch body exceeds 1 MiB or could not be read: {error}"
             ))
         })?;
-    let batch: SignalBatchSubmitRequestBody = serde_json::from_slice(body_bytes).map_err(|error| {
-        AppError::json_invalid(format!(
-            "signal batch does not match ak.self.signal.command.send.v1: {error}"
-        ))
-    })?;
+    let batch: SignalBatchSubmitRequestBody =
+        serde_json::from_slice(body_bytes).map_err(|error| {
+            AppError::json_invalid(format!(
+                "signal batch does not match ak.self.signal.command.send.v1: {error}"
+            ))
+        })?;
     if batch.signals.is_empty() || batch.signals.len() > MAX_SIGNAL_BATCH_ITEMS {
         return Err(signal_invalid(format!(
             "signal batch must contain 1..={MAX_SIGNAL_BATCH_ITEMS} envelopes"
@@ -1106,6 +1107,15 @@ pub(super) fn signal_candidates(
     heartbeat_ms: u64,
 ) -> impl futures_util::Stream<Item = SignalCandidate> + Send + 'static {
     let body_stream = async_stream::stream! {
+        let mut drain = state.subscribe_connection_drain();
+        if let Some(notice) = state.connection_drain() {
+            let frame = SignalStreamFrame::Drain {
+                reconnect_after_ms: Some(u64::from(notice.reconnect_after_ms)),
+                reason: Some("shutting_down".to_owned()),
+            };
+            yield SignalCandidate::Control(frame);
+            return;
+        }
         let Ok(mut live_starts) = signal_subscription_start(&state, &session).await else {
             yield SignalCandidate::Control(SignalStreamFrame::Unauthorized { reason:None });
             return;
@@ -1119,6 +1129,20 @@ pub(super) fn signal_candidates(
         ));
         loop {
             tokio::select! {
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        let reconnect_after_ms = drain
+                            .borrow()
+                            .map(|notice| u64::from(notice.reconnect_after_ms))
+                            .unwrap_or(SIGNAL_SUBSCRIBE_RECONNECT_AFTER_MS);
+                        let frame = SignalStreamFrame::Drain {
+                            reconnect_after_ms: Some(reconnect_after_ms),
+                            reason: Some("shutting_down".to_owned()),
+                        };
+                        yield SignalCandidate::Control(frame);
+                        break;
+                    }
+                }
                 _ = async { match deadline { Some(deadline)=>tokio::time::sleep_until(deadline).await,None=>std::future::pending().await } } => {
                     let frame = SignalStreamFrame::Drain {
                         reconnect_after_ms: Some(SIGNAL_SUBSCRIBE_RECONNECT_AFTER_MS),

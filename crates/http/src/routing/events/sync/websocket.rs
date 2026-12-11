@@ -1187,9 +1187,44 @@ async fn connection_inner(
     heartbeat.tick().await;
     let mut maintenance = tokio::time::interval(Duration::from_millis(250));
     let mut outstanding_ping: Option<String> = None;
-    let mut drain_deadline = None;
+    let mut drain_deadline: Option<tokio::time::Instant> = None;
+    let mut drain = state.subscribe_connection_drain();
+    let mut service_drain_sent = false;
     loop {
+        if !service_drain_sent && let Some(notice) = state.connection_drain() {
+            service_drain_sent = true;
+            let frame = WebSocketServerFrame::ConnectionControl {
+                frame_scope: WebSocketConnectionScope::Connection,
+                payload: WebSocketConnectionDrainPayload {
+                    kind: WebSocketDrainMarker::Drain,
+                    reconnect_after_ms: notice.reconnect_after_ms,
+                    close_at: notice.deadline,
+                    reason: Some("shutting_down".to_owned()),
+                },
+            };
+            if let Err(code) = send(socket, &mut outgoing, &frame).await {
+                return code;
+            }
+            let remaining = (notice.deadline - Utc::now())
+                .to_std()
+                .unwrap_or(Duration::ZERO);
+            let target = tokio::time::Instant::now() + remaining;
+            drain_deadline = Some(drain_deadline.map_or(target, |existing| existing.min(target)));
+        }
         tokio::select! {
+            changed = drain.changed(), if !service_drain_sent => {
+                if changed.is_err() {
+                    return WebSocketCloseCode::GoingAway;
+                }
+            }
+            _ = async {
+                match drain_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                return WebSocketCloseCode::GoingAway;
+            }
             _=maintenance.tick()=>{
                 if challenge.as_ref().is_some_and(|c|Utc::now()>c.expires_at) {return WebSocketCloseCode::PolicyViolation;}
                 if credential.as_ref().is_some_and(|c|Utc::now()>=c.session.expires_at) {return WebSocketCloseCode::PolicyViolation;}
@@ -1403,6 +1438,15 @@ pub(crate) async fn upgrade(depot: &mut Depot, req: &mut Request, res: &mut Resp
         .get_typed::<AppState>()
         .expect("state injected")
         .clone();
+    if state.is_draining() {
+        render_error(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            "service is draining",
+        );
+        return;
+    }
     let reject = |res: &mut Response| {
         render_error(
             res,

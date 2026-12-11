@@ -930,3 +930,422 @@ fn forwarded_mls_public_material_is_checked_before_any_write() {
         }
     });
 }
+
+async fn agent_origin_cut(pool: &coland_storage_postgres::PgPool) -> serde_json::Value {
+    use diesel_async::RunQueryDsl as _;
+    #[derive(diesel::QueryableByName)]
+    struct Cut {
+        #[diesel(sql_type = diesel::sql_types::Jsonb)]
+        value: serde_json::Value,
+    }
+    let mut connection = pool.get().await.unwrap();
+    diesel::sql_query(
+        "SELECT jsonb_build_object(\
+         'evidence',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]') FROM agent_origin_forward_evidence t),\
+         'events',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]') FROM canonical_events t),\
+         'commits',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]') FROM realm_commits t)\
+         ) AS value",
+    )
+    .get_result::<Cut>(&mut *connection)
+    .await
+    .unwrap()
+    .value
+}
+
+async fn serve_controller_gate_stub(
+    listener: tokio::net::TcpListener,
+    expected_token: &'static str,
+    status_override: Option<u16>,
+    wrong_binding: bool,
+    station_did: Did,
+    station_id: DidCoreId,
+    aa_key: SigningKey,
+) {
+    use arkret_models_identity::agent_signer_evidence::{
+        AgentDetachedJws, ControllerAccountEligibility, ControllerAccountGateAttestation,
+        ControllerAccountGateAttestationIssueResponseBody, ControllerAccountGateBasis,
+        ControllerAccountGateIssuanceInput, ControllerAccountStatus,
+    };
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 4096];
+    let header_end = loop {
+        let count = stream.read(&mut buffer).await.unwrap();
+        assert!(count > 0);
+        bytes.extend_from_slice(&buffer[..count]);
+        assert!(bytes.len() < 16384);
+        if let Some(position) = bytes.windows(4).position(|value| value == b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let headers = String::from_utf8(bytes[..header_end].to_vec()).unwrap();
+    assert!(headers.starts_with("POST /_coauth/internal/controller-gate-attestations HTTP/1.1"));
+    let header = |name: &str| {
+        headers
+            .lines()
+            .find_map(|line| {
+                line.split_once(':')
+                    .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value.trim().to_owned())
+            })
+            .unwrap()
+    };
+    let length: usize = header("content-length").parse().unwrap();
+    assert!(length < 8192);
+    while bytes.len() < header_end + length {
+        let count = stream.read(&mut buffer).await.unwrap();
+        assert!(count > 0);
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+    let body = String::from_utf8(bytes[header_end..header_end + length].to_vec()).unwrap();
+    let input: ControllerAccountGateIssuanceInput = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body.as_bytes(),
+        arkret_canonical::canonical_json_bytes(&input).unwrap()
+    );
+
+    let (status, response_body) = if header("authorization") != format!("Bearer {expected_token}") {
+        (404, "{}".to_owned())
+    } else if let Some(status) = status_override {
+        (status, "{}".to_owned())
+    } else {
+        let issued_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let principal_id = if wrong_binding {
+            DidCoreId::new("ak:did_core:web:wrong-controller.example").unwrap()
+        } else {
+            input.principal_id.clone()
+        };
+        let mut gate = ControllerAccountGateAttestation {
+            schema: NonEmptyString::new(
+                arkret_wire::SchemaId::CONTROLLER_ACCOUNT_GATE_ATTESTATION_V1.to_owned(),
+            )
+            .unwrap(),
+            principal_id,
+            eligibility: ControllerAccountEligibility::Active,
+            status: ControllerAccountStatus::Active,
+            basis: ControllerAccountGateBasis::AccountBindingDefault {
+                binding_version: 1,
+                binding_receipt_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(
+                    b"fixture-binding-receipt",
+                ))
+                .unwrap(),
+            },
+            basis_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"placeholder"))
+                .unwrap(),
+            authority_id: station_id,
+            verification_method: DidUrl::new(format!("{station_did}#account-authority")).unwrap(),
+            issued_at,
+            expires_at: issued_at + Duration::minutes(5),
+            proof: AgentDetachedJws {
+                kind: NonEmptyString::new(arkret_wire::proof_kind::DETACHED_JWS.to_owned())
+                    .unwrap(),
+                jws: NonEmptyString::new("pending".to_owned()).unwrap(),
+            },
+        };
+        gate.basis_digest = gate.expected_basis_digest().unwrap();
+        arkret_signatures::agent_evidence::sign_controller_account_gate_attestation(
+            &mut gate, &aa_key,
+        )
+        .unwrap();
+        let outcome = ControllerAccountGateAttestationIssueResponseBody {
+            request_id: input.request_id,
+            controller_account_gate_attestation: gate,
+        };
+        (
+            200,
+            arkret_canonical::canonical_json_string(&outcome).unwrap(),
+        )
+    };
+    let head = format!(
+        "HTTP/1.1 {status} fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        response_body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(response_body.as_bytes()).await.unwrap();
+}
+
+async fn setup_agent_origin_with_gate() -> (
+    coland_test_support::agent_origin::OriginFixture,
+    url::Url,
+    SigningKey,
+    Event,
+) {
+    let endpoint: url::Url = format!(
+        "https://agent-origin-{}.example/",
+        uuid::Uuid::now_v7().simple()
+    )
+    .parse()
+    .unwrap();
+    let mut rng = ChaCha20Rng::from_seed([0x73; 32]);
+    let aa_key = SigningKey::from_bytes(&[0x74; 32]);
+    let aa_public =
+        arkret_canonical::ed25519_pubkey_to_did_key_multibase(aa_key.verifying_key().as_bytes());
+    let registration = ServiceRegistrationKey::new(
+        ServiceKind::Station,
+        CanonicalServiceUrl::new(endpoint.as_str()).unwrap(),
+    )
+    .unwrap();
+    let inception =
+        arkret_signatures::webvh::prepare_service_registration_inception_with_assertion_keys(
+            &mut rng,
+            &ServiceRegistrationInceptionInput {
+                provider_endpoint: &"https://identity.example/".parse().unwrap(),
+                registration_key: &registration,
+                also_known_as: &[],
+                version_created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+                did_key_fragment: Some("notary-key"),
+            },
+            &[0x52; 32],
+            &[("account-authority", aa_public.as_str())],
+        )
+        .unwrap();
+    let fixture =
+        coland_test_support::agent_origin::OriginFixture::with_service_inception(inception).await;
+    fixture.stage(&fixture.provision).await;
+    fixture.admit_provision().await;
+    fixture.stage(&fixture.genesis).await;
+    fixture.admit_genesis().await.unwrap();
+    fixture.publish_agent_binding().await;
+    let mut agent_record = coland_storage::AgentPrincipalRecord::new(
+        fixture.agent.principal_id.to_string(),
+        fixture.controller.history.account.principal_id.to_string(),
+        fixture.genesis.event.realm_id.to_string(),
+        DidUrl::new(format!("{}#managed-controller", fixture.agent_did)).unwrap(),
+        arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
+        fixture.genesis.commit.committed_at,
+    );
+    agent_record.provision_event_refs = Some(serde_json::json!({
+        "provision_event_id": fixture.provision.event.event_id,
+        "initial_resolution": fixture.genesis.event.payload["object"]["initial_resolution"],
+    }));
+    fixture
+        .controller
+        .register_private_owner(&coland_storage_postgres::PgPersistenceStore::new(
+            fixture.pool.clone(),
+        ))
+        .await
+        .unwrap();
+    coland_storage::AgentStore::put(
+        &coland_storage_postgres::PgAgentStore {
+            pool: fixture.pool.clone(),
+        },
+        agent_record,
+    )
+    .await
+    .unwrap();
+    fixture.authorize().await;
+    let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+    let event = arkret_wire::test_support::raw_event_for_actor_at(
+        EventKind::RealmProfile.as_str(),
+        ScopeRef::Realm {
+            realm_id: fixture.genesis.event.realm_id.clone(),
+        },
+        arkret_wire::ActorId::account(fixture.agent.clone()),
+        arkret_models_collaboration::events_payloads::RealmProfile::new("connected Agent producer")
+            .unwrap()
+            .to_value()
+            .unwrap(),
+        at,
+    )
+    .unwrap();
+    let event = sign_event(
+        event,
+        DidUrl::new(format!("{}#runtime", fixture.agent_did)).unwrap(),
+        [0x61; 32],
+    );
+    (fixture, endpoint, aa_key, event)
+}
+
+#[test]
+fn origin_fresh_producer_agent_evidence_gate_state_machine_and_same_cut_persistence() {
+    runtime().block_on(async {
+        const TOKEN: &str = "origin-agent-gate-fixture-token";
+        let (fixture, endpoint, aa_key, event) = setup_agent_origin_with_gate().await;
+        let initial = agent_origin_cut(&fixture.pool).await;
+        let mut evidence = None;
+        for (credential, status_override, wrong_binding) in [
+            ("wrong-origin-gate-token", None, false),
+            (TOKEN, Some(503), false),
+            (TOKEN, None, true),
+            (TOKEN, None, false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut config = coland_http::config::AppConfig {
+                seed_demo_data: false,
+                development_mode: true,
+                public_base_url: endpoint.to_string(),
+                account_authority_url: Some(format!("http://{address}")),
+                ..coland_http::config::AppConfig::test_default()
+            };
+            config.register_test_internal_authority_channel(credential);
+            let origin = fixture.app_state(config).await;
+            let server = tokio::spawn(serve_controller_gate_stub(
+                listener,
+                TOKEN,
+                status_override,
+                wrong_binding,
+                fixture.station_did.clone(),
+                fixture.station.clone(),
+                aa_key.clone(),
+            ));
+            let result = coland_http::test_fresh_producer_agent_evidence(&origin, &event).await;
+            tokio::time::timeout(std::time::Duration::from_secs(20), server)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("Origin did not complete the controller gate call: {result:?}")
+                })
+                .unwrap();
+            if credential != TOKEN || status_override.is_some() || wrong_binding {
+                assert!(
+                    result.is_err(),
+                    "HTTP refusal or mismatched binding cannot mint evidence"
+                );
+                assert_eq!(agent_origin_cut(&fixture.pool).await, initial);
+            } else {
+                evidence = Some(
+                    result
+                        .expect("valid gate response must mint evidence")
+                        .expect("Agent producer must emit evidence"),
+                );
+            }
+        }
+        let evidence = evidence.unwrap();
+        assert_eq!(
+            evidence.controller_account_gate_attestation.principal_id,
+            fixture.controller.history.account.principal_id
+        );
+        let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
+            &event,
+            &evidence,
+            &fixture.station,
+            at,
+            None,
+        )
+        .unwrap();
+        let final_cut = agent_origin_cut(&fixture.pool).await;
+        let events = final_cut["events"].as_array().unwrap();
+        let (queued, unchanged): (Vec<_>, Vec<_>) = events
+            .iter()
+            .partition(|row| row["envelope"]["event_id"].as_str() == Some(event.event_id.as_str()));
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0]["envelope"], serde_json::to_value(&event).unwrap());
+        assert_eq!(queued[0]["state"], "queued");
+        assert!(queued[0]["committed_at"].is_null());
+        assert_eq!(
+            unchanged,
+            initial["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(final_cut["commits"], initial["commits"]);
+        assert_eq!(
+            final_cut["evidence"].as_array().unwrap().len(),
+            initial["evidence"].as_array().unwrap().len() + 1
+        );
+    });
+}
+
+#[test]
+fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_realm_authorization()
+{
+    runtime().block_on(async {
+        const TOKEN: &str = "governance-agent-gate-fixture-token";
+        let (fixture, endpoint, aa_key, event) = setup_agent_origin_with_gate().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut config = coland_http::config::AppConfig {
+            seed_demo_data: false,
+            development_mode: true,
+            public_base_url: endpoint.to_string(),
+            account_authority_url: Some(format!("http://{address}")),
+            ..coland_http::config::AppConfig::test_default()
+        };
+        config.register_test_internal_authority_channel(TOKEN);
+        let origin = fixture.app_state(config).await;
+        let server = tokio::spawn(serve_controller_gate_stub(
+            listener,
+            TOKEN,
+            None,
+            false,
+            fixture.station_did.clone(),
+            fixture.station.clone(),
+            aa_key,
+        ));
+        let evidence = coland_http::test_fresh_producer_agent_evidence(&origin, &event)
+            .await
+            .unwrap()
+            .unwrap();
+        server.await.unwrap();
+
+        let (governance, governance_pool) =
+            coland_test_support::app_state_with_pool(coland_test_support::app_config());
+        let governance_before = agent_origin_cut(&governance_pool).await;
+        let peer = peer(&fixture.station);
+        let request = PeerAuthorityForwardEventRequestBody {
+            branch: AuthorityForwardBranch::AuthorityForward,
+            event_submission: EventAdmissionSubmission::new(event.clone()),
+            mls_group_state_material: None,
+            content_backup_sources: None,
+            producer_device_evidence: None,
+            producer_agent_evidence: Some(evidence),
+            successor_device_evidence: None,
+        };
+        let mut tampered = request.clone();
+        tampered
+            .producer_agent_evidence
+            .as_mut()
+            .unwrap()
+            .controller_account_gate_attestation
+            .principal_id = governance.service_core_id();
+        let at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let rejected = Box::pin(coland_http::test_admit_authority_forward(
+            &governance,
+            &peer,
+            tampered,
+            at,
+        ))
+        .await
+        .expect_err("tampered controller_account_gate_attestation must fail verification");
+        assert!(
+            !matches!(
+                &rejected,
+                ServiceError::Conflict(detail)
+                    if detail == "Realm authority is unavailable"
+                        || detail == "failed_precondition: the Realm has no authority root at this cut"
+            ),
+            "tampered evidence failed too late: {rejected:?}"
+        );
+        assert_eq!(agent_origin_cut(&governance_pool).await, governance_before);
+
+        let result = Box::pin(coland_http::test_admit_authority_forward(
+            &governance,
+            &peer,
+            request,
+            at,
+        ))
+        .await;
+        assert!(
+            matches!(
+                &result,
+                Err(ServiceError::Conflict(detail)) if detail == "Realm authority is unavailable"
+            ),
+            "valid AgentProducerEvidence must reach ordinary Realm authorization: {result:?}"
+        );
+        assert_eq!(agent_origin_cut(&governance_pool).await, governance_before);
+        assert!(
+            governance
+                .test_persistence()
+                .events()
+                .get(event.event_id.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    });
+}

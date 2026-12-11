@@ -117,7 +117,6 @@ async fn read_service_grants(
         authority: "server".into(),
         path: path.into(),
         headers: vec![
-
             ("source-service-id".into(), package.service_id.to_string()),
             (
                 "destination-service-id".into(),
@@ -1879,8 +1878,7 @@ async fn account_request(
     let mut request = client
         .request(method, url)
         .header("authorization", format!("DPoP {}", account.token))
-        .header("dpop", dpop.header_value)
-        ;
+        .header("dpop", dpop.header_value);
     if let Some(body) = body {
         if operation == ServiceOperationId::SelfKeysKeypackagesCommandClaimV1 {
             let claim: KeyPackagesClaimRequestBody = serde_json::from_value(body.clone()).unwrap();

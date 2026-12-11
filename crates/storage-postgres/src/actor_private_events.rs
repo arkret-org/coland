@@ -308,9 +308,11 @@ async fn participation_set(
     .bind::<BigInt, _>(expected_version)
     .execute(&mut *conn)
     .await?;
-    Ok(Ok(ActorPrivateEventSubmitResponseBody::AgentParticipationSet {
-        accepted_event_id: submission.event.event_id.clone(),
-    }))
+    Ok(Ok(
+        ActorPrivateEventSubmitResponseBody::AgentParticipationSet {
+            accepted_event_id: submission.event.event_id.clone(),
+        },
+    ))
 }
 
 /// `server_revision_cas`: the route is replaced as a whole value only when

@@ -238,7 +238,7 @@ impl NotificationRow {
                     value,
                 )?))
             }
-            (NotificationIdentity::AgentApproval(_), _, _) => {
+            (NotificationIdentity::AgentApproval(_), ..) => {
                 return Err(PersistenceError::Internal(
                     "agent runtime approval notifications are retired".to_owned(),
                 ));

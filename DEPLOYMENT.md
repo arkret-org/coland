@@ -232,6 +232,8 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_SEED_DEMO_DATA` | `false` | Seed deterministic demo data. Test/development only; never enable in production. |
 | `COLAND_SERVICE_IDENTITY_BUNDLE` | unset | Identity-bundle input used only by `coland-keystore-snapshot`; the server uses `COLAND_SERVICE_IDENTITY_BUNDLE_DIR`. |
 | `COLAND_SHUTDOWN_GRACE_SECS` | `0` | Graceful-drain bound in seconds; `0` waits indefinitely. |
+| `COLAND_READINESS_DRAIN_DELAY_SECS` | `0` | Delay in seconds (`0..=300`) after a shutdown signal before stopping listener accept, keeping `/readyz` probeable at `503 shutting_down` during orchestrator endpoint removal. |
+| `COLAND_WORKER_DRAIN_SECS` | `15` | Global bounded deadline in seconds (`1..=300`) for background workers to exit after serving stops before remaining tasks are aborted and awaited. |
 | `COLAND_TO_DEVICE_QUEUE_CAPACITY` | `10000` | Per-device in-memory to-device queue capacity. Overflow advances the lost watermark. |
 | `COLAND_TURN_URLS` | `turn:turn.coland.local:3478?transport=udp` | Comma-separated TURN URLs advertised in signed ICE configs. |
 | `COLAND_TURN_SECRET_ROTATION_WINDOW_SECS` | `86400` | Rotation window for the TURN shared secret used in credential derivation. |
@@ -409,6 +411,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 Kubernetes:
 
 ```yaml
+terminationGracePeriodSeconds: 45
 livenessProbe:
   httpGet:
     path: /health
@@ -425,7 +428,13 @@ readinessProbe:
 
 `/readyz` returns `503` until the database probe succeeds, boot migrations have
 completed, configured introspection bearers are present, and any configured
-external webvh provider has passed the startup `/describe` probe.
+external webvh provider has passed the startup `/describe` probe. Once a
+shutdown signal arrives, `/readyz` immediately flips to `503` (`reason:
+"shutting_down"`, `checks.draining.draining: true`), while `/health` remains
+`200` for liveness until the process exits. Size Kubernetes
+`terminationGracePeriodSeconds` above `COLAND_READINESS_DRAIN_DELAY_SECS +
+COLAND_SHUTDOWN_GRACE_SECS + COLAND_WORKER_DRAIN_SECS` so background workers
+and durable outbox lease handoffs finish before `SIGKILL`.
 
 ## 6. Backups
 

@@ -446,9 +446,36 @@ pub(super) async fn account_response(
         let current_cursor_token = body.after.clone();
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(ACCOUNT_SUBSCRIBE_DEFAULT_WAIT_MS);
+        let mut drain = state.subscribe_connection_drain();
 
         loop {
+            if let Some(notice) = state.connection_drain() {
+                yield Ok::<Bytes, std::io::Error>(ndjson_line(
+                    &account_reconnect_control_frame(
+                        current_cursor_token.as_deref(),
+                        "shutting_down",
+                        u64::from(notice.reconnect_after_ms),
+                    ),
+                ));
+                break;
+            }
             tokio::select! {
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        let reconnect_after_ms = drain
+                            .borrow()
+                            .map(|notice| u64::from(notice.reconnect_after_ms))
+                            .unwrap_or(SUBSCRIBE_RECONNECT_AFTER_MS);
+                        yield Ok::<Bytes, std::io::Error>(ndjson_line(
+                            &account_reconnect_control_frame(
+                                current_cursor_token.as_deref(),
+                                "shutting_down",
+                                reconnect_after_ms,
+                            ),
+                        ));
+                        break;
+                    }
+                }
                 _ = tokio::time::sleep(Duration::from_millis((session.expires_at-Utc::now()).num_milliseconds().max(0) as u64)) => {
                     yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                     break;
@@ -519,8 +546,15 @@ pub(super) async fn account_response(
                         let drain_until = tokio::time::Instant::now()
                             + Duration::from_millis(SUBSCRIBE_REBUILD_DEBOUNCE_MS);
                         let mut lagged = false;
+                        let mut draining = false;
                         loop {
                             tokio::select! {
+                                changed = drain.changed() => {
+                                    if changed.is_err() || drain.borrow().is_some() {
+                                        draining = true;
+                                        break;
+                                    }
+                                }
                                 _ = tokio::time::sleep_until(drain_until) => break,
                                 more = rx.recv() => match more {
                                     Ok(_) => {}
@@ -531,6 +565,20 @@ pub(super) async fn account_response(
                                     Err(RecvError::Closed) => break,
                                 }
                             }
+                        }
+                        if draining {
+                            let reconnect_after_ms = drain
+                                .borrow()
+                                .map(|notice| u64::from(notice.reconnect_after_ms))
+                                .unwrap_or(SUBSCRIBE_RECONNECT_AFTER_MS);
+                            yield Ok::<Bytes, std::io::Error>(ndjson_line(
+                                &account_reconnect_control_frame(
+                                    current_cursor_token.as_deref(),
+                                    "shutting_down",
+                                    reconnect_after_ms,
+                                ),
+                            ));
+                            break;
                         }
                         if lagged {
                             arm_subscribe_reconnect(
@@ -893,7 +941,11 @@ pub(crate) async fn wait_for_account_projection_barrier(
 ) -> coland_services::ServiceResult<bool> {
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(ACCOUNT_SUBSCRIBE_DEFAULT_WAIT_MS);
+    let mut drain = state.subscribe_connection_drain();
     loop {
+        if drain.borrow().is_some() {
+            return Ok(false);
+        }
         match state.event_queries().projected_event(event_id).await {
             Ok(Some(_)) => return Ok(true),
             Ok(None) => {}
@@ -903,6 +955,11 @@ pub(crate) async fn wait_for_account_projection_barrier(
             }
         }
         tokio::select! {
+            changed = drain.changed() => {
+                if changed.is_err() || drain.borrow().is_some() {
+                    return Ok(false);
+                }
+            }
             _ = tokio::time::sleep_until(deadline) => return Ok(false),
             notification = rx.recv() => match notification {
                 Ok(_) | Err(RecvError::Lagged(_)) => {}

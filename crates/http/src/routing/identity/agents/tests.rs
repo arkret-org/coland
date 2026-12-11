@@ -1,8 +1,9 @@
-use super::*;
 use arkret_models_collaboration::agent_operations::{
     AgentKeyPairActivationState, AgentKeyPairRequestBody, AgentRuntimeApprovalStatusRequestBody,
 };
 use arkret_models_collaboration::agent_scope::AgentRuntimeApprovalRequestBody;
+
+use super::*;
 
 const AGENT_CORE: &str = "ak:did_core:web:agent.example";
 const AGENT_DID: &str = "did:web:agent.example";
@@ -1938,7 +1939,8 @@ fn agent_runtime_key_claim_verifies_pop_and_rejects_outer_expected_commit_id() {
         now + chrono::Duration::seconds(300),
     )
     .unwrap();
-    let (raw_pk, _) = arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now).unwrap();
+    let (raw_pk, _) =
+        arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now).unwrap();
     assert_eq!(raw_pk, signing_key.verifying_key().to_bytes());
 
     let authorize_event = crate::test_event::raw_event(

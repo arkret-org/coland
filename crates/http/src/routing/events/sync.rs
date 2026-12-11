@@ -80,8 +80,20 @@ pub use cursor::spawn_sync_cursor_ttl_sweeper;
 pub fn spawn_account_data_change_retention_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(ACCOUNT_DATA_CHANGE_SWEEP_INTERVAL);
+        let mut drain = state.subscribe_connection_drain();
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if state.is_draining() {
+                break;
+            }
             let cutoff =
                 chrono::Utc::now() - chrono::Duration::days(ACCOUNT_DATA_CHANGE_RETENTION_DAYS);
             match state.account_data().prune_changes_before(cutoff).await {

@@ -1060,6 +1060,24 @@ impl AppState {
         service_resolution_commitment: ResolutionCommitment,
         resolved_signing_seed: [u8; 32],
     ) -> Self {
+        Self::from_runtime_with_drain(
+            config,
+            runtime,
+            service_identity,
+            service_resolution_commitment,
+            resolved_signing_seed,
+            Arc::new(tokio::sync::watch::Sender::new(None)),
+        )
+    }
+
+    pub fn from_runtime_with_drain(
+        config: AppConfig,
+        runtime: AppStateRuntime,
+        service_identity: DidCoreIdentityState,
+        service_resolution_commitment: ResolutionCommitment,
+        resolved_signing_seed: [u8; 32],
+        connection_drain: Arc<tokio::sync::watch::Sender<Option<ConnectionDrain>>>,
+    ) -> Self {
         let AppStateRuntime {
             persistence,
             projections,
@@ -1222,7 +1240,7 @@ impl AppState {
             federation_peer_verifying_keys: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
             historical_contact_assertion_keys: Arc::new(Mutex::new(BTreeMap::new())),
             event_broadcast,
-            connection_drain: Arc::new(tokio::sync::watch::Sender::new(None)),
+            connection_drain,
             applet_transaction_slots: Arc::new(tokio::sync::Semaphore::new(
                 applet_transaction_inflight_capacity,
             )),
@@ -1858,10 +1876,18 @@ impl AppState {
         });
     }
 
-    pub(crate) fn subscribe_connection_drain(
+    pub fn subscribe_connection_drain(
         &self,
     ) -> tokio::sync::watch::Receiver<Option<ConnectionDrain>> {
         self.connection_drain.subscribe()
+    }
+
+    pub fn is_draining(&self) -> bool {
+        self.connection_drain.borrow().is_some()
+    }
+
+    pub fn connection_drain(&self) -> Option<ConnectionDrain> {
+        *self.connection_drain.borrow()
     }
 
     pub(crate) fn publish_event_notification(

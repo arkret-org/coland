@@ -333,7 +333,12 @@ pub(crate) fn validate_challenge_response_gate(
     let Some(max_age_ms) = gate.get("max_proof_age_ms").and_then(Value::as_u64) else {
         return Err("challenge_response_max_proof_age_invalid");
     };
-    if max_age_ms == 0 || i64::try_from(max_age_ms).ok().and_then(Duration::try_milliseconds).is_none() {
+    if max_age_ms == 0
+        || i64::try_from(max_age_ms)
+            .ok()
+            .and_then(Duration::try_milliseconds)
+            .is_none()
+    {
         return Err("challenge_response_max_proof_age_invalid");
     }
     Ok(())
@@ -343,7 +348,10 @@ pub(crate) fn validate_cooldown_gate(
     gate: &serde_json::Map<String, Value>,
 ) -> Result<(), &'static str> {
     validate_auto_resolve(gate)?;
-    let Some(min_interval_ms) = gate.get("min_interval_since_leave_ms").and_then(Value::as_u64) else {
+    let Some(min_interval_ms) = gate
+        .get("min_interval_since_leave_ms")
+        .and_then(Value::as_u64)
+    else {
         return Err("cooldown_min_interval_invalid");
     };
     if min_interval_ms == 0

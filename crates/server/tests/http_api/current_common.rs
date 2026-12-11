@@ -28,11 +28,9 @@ pub(crate) use coland_test_support::AppStateTestExt;
 pub(crate) use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
 pub(crate) use futures_util::StreamExt;
 pub(crate) use salvo::http::StatusCode;
-pub(crate) use salvo::test::ResponseExt;
+pub(crate) use salvo::test::{ResponseExt, TestClient};
 pub(crate) use serde_json::Value;
 pub(crate) use sha2::{Digest, Sha256};
-
-pub(crate) use salvo::test::TestClient;
 
 /// Derived, never copied: the demo Realm id is `retype(genesis.event_id)` and
 /// moves with any `arkret` change that touches the genesis payload.

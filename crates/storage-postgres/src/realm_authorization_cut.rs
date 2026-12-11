@@ -957,7 +957,12 @@ impl RealmAuthorizationCut {
         // leaves this grant's predicate unknown without closing independent grants.
         let budget_ids = grants
             .values()
-            .filter(|grant| grant.constraints.iter().any(|c| c.max_duration_ms.is_some()))
+            .filter(|grant| {
+                grant
+                    .constraints
+                    .iter()
+                    .any(|c| c.max_duration_ms.is_some())
+            })
             .map(|grant| grant.id.to_string())
             .collect::<Vec<_>>();
         let mut grant_accepted_at = BTreeMap::new();

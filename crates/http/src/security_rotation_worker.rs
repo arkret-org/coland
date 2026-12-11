@@ -6,8 +6,6 @@
 //! registered storage unit, so a sweep that finds a transaction mid-way only
 //! resumes it; the process holds no rotation state of its own.
 
-use std::sync::Arc;
-
 use crate::state::AppState;
 
 #[cfg(feature = "test-support")]
@@ -82,14 +80,30 @@ impl coland_storage::RecoveryInventoryPublicMaterial for AppState {
     }
 }
 
-pub fn spawn(state: AppState) -> Arc<tokio::task::JoinHandle<()>> {
+pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     let interval =
         std::time::Duration::from_secs(state.config().security_rotation_worker_interval_seconds);
-    Arc::new(tokio::spawn(async move {
+    tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut drain = state.subscribe_connection_drain();
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if state.is_draining() {
+                break;
+            }
             crate::routing::identity::recovery::sweep_rotation_worker(&state).await;
+            if state.is_draining() {
+                break;
+            }
             if let Err(error) = state
                 .security_transactions()
                 .prepare_content_recoveries(&state.service_core_id(), Some(&state))
@@ -97,11 +111,14 @@ pub fn spawn(state: AppState) -> Arc<tokio::task::JoinHandle<()>> {
             {
                 tracing::warn!(%error, "content recovery inventory worker deferred");
             }
+            if state.is_draining() {
+                break;
+            }
             if let Err(error) = sweep_realm_device_revocations(&state).await {
                 tracing::warn!(%error, "Realm Device revoke worker deferred");
             }
         }
-    }))
+    })
 }
 
 pub async fn sweep_realm_device_revocations(

@@ -241,7 +241,6 @@ fn signed_mimi_consent_wire_request(
         base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&bytes))
     );
     let headers = vec![
-
         ("content-digest".to_owned(), digest.clone()),
         (
             "source-service-id".to_owned(),

@@ -841,9 +841,7 @@ async fn preview_routes_authenticate_before_reading_the_body() {
         crate::config::AppConfig::test_default(),
         coland_storage_postgres::Db { pool: None },
     ));
-    let post = |path: &str, operation: &str| {
-        TestClient::post(format!("http://server{path}"))
-    };
+    let post = |path: &str, operation: &str| TestClient::post(format!("http://server{path}"));
     let mut response = post(
         "/_arkret/self/realm-joins/preview",
         arkret_wire::ServiceOperationId::SELF_REALM_JOIN_READ_PREVIEW_V1,

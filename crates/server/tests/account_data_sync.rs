@@ -617,8 +617,7 @@ impl GrantSession {
             _ => panic!("unexpected method"),
         }
         .add_header("authorization", format!("DPoP {}", self.token), true)
-        .add_header("dpop", proof.header_value, true)
-        ;
+        .add_header("dpop", proof.header_value, true);
         let request = if let Some(body) = body {
             request
                 .add_header("content-type", "application/json", true)

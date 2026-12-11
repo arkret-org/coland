@@ -59,8 +59,14 @@ fn assert_blob_download_contract(root: &Value) {
         assert_eq!(get[status]["headers"]["Location"]["required"], true);
     }
     let head = blob_path["head"]["responses"].as_object().unwrap();
-    assert!(head.values().all(|response| response.get("content").is_none()));
-    assert_eq!(head["200"]["headers"]["Content-Disposition"]["required"], true);
+    assert!(
+        head.values()
+            .all(|response| response.get("content").is_none())
+    );
+    assert_eq!(
+        head["200"]["headers"]["Content-Disposition"]["required"],
+        true
+    );
     assert!(head["404"].get("headers").is_none());
     assert!(head["429"]["headers"].get("Retry-After").is_some());
 }
@@ -97,9 +103,13 @@ fn assert_session_grant_security(root: &Value) {
 fn assert_exact_operations_have_no_selector_header(root: &Value) {
     let operation = &root["paths"]["/_arkret/describe"]["get"];
     assert_eq!(operation["operationId"], "ak.server.read.describe.v1");
-    assert!(operation["parameters"].as_array().into_iter().flatten()
-        .all(|parameter| parameter["name"] != "Arkret-Operation"));
-
+    assert!(
+        operation["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|parameter| parameter["name"] != "Arkret-Operation")
+    );
 }
 
 #[test]

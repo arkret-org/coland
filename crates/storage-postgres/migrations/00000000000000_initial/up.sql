@@ -111,7 +111,7 @@ CREATE TABLE public.actor_private_events (
     CONSTRAINT actor_private_events_digest_length CHECK (octet_length(canonical_event_digest) = 32),
     CONSTRAINT actor_private_events_kind_check CHECK (
         kind IN ('ak.account_data.set', 'ak.agent.action_reject', 'ak.agent.action_request',
-            'ak.device.push_route', 'ak.read_cursor.advance')
+            'ak.agent.participation.set', 'ak.device.push_route', 'ak.read_cursor.advance')
     ),
     CONSTRAINT actor_private_events_envelope_check CHECK (
         envelope->>'event_id' = event_id AND envelope->>'kind' = kind

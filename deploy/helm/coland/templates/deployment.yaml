@@ -15,6 +15,7 @@ spec:
         {{- include "coland.selectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "coland.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:

@@ -597,3 +597,40 @@ async fn healthz_exposes_hardening_status_body() {
         "operator describe: {describe}"
     );
 }
+
+#[test]
+fn readyz_returns_503_when_draining_while_health_stays_200() {
+    run_on_test_runtime(
+        "readyz_returns_503_when_draining_while_health_stays_200",
+        readyz_returns_503_when_draining_while_health_stays_200_body,
+    );
+}
+
+async fn readyz_returns_503_when_draining_while_health_stays_200_body() {
+    let state = coland_test_support::app_state(test_config());
+    let service = app_from_state(state.clone());
+
+    let mut before = TestClient::get("http://server/readyz").send(&service).await;
+    assert_eq!(before.status_code, Some(StatusCode::OK));
+    let before_json: Value = before.take_json().await.unwrap();
+    assert_eq!(before_json["ok"], true);
+    assert_eq!(before_json["checks"]["draining"]["ok"], true);
+    assert_eq!(before_json["checks"]["draining"]["draining"], false);
+
+    assert!(!state.is_draining());
+    state.begin_connection_drain(Duration::from_secs(5));
+    assert!(state.is_draining());
+
+    let mut readyz = TestClient::get("http://server/readyz").send(&service).await;
+    assert_eq!(readyz.status_code, Some(StatusCode::SERVICE_UNAVAILABLE));
+    let readyz_json: Value = readyz.take_json().await.unwrap();
+    assert_eq!(readyz_json["ok"], false);
+    assert_eq!(readyz_json["reason"], "shutting_down");
+    assert_eq!(readyz_json["checks"]["draining"]["ok"], false);
+    assert_eq!(readyz_json["checks"]["draining"]["draining"], true);
+
+    let mut health = TestClient::get("http://server/health").send(&service).await;
+    assert_eq!(health.status_code, Some(StatusCode::OK));
+    let health_json: Value = health.take_json().await.unwrap();
+    assert_eq!(health_json["ok"], true);
+}

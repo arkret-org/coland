@@ -627,7 +627,12 @@ async fn admit_agent_control_in_connection(
             if !non_terminal
                 || owner_pcr != controller_realm
                 || provision.agent_id != agent.principal_id
-                || event.executed_by.as_ref().and_then(|a| a.as_account_id()).map(|a| &a.principal_id) != Some(&provision.controller_principal_id)
+                || event
+                    .executed_by
+                    .as_ref()
+                    .and_then(|a| a.as_account_id())
+                    .map(|a| &a.principal_id)
+                    != Some(&provision.controller_principal_id)
             {
                 return Err(precondition(
                     "Agent recovery requires its current original custodian",
@@ -655,7 +660,12 @@ async fn admit_agent_control_in_connection(
                 || record.actor_id != event.actor_id
                 || record.backup_kind != arkret_models_crypto::BackupKind::SecretStorage
                 || record.custodian_actor_id.as_ref() != event.executed_by.as_ref()
-                || event.executed_by.as_ref().and_then(|a| a.as_account_id()).map(|a| &a.principal_id) != Some(&provision.controller_principal_id)
+                || event
+                    .executed_by
+                    .as_ref()
+                    .and_then(|a| a.as_account_id())
+                    .map(|a| &a.principal_id)
+                    != Some(&provision.controller_principal_id)
                 || record.custody_authorization_ref.as_ref() != Some(&original.event_id)
                 || record.signature_proof.verification_method != proof.verification_method
             {
@@ -798,7 +808,11 @@ async fn admit_agent_control_in_connection(
             || original.agent_id != agent.principal_id
             || original.controller_principal_id != controller.principal_id
             || original.controller_authorization_ref.as_str() != authorization_ref
-            || event.actual_signer().as_account_id().map(|a| &a.principal_id) != Some(&original.controller_principal_id)
+            || event
+                .actual_signer()
+                .as_account_id()
+                .map(|a| &a.principal_id)
+                != Some(&original.controller_principal_id)
             || event.scope_ref
                 != (ScopeRef::Realm {
                     realm_id: event.realm_id.clone(),

@@ -9,6 +9,9 @@ serviceAccount:
   create: true
   name: ""
 
+# Must exceed COLAND_READINESS_DRAIN_DELAY_SECS + COLAND_SHUTDOWN_GRACE_SECS + COLAND_WORKER_DRAIN_SECS.
+terminationGracePeriodSeconds: 45
+
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 10001
@@ -51,6 +54,9 @@ env:
   COLAND_OBJECT_STORAGE_S3_FORCE_PATH_STYLE: "true"
   COLAND_OBJECT_STORAGE_PREFIX: prod
   COLAND_CORS_ALLOW_ORIGIN: https://app.example
+  COLAND_READINESS_DRAIN_DELAY_SECS: "5"
+  COLAND_SHUTDOWN_GRACE_SECS: "15"
+  COLAND_WORKER_DRAIN_SECS: "15"
   RUST_LOG: coland=info,salvo=info,warn
 
 secretEnv:

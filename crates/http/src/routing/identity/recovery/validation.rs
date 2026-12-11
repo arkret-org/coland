@@ -17,7 +17,7 @@ pub(super) fn validate_recovery_policy(
     let policy_id = require_string(payload, "policy_id")?;
     require_policy_id_pattern(&policy_id)?;
     let account_id = typed.account_id.clone();
-    let version = require_u32_min(payload, "version", 1)?;
+    let policy_revision = require_u32_min(payload, "policy_revision", 1)?;
     let supersedes_id = match payload.get("supersedes_id") {
         Some(Value::Null) | None => None,
         Some(Value::String(s)) => {
@@ -30,12 +30,12 @@ pub(super) fn validate_recovery_policy(
             ));
         }
     };
-    if version == 1 && supersedes_id.is_some() {
+    if policy_revision == 1 && supersedes_id.is_some() {
         return Err(AppError::param_invalid(
-            "genesis policy (version=1) MUST have supersedes_id=null",
+            "genesis policy (policy_revision=1) MUST have supersedes_id=null",
         ));
     }
-    if version > 1 && supersedes_id.is_none() {
+    if policy_revision > 1 && supersedes_id.is_none() {
         return Err(AppError::param_invalid(
             "non-genesis policy MUST name a predecessor in supersedes_id",
         ));

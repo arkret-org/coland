@@ -960,30 +960,27 @@ pub(super) async fn get_agent(
 
     if service_authorized {
         let current_key_authorization =
-            view.key_state
-                .current_key_authorization
-                .ok_or_else(|| {
-                    crate::app_error!(
-                        FailedPrecondition,
-                        "Agent has no active key authorization for issuer projection"
-                    )
-                })?;
-        let current_signer_evidence =
-            view.key_state.current_signer_evidence.ok_or_else(|| {
+            view.key_state.current_key_authorization.ok_or_else(|| {
                 crate::app_error!(
                     FailedPrecondition,
-                    "Agent has no current signer evidence for issuer projection"
+                    "Agent has no active key authorization for issuer projection"
                 )
             })?;
-        let signer_resolution_evidence_ref =
-            view.key_state
-                .signer_resolution_evidence_ref
-                .ok_or_else(|| {
-                    crate::app_error!(
-                        FailedPrecondition,
-                        "Agent has no signer resolution evidence ref for issuer projection"
-                    )
-                })?;
+        let current_signer_evidence = view.key_state.current_signer_evidence.ok_or_else(|| {
+            crate::app_error!(
+                FailedPrecondition,
+                "Agent has no current signer evidence for issuer projection"
+            )
+        })?;
+        let signer_resolution_evidence_ref = view
+            .key_state
+            .signer_resolution_evidence_ref
+            .ok_or_else(|| {
+                crate::app_error!(
+                    FailedPrecondition,
+                    "Agent has no signer resolution evidence ref for issuer projection"
+                )
+            })?;
         let provision_event_ref_str = record
             .provision_event_refs
             .as_ref()
@@ -1038,22 +1035,21 @@ pub(super) async fn get_agent(
                 "Agent session does not match current key authorization",
             ));
         }
-        let current_signer_evidence =
-            view.key_state.current_signer_evidence.ok_or_else(|| {
+        let current_signer_evidence = view.key_state.current_signer_evidence.ok_or_else(|| {
+            crate::app_error!(
+                TemporarilyUnavailable,
+                "Agent current signer evidence is unavailable"
+            )
+        })?;
+        let signer_resolution_evidence_ref = view
+            .key_state
+            .signer_resolution_evidence_ref
+            .ok_or_else(|| {
                 crate::app_error!(
                     TemporarilyUnavailable,
-                    "Agent current signer evidence is unavailable"
+                    "Agent signer resolution evidence ref is unavailable"
                 )
             })?;
-        let signer_resolution_evidence_ref =
-            view.key_state
-                .signer_resolution_evidence_ref
-                .ok_or_else(|| {
-                    crate::app_error!(
-                        TemporarilyUnavailable,
-                        "Agent signer resolution evidence ref is unavailable"
-                    )
-                })?;
         return json_ok(AgentGetResponseBody::RuntimeSelf(AgentRuntimeSelfView {
             projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
             agent_account_id,

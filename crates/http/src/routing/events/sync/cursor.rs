@@ -426,15 +426,32 @@ const SYNC_CURSOR_TTL_SWEEP_INTERVAL: Duration = Duration::from_secs(900);
 ///
 /// Immutable unexpired retry instances survive newer progress. Only the
 /// independent sweeper reclaims expired rows; refusal paths do not delete.
-pub fn spawn_sync_cursor_ttl_sweeper(
-    state: AppState,
-) -> std::sync::Arc<tokio::task::JoinHandle<()>> {
-    let task = tokio::spawn(async move {
+pub fn spawn_sync_cursor_ttl_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         let mut ticker = tokio::time::interval(SYNC_CURSOR_TTL_SWEEP_INTERVAL);
+        let mut drain = state.subscribe_connection_drain();
         // Skip the immediate first tick so we don't fire mid-boot.
-        ticker.tick().await;
+        tokio::select! {
+            _ = ticker.tick() => {}
+            changed = drain.changed() => {
+                if changed.is_err() || drain.borrow().is_some() {
+                    return;
+                }
+            }
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if state.is_draining() {
+                break;
+            }
             let now = chrono::Utc::now();
             let now_ms = now.timestamp_millis();
             match state.sync().prune_expired_cursors(now_ms).await {
@@ -450,6 +467,9 @@ pub fn spawn_sync_cursor_ttl_sweeper(
                     "sync cursor TTL sweep failed"
                 ),
             }
+            if state.is_draining() {
+                break;
+            }
             // api-conventions.md §6 — the generic `Idempotency-Key` cache shares
             // this periodic sweep so its mapping table stays bounded by the
             // per-record TTL instead of growing with every keyed write.
@@ -462,6 +482,9 @@ pub fn spawn_sync_cursor_ttl_sweeper(
                 ),
                 Err(error) => tracing::warn!(worker="sync_cursor_ttl_sweep", %error,
                     "KeyPackage claim attempt TTL sweep failed"),
+            }
+            if state.is_draining() {
+                break;
             }
             match state.jobs().prune_expired_idempotency(now).await {
                 Ok(0) => {}
@@ -477,8 +500,7 @@ pub fn spawn_sync_cursor_ttl_sweeper(
                 ),
             }
         }
-    });
-    std::sync::Arc::new(task)
+    })
 }
 
 #[cfg(test)]

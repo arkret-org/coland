@@ -194,7 +194,8 @@ async fn current(
     if reference != binding.provision_ref
         || controller_realm != realm
         || provision.agent_id != account.principal_id
-        || custodian.as_account_id().map(|a| &a.principal_id) != Some(&provision.controller_principal_id)
+        || custodian.as_account_id().map(|a| &a.principal_id)
+            != Some(&provision.controller_principal_id)
         || key.agent_id != endpoint.agent_id
         || key.verification_method != endpoint.verification_method
         || key.issued_at > now

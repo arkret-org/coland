@@ -198,8 +198,7 @@ impl GrantSession {
     async fn get(&self, path: &str, headers: Option<&(String, String)>) -> (StatusCode, Value) {
         let mut request = TestClient::get(format!("http://server{path}"));
         if path.starts_with(VIEWER_PATH) {
-            request =
-                request;
+            request = request;
         }
         if let Some((authorization, dpop)) = headers {
             request = request

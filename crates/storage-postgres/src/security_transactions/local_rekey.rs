@@ -328,9 +328,7 @@ pub(crate) async fn accept(
             return Err(invalid("cleanup differs from the accepted External Commit"));
         }
         if !next.iter().any(replacement) {
-            return Err(invalid(
-                "cleanup did not retain the replacement leaf",
-            ));
+            return Err(invalid("cleanup did not retain the replacement leaf"));
         }
         "remove"
     };

@@ -26,7 +26,8 @@ struct NativeProgress {
 impl NativeProgress {
     fn from_event(event: &arkret_wire::Event) -> PersistenceResult<Self> {
         use arkret_models_crypto::HistoryRecoveryProgress;
-        let HistoryRecoveryProgress::Endpoint(r) = event.as_mls_history_progress().map_err(invalid)?;
+        let HistoryRecoveryProgress::Endpoint(r) =
+            event.as_mls_history_progress().map_err(invalid)?;
         Ok(Self {
             replacement: r.replacement,
             pcr_cut: r.pcr_cut,
@@ -45,7 +46,9 @@ pub(crate) async fn accept(
 ) -> PersistenceResult<()> {
     let event = &tx.event;
     if event.executed_by.is_some() {
-        return Err(invalid("controller cannot attest deprecated custody progress"));
+        return Err(invalid(
+            "controller cannot attest deprecated custody progress",
+        ));
     }
     let checkpoint = NativeProgress::from_event(event)?;
     let endpoint = &checkpoint.replacement;

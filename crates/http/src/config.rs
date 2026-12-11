@@ -536,6 +536,14 @@ pub struct AppConfig {
     /// requests. `None` keeps the "wait indefinitely" behaviour.
     /// Env: `COLAND_SHUTDOWN_GRACE_SECS`.
     pub shutdown_grace_seconds: Option<u64>,
+    /// Delay between marking `/readyz` unready (`503 shutting_down`) and
+    /// calling `stop_graceful` to stop accepting new TCP connections.
+    /// Env: `COLAND_READINESS_DRAIN_DELAY_SECS` (default `0`, `0..=300`).
+    pub readiness_drain_delay_seconds: u64,
+    /// Global bounded deadline for background workers to stop after serving
+    /// ends before remaining tasks are aborted and awaited.
+    /// Env: `COLAND_WORKER_DRAIN_SECS` (default `15`, `1..=300`).
+    pub worker_drain_seconds: u64,
     /// Maximum physical WebSocket lifetime before bounded drain (1..=600s).
     /// Env: `COLAND_WEBSOCKET_MAX_LIFETIME_SECS`.
     pub websocket_max_lifetime_seconds: u64,
@@ -991,6 +999,8 @@ impl AppConfig {
             max_request_size_bytes: DEFAULT_MAX_REQUEST_SIZE_BYTES,
             pq_hybrid_tls_probe: None,
             shutdown_grace_seconds: None,
+            readiness_drain_delay_seconds: 0,
+            worker_drain_seconds: 15,
             websocket_max_lifetime_seconds: 600,
             log_filter: None,
             log_file: None,
@@ -1348,6 +1358,31 @@ impl AppConfig {
         let shutdown_grace_seconds = env_non_empty(values, "COLAND_SHUTDOWN_GRACE_SECS")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|secs| *secs > 0);
+        let readiness_drain_delay_seconds =
+            match env_non_empty(values, "COLAND_READINESS_DRAIN_DELAY_SECS") {
+                None => 0,
+                Some(raw) => raw
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|seconds| *seconds <= 300)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "COLAND_READINESS_DRAIN_DELAY_SECS must be an integer in 0..=300"
+                        )
+                    })?,
+            };
+        let worker_drain_seconds = match env_non_empty(values, "COLAND_WORKER_DRAIN_SECS") {
+            None => 15,
+            Some(raw) => raw
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|seconds| (1..=300).contains(seconds))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("COLAND_WORKER_DRAIN_SECS must be an integer in 1..=300")
+                })?,
+        };
         let log_filter = env_non_empty(values, "RUST_LOG");
         let websocket_max_lifetime_seconds =
             env_non_empty(values, "COLAND_WEBSOCKET_MAX_LIFETIME_SECS")
@@ -1493,6 +1528,8 @@ impl AppConfig {
             max_request_size_bytes,
             pq_hybrid_tls_probe,
             shutdown_grace_seconds,
+            readiness_drain_delay_seconds,
+            worker_drain_seconds,
             websocket_max_lifetime_seconds,
             log_filter,
             log_file,

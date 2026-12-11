@@ -42,11 +42,18 @@ struct ReadyzOutcome {
 
 #[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
 struct ReadyzChecks {
+    draining: ReadyzDrainingCheck,
     database: ReadyzDatabaseCheck,
     migrations: ReadyzMigrationCheck,
     session_grant_introspection: ReadyzConfiguredCheck,
     external_webvh_provider: ReadyzExternalWebvhProviderCheck,
     pq_hybrid_tls: ReadyzConfiguredCheck,
+}
+
+#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+struct ReadyzDrainingCheck {
+    ok: bool,
+    draining: bool,
 }
 
 #[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
@@ -131,6 +138,7 @@ async fn health(depot: &mut Depot, res: &mut Response) -> JsonResult<HealthRepor
 async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutcome> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let database_ok = database_ready(state).await;
+    let draining = state.is_draining();
     // P5 (5.4 readiness gate for migrations) — keep /readyz in 503 until the
     // embedded diesel batch has been applied. Before this gate landed,
     // orchestrators that drained traffic onto a still-migrating replica
@@ -145,7 +153,8 @@ async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutco
         || state.config().external_webvh_provider_active;
     let service_identity_ready = state.service_identity_state().is_ready();
     let pq_hybrid_tls_ready = state.config().pq_hybrid_tls_ready();
-    let ok = database_ok
+    let ok = !draining
+        && database_ok
         && migrations_applied
         && session_grant_introspection_ready
         && external_webvh_provider_ready
@@ -157,7 +166,9 @@ async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutco
     // When migrations are the *only* thing blocking readiness, surface a
     // dedicated reason code at the top level so orchestrators can
     // distinguish "still booting" from "configured wrong".
-    let reason = if !migrations_applied {
+    let reason = if draining {
+        Some("shutting_down".to_owned())
+    } else if !migrations_applied {
         Some("migrations_pending".to_owned())
     } else if !database_ok {
         Some("database_unreachable".to_owned())
@@ -183,6 +194,10 @@ async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutco
         storage: state.jobs().storage_mode().to_owned(),
         reason,
         checks: ReadyzChecks {
+            draining: ReadyzDrainingCheck {
+                ok: !draining,
+                draining,
+            },
             database: ReadyzDatabaseCheck {
                 ok: database_ok,
                 mode: state.jobs().storage_mode().to_owned(),

@@ -392,5 +392,3 @@ pub(crate) async fn projection_record_visible_to_session(
     }
     true
 }
-
-

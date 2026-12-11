@@ -94,10 +94,16 @@ async fn prepare_scope(
         authorization_ref,
         verification_method: method,
     };
-    let evidence = state
-        .qualified_agent_scope_evidence(&guard)
-        .await
-        .map_err(|_| invalid())?;
+    let evidence = if record.paired_pairing_request_id.is_some() {
+        Some(
+            state
+                .qualified_agent_scope_evidence(&guard)
+                .await
+                .map_err(|_| invalid())?,
+        )
+    } else {
+        None
+    };
     let current = state
         .authority_commits()
         .committed_event(&guard.authorization_ref.event_id)
@@ -127,5 +133,5 @@ async fn prepare_scope(
             coland_storage::ConflictCode::AgentGrantExceedsKeyScope.to_string(),
         ));
     }
-    Ok(Some(evidence))
+    Ok(evidence)
 }

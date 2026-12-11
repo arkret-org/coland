@@ -1187,9 +1187,7 @@ async fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
 /// Honors `describe.limits.resumable_upload_incomplete_ttl_seconds`:
 /// staging files whose mtime is older than the TTL are removed and never
 /// produce a referencable `blob_ref` (spec §2.1 expiration/GC rule).
-pub fn spawn_resumable_upload_ttl_sweeper(
-    state: AppState,
-) -> std::sync::Arc<tokio::task::JoinHandle<()>> {
+pub fn spawn_resumable_upload_ttl_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
     let ttl =
         std::time::Duration::from_secs(state.config().resumable_upload_incomplete_ttl_seconds);
     let dir = state.config().resumable_upload_dir.clone();
@@ -1197,12 +1195,31 @@ pub fn spawn_resumable_upload_ttl_sweeper(
         std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(3600),
     );
-    let task = tokio::spawn(async move {
+    tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
+        let mut drain = state.subscribe_connection_drain();
         // Skip the immediate first tick so we don't fire mid-boot.
-        ticker.tick().await;
+        tokio::select! {
+            _ = ticker.tick() => {}
+            changed = drain.changed() => {
+                if changed.is_err() || drain.borrow().is_some() {
+                    return;
+                }
+            }
+        }
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if state.is_draining() {
+                break;
+            }
             match sweep_expired_parts(&dir, ttl).await {
                 Ok(0) => {}
                 Ok(removed) => tracing::debug!(
@@ -1214,8 +1231,7 @@ pub fn spawn_resumable_upload_ttl_sweeper(
                 }
             }
         }
-    });
-    std::sync::Arc::new(task)
+    })
 }
 
 fn staged_names(dir: &Path) -> std::io::Result<Vec<String>> {

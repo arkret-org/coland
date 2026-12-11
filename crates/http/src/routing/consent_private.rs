@@ -563,6 +563,9 @@ async fn publish_pending(state: &AppState) -> Result<(), AppError> {
         .await
         .map_err(unavailable)?;
     for holder in holders {
+        if state.is_draining() {
+            break;
+        }
         let attempt = async {
             let origin = state
                 .persistence()
@@ -639,10 +642,19 @@ pub fn spawn_effect_publication_worker(state: AppState) -> tokio::task::JoinHand
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut drain = state.subscribe_connection_drain();
         loop {
-            tick.tick().await;
-            if let Err(error) = publish_pending(&state).await {
-                tracing::debug!(code=?error.code,"private effect recovery scan deferred");
+            tokio::select! {
+                _ = tick.tick() => {
+                    if let Err(error) = publish_pending(&state).await {
+                        tracing::debug!(code=?error.code,"private effect recovery scan deferred");
+                    }
+                }
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                }
             }
         }
     })

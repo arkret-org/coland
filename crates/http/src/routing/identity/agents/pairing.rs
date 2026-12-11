@@ -835,7 +835,10 @@ pub(super) fn agent_runtime_key_request_status_outcome(
     // would otherwise make a pending replacement look approved and persist a
     // reference that is revoked as soon as replacement completes.
     let completed_binding = bindings.active_binding.as_ref().filter(|binding| {
-        binding.completed_pairing_request_id.as_str() == body.pairing_request_id.as_str()
+        binding
+            .completed_pairing_request_id
+            .as_ref()
+            .is_some_and(|id| id.as_str() == body.pairing_request_id.as_str())
     });
     let authorized_event_ref =
         completed_binding.map(|binding| binding.authorized_event_ref.clone());
@@ -875,14 +878,13 @@ pub(super) async fn agent_key_pair(
     req: &mut Request,
 ) -> JsonResult<AgentKeyPairResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let service_authorized =
-        agent_projection_service_authorized(
-            state,
-            req,
-            "ak.gate.account.command.pair_agent_key.v1",
-            true,
-        )
-            .await?;
+    let service_authorized = agent_projection_service_authorized(
+        state,
+        req,
+        "ak.gate.account.command.pair_agent_key.v1",
+        true,
+    )
+    .await?;
     let body = body.into_inner();
     body.authorize_event
         .event
@@ -1497,8 +1499,6 @@ pub(super) fn account_notification_context(
     })
 }
 
-
-
 /// Admit the exact controller-signed `ak.agent.key.authorize` in the Agent
 /// PCR. The Agent control unit rechecks the provision binding, the
 /// controller's active device, a non-terminal lifecycle and the exact active
@@ -1763,8 +1763,6 @@ pub(super) fn ensure_pairing_request_id_matches(
     }
     Ok(())
 }
-
-
 
 fn runtime_attestation_value(
     runtime_attestation: Option<&arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayloadRuntimeAttestation>,

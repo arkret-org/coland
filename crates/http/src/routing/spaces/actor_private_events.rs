@@ -53,9 +53,12 @@ pub(super) async fn submit_actor_private_event(
                 crate::app_error!(JsonInvalid, "invalid request body: {error}")
             }
         })?;
-    request
-        .validate()
-        .map_err(|error| AppError::schema_violation(format!("invalid event: {error}")))?;
+    if request.event.kind == EventKind::AgentParticipationSet {
+        request.event.validate_for_submit_structural()
+    } else {
+        request.validate()
+    }
+    .map_err(|error| AppError::schema_violation(format!("invalid event: {error}")))?;
     let event = request.event;
     match event.kind {
         EventKind::AccountDataSet => {
@@ -154,9 +157,7 @@ fn decode_effect(event: &Event) -> Result<DecodedEffect, AppError> {
         EventKind::DevicePushRoute => DecodedEffect::PushRoute(decode_payload(event)?),
         EventKind::AgentActionRequest => DecodedEffect::ActionRequest(decode_payload(event)?),
         EventKind::AgentActionReject => DecodedEffect::ActionReject(decode_payload(event)?),
-        EventKind::AgentParticipationSet => {
-            DecodedEffect::ParticipationSet(decode_payload(event)?)
-        }
+        EventKind::AgentParticipationSet => DecodedEffect::ParticipationSet(decode_payload(event)?),
 
         _ => {
             return Err(AppError::schema_violation(

@@ -78,10 +78,7 @@ pub async fn admit_controller_history_custody(
     principal: &pcr_genesis_fixture::PcrGenesisFixture,
     station_method: &DidUrl,
     station_key: &SigningKey,
-) -> (
-    arkret_wire::RealmCommit,
-    AgentHistoryCustody,
-) {
+) -> (arkret_wire::RealmCommit, AgentHistoryCustody) {
     let account = &principal.history.account;
     let realm = &principal.unit.transactions[0].event.realm_id;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -111,7 +108,7 @@ pub async fn admit_controller_history_custody(
             principal.unit.transactions[0].event.payload["object"]["trust_domain"].clone();
         let mut policy: arkret_models_crypto::RecoveryPolicy = serde_json::from_value(serde_json::json!({
             "schema":"ak.schema.recovery_policy.v1","policy_id":format!("ak:policy:{}",uuid::Uuid::now_v7()),
-            "account_id":account,"version":1,"supersedes_id":null,"trust_domain":trust_domain,"issued_at":issued_at,
+            "account_id":account,"policy_revision":1,"supersedes_id":null,"trust_domain":trust_domain,"issued_at":issued_at,
             "signature_proof":{"verification_method":method,"signature_algorithm":"Ed25519","signature":"AA"},
             "methods":[{"kind":"recovery_unlock","keys":[{
                 "verification_method":format!("{did}#recovery-proof-0"),
@@ -221,6 +218,12 @@ pub fn agent_key_authorization(
 ) -> serde_json::Value {
     let method = format!("{agent_did}#{fragment}");
     let submit = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
+    let actions =
+        arkret_schema::agent_runtime_scope::complete_agent_runtime_scope([submit]).unwrap();
+    let resources: Vec<_> = actions
+        .iter()
+        .map(|operation| serde_json::json!({"kind": "operation", "operation": operation}))
+        .collect();
     let mut value = serde_json::json!({
         "agent_id": arkret_wire::project_did_to_core_id(agent_did).unwrap(),
         "key_id": method,
@@ -235,17 +238,12 @@ pub fn agent_key_authorization(
         },
         "accountable_principal_id": controller,
         "agent_key_scope": {
-            "actions": [submit],
-            "resources": [{"kind": "operation", "operation": submit}]
+            "actions": actions,
+            "resources": resources
         },
         "audience": ["ak:did_core:web:pcr-contract.example"],
         "issued_at": arkret_canonical::format_timestamp_canonical(at),
-        "approval_evidence": {
-            "kind": "pairing_request",
-            "request_canonical_digest": format!("sha256:{}", "d".repeat(64)),
-            "pairing_request_id": format!("agent_pairing_request:{}", uuid::Uuid::now_v7()),
-            "approved_by": controller
-        }
+        "expected_control_commit_id": arkret_wire::RealmCommitId::from_digest([42; 32])
     });
     if !supersedes.is_empty() {
         value["supersedes"] = serde_json::Value::Array(
@@ -776,6 +774,7 @@ impl OriginFixture {
             at,
         );
         payload["audience"] = serde_json::json!([self.station]);
+        payload["expected_control_commit_id"] = serde_json::json!(self.genesis.commit.commit_id);
         let event = agent_control_event(
             &self.controller.history,
             &self.agent,
@@ -787,6 +786,16 @@ impl OriginFixture {
         );
         let mut commit = station_successor(&self.genesis.commit, &event, &self.station_did, 1);
         origin_seal(&mut commit, &self.method, &self.issuer);
+        let claim = arkret_signatures::agent::build_agent_runtime_key_claim(
+            &SigningKey::from_bytes(&[0x61; 32]),
+            self.agent.clone(),
+            self.controller.history.account.clone(),
+            self.genesis.event.realm_id.clone(),
+            None,
+            at,
+            at + Duration::minutes(5),
+        )
+        .unwrap();
         let tx = origin_tx(event, commit, &self.station);
         self.stage(&tx).await;
         PgActorProfileStore {
@@ -795,7 +804,7 @@ impl OriginFixture {
         .admit_agent_control_event(AgentControlAdmissionWrite {
             commit: tx.clone(),
             queued_at: tx.commit.committed_at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: Some(claim),
         })
         .await
         .unwrap();

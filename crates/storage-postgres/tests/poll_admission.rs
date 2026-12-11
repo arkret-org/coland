@@ -46,7 +46,11 @@ async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
 
     let database = TestDatabase::lease().await;
     let pool = database.pool();
-    let discussion = Box::pin(ordinary_realm::open_human_discussion(&pool, "poll-close-owner")).await;
+    let discussion = Box::pin(ordinary_realm::open_human_discussion(
+        &pool,
+        "poll-close-owner",
+    ))
+    .await;
     let founder = discussion.head.authority_commit.event.actor_id.clone();
     let member = Box::pin(ordinary_realm::human_profile::admit(
         &pool,
@@ -103,8 +107,14 @@ async fn poll_close_by_another_joined_human_has_zero_durable_effect() {
     let accepted = Box::pin(ordinary_realm::source_request(&pool, accepted)).await;
     uow.commit_event(accepted).await.unwrap();
     let after = footprint(&pool).await;
-    assert_eq!(after["commits"].as_u64(), Some(before["commits"].as_u64().unwrap() + 1));
-    assert_eq!(after["events"].as_u64(), Some(before["events"].as_u64().unwrap() + 1));
+    assert_eq!(
+        after["commits"].as_u64(),
+        Some(before["commits"].as_u64().unwrap() + 1)
+    );
+    assert_eq!(
+        after["events"].as_u64(),
+        Some(before["events"].as_u64().unwrap() + 1)
+    );
     assert_eq!(after["votes"], before["votes"]);
 }
 

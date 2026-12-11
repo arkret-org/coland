@@ -53,7 +53,10 @@ pub(super) fn router() -> Router {
 pub(crate) async fn normalize_blob_head_errors(req: &mut Request, res: &mut Response) {
     if req.method() == Method::HEAD && req.uri().path() == "/_arkret/self/blob/get" {
         res.after_response_hook(|_, res| {
-            if res.status_code.is_some_and(|status| status.is_client_error() || status.is_server_error()) {
+            if res
+                .status_code
+                .is_some_and(|status| status.is_client_error() || status.is_server_error())
+            {
                 clear_blob_content_headers(res);
             }
         });
@@ -508,8 +511,10 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     None => crate::error::ErrorCode::InternalError,
                 };
                 if code == crate::error::ErrorCode::TemporarilyUnavailable {
-                    res.headers_mut()
-                        .insert(salvo::http::header::RETRY_AFTER, "1".parse().unwrap());
+                    res.headers_mut().insert(
+                        salvo::http::header::RETRY_AFTER,
+                        salvo::http::HeaderValue::from_static("1"),
+                    );
                 }
                 AppError::from_rejection(code, message)
                     .with_status_context(arkret_wire::ErrorStatusContext::ProtectedResource)
@@ -598,7 +603,8 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     return;
                 };
                 if let Err(error) =
-                    recovery_inventory_get(state, session, blob, &blob_ref, &purpose, req, res).await
+                    recovery_inventory_get(state, session, blob, &blob_ref, &purpose, req, res)
+                        .await
                 {
                     clear_blob_content_headers(res);
                     render_error(res, error.http_status(), error.wire_code(), &error.message);
@@ -737,6 +743,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 {
                     // This is a read, including reads using a previously minted
                     // presign. A newly invisible object has the missing response.
+                    release_delivery_guard(delivery_guard).await;
                     render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                     return;
                 }
@@ -756,21 +763,14 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     "rejected",
                 )
                 .await;
+                release_delivery_guard(delivery_guard).await;
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
             }
-            // Response headers per T11.
-            res.headers_mut().insert(
-                salvo::http::header::CACHE_CONTROL,
-                PRESIGN_CACHE_CONTROL.parse().unwrap(),
-            );
-            res.headers_mut().insert(
-                salvo::http::header::REFERRER_POLICY,
-                PRESIGN_REFERRER_POLICY.parse().unwrap(),
-            );
             let total_len = match usize::try_from(blob.size_bytes) {
                 Ok(total_len) => total_len,
                 Err(_) => {
+                    release_delivery_guard(delivery_guard).await;
                     render_error(
                         res,
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -780,50 +780,31 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     return;
                 }
             };
-            let range = match parse_range(req, total_len).transpose() {
-                Ok(range) => range,
-                Err(message) => {
+            let digest_hex = blob_ref
+                .strip_prefix("ak:blob:sha256:")
+                .unwrap_or(&blob.sha256);
+            let headers = match prepare_blob_headers(req, blob, total_len, digest_hex, &purpose) {
+                Ok(headers) => headers,
+                Err(BlobHeaderPreparationError::InvalidRange(message)) => {
+                    release_delivery_guard(delivery_guard).await;
                     render_error(res, StatusCode::BAD_REQUEST, "param_invalid", message);
                     return;
                 }
+                Err(BlobHeaderPreparationError::InvalidMetadata) => {
+                    release_delivery_guard(delivery_guard).await;
+                    render_error(
+                        res,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal_error",
+                        "invalid blob metadata",
+                    );
+                    return;
+                }
             };
-            let (status, content_length, content_range) = match range {
-                Some((start, end)) => (
-                    StatusCode::PARTIAL_CONTENT,
-                    end.saturating_sub(start) + 1,
-                    Some(format!("bytes {start}-{end}/{total_len}")),
-                ),
-                None => (StatusCode::OK, total_len, None),
-            };
-            res.status_code(status);
-            res.headers_mut().insert(
-                salvo::http::header::CONTENT_TYPE,
-                blob.media_type.parse().unwrap(),
-            );
-            res.headers_mut().insert(
-                salvo::http::header::CONTENT_LENGTH,
-                content_length.to_string().parse().unwrap(),
-            );
-            res.headers_mut().insert(
-                salvo::http::header::HeaderName::from_static("digest"),
-                format!("sha-256={}", blob_ref.trim_start_matches("ak:blob:sha256:"))
-                    .parse()
-                    .unwrap(),
-            );
-            res.headers_mut().insert(
-                salvo::http::header::HeaderName::from_static("accept-ranges"),
-                "bytes".parse().unwrap(),
-            );
-            res.headers_mut().insert(
-                salvo::http::header::CONTENT_DISPOSITION,
-                blob_content_disposition(blob, &purpose).parse().unwrap(),
-            );
-            if let Some(content_range) = content_range {
-                res.headers_mut().insert(
-                    salvo::http::header::CONTENT_RANGE,
-                    content_range.parse().unwrap(),
-                );
-            }
+            let status = headers.status;
+            let range = headers.range;
+            // Response headers per T11.
+            apply_prepared_blob_headers(res, headers, true);
             append_audit_log(
                 state,
                 Some(actor),
@@ -844,6 +825,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 .as_ref()
                 .is_some_and(|guard| !guard.permits_handoff())
             {
+                release_delivery_guard(delivery_guard).await;
                 clear_blob_content_headers(res);
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
@@ -861,6 +843,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     Ok(stream) => stream,
                     Err(error) => {
                         tracing::error!(%error, storage_key = %blob.storage_key, "failed to read blob object");
+                        release_delivery_guard(delivery_guard).await;
                         clear_blob_content_headers(res);
                         render_error(
                             res,
@@ -873,6 +856,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 };
                 if let Some(guard) = delivery_guard {
                     if !guard.permits_handoff() {
+                        release_delivery_guard(Some(guard)).await;
                         clear_blob_content_headers(res);
                         render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                         return;
@@ -1002,50 +986,45 @@ async fn recovery_inventory_get(
         }
         result
     };
-    let HumanPcrHistoryRead::Ready { value, mut guard } = result else {
+    let HumanPcrHistoryRead::Ready { value, guard } = result else {
         return Err(missing());
     };
+    render_recovery_inventory_response(req, res, blob, purpose, value, guard).await
+}
+
+async fn render_recovery_inventory_response(
+    req: &Request,
+    res: &mut Response,
+    blob: &BlobRecord,
+    purpose: &str,
+    value: Vec<u8>,
+    mut guard: Box<dyn coland_storage::AccountContentDeliveryGuard>,
+) -> Result<(), AppError> {
+    let missing = || AppError::indistinguishable_not_found("not found");
     if !guard.prepare_handoff().await {
+        release_delivery_guard(Some(guard)).await;
         return Err(missing());
     }
     let total = value.len();
-    let range = parse_range(req, total)
-        .transpose()
-        .map_err(AppError::param_invalid)?;
+    let headers = match prepare_blob_headers(req, blob, total, &blob.sha256, purpose) {
+        Ok(headers) => headers,
+        Err(BlobHeaderPreparationError::InvalidRange(message)) => {
+            release_delivery_guard(Some(guard)).await;
+            return Err(AppError::param_invalid(message));
+        }
+        Err(BlobHeaderPreparationError::InvalidMetadata) => {
+            release_delivery_guard(Some(guard)).await;
+            return Err(missing());
+        }
+    };
+    let range = headers.range;
+    apply_prepared_blob_headers(res, headers, false);
     let bytes = bytes::Bytes::from(value);
     let bytes = if let Some((start, end)) = range {
-        res.status_code(StatusCode::PARTIAL_CONTENT);
-        res.headers_mut().insert(
-            salvo::http::header::CONTENT_RANGE,
-            format!("bytes {start}-{end}/{total}").parse().unwrap(),
-        );
         bytes.slice(start..=end)
     } else {
-        res.status_code(StatusCode::OK);
         bytes
     };
-    res.headers_mut().insert(
-        salvo::http::header::CACHE_CONTROL,
-        "private, no-store".parse().unwrap(),
-    );
-    res.headers_mut().insert(
-        salvo::http::header::HeaderName::from_static("digest"),
-        format!("sha-256={}", blob.sha256).parse().unwrap(),
-    );
-    res.headers_mut().insert(
-        salvo::http::header::CONTENT_LENGTH,
-        bytes.len().to_string().parse().unwrap(),
-    );
-    res.headers_mut()
-        .insert(salvo::http::header::ACCEPT_RANGES, "bytes".parse().unwrap());
-    res.headers_mut().insert(
-        salvo::http::header::CONTENT_TYPE,
-        blob.media_type.parse().map_err(|_| missing())?,
-    );
-    res.headers_mut().insert(
-        salvo::http::header::CONTENT_DISPOSITION,
-        blob_content_disposition(blob, purpose).parse().unwrap(),
-    );
     if req.method() == Method::HEAD {
         close_blob_head_cut(res, guard);
         return Ok(());
@@ -1060,7 +1039,120 @@ async fn recovery_inventory_get(
     Ok(())
 }
 
-fn close_blob_head_cut(res: &mut Response, guard: Box<dyn coland_storage::AccountContentDeliveryGuard>) {
+struct PreparedBlobHeaders {
+    status: StatusCode,
+    range: Option<(usize, usize)>,
+    content_type: salvo::http::HeaderValue,
+    content_length: salvo::http::HeaderValue,
+    digest: salvo::http::HeaderValue,
+    content_disposition: salvo::http::HeaderValue,
+    content_range: Option<salvo::http::HeaderValue>,
+}
+
+enum BlobHeaderPreparationError {
+    InvalidRange(&'static str),
+    InvalidMetadata,
+}
+
+fn prepare_blob_headers(
+    req: &Request,
+    blob: &BlobRecord,
+    total_len: usize,
+    digest_hex: &str,
+    purpose: &str,
+) -> Result<PreparedBlobHeaders, BlobHeaderPreparationError> {
+    let range = parse_range(req, total_len)
+        .transpose()
+        .map_err(BlobHeaderPreparationError::InvalidRange)?;
+    if !is_valid_sha256_hex(digest_hex) || !is_valid_sha256_hex(&blob.sha256) {
+        return Err(BlobHeaderPreparationError::InvalidMetadata);
+    }
+    if sanitize_media_type(&blob.media_type).is_none() {
+        return Err(BlobHeaderPreparationError::InvalidMetadata);
+    }
+    let content_type = salvo::http::HeaderValue::from_str(&blob.media_type)
+        .map_err(|_| BlobHeaderPreparationError::InvalidMetadata)?;
+    let digest = salvo::http::HeaderValue::from_str(&format!("sha-256={digest_hex}"))
+        .map_err(|_| BlobHeaderPreparationError::InvalidMetadata)?;
+    let content_disposition =
+        salvo::http::HeaderValue::from_str(&blob_content_disposition(blob, purpose))
+            .map_err(|_| BlobHeaderPreparationError::InvalidMetadata)?;
+    let (status, content_length_val, content_range) = match range {
+        Some((start, end)) => {
+            let content_range =
+                salvo::http::HeaderValue::from_str(&format!("bytes {start}-{end}/{total_len}"))
+                    .map_err(|_| BlobHeaderPreparationError::InvalidMetadata)?;
+            (
+                StatusCode::PARTIAL_CONTENT,
+                end.saturating_sub(start) + 1,
+                Some(content_range),
+            )
+        }
+        None => (StatusCode::OK, total_len, None),
+    };
+    let content_length = salvo::http::HeaderValue::from_str(&content_length_val.to_string())
+        .map_err(|_| BlobHeaderPreparationError::InvalidMetadata)?;
+    Ok(PreparedBlobHeaders {
+        status,
+        range,
+        content_type,
+        content_length,
+        digest,
+        content_disposition,
+        content_range,
+    })
+}
+
+fn apply_prepared_blob_headers(
+    res: &mut Response,
+    headers: PreparedBlobHeaders,
+    include_referrer_policy: bool,
+) {
+    res.status_code(headers.status);
+    let target = res.headers_mut();
+    target.insert(
+        salvo::http::header::CACHE_CONTROL,
+        salvo::http::HeaderValue::from_static(PRESIGN_CACHE_CONTROL),
+    );
+    if include_referrer_policy {
+        target.insert(
+            salvo::http::header::REFERRER_POLICY,
+            salvo::http::HeaderValue::from_static(PRESIGN_REFERRER_POLICY),
+        );
+    }
+    target.insert(salvo::http::header::CONTENT_TYPE, headers.content_type);
+    target.insert(salvo::http::header::CONTENT_LENGTH, headers.content_length);
+    target.insert(
+        salvo::http::header::HeaderName::from_static("digest"),
+        headers.digest,
+    );
+    target.insert(
+        salvo::http::header::ACCEPT_RANGES,
+        salvo::http::HeaderValue::from_static("bytes"),
+    );
+    target.insert(
+        salvo::http::header::CONTENT_DISPOSITION,
+        headers.content_disposition,
+    );
+    if let Some(content_range) = headers.content_range {
+        target.insert(salvo::http::header::CONTENT_RANGE, content_range);
+    }
+}
+
+async fn release_delivery_guard(
+    guard: Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
+) {
+    if let Some(guard) = guard
+        && let Err(error) = guard.finish().await
+    {
+        tracing::warn!(%error, "failed to release Blob delivery authorization cut");
+    }
+}
+
+fn close_blob_head_cut(
+    res: &mut Response,
+    guard: Box<dyn coland_storage::AccountContentDeliveryGuard>,
+) {
     // Salvo strips HEAD bodies before handing them over to the transport. An
     // empty streaming frame would therefore never check the cut or release it.
     res.after_response_hook(move |_, res| {
@@ -1483,8 +1575,11 @@ fn query_escape(value: &str) -> String {
 
 fn blob_content_disposition(blob: &BlobRecord, purpose: &str) -> String {
     let dangerous_types = ["text/html", "application/javascript", "image/svg+xml"];
-    let force_attachment =
-        dangerous_types.contains(&blob.media_type.as_str()) || purpose != "profile_avatar";
+    let normalized_media_type = sanitize_media_type(&blob.media_type);
+    let force_attachment = normalized_media_type
+        .as_deref()
+        .is_none_or(|media_type| dangerous_types.contains(&media_type))
+        || purpose != "profile_avatar";
     let disposition = if force_attachment {
         "attachment"
     } else {
@@ -2197,7 +2292,12 @@ mod tests {
                 salvo::http::header::RETRY_AFTER,
                 salvo::http::HeaderValue::from_static("1"),
             );
-            render_error(res, StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "retry later");
+            render_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "retry later",
+            );
         }
 
         let service = crate::finish_service(
@@ -2255,7 +2355,13 @@ mod tests {
             .await;
         assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
         assert!(response.body.is_none());
-        for header in ["Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "Accept-Ranges"] {
+        for header in [
+            "Content-Type",
+            "Content-Length",
+            "Content-Disposition",
+            "Cache-Control",
+            "Accept-Ranges",
+        ] {
             assert!(!response.headers().contains_key(header), "{header}");
         }
     }
@@ -2455,16 +2561,317 @@ mod tests {
             "inline; filename=\"avatar.png\""
         );
         let nameless = blob_record("image/png", None);
-        assert_eq!(blob_content_disposition(&nameless, "profile_avatar"), "inline");
+        assert_eq!(
+            blob_content_disposition(&nameless, "profile_avatar"),
+            "inline"
+        );
     }
 
     #[test]
     fn content_disposition_for_dangerous_profile_avatar_forces_attachment() {
-        let blob = blob_record("image/svg+xml", Some("avatar.svg"));
-        assert_eq!(
-            blob_content_disposition(&blob, "profile_avatar"),
-            "attachment; filename=\"avatar.svg\""
-        );
+        for media_type in ["image/svg+xml", "IMAGE/SVG+XML", "text/html; charset=utf-8"] {
+            let blob = blob_record(media_type, Some("avatar.svg"));
+            assert_eq!(
+                blob_content_disposition(&blob, "profile_avatar"),
+                "attachment; filename=\"avatar.svg\"",
+                "{media_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_blob_headers_rejects_corrupt_persisted_metadata() {
+        let valid_digest = "0".repeat(64);
+        let req = Request::new();
+        for media_type in [
+            "",
+            "   ",
+            "not-a-mime",
+            "text/plain\r\nX-Evil: 1",
+            "image/png\0",
+        ] {
+            let blob = blob_record(media_type, Some("report.txt"));
+            assert!(
+                matches!(
+                    prepare_blob_headers(&req, &blob, 16, &valid_digest, "download"),
+                    Err(BlobHeaderPreparationError::InvalidMetadata)
+                ),
+                "media_type={media_type:?}"
+            );
+        }
+        let short_hex = "0".repeat(63);
+        let crlf_hex = format!("00\r\n{}", "0".repeat(60));
+        for sha256 in ["", "not-hex", short_hex.as_str(), crlf_hex.as_str()] {
+            let mut blob = blob_record("text/plain", Some("report.txt"));
+            blob.sha256 = sha256.to_owned();
+            assert!(
+                matches!(
+                    prepare_blob_headers(&req, &blob, 16, &valid_digest, "download"),
+                    Err(BlobHeaderPreparationError::InvalidMetadata)
+                ),
+                "blob.sha256={sha256:?}"
+            );
+            let clean = blob_record("text/plain", Some("report.txt"));
+            assert!(
+                matches!(
+                    prepare_blob_headers(&req, &clean, 16, sha256, "download"),
+                    Err(BlobHeaderPreparationError::InvalidMetadata)
+                ),
+                "digest_hex={sha256:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_inventory_response_handles_valid_and_abnormal_metadata_with_guard_release() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use salvo::test::TestClient;
+
+        struct TrackedGuard {
+            _permit: tokio::sync::OwnedSemaphorePermit,
+            finished: Arc<AtomicBool>,
+            allow_prepare: bool,
+            allow_handoff: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl coland_storage::AccountContentDeliveryGuard for TrackedGuard {
+            fn permits_handoff(&self) -> bool {
+                self.allow_handoff
+            }
+
+            async fn prepare_handoff(&mut self) -> bool {
+                self.allow_prepare
+            }
+
+            async fn finish(self: Box<Self>) -> coland_storage::PersistenceResult<()> {
+                self.finished.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        #[derive(Clone)]
+        struct Fixture {
+            blob: BlobRecord,
+            payload: Vec<u8>,
+            allow_prepare: bool,
+            allow_handoff: bool,
+            semaphore: Arc<tokio::sync::Semaphore>,
+            finished: Arc<AtomicBool>,
+        }
+
+        #[handler]
+        async fn serve_fixture(depot: &mut Depot, req: &mut Request, res: &mut Response) {
+            let fixture = depot.get_typed::<Fixture>().unwrap().clone();
+            let permit = fixture.semaphore.clone().try_acquire_owned().unwrap();
+            let guard = Box::new(TrackedGuard {
+                _permit: permit,
+                finished: fixture.finished.clone(),
+                allow_prepare: fixture.allow_prepare,
+                allow_handoff: fixture.allow_handoff,
+            });
+            if let Err(error) = render_recovery_inventory_response(
+                req,
+                res,
+                &fixture.blob,
+                "download",
+                fixture.payload,
+                guard,
+            )
+            .await
+            {
+                clear_blob_content_headers(res);
+                render_error(res, error.http_status(), error.wire_code(), &error.message);
+            }
+        }
+
+        let make_service = |fixture: Fixture| {
+            let router = Router::new()
+                .hoop(salvo::affix_state::inject(fixture))
+                .push(
+                    Router::with_path("_arkret/self/blob/get")
+                        .get(serve_fixture)
+                        .head(serve_fixture),
+                );
+            crate::finish_service(router, None)
+        };
+
+        let payload = b"recovery-inventory-bytes".to_vec();
+        let valid_blob = blob_record("application/json", Some("inventory.json"));
+
+        // Valid GET, Range, and HEAD release the cut.
+        for (method, range) in [
+            ("GET", None),
+            ("GET", Some("bytes=0-7")),
+            ("HEAD", Some("bytes=0-7")),
+        ] {
+            let sem = Arc::new(tokio::sync::Semaphore::new(1));
+            let finished = Arc::new(AtomicBool::new(false));
+            let service = make_service(Fixture {
+                blob: valid_blob.clone(),
+                payload: payload.clone(),
+                allow_prepare: true,
+                allow_handoff: true,
+                semaphore: sem.clone(),
+                finished: finished.clone(),
+            });
+            let mut req = match method {
+                "HEAD" => TestClient::head("http://server/_arkret/self/blob/get"),
+                _ => TestClient::get("http://server/_arkret/self/blob/get"),
+            };
+            if let Some(range) = range {
+                req = req.add_header("Range", range, true);
+            }
+            let mut response = req.send(&service).await;
+            if method == "HEAD" {
+                assert_eq!(response.status_code, Some(StatusCode::OK));
+                assert!(response.body.is_none());
+                assert_eq!(
+                    response.headers()["Content-Length"].to_str().unwrap(),
+                    payload.len().to_string()
+                );
+                assert!(!response.headers().contains_key("Content-Range"));
+                tokio::task::yield_now().await;
+            } else if range.is_some() {
+                assert_eq!(response.status_code, Some(StatusCode::PARTIAL_CONTENT));
+                assert_eq!(
+                    response.headers()["Content-Range"].to_str().unwrap(),
+                    format!("bytes 0-7/{}", payload.len())
+                );
+                assert_eq!(
+                    salvo::test::ResponseExt::take_bytes(&mut response, None)
+                        .await
+                        .unwrap()
+                        .as_ref(),
+                    &payload[..8]
+                );
+            } else {
+                assert_eq!(response.status_code, Some(StatusCode::OK));
+                assert_eq!(
+                    salvo::test::ResponseExt::take_bytes(&mut response, None)
+                        .await
+                        .unwrap()
+                        .as_ref(),
+                    payload.as_slice()
+                );
+            }
+            assert!(finished.load(Ordering::SeqCst));
+            assert!(sem.try_acquire_owned().is_ok());
+        }
+
+        // Invalid Range returns 400 param_invalid with no blob headers and releases the cut.
+        {
+            let sem = Arc::new(tokio::sync::Semaphore::new(1));
+            let finished = Arc::new(AtomicBool::new(false));
+            let service = make_service(Fixture {
+                blob: valid_blob.clone(),
+                payload: payload.clone(),
+                allow_prepare: true,
+                allow_handoff: true,
+                semaphore: sem.clone(),
+                finished: finished.clone(),
+            });
+            let mut response = TestClient::get("http://server/_arkret/self/blob/get")
+                .add_header("Range", "items=0-3", true)
+                .send(&service)
+                .await;
+            assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
+            for header in [
+                "digest",
+                "content-range",
+                "content-disposition",
+                "accept-ranges",
+                "cache-control",
+            ] {
+                assert!(!response.headers().contains_key(header), "{header}");
+            }
+            let problem: arkret_wire::Problem = salvo::test::ResponseExt::take_json(&mut response)
+                .await
+                .unwrap();
+            assert_eq!(
+                problem.error_code(),
+                Some(crate::error::ErrorCode::ParamInvalid)
+            );
+            assert!(finished.load(Ordering::SeqCst));
+            assert!(sem.try_acquire_owned().is_ok());
+        }
+
+        // Corrupt persisted media_type / sha256 return 404 not_found on GET, Range, and HEAD
+        // with no representation headers, no HEAD body, and full guard release.
+        let mut bad_media = blob_record("text/plain\r\nX-Injected: bad", Some("inv.json"));
+        let mut empty_media = blob_record("", Some("inv.json"));
+        let mut bad_sha = blob_record("application/json", Some("inv.json"));
+        bad_sha.sha256 = "bad\r\nsha256".to_owned();
+        for corrupt in [&mut bad_media, &mut empty_media, &mut bad_sha] {
+            for (method, range) in [("GET", None), ("GET", Some("bytes=0-3")), ("HEAD", None)] {
+                let sem = Arc::new(tokio::sync::Semaphore::new(1));
+                let finished = Arc::new(AtomicBool::new(false));
+                let service = make_service(Fixture {
+                    blob: corrupt.clone(),
+                    payload: payload.clone(),
+                    allow_prepare: true,
+                    allow_handoff: true,
+                    semaphore: sem.clone(),
+                    finished: finished.clone(),
+                });
+                let mut req = match method {
+                    "HEAD" => TestClient::head("http://server/_arkret/self/blob/get"),
+                    _ => TestClient::get("http://server/_arkret/self/blob/get"),
+                };
+                if let Some(range) = range {
+                    req = req.add_header("Range", range, true);
+                }
+                let mut response = req.send(&service).await;
+                assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+                for header in [
+                    "digest",
+                    "content-range",
+                    "content-disposition",
+                    "accept-ranges",
+                    "cache-control",
+                ] {
+                    assert!(!response.headers().contains_key(header), "{header}");
+                }
+                if method == "HEAD" {
+                    assert!(response.body.is_none());
+                    assert!(!response.headers().contains_key("content-type"));
+                    assert!(!response.headers().contains_key("content-length"));
+                } else {
+                    let problem: arkret_wire::Problem =
+                        salvo::test::ResponseExt::take_json(&mut response)
+                            .await
+                            .unwrap();
+                    assert_eq!(
+                        problem.error_code(),
+                        Some(crate::error::ErrorCode::NotFound)
+                    );
+                }
+                assert!(finished.load(Ordering::SeqCst));
+                assert!(sem.try_acquire_owned().is_ok());
+            }
+        }
+
+        // Refused prepare_handoff releases the cut cleanly.
+        {
+            let sem = Arc::new(tokio::sync::Semaphore::new(1));
+            let finished = Arc::new(AtomicBool::new(false));
+            let service = make_service(Fixture {
+                blob: valid_blob,
+                payload,
+                allow_prepare: false,
+                allow_handoff: false,
+                semaphore: sem.clone(),
+                finished: finished.clone(),
+            });
+            let response = TestClient::get("http://server/_arkret/self/blob/get")
+                .send(&service)
+                .await;
+            assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+            assert!(finished.load(Ordering::SeqCst));
+            assert!(sem.try_acquire_owned().is_ok());
+        }
     }
 
     #[test]

@@ -20,8 +20,20 @@ fn maintenance_interval() -> tokio::time::Interval {
 
 async fn advance_clocks(state: &AppState) {
     let mut tick = maintenance_interval();
+    let mut drain = state.subscribe_connection_drain();
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            changed = drain.changed() => {
+                if changed.is_err() || drain.borrow().is_some() {
+                    break;
+                }
+                continue;
+            }
+        }
+        if state.is_draining() {
+            break;
+        }
         if let Err(error) = state
             .persistence()
             .advance_mls_admission_clocks(&state.service_core_id())
@@ -34,9 +46,21 @@ async fn advance_clocks(state: &AppState) {
 
 async fn maintain_claims(state: &AppState) {
     let mut tick = maintenance_interval();
+    let mut drain = state.subscribe_connection_drain();
     let mut cursor = (String::new(), String::new());
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            changed = drain.changed() => {
+                if changed.is_err() || drain.borrow().is_some() {
+                    break;
+                }
+                continue;
+            }
+        }
+        if state.is_draining() {
+            break;
+        }
         let Ok(batches) = state
             .persistence()
             .resumable_claim_batches((&cursor.0, &cursor.1))
@@ -49,6 +73,9 @@ async fn maintain_claims(state: &AppState) {
             continue;
         }
         for (batch, unresolved) in batches {
+            if state.is_draining() {
+                break;
+            }
             let r = &batch.claim_receipt;
             cursor = (r.source_id.to_string(), r.claim_request_id.to_string());
             if batch.validate_shape().is_err() {

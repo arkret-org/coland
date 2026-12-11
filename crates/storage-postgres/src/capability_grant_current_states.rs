@@ -942,7 +942,35 @@ async fn require_agent_current_key_ceiling_in_connection(
         // grant materializer before this transaction can commit.
         return Ok(());
     }
-    let evidence = evidence.ok_or_else(|| conflict("agent_requested_scope_commitment_invalid"))?;
+    let Some(evidence) = evidence else {
+        let current = crate::realm_authorization_cut::owned_source_in_connection(
+            conn,
+            &event.realm_id,
+            subject,
+            commit.committed_at,
+            true,
+        )
+        .await
+        .map_err(|_| conflict("agent_requested_scope_commitment_invalid"))?;
+        let Some(IssuerAuthorityRef::OwnedAgent {
+            controller_account_id,
+            ..
+        }) = current
+        else {
+            return Err(conflict("agent_requested_scope_commitment_invalid"));
+        };
+        if controller_account_id.station_id != account.station_id {
+            return Err(conflict("agent_requested_scope_commitment_invalid"));
+        }
+        return require_direct_agent_grant_scope(
+            conn,
+            account,
+            Some(&controller_account_id),
+            body,
+            commit.committed_at,
+        )
+        .await;
+    };
     let binding = evidence.accepted_binding();
     if binding.controller_account.station_id != account.station_id
         || evidence.command().requested_scope_disclosure.agent_id != account.principal_id
@@ -965,6 +993,111 @@ async fn require_agent_current_key_ceiling_in_connection(
         return Err(conflict("agent_requested_scope_commitment_invalid"));
     }
     require_disclosed_grant_scope(conn, account, body, evidence).await
+}
+
+async fn require_direct_agent_grant_scope(
+    conn: &mut AsyncPgConnection,
+    account: &arkret_wire::AccountId,
+    controller_hint: Option<&arkret_wire::AccountId>,
+    body: &arkret_models_collaboration::events_payloads::CapabilityGrantCreateBody,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<()> {
+    #[derive(QueryableByName)]
+    struct DirectAgentPrincipalRow {
+        #[diesel(sql_type = Text)]
+        controller_principal_id: String,
+        #[diesel(sql_type = Text)]
+        principal_control_realm_id: String,
+        #[diesel(sql_type = Text)]
+        state: String,
+        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+        paired_pairing_request_id: Option<String>,
+        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+        authorized_event_ref: Option<String>,
+        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+        authorized_verification_method: Option<String>,
+    }
+
+    let invalid = || conflict("agent_requested_scope_commitment_invalid");
+    let row = sql_query(
+        "SELECT controller_principal_id, principal_control_realm_id, state, \
+                paired_pairing_request_id, authorized_event_ref, authorized_verification_method \
+         FROM agent_principals WHERE id=$1",
+    )
+    .bind::<Text, _>(account.principal_id.as_str())
+    .get_result::<DirectAgentPrincipalRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .ok_or_else(invalid)?;
+    if row.paired_pairing_request_id.is_some() || row.state != "active" {
+        return Err(invalid());
+    }
+    if let Some(controller) = controller_hint
+        && (row.controller_principal_id != controller.principal_id.as_str()
+            || controller.station_id != account.station_id)
+    {
+        return Err(invalid());
+    }
+    let auth_event_ref = row.authorized_event_ref.as_deref().ok_or_else(invalid)?;
+    let auth_method = row
+        .authorized_verification_method
+        .as_deref()
+        .ok_or_else(invalid)?;
+    let pcr_realm_id = RealmId::new(row.principal_control_realm_id).map_err(|_| invalid())?;
+    let auth_event_id = EventId::new(auth_event_ref).map_err(|_| invalid())?;
+    let (_owner_pcr, provision, _) =
+        crate::agent_provisioning::declared_agent_provision_in_connection(conn, &pcr_realm_id)
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?
+            .ok_or_else(invalid)?;
+    if provision.principal_control_realm_id != pcr_realm_id
+        || provision.agent_id != account.principal_id
+        || provision.controller_principal_id.as_str() != row.controller_principal_id
+    {
+        return Err(invalid());
+    }
+    let accepted_auth =
+        crate::committed_disclosure::accepted_full_event_in_connection(conn, &auth_event_id)
+            .await?
+            .ok_or_else(invalid)?;
+    if accepted_auth.event.kind != arkret_wire::EventKind::AgentKeyAuthorize
+        || accepted_auth.event.realm_id != pcr_realm_id
+        || accepted_auth.event.actor_id.as_account_id() != Some(account)
+        || accepted_auth
+            .event
+            .executed_by
+            .as_ref()
+            .and_then(ActorId::as_account_id)
+            .is_none_or(|executor| {
+                executor.principal_id.as_str() != row.controller_principal_id
+                    || executor.station_id != account.station_id
+            })
+    {
+        return Err(invalid());
+    }
+    let key =
+        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
+            &accepted_auth.event,
+        )
+        .map_err(|_| invalid())?;
+    if key.agent_id != account.principal_id
+        || key.verification_method.as_str() != auth_method
+        || key.expires_at.is_some_and(|expiry| expiry <= at)
+    {
+        return Err(invalid());
+    }
+    if !arkret_models_collaboration::agent_scope::agent_grant_scope_within_key(
+        &key.agent_key_scope,
+        &body.actions,
+        &body.resources,
+        &body.constraints,
+    )
+    .map_err(|error| schema_violation(error.to_string()))?
+    {
+        return Err(conflict("agent_grant_exceeds_key_scope"));
+    }
+    Ok(())
 }
 
 async fn require_disclosed_grant_scope(
@@ -1030,7 +1163,6 @@ pub(crate) async fn require_home_owned_grant(
     body.validate_owned_agent_shape()
         .map_err(|e| schema_violation(e.to_string()))?;
     let invalid = || conflict("agent_requested_scope_commitment_invalid");
-    let evidence = evidence.ok_or_else(invalid)?;
     let CapabilitySubject::Actor(subject) = &body.subject else {
         return Err(invalid());
     };
@@ -1046,7 +1178,27 @@ pub(crate) async fn require_home_owned_grant(
         || realm_id != &event.realm_id
         || agent == controller_account_id
         || agent.station_id != controller_account_id.station_id
-        || evidence.accepted_binding().controller_account != *controller_account_id
+    {
+        return Err(invalid());
+    }
+    let Some(evidence) = evidence else {
+        crate::member_state_admission::native_join_authority(
+            conn,
+            agent,
+            controller_account_id,
+            at,
+        )
+        .await?;
+        return require_direct_agent_grant_scope(
+            conn,
+            agent,
+            Some(controller_account_id),
+            &body,
+            at,
+        )
+        .await;
+    };
+    if evidence.accepted_binding().controller_account != *controller_account_id
         || evidence.command().requested_scope_disclosure.agent_id != agent.principal_id
         || evidence.accepted_binding().verified_at > at
     {

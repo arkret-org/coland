@@ -150,12 +150,12 @@ async fn fetch_candidate(
     .map_err(unavailable)?;
     let body = arkret_canonical::canonical_json_bytes(request).map_err(unavailable)?;
     let mut response = client
-    .post(url)
-    .header(reqwest::header::CONTENT_TYPE, "application/json")
-    .body(body)
-    .send()
-    .await
-    .map_err(unavailable)?;
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(unavailable)?;
     if !response.status().is_success() {
         if matches!(response.status().as_u16(), 403 | 404) {
             return Err(AppError::not_found("Realm authority not disclosed"));

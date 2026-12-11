@@ -1962,7 +1962,6 @@ mod account_authority_identity_tests {
                 ("destination-service-id", source.as_str()),
                 ("source-trust-domain", source_domain.as_str()),
                 ("destination-trust-domain", destination_domain.as_str()),
-
             ] {
                 assert!(
                     headers

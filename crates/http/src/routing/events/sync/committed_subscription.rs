@@ -246,6 +246,26 @@ fn control(kind: Kind, cursor: Option<String>) -> Frame {
     }
 }
 
+fn drain_control(progress: &[StreamProgress], cursor: &str, reconnect_after_ms: u64) -> Frame {
+    if let Some(first) = progress.first() {
+        Frame {
+            kind: Kind::Dropped,
+            realm_id: Some(first.stream_ref.realm_id().clone()),
+            cursor: Some(cursor.to_owned()),
+            payload: None,
+            reconnect_after_ms: Some(reconnect_after_ms),
+        }
+    } else {
+        Frame {
+            kind: Kind::ResyncRequired,
+            realm_id: None,
+            cursor: None,
+            payload: None,
+            reconnect_after_ms: Some(reconnect_after_ms),
+        }
+    }
+}
+
 pub(super) async fn subscribe(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let state = depot
         .get_typed::<AppState>()
@@ -367,6 +387,7 @@ async fn response(
             return;
         }
     };
+    let mut drain = state.subscribe_connection_drain();
     let body = async_stream::stream! {
         let mut token = initial_cursor;
         let mut current_rows = rows;
@@ -476,7 +497,29 @@ async fn response(
             // A resumed response with data rolls over immediately; an idle
             // response waits, avoiding empty-frame reconnect loops.
             if bytes > 0 { break; }
+            if let Some(notice) = state.connection_drain() {
+                yield Ok(super::events_query::ndjson_line(&drain_control(
+                    &progress,
+                    &token,
+                    u64::from(notice.reconnect_after_ms),
+                )));
+                break;
+            }
             tokio::select! {
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        let reconnect_after_ms = drain
+                            .borrow()
+                            .map(|notice| u64::from(notice.reconnect_after_ms))
+                            .unwrap_or(super::SUBSCRIBE_RECONNECT_AFTER_MS);
+                        yield Ok(super::events_query::ndjson_line(&drain_control(
+                            &progress,
+                            &token,
+                            reconnect_after_ms,
+                        )));
+                        break;
+                    }
+                }
                 _ = tokio::time::sleep(Duration::from_millis((session.expires_at-Utc::now()).num_milliseconds().max(0) as u64)) => {
                     yield Ok(super::events_query::ndjson_line(&control(Kind::Unauthorized,None)));
                     break;

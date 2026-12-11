@@ -14,8 +14,20 @@ pub fn spawn_pending_applet_completion_sweeper(state: AppState) -> tokio::task::
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut drain = state.subscribe_connection_drain();
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if state.is_draining() {
+                break;
+            }
             if let Err(error) = deliver_pending_applet_completions(&state).await {
                 tracing::warn!(%error,"Applet completion delivery remains pending");
             }
@@ -33,6 +45,9 @@ pub async fn deliver_pending_applet_completions(state: &AppState) -> Result<usiz
         .map_err(|error| error.to_string())?;
     let mut delivered = 0;
     for completion in pending {
+        if state.is_draining() {
+            break;
+        }
         match deliver_one(state, &completion).await {
             Ok(delivery_key) => {
                 state

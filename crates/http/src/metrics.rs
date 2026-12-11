@@ -252,42 +252,59 @@ pub fn spawn_metrics_server_on(state: AppState, listener: TcpListener) -> JoinHa
         METRICS_MAX_CONCURRENT_CONNECTIONS,
     ));
     tokio::spawn(async move {
+        let mut drain = state.subscribe_connection_drain();
+        let mut connections = tokio::task::JoinSet::new();
         loop {
-            let (stream, remote_addr) = match listener.accept().await {
-                Ok(accepted) => accepted,
-                Err(error) => {
-                    tracing::error!(%error, "metrics listener accept failed");
-                    continue;
+            if drain.borrow().is_some() {
+                break;
+            }
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (stream, remote_addr) = match accepted {
+                        Ok(accepted) => accepted,
+                        Err(error) => {
+                            tracing::error!(%error, "metrics listener accept failed");
+                            continue;
+                        }
+                    };
+                    // Acquire a permit before spawning; if all permits are held, drop the
+                    // connection rather than queueing unbounded work.
+                    let Ok(permit) = connection_limit.clone().try_acquire_owned() else {
+                        tracing::debug!(%remote_addr, "metrics scrape rejected: connection limit reached");
+                        drop(stream);
+                        continue;
+                    };
+                    let state = state.clone();
+                    connections.spawn(async move {
+                        let _permit = permit;
+                        // Cap total connection lifetime so a connection that never sends a
+                        // request (slowloris/zombie) cannot pin its task forever.
+                        match tokio::time::timeout(
+                            METRICS_CONNECTION_TIMEOUT,
+                            handle_metrics_connection(stream, state),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                tracing::debug!(%remote_addr, %error, "metrics scrape failed")
+                            }
+                            Err(_) => {
+                                tracing::debug!(%remote_addr, "metrics scrape timed out")
+                            }
+                        }
+                    });
                 }
-            };
-            // Acquire a permit before spawning; if all permits are held, drop the
-            // connection rather than queueing unbounded work.
-            let Ok(permit) = connection_limit.clone().try_acquire_owned() else {
-                tracing::debug!(%remote_addr, "metrics scrape rejected: connection limit reached");
-                drop(stream);
-                continue;
-            };
-            let state = state.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                // Cap total connection lifetime so a connection that never sends a
-                // request (slowloris/zombie) cannot pin its task forever.
-                match tokio::time::timeout(
-                    METRICS_CONNECTION_TIMEOUT,
-                    handle_metrics_connection(stream, state),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        tracing::debug!(%remote_addr, %error, "metrics scrape failed")
-                    }
-                    Err(_) => {
-                        tracing::debug!(%remote_addr, "metrics scrape timed out")
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
                     }
                 }
-            });
+            }
         }
+        drop(listener);
+        while connections.join_next().await.is_some() {}
     })
 }
 

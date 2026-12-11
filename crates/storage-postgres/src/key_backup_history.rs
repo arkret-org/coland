@@ -307,7 +307,8 @@ pub(crate) async fn qualify(
         if owner_pcr != owned_realm
             || provision.agent_id != account.principal_id
             || provision.controller_principal_id != reader.account_id.principal_id
-            || actor.as_account_id().map(|a| &a.principal_id) != Some(&provision.controller_principal_id)
+            || actor.as_account_id().map(|a| &a.principal_id)
+                != Some(&provision.controller_principal_id)
             || backup.custody_authorization_ref.as_ref() != Some(&reference.event_id)
             || !matches!(
                 crate::agent_control::accepted_lifecycle(conn, &pcr, &backup.actor_id)

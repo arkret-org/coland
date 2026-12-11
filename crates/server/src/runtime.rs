@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use coland_http::config::AppConfig;
 use coland_http::state::{
-    AppState, AppStateRuntime, EventBroadcast, EventNotification, EventNotificationRelay,
+    AppState, AppStateRuntime, ConnectionDrain, EventBroadcast, EventNotification,
+    EventNotificationRelay,
 };
 use coland_services::governance::RuntimeSettingsPort;
 use coland_services::jobs::RuntimeHealthPort;
@@ -19,6 +20,9 @@ use crate::object_storage::build_object_storage;
 
 const EVENT_NOTIFICATION_CHANNEL: &str = "coland_event_notifications";
 
+pub type WorkerTask = (&'static str, tokio::task::JoinHandle<()>);
+
+#[allow(dead_code)]
 pub fn build_app_state(
     config: AppConfig,
     db: Db,
@@ -27,6 +31,25 @@ pub fn build_app_state(
     service_resolution_commitment: arkret_models_identity::ResolutionCommitment,
     resolved_signing_seed: [u8; 32],
 ) -> anyhow::Result<AppState> {
+    build_app_state_with_workers(
+        config,
+        db,
+        persistence,
+        service_identity,
+        service_resolution_commitment,
+        resolved_signing_seed,
+    )
+    .map(|(state, _)| state)
+}
+
+pub fn build_app_state_with_workers(
+    config: AppConfig,
+    db: Db,
+    persistence: PersistenceHandle,
+    service_identity: arkret_identity::service_identity::DidCoreIdentityState,
+    service_resolution_commitment: arkret_models_identity::ResolutionCommitment,
+    resolved_signing_seed: [u8; 32],
+) -> anyhow::Result<(AppState, Vec<WorkerTask>)> {
     build_app_state_with_notifications(
         config,
         db,
@@ -53,8 +76,9 @@ pub(crate) fn build_operator_app_state(
         service_identity,
         service_resolution_commitment,
         resolved_signing_seed,
-        |_, _, capacity| EventBroadcast::new(capacity),
+        |_, _, capacity, _| (EventBroadcast::new(capacity), Vec::new()),
     )
+    .map(|(state, _)| state)
 }
 
 fn build_app_state_with_notifications(
@@ -64,8 +88,13 @@ fn build_app_state_with_notifications(
     service_identity: arkret_identity::service_identity::DidCoreIdentityState,
     service_resolution_commitment: arkret_models_identity::ResolutionCommitment,
     resolved_signing_seed: [u8; 32],
-    notifications: fn(Option<PgPool>, Option<String>, usize) -> EventBroadcast,
-) -> anyhow::Result<AppState> {
+    notifications: fn(
+        Option<PgPool>,
+        Option<String>,
+        usize,
+        tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
+    ) -> (EventBroadcast, Vec<WorkerTask>),
+) -> anyhow::Result<(AppState, Vec<WorkerTask>)> {
     let serving_identity = service_identity
         .identity()
         .ok_or_else(|| anyhow::anyhow!("runtime requires a serving service identity"))?;
@@ -78,28 +107,39 @@ fn build_app_state_with_notifications(
         resolved_signing_seed,
     );
     let object_storage = build_object_storage(&config.object_storage)?;
+    let (connection_drain, _) = tokio::sync::watch::channel(None);
+    let connection_drain = Arc::new(connection_drain);
     // `AppConfig::from_env_and_args` already resolved `DATABASE_URL`, and it
     // dropped a blank value to `None`. Re-reading the environment here only
     // reintroduced the blank case as `Some("")`.
-    let event_broadcast = notifications(db.pool.clone(), config.database_url.clone(), 1024);
+    let (event_broadcast, worker_tasks) = notifications(
+        db.pool.clone(),
+        config.database_url.clone(),
+        1024,
+        connection_drain.subscribe(),
+    );
     let storage_mode = db.mode();
     let pool = db.pool.clone();
 
-    Ok(AppState::from_runtime(
-        config,
-        AppStateRuntime {
-            persistence,
-            projections,
-            realm_directory,
-            object_storage,
-            settings_persistence: Arc::new(RuntimeSettingsPersistence { pool: pool.clone() }),
-            runtime_health: Arc::new(RuntimeDatabaseHealth(db)),
-            event_broadcast,
-            storage_mode,
-        },
-        service_identity,
-        service_resolution_commitment,
-        resolved_signing_seed,
+    Ok((
+        AppState::from_runtime_with_drain(
+            config,
+            AppStateRuntime {
+                persistence,
+                projections,
+                realm_directory,
+                object_storage,
+                settings_persistence: Arc::new(RuntimeSettingsPersistence { pool: pool.clone() }),
+                runtime_health: Arc::new(RuntimeDatabaseHealth(db)),
+                event_broadcast,
+                storage_mode,
+            },
+            service_identity,
+            service_resolution_commitment,
+            resolved_signing_seed,
+            connection_drain,
+        ),
+        worker_tasks,
     ))
 }
 
@@ -161,15 +201,21 @@ fn event_broadcast(
     pool: Option<PgPool>,
     database_url: Option<String>,
     capacity: usize,
-) -> EventBroadcast {
+    drain: tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
+) -> (EventBroadcast, Vec<WorkerTask>) {
     let Some((pool, database_url)) =
         pool.zip(database_url.filter(|value| !value.trim().is_empty()))
     else {
-        return EventBroadcast::new(capacity);
+        return (EventBroadcast::new(capacity), Vec::new());
     };
-    EventBroadcast::new_with_relay(capacity, move |local| {
-        PgEventNotificationRelay::start(pool, database_url, local, capacity)
-    })
+    let mut tasks = Vec::new();
+    let broadcast = EventBroadcast::new_with_relay(capacity, |local| {
+        let (relay, spawned) =
+            PgEventNotificationRelay::start(pool, database_url, local, capacity, drain);
+        tasks = spawned;
+        relay
+    });
+    (broadcast, tasks)
 }
 
 struct PgEventNotificationRelay {
@@ -195,27 +241,37 @@ impl PgEventNotificationRelay {
         database_url: String,
         local: EventBroadcast,
         capacity: usize,
-    ) -> Arc<dyn EventNotificationRelay> {
+        drain: tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
+    ) -> (Arc<dyn EventNotificationRelay>, Vec<WorkerTask>) {
         let worker = Arc::new(PgEventNotificationWorker {
             pool,
             database_url,
             origin: uuid::Uuid::now_v7().to_string(),
         });
         let (relay_tx, mut relay_rx) = mpsc::channel(capacity.max(1));
+        let mut tasks = Vec::new();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let listener = worker.clone();
-            handle.spawn(async move {
-                listener.listen_forever(local).await;
-            });
-            handle.spawn(async move {
-                while let Some(notification) = relay_rx.recv().await {
-                    if let Err(error) = worker.publish(notification).await {
-                        tracing::warn!(%error, "failed to publish event notification over PostgreSQL");
+            tasks.push((
+                "pg_event_notification_listener",
+                handle.spawn(async move {
+                    listener.listen_forever(local, drain).await;
+                }),
+            ));
+            tasks.push((
+                "pg_event_notification_publisher",
+                handle.spawn(async move {
+                    // Active requests and workers may publish during drain.
+                    // The last relay owner closes the queue after they finish.
+                    while let Some(notification) = relay_rx.recv().await {
+                        if let Err(error) = worker.publish(notification).await {
+                            tracing::warn!(%error, "failed to publish event notification over PostgreSQL");
+                        }
                     }
-                }
-            });
+                }),
+            ));
         }
-        Arc::new(Self { relay_tx })
+        (Arc::new(Self { relay_tx }), tasks)
     }
 }
 
@@ -253,12 +309,38 @@ impl PgEventNotificationWorker {
         Ok(())
     }
 
-    async fn listen_forever(self: Arc<Self>, local: EventBroadcast) {
+    async fn listen_forever(
+        self: Arc<Self>,
+        local: EventBroadcast,
+        mut drain: tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
+    ) {
         loop {
-            if let Err(error) = self.listen_once(&local).await {
-                tracing::warn!(%error, "PostgreSQL event notification listener stopped");
+            if drain.borrow().is_some() {
+                break;
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::select! {
+                result = self.listen_once(&local) => {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "PostgreSQL event notification listener stopped");
+                    }
+                }
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                }
+            }
+            if drain.borrow().is_some() {
+                break;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -337,6 +419,54 @@ mod notification_tests {
         ));
         drop(relay_rx);
         assert!(!relay.publish(hint));
+    }
+
+    #[tokio::test]
+    async fn publisher_flushes_wakeups_before_and_during_drain() {
+        let database = coland_storage_postgres::TestDatabase::lease().await;
+        let (drain, receiver) = tokio::sync::watch::channel(None);
+        let (relay, tasks) = PgEventNotificationRelay::start(
+            database.pool(),
+            database.url().to_owned(),
+            EventBroadcast::new(2),
+            2,
+            receiver,
+        );
+        let hint = |realm_id: &str| EventNotification {
+            realm_id: realm_id.into(),
+            kind: coland_http::state::EventNotificationKind::RealmRefreshHint,
+        };
+        assert!(relay.publish(hint("before-drain")));
+        drain.send_replace(Some(ConnectionDrain {
+            reconnect_after_ms: 0,
+            deadline: chrono::Utc::now(),
+        }));
+        assert!(relay.publish(hint("during-drain")));
+        drop(relay);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (_, task) in tasks {
+                task.await.unwrap();
+            }
+        })
+        .await
+        .expect("the relay listener must stop and the publisher must flush");
+
+        let (client, connection) = tokio_postgres::connect(database.url(), NoTls)
+            .await
+            .unwrap();
+        let connection = tokio::spawn(connection);
+        let rows = client
+            .query(
+                "SELECT payload::jsonb #>> '{notification,realm_id}' AS realm_id \
+                 FROM event_notification_relay ORDER BY realm_id",
+                &[],
+            )
+            .await
+            .unwrap();
+        let realms: Vec<&str> = rows.iter().map(|row| row.get("realm_id")).collect();
+        assert_eq!(realms, ["before-drain", "during-drain"]);
+        drop(client);
+        connection.await.unwrap().unwrap();
     }
 
     #[tokio::test]

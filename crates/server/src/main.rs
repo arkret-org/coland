@@ -17,6 +17,7 @@ pub(crate) mod bootstrap;
 pub(crate) mod object_storage;
 pub(crate) mod otel;
 pub(crate) mod runtime;
+mod workers;
 
 fn federation_service_document(
     evidence: &arkret_models_identity::AuthenticatedServiceResolution,
@@ -408,7 +409,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         .resolution_commitment
         .clone()
         .ok_or_else(|| anyhow::anyhow!("serving service identity has no resolution commitment"))?;
-    let mut state = crate::runtime::build_app_state(
+    let (mut state, pg_relay_tasks) = crate::runtime::build_app_state_with_workers(
         config.clone(),
         db,
         bootstrap.persistence,
@@ -416,14 +417,26 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         resolution_commitment,
         bootstrap.signing_seed,
     )?;
+    let mut workers = crate::workers::WorkerRegistry::new();
+    workers.register_all(pg_relay_tasks);
     if let Some(store) = supervisor_key_store.clone() {
         state = state.with_verifier_private_keystore(store);
     }
-    spawn_service_identity_supervisor(state.clone(), supervisor_persistence, supervisor_key_store);
+    workers.register_opt(
+        "service_identity_supervisor",
+        spawn_service_identity_supervisor(
+            state.clone(),
+            supervisor_persistence,
+            supervisor_key_store,
+        ),
+    );
     // Finish boot: seed demo data + hydrate the Realm directory and
     // projections from the (now async) persistence store.
     state.hydrate().await?;
-    spawn_federation_peer_discovery(state.clone());
+    workers.register(
+        "federation_peer_discovery",
+        spawn_federation_peer_discovery(state.clone()),
+    );
 
     // Sovereign enclave security invariants. When
     // `COLAND_SOVEREIGN_ENCLAVE=1` the configured posture MUST satisfy:
@@ -446,13 +459,21 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         );
     }
 
-    let _consent_effect_publication_worker =
-        coland_http::routing::spawn_effect_publication_worker(state.clone());
-    let _account_erasure_worker = coland_http::account_erasure_worker::spawn(state.clone());
+    workers.register(
+        "consent_effect_publication",
+        coland_http::routing::spawn_effect_publication_worker(state.clone()),
+    );
+    workers.register(
+        "account_erasure",
+        coland_http::account_erasure_worker::spawn(state.clone()),
+    );
     // security-transactions.md §3 — the Station, not a client, advances the
     // coordinator-owned SecurityRotation `revoke` step and resumes it after a
     // restart from the durable proposal/terminal units.
-    let _security_rotation_worker = coland_http::security_rotation_worker::spawn(state.clone());
+    workers.register(
+        "security_rotation",
+        coland_http::security_rotation_worker::spawn(state.clone()),
+    );
     tracing::info!(
         worker = "account_erasure",
         enabled = true,
@@ -464,32 +485,38 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     // fanout until the gateway acks, keeping `deactivation_partial` honest.
     // `None` when no gateway is configured (single-box posture: the local
     // push-route purge completes the Push-route fanout row).
-    let _deactivation_push_fanout_worker =
+    let deactivation_push_fanout_worker =
         coland_http::deactivation_push_fanout::spawn(state.clone());
     tracing::info!(
         worker = "deactivation_push_fanout",
-        enabled = _deactivation_push_fanout_worker.is_some(),
+        enabled = deactivation_push_fanout_worker.is_some(),
         "background worker configured"
     );
+    workers.register_opt("deactivation_push_fanout", deactivation_push_fanout_worker);
 
     // Public Gateway uninstall tombstones are durable before any network
     // request. Reconcile them after restart or an interrupted synchronous
     // unregister without sharing the federation outbox protocol.
-    let _public_push_revoke_retry_worker =
+    let public_push_revoke_retry_worker =
         coland_http::routing::spawn_public_push_revoke_retry_worker(state.clone());
     tracing::info!(
         worker = "public_push_revoke_retry",
-        enabled = _public_push_revoke_retry_worker.is_some(),
+        enabled = public_push_revoke_retry_worker.is_some(),
         "background worker configured"
     );
+    workers.register_opt("public_push_revoke_retry", public_push_revoke_retry_worker);
 
     // TTL backstop for the durable sync-cursor handle table (forward-progress
     // pruning on cursor presentation handles the steady state; this clears
     // rows whose client never returned).
-    let _sync_cursor_ttl_sweeper =
-        coland_http::routing::spawn_sync_cursor_ttl_sweeper(state.clone());
-    let _account_data_change_retention_sweeper =
-        coland_http::routing::spawn_account_data_change_retention_sweeper(state.clone());
+    workers.register(
+        "sync_cursor_ttl_sweep",
+        coland_http::routing::spawn_sync_cursor_ttl_sweeper(state.clone()),
+    );
+    workers.register(
+        "account_data_change_retention_sweep",
+        coland_http::routing::spawn_account_data_change_retention_sweeper(state.clone()),
+    );
     tracing::info!(
         worker = "sync_cursor_ttl_sweep",
         "background worker configured"
@@ -498,8 +525,10 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     // GC for expired incomplete resumable (tus) blob upload parts — spec
     // media-and-blob.md §2.1: incomplete parts have a bounded lifetime and
     // never produce a referencable blob_ref.
-    let _resumable_upload_ttl_sweeper =
-        coland_http::routing::spawn_resumable_upload_ttl_sweeper(state.clone());
+    workers.register(
+        "resumable_upload_ttl_sweep",
+        coland_http::routing::spawn_resumable_upload_ttl_sweeper(state.clone()),
+    );
     tracing::info!(
         worker = "resumable_upload_ttl_sweep",
         "background worker configured"
@@ -510,20 +539,33 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     // that don't want background HTTP traffic). The dispatcher drains
     // the `federation_outbox` table populated by
     // `routing::federation::broadcast_*_to_peers`.
-    let _federation_dispatcher = coland_http::routing::federation::outbox::spawn(state.clone());
+    workers.register_opt(
+        "federation_outbox",
+        coland_http::routing::federation::outbox::spawn(state.clone()),
+    );
     // Member Station replica anchors a restart or an unreachable governing
     // Station left pending (`federation.md` section 4.1.1).
-    let _mls_claim_maintenance = coland_http::state::spawn_mls_claim_maintenance(state.clone());
-    let _replica_anchor_sweeper = coland_http::state::spawn_pending_anchor_sweeper(state.clone());
-    let _applet_completion_sweeper =
-        coland_http::state::spawn_pending_applet_completion_sweeper(state.clone());
+    workers.register(
+        "mls_claim_maintenance",
+        coland_http::state::spawn_mls_claim_maintenance(state.clone()),
+    );
+    workers.register_opt(
+        "replica_anchor_sweep",
+        coland_http::state::spawn_pending_anchor_sweeper(state.clone()),
+    );
+    workers.register(
+        "applet_completion_sweep",
+        coland_http::state::spawn_pending_applet_completion_sweeper(state.clone()),
+    );
     tracing::info!(
         worker = "federation_outbox",
         enabled = state.config().federation_outbound_enabled,
         "background worker configured"
     );
-    let _metrics_server =
-        coland_http::metrics::spawn_metrics_server(state.clone(), config.metrics_bind).await?;
+    workers.register(
+        "metrics_server",
+        coland_http::metrics::spawn_metrics_server(state.clone(), config.metrics_bind).await?,
+    );
     tracing::info!(
         worker = "metrics_server",
         bind = %config.metrics_bind,
@@ -531,24 +573,11 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     );
 
     Ok(Box::pin(async move {
-        // Keep exactly the original runtime guards alive until serving ends.
-        // Tuple fields drop in order, so reverse the original independent
-        // local declarations: metrics first, then tracing last.
-        let _runtime_guards = (
-            _metrics_server,
-            _applet_completion_sweeper,
-            _replica_anchor_sweeper,
-            _federation_dispatcher,
-            _resumable_upload_ttl_sweeper,
-            _account_data_change_retention_sweeper,
-            _sync_cursor_ttl_sweeper,
-            _public_push_revoke_retry_worker,
-            _deactivation_push_fanout_worker,
-            _security_rotation_worker,
-            _account_erasure_worker,
-            _consent_effect_publication_worker,
-            _tracing_guards,
-        );
+        // Keep tracing/OTel guards alive until worker shutdown and final
+        // `shutdown_complete` logging finish flushing.
+        let _tracing_guards = _tracing_guards;
+        let worker_drain_deadline =
+            std::time::Duration::from_secs(state.config().worker_drain_seconds);
         tracing::info!(
             bind = %config.bind,
             metrics_bind = %config.metrics_bind,
@@ -598,6 +627,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
                 .await;
             run_server(acceptor, state).await;
         }
+        workers.shutdown(worker_drain_deadline).await;
         tracing::info!(event = "shutdown_complete", "coland stopped");
         Ok(())
     }))
@@ -726,6 +756,8 @@ where
         .config()
         .shutdown_grace_seconds
         .map(std::time::Duration::from_secs);
+    let readiness_drain_delay =
+        std::time::Duration::from_secs(state.config().readiness_drain_delay_seconds);
     // Long-lived transports get an explicit drain notice before the listener
     // stops, so peers checkpoint and reconnect instead of discovering the
     // shutdown as a dropped socket. The notice needs a finite deadline even
@@ -734,7 +766,17 @@ where
     let drain_state = state.clone();
     tokio::spawn(async move {
         shutdown_signal().await;
+        tracing::info!(
+            event = "drain_started",
+            readiness_drain_delay_seconds = drain_state.config().readiness_drain_delay_seconds,
+            shutdown_grace_seconds = ?drain_state.config().shutdown_grace_seconds,
+            worker_drain_seconds = drain_state.config().worker_drain_seconds,
+            "service drain started"
+        );
         drain_state.begin_connection_drain(drain_grace);
+        if !readiness_drain_delay.is_zero() {
+            tokio::time::sleep(readiness_drain_delay).await;
+        }
         handle.stop_graceful(shutdown_grace);
     });
     server.serve(service(state)).await;
@@ -827,18 +869,30 @@ fn spawn_service_identity_supervisor(
     state: AppState,
     persistence: coland_services::persistence::PersistenceHandle,
     key_store: Option<std::sync::Arc<dyn arkret_keystore::KeyStore>>,
-) {
+) -> Option<tokio::task::JoinHandle<()>> {
     if !matches!(
         state.service_identity_state().as_ref(),
         arkret_identity::service_identity::DidCoreIdentityState::DegradedStored { .. }
     ) {
-        return;
+        return None;
     }
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut drain = state.subscribe_connection_drain();
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if state.is_draining() {
+                break;
+            }
             match crate::bootstrap::retry_service_identity(
                 state.config(),
                 persistence.clone(),
@@ -875,20 +929,32 @@ fn spawn_service_identity_supervisor(
                 }
             }
         }
-    });
+    }))
 }
 
 /// Resolve federation peers through the standard service describe and DID
 /// document operations. Runtime settings retain the discovered DID and the
 /// in-memory verifier retains its endpoint-bound assertion key; boot
 /// configuration remains free of copied identities and public-key pins.
-fn spawn_federation_peer_discovery(state: AppState) {
+fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let initial_retry = std::time::Duration::from_millis(250);
         let max_retry = std::time::Duration::from_secs(5);
         let mut retry_delay = initial_retry;
+        let mut drain = state.subscribe_connection_drain();
         loop {
-            tokio::time::sleep(retry_delay).await;
+            tokio::select! {
+                _ = tokio::time::sleep(retry_delay) => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if state.is_draining() {
+                break;
+            }
             let peers = state
                 .settings()
                 .federation_peers
@@ -904,6 +970,9 @@ fn spawn_federation_peer_discovery(state: AppState) {
 
             let mut resolved = std::collections::HashMap::new();
             for (configured, endpoint) in peers {
+                if state.is_draining() {
+                    break;
+                }
                 let (base_url, http) =
                     match coland_http::security::validate_http_url_for_egress_with_pinned_client(
                         endpoint.as_str(),
@@ -1160,6 +1229,9 @@ fn spawn_federation_peer_discovery(state: AppState) {
                     }
                 }
             }
+            if state.is_draining() {
+                break;
+            }
             if resolved.is_empty() {
                 retry_delay = retry_delay.saturating_mul(2).min(max_retry);
                 continue;
@@ -1167,7 +1239,7 @@ fn spawn_federation_peer_discovery(state: AppState) {
             state.apply_resolved_federation_peers(&resolved);
             retry_delay = max_retry;
         }
-    });
+    })
 }
 
 fn federation_peer_endpoint(entry: &str) -> Option<String> {
@@ -1224,12 +1296,13 @@ mod federation_peer_discovery_tests {
 
 /// Resolves once an OS shutdown signal arrives. On Unix this is `SIGINT`
 /// (Ctrl-C) or `SIGTERM` (`docker stop`, Kubernetes pod termination, systemd
-/// `stop`); on Windows it is the Ctrl-C signal that `cmd.exe`, PowerShell,
-/// and the service control manager translate to a console close.
+/// `stop`); on Windows it is `Ctrl-C` or `Ctrl-Break` (for process-group
+/// signalling).
 async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(error) = signal::ctrl_c().await {
             tracing::error!(%error, "failed to install Ctrl-C handler");
+            std::future::pending::<()>().await;
         }
     };
 
@@ -1241,19 +1314,40 @@ async fn shutdown_signal() {
             }
             Err(error) => {
                 tracing::error!(%error, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
             }
         }
     };
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let terminate = async {
+        match signal::windows::ctrl_break() {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to install Ctrl-Break handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(any(unix, windows)))]
     let terminate = std::future::pending::<()>();
+
+    #[cfg(unix)]
+    let terminate_name = "SIGTERM";
+    #[cfg(windows)]
+    let terminate_name = "CTRL_BREAK";
+    #[cfg(not(any(unix, windows)))]
+    let terminate_name = "TERMINATE";
 
     tokio::select! {
         _ = ctrl_c => {
             tracing::info!(event = "shutdown_signal", signal = "SIGINT", "shutting down");
         }
         _ = terminate => {
-            tracing::info!(event = "shutdown_signal", signal = "SIGTERM", "shutting down");
+            tracing::info!(event = "shutdown_signal", signal = terminate_name, "shutting down");
         }
     }
 }

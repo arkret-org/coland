@@ -339,12 +339,8 @@ async fn send_replication(
         std::time::Duration::from_secs(20),
     )
     .unwrap();
-    let mut headers = crate::routing::federation::outbox::rfc9421_sign(
-        source,
-        headers,
-        "POST",
-        &url,
-    );
+    let mut headers =
+        crate::routing::federation::outbox::rfc9421_sign(source, headers, "POST", &url);
     if corrupt_signature {
         let mut signature = headers["signature"].to_str().unwrap().as_bytes().to_vec();
         let index = signature.iter().position(|byte| *byte == b':').unwrap() + 1;

@@ -4,7 +4,6 @@
 //! the existing verified Gateway revoke receipt; an enqueued request is incomplete.
 //! No AccountId or principal DID is sent to a Gateway.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::AppState;
@@ -47,6 +46,9 @@ impl Worker {
     pub async fn run_once(&self) -> usize {
         let mut completed = 0;
         for (did, lifecycle) in self.state.identities().account_lifecycles_snapshot() {
+            if self.state.is_draining() {
+                break;
+            }
             if FANOUT_LIFECYCLE_STATES.contains(&lifecycle.state.as_str()) {
                 let was_partial = self.state.deactivation_push_partial(&did);
                 let Ok(principal) = arkret_wire::DidCoreId::new(did.clone()) else {
@@ -61,8 +63,8 @@ impl Worker {
         completed
     }
 
-    pub fn spawn(self) -> Arc<tokio::task::JoinHandle<()>> {
-        Arc::new(tokio::spawn(async move {
+    pub fn spawn(self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
             let mut ticker = tokio::time::interval(POLL_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut drain = self.state.subscribe_connection_drain();
@@ -74,10 +76,10 @@ impl Worker {
                     }
                 }
             }
-        }))
+        })
     }
 }
 
-pub fn spawn(state: AppState) -> Option<Arc<tokio::task::JoinHandle<()>>> {
+pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     Some(Worker::new(state).spawn())
 }

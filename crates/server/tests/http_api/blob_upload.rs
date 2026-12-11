@@ -493,3 +493,264 @@ async fn canonical_upload_checks_declared_size_digest_and_realm_body() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(problem_code(&body), "capability_denied");
 }
+
+#[test]
+fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contracts() {
+    run_on_test_runtime(
+        "blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contracts",
+        blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contracts_body,
+    );
+}
+
+async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contracts_body() {
+    let payload = b"0123456789abcdef";
+    let digest = hex::encode(Sha256::digest(payload));
+    let blob_ref = format!("ak:blob:sha256:{digest}");
+
+    let mut config = test_config();
+    config
+        .public_blob_refs
+        .insert(arkret_identifiers::BlobRef::new(blob_ref.clone()).unwrap());
+    let state = coland_test_support::app_state(config);
+    let alice_token = dev_token(state.clone()).await;
+    let bob_token = dev_token_for_device(
+        state.clone(),
+        "did:web:bob.example",
+        "ak:device:01904100-0000-7000-8000-0000000000b0",
+        "Bob Desktop",
+    )
+    .await;
+    let service = app_from_state(state.clone());
+
+    let size = payload.len().to_string();
+    let (status, outcome) = upload(
+        &state,
+        &alice_token,
+        &[
+            Part::Content {
+                filename: None,
+                content_type: Some("image/png"),
+                bytes: payload,
+            },
+            Part::Text("size_bytes", &size),
+            Part::Text("encryption", "null"),
+            Part::Text("filename", "../avatar final.png"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{outcome}");
+    assert_eq!(outcome["blob_ref"], blob_ref);
+
+    // Authorized GET (default download disposition), Range (206), and metadata-only HEAD.
+    let mut full_get = TestClient::get(format!(
+        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}&purpose=profile_avatar"
+    ))
+    .add_header("authorization", format!("Bearer {alice_token}"), true)
+    .send(&service)
+    .await;
+    assert_eq!(full_get.status_code, Some(StatusCode::OK));
+    assert_eq!(full_get.headers()["Content-Type"], "image/png");
+    assert_eq!(full_get.headers()["Content-Length"], "16");
+    assert_eq!(
+        full_get.headers()["Digest"].to_str().unwrap(),
+        format!("sha-256={digest}")
+    );
+    assert_eq!(full_get.headers()["Accept-Ranges"], "bytes");
+    assert_eq!(full_get.headers()["Cache-Control"], "private, no-store");
+    assert_eq!(full_get.headers()["Referrer-Policy"], "no-referrer");
+    assert_eq!(
+        full_get.headers()["Content-Disposition"],
+        "inline; filename=\"avatar_final.png\""
+    );
+    assert_eq!(full_get.take_bytes(None).await.unwrap().as_ref(), payload);
+
+    let mut ranged_get = TestClient::get(format!(
+        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+    ))
+    .add_header("authorization", format!("Bearer {alice_token}"), true)
+    .add_header("Range", "bytes=4-9", true)
+    .send(&service)
+    .await;
+    assert_eq!(ranged_get.status_code, Some(StatusCode::PARTIAL_CONTENT));
+    assert_eq!(ranged_get.headers()["Content-Length"], "6");
+    assert_eq!(ranged_get.headers()["Content-Range"], "bytes 4-9/16");
+    assert_eq!(
+        ranged_get.headers()["Content-Disposition"],
+        "attachment; filename=\"avatar_final.png\""
+    );
+    assert_eq!(
+        ranged_get.take_bytes(None).await.unwrap().as_ref(),
+        &payload[4..=9]
+    );
+
+    let head = TestClient::head(format!(
+        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+    ))
+    .add_header("authorization", format!("Bearer {alice_token}"), true)
+    .add_header("Range", "bytes=4-9", true)
+    .send(&service)
+    .await;
+    assert_eq!(head.status_code, Some(StatusCode::OK));
+    assert!(head.body.is_none());
+    assert_eq!(head.headers()["Content-Length"], "16");
+    assert!(!head.headers().contains_key("Content-Range"));
+    assert_eq!(head.headers()["Content-Type"], "image/png");
+
+    // Presigned GET, Range, and HEAD continue to work for deployment-public blobs.
+    let mut presign = TestClient::post("http://server/_arkret/self/blob/presign")
+        .add_header("authorization", format!("Bearer {alice_token}"), true)
+        .add_header("content-type", "application/json", true)
+        .body(json!({"blob_ref": blob_ref, "purpose": "download"}).to_string())
+        .send(&service)
+        .await;
+    assert_eq!(presign.status_code, Some(StatusCode::OK));
+    let presigned: Value = presign.take_json().await.unwrap();
+    let presign_url = presigned["url"].as_str().unwrap();
+
+    let mut presigned_get = TestClient::get(presign_url)
+        .add_header("Range", "bytes=0-3", true)
+        .send(&service)
+        .await;
+    assert_eq!(presigned_get.status_code, Some(StatusCode::PARTIAL_CONTENT));
+    assert_eq!(presigned_get.headers()["Content-Range"], "bytes 0-3/16");
+    assert_eq!(
+        presigned_get.take_bytes(None).await.unwrap().as_ref(),
+        &payload[0..=3]
+    );
+
+    let presigned_head = TestClient::head(presign_url).send(&service).await;
+    assert_eq!(presigned_head.status_code, Some(StatusCode::OK));
+    assert!(presigned_head.body.is_none());
+    assert_eq!(presigned_head.headers()["Content-Length"], "16");
+
+    // Private object visibility: another user gets indistinguishable 404 not_found.
+    for method in ["GET", "HEAD"] {
+        let mut denied = match method {
+            "HEAD" => TestClient::head(format!(
+                "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+            )),
+            _ => TestClient::get(format!(
+                "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+            )),
+        }
+        .add_header("authorization", format!("Bearer {bob_token}"), true)
+        .send(&service)
+        .await;
+        assert_eq!(denied.status_code, Some(StatusCode::NOT_FOUND));
+        if method == "HEAD" {
+            assert!(denied.body.is_none());
+            assert!(!denied.headers().contains_key("Content-Type"));
+        } else {
+            let body: Value = denied.take_json().await.unwrap();
+            assert_eq!(problem_code(&body), "not_found");
+        }
+    }
+
+    // Corrupt persisted metadata fixtures: unauthorized users still get 404 not_found,
+    // while authorized GET / Range / HEAD return bounded 500 internal_error (or 400 for bad Range)
+    // with no leaked representation headers and no HEAD body.
+    let original = state
+        .test_persistence()
+        .blobs()
+        .get(&blob_ref)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut bad_media = original.clone();
+    bad_media.media_type = "text/plain\r\nX-Evil: 1".to_owned();
+
+    let mut empty_media = original.clone();
+    empty_media.media_type = String::new();
+
+    let mut bad_sha = original.clone();
+    bad_sha.sha256 = "not\r\nhex".to_owned();
+
+    let mut bad_size = original.clone();
+    bad_size.size_bytes = -1;
+
+    for corrupt in [bad_media, empty_media, bad_sha, bad_size] {
+        state
+            .test_persistence()
+            .blobs()
+            .put(&blob_ref, &corrupt)
+            .await
+            .unwrap();
+
+        let mut bob_denied = TestClient::get(format!(
+            "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+        ))
+        .add_header("authorization", format!("Bearer {bob_token}"), true)
+        .send(&service)
+        .await;
+        assert_eq!(bob_denied.status_code, Some(StatusCode::NOT_FOUND));
+        let bob_body: Value = bob_denied.take_json().await.unwrap();
+        assert_eq!(problem_code(&bob_body), "not_found");
+
+        for (method, range) in [("GET", None), ("GET", Some("bytes=0-3")), ("HEAD", None)] {
+            let mut req = match method {
+                "HEAD" => TestClient::head(format!(
+                    "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+                )),
+                _ => TestClient::get(format!(
+                    "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+                )),
+            }
+            .add_header("authorization", format!("Bearer {alice_token}"), true);
+            if let Some(range) = range {
+                req = req.add_header("Range", range, true);
+            }
+            let mut response = req.send(&service).await;
+            assert_eq!(
+                response.status_code,
+                Some(StatusCode::INTERNAL_SERVER_ERROR)
+            );
+            for header in [
+                "digest",
+                "content-range",
+                "content-disposition",
+                "accept-ranges",
+                "cache-control",
+                "referrer-policy",
+            ] {
+                assert!(!response.headers().contains_key(header), "{header}");
+            }
+            if method == "HEAD" {
+                assert!(response.body.is_none());
+                assert!(!response.headers().contains_key("content-type"));
+                assert!(!response.headers().contains_key("content-length"));
+            } else {
+                let body: Value = response.take_json().await.unwrap();
+                assert_eq!(problem_code(&body), "internal_error");
+            }
+        }
+    }
+
+    // Invalid Range on valid metadata returns 400 param_invalid without leaking blob headers.
+    state
+        .test_persistence()
+        .blobs()
+        .put(&blob_ref, &original)
+        .await
+        .unwrap();
+    let mut bad_range = TestClient::get(format!(
+        "http://server/_arkret/self/blob/get?blob_ref={blob_ref}"
+    ))
+    .add_header("authorization", format!("Bearer {alice_token}"), true)
+    .add_header("Range", "bytes=100-200", true)
+    .send(&service)
+    .await;
+    assert_eq!(bad_range.status_code, Some(StatusCode::BAD_REQUEST));
+    for header in [
+        "digest",
+        "content-range",
+        "content-disposition",
+        "accept-ranges",
+        "cache-control",
+        "referrer-policy",
+    ] {
+        assert!(!bad_range.headers().contains_key(header), "{header}");
+    }
+    let bad_range_body: Value = bad_range.take_json().await.unwrap();
+    assert_eq!(problem_code(&bad_range_body), "param_invalid");
+}

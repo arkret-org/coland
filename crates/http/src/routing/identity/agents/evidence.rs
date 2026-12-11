@@ -48,11 +48,7 @@ pub(crate) async fn fetch_service_resolution(
         std::time::Duration::from_secs(10),
     )
     .map_err(|_| missing())?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| missing())?;
+    let response = client.get(url).send().await.map_err(|_| missing())?;
     if !response.status().is_success() {
         return Err(missing());
     }

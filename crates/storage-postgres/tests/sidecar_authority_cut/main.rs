@@ -10797,8 +10797,7 @@ async fn owned_consumer_http_blob_request(
         };
         request = request
             .add_header("Authorization", format!("DPoP {token}"), true)
-            .add_header("DPoP", proof.header_value, true)
-            ;
+            .add_header("DPoP", proof.header_value, true);
         if let Some(range) = range {
             request = request.add_header("Range", range, true);
         }

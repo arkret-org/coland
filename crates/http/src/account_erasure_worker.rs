@@ -2,8 +2,6 @@
 //! account-status records. The record is the command; this worker owns no
 //! parallel peer API.
 
-use std::sync::Arc;
-
 use arkret_models_collaboration::governance::erasure::ErasureStorageBoundary;
 use arkret_wire::AccountStatusRecordId;
 use chrono::{Duration, Utc};
@@ -200,6 +198,9 @@ pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
         .await
         .map_err(|error| AppError::internal(format!("erasure record scan: {error}")))?
     {
+        if state.is_draining() {
+            break;
+        }
         run_execution(
             state,
             &record.account_id,
@@ -213,16 +214,26 @@ pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
     Ok(processed)
 }
 
-pub fn spawn(state: AppState) -> Arc<tokio::task::JoinHandle<()>> {
-    Arc::new(tokio::spawn(async move {
+pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         let mut ticker = tokio::time::interval(POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut drain = state.subscribe_connection_drain();
         loop {
-            ticker.tick().await;
-            if let Err(error) = run_once(&state).await {
-                tracing::error!(%error, worker = "account_erasure", "erasure reconciliation failed");
+            tokio::select! {
+                _ = ticker.tick() => {
+                    if let Err(error) = run_once(&state).await {
+                        tracing::error!(%error, worker = "account_erasure", "erasure reconciliation failed");
+                    }
+                }
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
+                }
             }
         }
-    }))
+    })
 }
 
 #[cfg(test)]

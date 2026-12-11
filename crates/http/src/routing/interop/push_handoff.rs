@@ -349,8 +349,8 @@ async fn reconcile_confirmed_hard_logouts_once(
 /// by [`confirm_revoked_intent`]; this worker never reconstructs wire intent.
 pub fn spawn_public_push_revoke_retry_worker(
     state: AppState,
-) -> Option<std::sync::Arc<tokio::task::JoinHandle<()>>> {
-    Some(std::sync::Arc::new(tokio::spawn(async move {
+) -> Option<tokio::task::JoinHandle<()>> {
+    Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(REVOKE_RETRY_POLL_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut drain = state.subscribe_connection_drain();
@@ -455,7 +455,7 @@ pub fn spawn_public_push_revoke_retry_worker(
                 ),
             }
         }
-    })))
+    }))
 }
 
 /// Reconcile one full local Account without disclosing that Account upstream.

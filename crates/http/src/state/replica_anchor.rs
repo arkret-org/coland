@@ -138,20 +138,25 @@ pub(crate) fn spawn_converge_stream(state: &AppState, stream: CommitStreamRef) {
     spawn_stream_convergence(state, stream, false);
 }
 
-fn spawn_stream_convergence(state: &AppState, stream: CommitStreamRef, refresh_pending: bool) {
+fn try_acquire_stream_convergence(
+    state: &AppState,
+    stream: &CommitStreamRef,
+) -> Option<ConvergenceInFlight> {
     let key = (
         state.service_id().to_owned(),
         arkret_canonical::canonical_json_string(&stream).unwrap_or_default(),
     );
-    {
-        let Ok(mut in_flight) = IN_FLIGHT.lock() else {
-            return;
-        };
-        if !in_flight.insert(key.clone()) {
-            return;
-        }
+    let mut in_flight = IN_FLIGHT.lock().ok()?;
+    if !in_flight.insert(key.clone()) {
+        return None;
     }
-    let in_flight = ConvergenceInFlight(key);
+    Some(ConvergenceInFlight(key))
+}
+
+fn spawn_stream_convergence(state: &AppState, stream: CommitStreamRef, refresh_pending: bool) {
+    let Some(in_flight) = try_acquire_stream_convergence(state, &stream) else {
+        return;
+    };
     let state = state.clone();
     tokio::spawn(async move {
         let _in_flight = in_flight;
@@ -188,19 +193,49 @@ pub fn spawn_pending_anchor_sweeper(state: AppState) -> Option<tokio::task::Join
     Some(tokio::spawn(async move {
         let mut interval = tokio::time::interval(PENDING_SWEEP_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut drain = state.subscribe_connection_drain();
+        let mut tasks = tokio::task::JoinSet::new();
         loop {
-            interval.tick().await;
-            match state.authority_commits().pending_replica_streams().await {
-                Ok(pending) => {
-                    for stream in pending {
-                        spawn_stream_convergence(&state, stream, true);
+            if state.is_draining() {
+                break;
+            }
+            tokio::select! {
+                _ = interval.tick() => {
+                    if state.is_draining() {
+                        break;
+                    }
+                    match state.authority_commits().pending_replica_streams().await {
+                        Ok(pending) => {
+                            for stream in pending {
+                                if state.is_draining() {
+                                    break;
+                                }
+                                let Some(in_flight) = try_acquire_stream_convergence(&state, &stream) else {
+                                    continue;
+                                };
+                                let state = state.clone();
+                                tasks.spawn(async move {
+                                    let _in_flight = in_flight;
+                                    if let Err(reason) = converge(&state, &stream, true).await {
+                                        tracing::warn!(?stream, %reason, "held replica did not converge");
+                                    }
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "pending replica anchors are unreadable");
+                        }
                     }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "pending replica anchors are unreadable");
+                Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+                changed = drain.changed() => {
+                    if changed.is_err() || drain.borrow().is_some() {
+                        break;
+                    }
                 }
             }
         }
+        while tasks.join_next().await.is_some() {}
     }))
 }
 

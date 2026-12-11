@@ -132,7 +132,7 @@ impl OpenAgentPairingHandle {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveAgentRuntimeBinding {
-    pub completed_pairing_request_id: OpaqueLocalId,
+    pub completed_pairing_request_id: Option<OpaqueLocalId>,
     pub authorized_event_ref: EventId,
     pub verification_method: DidUrl,
     pub public_key_digest: Hash,
@@ -155,11 +155,7 @@ impl AgentPrincipalRecord {
     pub fn runtime_bindings(&self) -> Result<AgentRuntimeBindings, String> {
         let active_binding = match self.authorized_event_ref.as_ref() {
             Some(authorized_event_ref) => {
-                let completed_pairing_request_id =
-                    self.paired_pairing_request_id.clone().ok_or_else(|| {
-                        "active Agent runtime binding is missing paired_pairing_request_id"
-                            .to_owned()
-                    })?;
+                let completed_pairing_request_id = self.paired_pairing_request_id.clone();
                 let authorized_event_ref =
                     EventId::new(authorized_event_ref.clone()).map_err(|error| {
                         format!("active Agent runtime authorized_event_ref is invalid: {error}")

@@ -143,15 +143,15 @@ pub(crate) async fn require_account_audit(
         return Err(hidden());
     }
     if crate::policy_action_admission::current_operation_quorum(
-            conn,
-            &ghost.realm_id,
-            CapabilityActionId::RealmGhostAudit,
-            &target,
-            &facts,
-            at,
-        )
-        .await?
-        .is_some()
+        conn,
+        &ghost.realm_id,
+        CapabilityActionId::RealmGhostAudit,
+        &target,
+        &facts,
+        at,
+    )
+    .await?
+    .is_some()
     {
         tracing::debug!(phase = "operation_policy", "Ghost audit refused");
         return Err(hidden());

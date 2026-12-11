@@ -67,9 +67,11 @@ pub(super) async fn resolve(
                 "forwarded recovery digest differs from its private original",
             ));
         }
-        if !inventory.entries.iter().any(|item| {
-            &item.effective_scope == scope && &item.genesis_event_ref == genesis
-        }) {
+        if !inventory
+            .entries
+            .iter()
+            .any(|item| &item.effective_scope == scope && &item.genesis_event_ref == genesis)
+        {
             continue;
         }
         super::super::personal_rekey::forwarded_winner(conn, &event, &winner).await?;

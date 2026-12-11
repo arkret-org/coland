@@ -538,7 +538,6 @@ impl Fixture {
             authority: authority.to_owned(),
             path: path.to_owned(),
             headers: vec![
-
                 ("content-type".to_owned(), "application/json".to_owned()),
                 ("content-digest".to_owned(), digest.clone()),
                 ("source-service-id".to_owned(), source_service_id.clone()),
@@ -2135,7 +2134,6 @@ mod realm_native_fixture {
             authority: "server".into(),
             path: path.into(),
             headers: vec![
-
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 (
@@ -2226,7 +2224,6 @@ mod realm_native_fixture {
             authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
             path: path.into(),
             headers: vec![
-
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 (
@@ -2314,7 +2311,6 @@ mod realm_native_fixture {
             authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
             path: path.into(),
             headers: vec![
-
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 ("source-service-id".into(), source.state.service_id().into()),
@@ -2401,7 +2397,6 @@ mod realm_native_fixture {
             authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
             path: path.into(),
             headers: vec![
-
                 ("content-type".into(), "application/json".into()),
                 ("content-digest".into(), digest.clone()),
                 ("source-service-id".into(), source.state.service_id().into()),
@@ -5995,8 +5990,7 @@ mod realm_native_fixture {
         for fault in ["nonce", "audience", "authority", "device", "expired"] {
             let mut rejected = input.clone();
             let (_, response, authority) = rejected.realm_actor_material.as_deref_mut().unwrap();
-            let arkret_models_integration::AccountRealmMaterialResponse::Actor(response) =
-                response
+            let arkret_models_integration::AccountRealmMaterialResponse::Actor(response) = response
             else {
                 unreachable!()
             };

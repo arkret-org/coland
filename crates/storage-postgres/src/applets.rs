@@ -851,7 +851,7 @@ mod tests {
             "content_digest": "sha-256=:Zm94:",
             "covered_components": [
                 "@method", "@target-uri", "@authority", "content-digest",
-"source-service-id", "destination-service-id",
+        "source-service-id", "destination-service-id",
                 "idempotency-key"
             ],
             "created": 1_790_000_000,

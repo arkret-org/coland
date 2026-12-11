@@ -63,7 +63,9 @@ pub(super) fn validate_key_backup_body_typed(
     validate_key_backup_auth_data_typed(backup)?;
     validate_key_backup_ciphertext_digest_typed(backup)?;
     if backup.contents.is_empty() || backup.contents.len() > 64 {
-        return Err(schema_error("key backup contents must contain 1..=64 items"));
+        return Err(schema_error(
+            "key backup contents must contain 1..=64 items",
+        ));
     }
     // KeyBackup::validate checks every closed secret_storage content entry.
     Ok(())

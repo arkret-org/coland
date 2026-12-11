@@ -37,7 +37,6 @@
 //! - DOES NOT introduce a new HTTP client — reuses the existing `reqwest` async client coland
 //!   already pulls in.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use arkret_signatures::http_signature::{
@@ -956,13 +955,25 @@ impl FederationDispatcher {
     }
 
     /// Spawn the dispatcher loop on the current tokio runtime. Returns
-    /// a `JoinHandle` the caller can `abort()` at shutdown.
-    pub fn spawn(self) -> Arc<tokio::task::JoinHandle<()>> {
-        let task = tokio::spawn(async move {
+    /// a `JoinHandle` the caller can track and `abort()` at shutdown.
+    pub fn spawn(self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
             let mut ticker = tokio::time::interval(POLL_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut drain = self.state.subscribe_connection_drain();
             loop {
-                ticker.tick().await;
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    changed = drain.changed() => {
+                        if changed.is_err() || drain.borrow().is_some() {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                if self.state.is_draining() {
+                    break;
+                }
                 if let Err(error) = self.run_one_pass().await {
                     tracing::warn!(
                         %error,
@@ -972,19 +983,27 @@ impl FederationDispatcher {
                     );
                 }
             }
-        });
-        Arc::new(task)
+        })
     }
 
     /// Run one dispatch pass. Pulled out of [`spawn`] so the
     /// integration test can drive the loop deterministically.
     pub async fn run_one_pass(&self) -> Result<(), String> {
+        if self.state.is_draining() {
+            return Ok(());
+        }
         if let Err(error) =
             crate::routing::identity::account::materialize_contact_completions(&self.state).await
         {
             tracing::warn!(error=%error, "Contact completion scan is unavailable");
         }
+        if self.state.is_draining() {
+            return Ok(());
+        }
         self.revalidate_policy_suppressed().await;
+        if self.state.is_draining() {
+            return Ok(());
+        }
         let now = now_unix_secs();
         // One random token per pass. A row re-claimed by anyone (including this
         // worker on a later pass) gets a different token, which is exactly what
@@ -1002,10 +1021,73 @@ impl FederationDispatcher {
             })
             .await
             .map_err(|e| e.to_string())?;
-        for row in rows {
+        let mut iter = rows.into_iter();
+        while let Some(row) = iter.next() {
+            if self.state.is_draining() {
+                self.release_unattempted_row(&row).await;
+                for remaining in iter {
+                    self.release_unattempted_row(&remaining).await;
+                }
+                break;
+            }
             self.deliver_one(row).await;
         }
         Ok(())
+    }
+
+    /// Return a claimed-but-unattempted row to pending immediately on drain so
+    /// a rolling-upgrade replacement picks it up without waiting for the 120s
+    /// lease timeout.
+    async fn release_unattempted_row(&self, row: &PendingFederationDelivery) {
+        let Some(lease_token) = row.lease_token.clone() else {
+            return;
+        };
+        let now = now_unix_secs();
+        let outcome =
+            if row.leased_from_state == Some(coland_storage::FederationOutboxState::PendingRoute) {
+                FederationDeliveryOutcome::RouteUnavailable {
+                    next_attempt_at: now,
+                }
+            } else {
+                FederationDeliveryOutcome::Retry {
+                    next_attempt_at: now,
+                }
+            };
+        match self
+            .state
+            .federation()
+            .record_delivery_attempt(RecordFederationAttemptCommand {
+                id: row.delivery.id.clone(),
+                lease_token,
+                attempts: row.attempts,
+                semantic_attempts: row.semantic_attempts,
+                last_http_status: row.last_http_status,
+                last_error_code: row.last_error_code.clone(),
+                last_response_excerpt: row.last_response_excerpt.clone(),
+                observed_at: now,
+                outcome,
+            })
+            .await
+        {
+            Ok(true) => {
+                tracing::info!(
+                    target = "federation_outbox",
+                    worker = "federation_outbox",
+                    outbox_id = %row.delivery.id,
+                    "released unattempted federation outbox lease on drain"
+                );
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    target = "federation_outbox",
+                    worker = "federation_outbox",
+                    outbox_id = %row.delivery.id,
+                    "failed to release unattempted federation outbox lease on drain"
+                );
+            }
+        }
     }
 
     /// `federation.md` §4.4 — a row the local egress policy suppressed is not
@@ -1033,6 +1115,9 @@ impl FederationDispatcher {
             }
         };
         for row in rows {
+            if self.state.is_draining() {
+                break;
+            }
             let peer_target = super::resolved_peer_target(
                 &self.state,
                 row.delivery.peer_id.as_str(),
@@ -1420,12 +1505,7 @@ impl FederationDispatcher {
         );
         // A transport retry keeps the body and the key but always re-signs:
         // the signature window is short-lived and the old one has expired.
-        let headers = rfc9421_sign(
-            &self.state,
-            headers,
-            "POST",
-            &parsed_url,
-        );
+        let headers = rfc9421_sign(&self.state, headers, "POST", &parsed_url);
 
         let response = client
             .post(parsed_url)
@@ -2323,7 +2403,7 @@ async fn realm_fanout_still_owed(
 /// Spawn the dispatcher if `config.federation_outbound_enabled` is true.
 /// Returns `None` (no-op) when disabled — mirrors the compactor's spawn
 /// contract.
-pub fn spawn(state: AppState) -> Option<Arc<tokio::task::JoinHandle<()>>> {
+pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     if !state.config().federation_outbound_enabled {
         return None;
     }
@@ -2690,5 +2770,4 @@ mod tests {
         assert_eq!(excerpt(&format!("{prefix}ab")), format!("{prefix}a"));
         assert_eq!(excerpt("short"), "short");
     }
-
 }

@@ -51,7 +51,10 @@ fn require_generation_limits(
     let lifetime = payload.expires_at.signed_duration_since(created_at);
     if payload.expires_at <= committed_at
         || lifetime < chrono::Duration::seconds(60)
-        || lifetime > chrono::Duration::milliseconds(i64::try_from(limits.max_lifetime_ms).map_err(invalid)?)
+        || lifetime
+            > chrono::Duration::milliseconds(
+                i64::try_from(limits.max_lifetime_ms).map_err(invalid)?,
+            )
         || payload.max_use_count > limits.max_use_count_per_link
     {
         return Err(invalid("Realm invite link exceeds generation limits"));

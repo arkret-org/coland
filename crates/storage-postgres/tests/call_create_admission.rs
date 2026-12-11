@@ -681,6 +681,8 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
 
 #[tokio::test]
 async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave() {
+    use std::sync::Arc;
+
     use arkret_models_collaboration::call_invitation::{
         CallInvitationMedia, CallMediaJoinContext, CallRefreshJoinContext, CallRefreshJoinKind,
     };
@@ -688,6 +690,8 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         CallMediaDesiredMedia, CallMediaTokenExchangeRequestBody,
     };
     use ed25519_dalek::Signer as _;
+    use salvo::http::StatusCode;
+    use salvo::test::{ResponseExt as _, TestClient};
 
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -730,6 +734,26 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
     .unwrap();
     let did = arkret_wire::Did::new(inception.did.clone()).unwrap();
     let issuer = arkret_wire::project_did_to_core_id(&did).unwrap();
+    let mut rtc_config = coland_test_support::app_config();
+    let callback_secret = "private-test-media-admission-secret";
+    rtc_config.livekit.admission_token = Some(callback_secret.to_owned());
+    let mut media_identity = coland_test_support::fixture_service_identity(&rtc_config);
+    let arkret_identity::service_identity::DidCoreIdentityState::Ready { identity } =
+        &mut media_identity
+    else {
+        panic!("fixture did not create a service identity");
+    };
+    identity.did = did.clone();
+    identity.service_id = issuer.clone();
+    let rtc_state = coland_test_support::app_state_with_identity(
+        rtc_config,
+        Arc::new(coland_storage_postgres::PgPersistenceStore::new(
+            pool.clone(),
+        )),
+        media_identity,
+        [23; 32],
+    );
+    let rtc_service = salvo::Service::new(coland_http::routing::router(rtc_state));
     let issuer_kid = inception.did_key_id.clone();
     let first_history = arkret_identity::build_authenticated_webvh_service_resolution(
         issuer.clone(),
@@ -877,6 +901,25 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         video: false,
         screen: false,
     };
+    let callback = async |identity: &str, operation: &str, secret: &str| {
+        TestClient::post("http://server.test/_coland/media/livekit/admission")
+            .add_header("authorization", format!("Bearer {secret}"), true)
+            .json(&json!({"room":room,"identity":identity,"media":publish,"operation":operation}))
+            .send(&rtc_service)
+            .await
+    };
+    assert_eq!(
+        callback(&original_identity, "join", "wrong-secret")
+            .await
+            .status_code,
+        Some(StatusCode::UNAUTHORIZED),
+    );
+    let mut authorized = callback(&original_identity, "join", callback_secret).await;
+    assert_eq!(authorized.status_code, Some(StatusCode::OK));
+    assert_eq!(
+        authorized.take_json::<Value>().await.unwrap(),
+        json!({"retired_cids":[]})
+    );
     assert!(
         store
             .check_livekit_admission(&room, &original_identity, &publish, &issuer)
@@ -1124,6 +1167,17 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .unwrap(),
         Some(vec!["old-capture".to_owned()]),
     );
+    let mut recovered_capture = callback(
+        target.participant_id.as_deref().unwrap(),
+        "resume",
+        callback_secret,
+    )
+    .await;
+    assert_eq!(recovered_capture.status_code, Some(StatusCode::OK));
+    assert_eq!(
+        recovered_capture.take_json::<Value>().await.unwrap(),
+        json!({"retired_cids":["old-capture"]})
+    );
     let governor = &stop.authority_commit.expected_authority.service_id;
     let intent = store
         .claim_livekit_stops(governor)
@@ -1175,6 +1229,20 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         at + chrono::Duration::seconds(37),
     );
     uow.commit_event(restored.clone()).await.unwrap();
+    assert_eq!(
+        callback(
+            latest_cut.participants[0]
+                .0
+                .participant_id
+                .as_deref()
+                .unwrap(),
+            "active",
+            callback_secret
+        )
+        .await
+        .status_code,
+        Some(StatusCode::FORBIDDEN),
+    );
     assert!(
         !store
             .check_call_media_release(&refresh, &issuer)

@@ -50,6 +50,9 @@ pub(super) async fn download(
         .await
         .map_err(|_| AppError::not_found("MIMI asset is unavailable"))?;
     if !super::super::blob::public_global_blob_allowed(state, reference.as_str(), &blob)
+        || super::super::blob::presign_authority_denial(state, &reference, &blob, None)
+            .await
+            .is_some()
         || !guard.prepare_handoff().await
     {
         return Err(AppError::not_found("MIMI asset is unavailable"));

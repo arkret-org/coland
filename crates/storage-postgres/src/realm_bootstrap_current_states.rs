@@ -15,6 +15,14 @@ pub(crate) async fn read_asset_privacy_policy_current(
     pool: &crate::PgPool,
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<arkret_wire::CurrentState>> {
+    let mut conn = crate::pg_conn(pool).await?;
+    asset_privacy_policy_at_snapshot(&mut conn, realm_id).await
+}
+
+pub(crate) async fn asset_privacy_policy_at_snapshot(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+) -> PersistenceResult<Option<arkret_wire::CurrentState>> {
     #[derive(diesel::QueryableByName)]
     struct PolicyRow {
         #[diesel(sql_type = Text)]
@@ -26,7 +34,6 @@ pub(crate) async fn read_asset_privacy_policy_current(
         #[diesel(sql_type = diesel::sql_types::Bool)]
         proved: bool,
     }
-    let mut conn = crate::pg_db(pool);
     let source = crate::object_projection_reads::current_source_sql(
         "r",
         "jsonb_build_object('kind','realm_asset_privacy_policy')",
@@ -38,7 +45,7 @@ pub(crate) async fn read_asset_privacy_policy_current(
          WHERE r.realm_id=$1 AND r.state_family='realm_asset_privacy_policy'"
     ))
     .bind::<Text, _>(realm_id.as_str())
-    .get_result::<PolicyRow>(&mut conn)
+    .get_result::<PolicyRow>(conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?;

@@ -1889,6 +1889,19 @@ pub trait AccountContentDeliveryGuard: Send {
     async fn finish(self: Box<Self>) -> PersistenceResult<()>;
 }
 
+/// A refusal produced by the Station's current Blob authorization read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobPresignDenial {
+    Unconfirmed,
+    Redacted,
+    ReadBanned,
+    LegalHold,
+    Erased,
+    NonceRevoked,
+    RoutingUnlinkability,
+    DirectDownloadDisallowed,
+}
+
 /// Home-side checks for one live delivery. The caller verifies the original
 /// governing signature and authority bundle before presenting the narrow snapshot.
 #[async_trait]
@@ -1977,6 +1990,18 @@ pub trait AuthorityCommitStore: Send + Sync {
     /// Revalidate complete bytes at this Station's current governing cut and
     /// retain all revocable dependency locks through network handoff. A replica
     /// without a registered authenticated governing barrier must fail closed.
+    /// Check the currently authoritative state before issuing or disclosing a
+    /// Blob presign. A read supplies the nonce from its verified envelope.
+    async fn check_blob_presign(
+        &self,
+        _station: &arkret_wire::DidCoreId,
+        _reference: &arkret_wire::BlobRef,
+        _blob: &crate::BlobRecord,
+        _nonce: Option<&str>,
+    ) -> PersistenceResult<Option<BlobPresignDenial>> {
+        Ok(Some(BlobPresignDenial::Unconfirmed))
+    }
+
     /// Hold the native accepted Room, Strand, provider, asset and privacy cut
     /// for an explicitly deployment-public Blob. This grants no Account read.
     async fn acquire_mimi_public_blob_delivery(

@@ -57,6 +57,18 @@ pub(crate) async fn ensure_realm_scope_target(
         .and_then(|rest| rest.split_once(':'))
         .map_or("", |(kind, _)| kind);
     let found = match kind {
+        "blob" => {
+            present(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM blobs WHERE realm_id=$1 AND id=$2 AND $3>0 \
+                 AND visibility IN ('public','realm_bound') \
+                 AND payload->'encryption'='null'::jsonb) AS present",
+                realm_id,
+                target_ref,
+                before_position,
+            )
+            .await?
+        }
         "event" => {
             present(
                 conn,

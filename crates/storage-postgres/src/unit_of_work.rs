@@ -3250,6 +3250,15 @@ async fn commit_content_current_states_inner(
     )
     .await?;
     Box::pin(
+        crate::object_redaction_current_states::apply_blob_redaction(
+            conn,
+            event,
+            commit,
+            event_approvals,
+        ),
+    )
+    .await?;
+    Box::pin(
         crate::message_reactions_current_states::commit_reaction_current_state_in_connection(
             conn,
             event,

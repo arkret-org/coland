@@ -27,6 +27,7 @@ use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::delivery::BlobState as BlobRecord;
 use coland_services::identity::SessionIdentityState as SessionRecord;
+use coland_storage::BlobPresignDenial;
 use ed25519_dalek::Signer;
 use futures_util::StreamExt as _;
 use salvo::http::{Method, ParseError, StatusCode};
@@ -578,6 +579,11 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     }
     let mut blob = match state.deliveries().blob(&blob_ref).await {
         Ok(blob) => blob,
+        Err(error) if presign_payload.is_some() => {
+            tracing::warn!(%error, "Blob presign metadata unavailable");
+            render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+            return;
+        }
         Err(error) => {
             tracing::warn!(%error,"Blob metadata lookup unavailable");
             render_error(
@@ -725,6 +731,19 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             } else {
                 None
             };
+            if let Some(payload) = presign_payload.as_ref()
+                && let Some(reason) = presign_authority_denial(
+                    state,
+                    &payload.blob_ref,
+                    blob,
+                    Some(payload.nonce.as_str()),
+                )
+                .await
+            {
+                audit_presign_denial(state, None, blob, &blob_ref, reason).await;
+                render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+                return;
+            }
             // Round R2/R3 (T11) — fail-closed gates for E2EE / legal_hold /
             // redacted / actor_private. `/blob/presign` issues a short-lived
             // local direct-serve URL that re-enters this handler without a
@@ -747,25 +766,6 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                     return;
                 }
-            }
-            if presign_payload.is_some()
-                && let Some(reason) =
-                    realm_presign_policy_block(state, blob.realm_id.as_deref()).await
-            {
-                append_audit_log(
-                    state,
-                    None,
-                    reason,
-                    json!({
-                        "blob_ref": blob_ref,
-                        "realm_id": blob.realm_id.clone(),
-                    }),
-                    "rejected",
-                )
-                .await;
-                release_delivery_guard(delivery_guard).await;
-                render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
-                return;
             }
             let total_len = match usize::try_from(blob.size_bytes) {
                 Ok(total_len) => total_len,
@@ -801,6 +801,20 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     return;
                 }
             };
+            if let Some(payload) = presign_payload.as_ref() {
+                let scope_allows_range =
+                    payload.access_scope.byte_range.is_none_or(|[first, last]| {
+                        headers
+                            .range
+                            .is_some_and(|(start, end)| first <= start as u64 && end as u64 <= last)
+                    });
+                if !presign_is_current(payload, now())
+                    || (req.method() == Method::GET && !scope_allows_range)
+                {
+                    render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+                    return;
+                }
+            }
             let status = headers.status;
             let range = headers.range;
             // Response headers per T11.
@@ -1344,19 +1358,9 @@ async fn blob_presign(
         .as_deref()
         .or_else(|| session.as_ref().map(|session| session.actor.as_str()))
         .ok_or_else(|| AppError::not_found("blob not found"))?;
-    if let Some(reason) = realm_presign_policy_block(state, blob.realm_id.as_deref()).await {
-        append_audit_log(
-            state,
-            Some(actor),
-            reason,
-            json!({
-                "blob_ref": blob_ref,
-                "realm_id": blob.realm_id.clone(),
-            }),
-            "rejected",
-        )
-        .await;
-        return Err(AppError::not_found("blob not found").with_rejection_code(reason));
+    if let Some(reason) = presign_authority_denial(state, &body.blob_ref, &blob, None).await {
+        audit_presign_denial(state, Some(actor), &blob, blob_ref, reason).await;
+        return Err(AppError::not_found("blob not found"));
     }
     let ttl_ms = body.max_age_ms.unwrap_or(300_000).clamp(1_000, 300_000);
     let issued_at = now();
@@ -1506,13 +1510,7 @@ fn validate_presign_query(
     {
         return Err(());
     }
-    let now = now();
-    let skew = chrono::Duration::seconds(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
-    if payload.expires_at <= payload.issued_at
-        || payload.issued_at - skew > now
-        || payload.expires_at + skew < now
-        || (payload.expires_at - payload.issued_at).num_seconds() > BLOB_PRESIGN_MAX_TTL_SECONDS
-    {
+    if !presign_is_current(&payload, now()) {
         return Err(());
     }
     let canonical_payload = canonical::canonical_json_bytes(&payload).map_err(|_| ())?;
@@ -1527,6 +1525,15 @@ fn validate_presign_query(
         return Err(());
     }
     Ok(payload)
+}
+
+fn presign_is_current(payload: &BlobPresignPayload, at: chrono::DateTime<chrono::Utc>) -> bool {
+    let skew = chrono::Duration::seconds(BLOB_PRESIGN_CLOCK_SKEW_SECONDS);
+    payload.expires_at > payload.issued_at
+        && payload.issued_at <= at + skew
+        && payload.expires_at >= at - skew
+        && payload.expires_at - payload.issued_at
+            <= chrono::Duration::seconds(BLOB_PRESIGN_MAX_TTL_SECONDS)
 }
 
 fn blob_presign_kid(state: &AppState) -> String {
@@ -2069,46 +2076,55 @@ async fn blob_visible_to_session(
         .unwrap_or(false)
 }
 
-async fn realm_presign_policy_block(
+pub(super) async fn presign_authority_denial(
     state: &AppState,
-    realm_id: Option<&str>,
+    reference: &BlobRef,
+    blob: &BlobRecord,
+    nonce: Option<&str>,
 ) -> Option<&'static str> {
-    let realm_id = realm_id?;
-    match state.realms().realm_metadata(realm_id).await {
-        Ok(Some(meta)) if meta.minimal_metadata_realm => {
-            return Some("minimal_metadata_presign_forbidden");
-        }
-        Err(_) => return Some("direct_download_disallowed_presign_forbidden"),
-        _ => {}
-    }
-    let Ok(realm_id) = RealmId::new(realm_id.to_owned()) else {
-        return Some("direct_download_disallowed_presign_forbidden");
-    };
-    let Ok(Some(arkret_wire::CurrentState::Value {
-        selector: arkret_wire::CurrentSelector::RealmAssetPrivacyPolicy,
-        source_stream_ref,
-        value,
-        ..
-    })) = state
+    let denial = state
         .authority_commits()
-        .realm_asset_privacy_policy_current(&realm_id)
+        .check_blob_presign(&state.service_core_id(), reference, blob, nonce)
         .await
-    else {
-        return Some("direct_download_disallowed_presign_forbidden");
-    };
-    if source_stream_ref != (arkret_wire::CommitStreamRef::Realm { realm_id })
-        || !asset_privacy_policy_allows_direct_download(Some(&value))
-    {
-        return Some("direct_download_disallowed_presign_forbidden");
-    }
-    None
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Blob presign authority unavailable");
+            Some(BlobPresignDenial::Unconfirmed)
+        })?;
+    Some(match denial {
+        BlobPresignDenial::Unconfirmed => "blob_presign_state_unconfirmed",
+        BlobPresignDenial::Redacted | BlobPresignDenial::Erased => {
+            arkret_wire::ReasonCode::BLOB_REDACTED
+        }
+        BlobPresignDenial::ReadBanned => "blob_presign_read_banned",
+        BlobPresignDenial::LegalHold => arkret_wire::ReasonCode::LEGAL_HOLD_ACTIVE,
+        BlobPresignDenial::NonceRevoked => "blob_presign_nonce_revoked",
+        BlobPresignDenial::RoutingUnlinkability => {
+            arkret_wire::ReasonCode::ROUTING_UNLINKABILITY_PRESIGN_FORBIDDEN
+        }
+        BlobPresignDenial::DirectDownloadDisallowed => {
+            arkret_wire::ReasonCode::DIRECT_DOWNLOAD_DISALLOWED_PRESIGN_FORBIDDEN
+        }
+    })
 }
 
-fn asset_privacy_policy_allows_direct_download(policy: Option<&Value>) -> bool {
-    policy
-        .and_then(|value| value.get("direct_download_allowed"))
-        .and_then(Value::as_bool)
-        == Some(true)
+async fn audit_presign_denial(
+    state: &AppState,
+    actor: Option<&str>,
+    blob: &BlobRecord,
+    reference: &str,
+    reason: &str,
+) {
+    append_audit_log(
+        state,
+        actor,
+        reason,
+        json!({
+            "blob_ref": reference,
+            "realm_id": blob.realm_id,
+        }),
+        "rejected",
+    )
+    .await;
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -2258,23 +2274,6 @@ mod presign_block_tests {
             classify_presign_blob_block(&blob, "ak:did_core:web:alice.example"),
             Some(PresignBlobBlock::DeviceBound)
         );
-    }
-
-    #[test]
-    fn asset_privacy_policy_direct_download_is_explicit_opt_in() {
-        assert!(super::asset_privacy_policy_allows_direct_download(Some(
-            &json!({"direct_download_allowed": true})
-        )));
-        assert!(!super::asset_privacy_policy_allows_direct_download(Some(
-            &json!({"direct_download_allowed": false})
-        )));
-        assert!(!super::asset_privacy_policy_allows_direct_download(Some(
-            &json!({"value": {"direct_download_allowed": true}})
-        )));
-        assert!(!super::asset_privacy_policy_allows_direct_download(Some(
-            &json!({"future_policy_field": true})
-        )));
-        assert!(!super::asset_privacy_policy_allows_direct_download(None));
     }
 }
 

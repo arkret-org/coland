@@ -884,6 +884,13 @@ CREATE INDEX blobs_sha256_idx ON public.blobs USING btree (sha256);
 
 CREATE INDEX blobs_space_created_idx ON public.blobs USING btree (realm_id, created_at);
 
+CREATE TABLE public.blob_presign_revocations (
+    issuer_id text NOT NULL,
+    nonce text NOT NULL,
+    revoked_at timestamp with time zone DEFAULT now() NOT NULL,
+    PRIMARY KEY (issuer_id, nonce)
+);
+
 CREATE FUNCTION public.enforce_blob_encryption_immutable() RETURNS trigger
     LANGUAGE plpgsql AS $$
 BEGIN
@@ -1487,6 +1494,14 @@ CREATE INDEX canonical_events_realm_pk_idx
 CREATE INDEX canonical_events_actor_received_idx ON public.canonical_events USING btree (actor_id, received_at, id);
 
 CREATE INDEX canonical_events_kind_idx ON public.canonical_events USING btree (kind);
+
+CREATE INDEX canonical_events_blob_redaction_target_idx
+    ON public.canonical_events (realm_id, ((envelope->'payload'->>'target_ref')))
+    WHERE kind = 'ak.redaction' AND state = 'committed';
+
+CREATE INDEX canonical_events_moderation_target_idx
+    ON public.canonical_events (realm_id, ((envelope->'payload'->>'target_ref')))
+    WHERE kind IN ('ak.moderation.decision','ak.moderation.decision.lift') AND state = 'committed';
 
 CREATE INDEX canonical_events_kind_received_idx ON public.canonical_events USING btree (kind, received_at, id);
 
@@ -3756,6 +3771,10 @@ CREATE TABLE public.idempotency_keys (
     created_at timestamp with time zone NOT NULL,
     CONSTRAINT idempotency_keys_pkey PRIMARY KEY (actor_key, operation_id, idempotency_key)
 );
+
+CREATE INDEX idempotency_keys_erasure_blob_lookup_idx
+    ON public.idempotency_keys (((response_body#>>'{package,receipt,issuer_id}')))
+    WHERE operation_id='coland://internal/idempotency' AND idempotency_key LIKE 'erasure-receipt:lookup:%';
 
 -- A source-owned canonical result is not a private Account cache. Generic
 -- late mirrors cannot recreate private responses after the Account closes.

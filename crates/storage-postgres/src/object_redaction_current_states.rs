@@ -1,5 +1,4 @@
-//! The `object_redaction` typed current writer of `ak.message.redact` at the
-//! accepting RealmCommit cut.
+//! The `object_redaction` typed current writer at the accepting RealmCommit cut.
 //!
 //! `models/event-and-patch.md` §4.2.4 and `sync/current-state.md` make every
 //! committed redaction one assertion in the set of its verbatim target: the
@@ -13,18 +12,19 @@
 //! Authorization is the same-cut evaluator of
 //! [`crate::realm_authorization_cut`]: a joined member holding
 //! `ak.message.redact`, or the author holding `ak.message.redact.own` inside
-//! its redact window. `ak.redaction` (other objects and Event targets) has no
-//! authority cut here and stays closed at its caller.
+//! its redact window. A Blob-targeted `ak.redaction` uses the cross-object
+//! redaction capability and atomically marks the owning Realm's Blob.
 
 use arkret_models_collaboration::events_payloads::message::MessageRedactPayload;
 use arkret_models_collaboration::events_payloads::redaction::{
-    ObjectRedactionAssertionValue, ObjectRedactionCurrentValue, ObjectRedactionEntry,
+    CrossObjectRedactionPayload, ObjectRedactionAssertionValue, ObjectRedactionCurrentValue,
+    ObjectRedactionEntry,
 };
 use arkret_models_collaboration::exact_current_state::CanonicalEventDot;
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
-use horme::RunQueryDsl;
+use horme::{OptionalExtension, RunQueryDsl};
 
 use crate::message_revision_current_states::{
     locked_message_target, message_is_redacted, require_active_discussion_strand,
@@ -36,6 +36,96 @@ use crate::realm_authorization_cut::{
 
 fn schema_violation(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::SchemaViolation(detail.to_string())
+}
+
+/// A native Realm redaction can target only a Blob in its own scope.
+pub(crate) async fn apply_blob_redaction(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::RealmCommit,
+    prepared: Option<&coland_storage::EventApprovalCommit>,
+) -> PersistenceResult<()> {
+    if event.kind == arkret_wire::EventKind::Redaction
+        && let Some(target) = event
+            .payload
+            .get("target_ref")
+            .and_then(serde_json::Value::as_str)
+        && arkret_wire::BlobRef::new(target).is_ok()
+    {
+        if crate::scope_access::scoped_event_stream(event)? != commit.stream_ref {
+            return Err(PersistenceError::NotFound(
+                "scope target not found".to_owned(),
+            ));
+        }
+        crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+            conn, event, commit, prepared,
+        )
+        .await?;
+        let before = i64::try_from(commit.stream_position).map_err(schema_violation)?;
+        crate::scope_access::ensure_scope_target(
+            conn,
+            &event.realm_id,
+            &event.scope_ref,
+            target,
+            before,
+        )
+        .await?;
+        let payload: CrossObjectRedactionPayload =
+            serde_json::from_value(serde_json::to_value(&event.payload).map_err(schema_violation)?)
+                .map_err(schema_violation)?;
+        #[derive(diesel::QueryableByName)]
+        struct Previous {
+            #[diesel(sql_type = Jsonb)]
+            value: serde_json::Value,
+        }
+        let mut value = diesel::sql_query(
+            "SELECT value FROM object_redaction_current_states WHERE realm_id=$1 AND target_ref=$2",
+        )
+        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(target)
+        .get_result::<Previous>(conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .map(|previous| serde_json::from_value::<ObjectRedactionCurrentValue>(previous.value))
+        .transpose()
+        .map_err(PersistenceError::database)?
+        .unwrap_or_else(|| ObjectRedactionCurrentValue { assertions: vec![] });
+        value.assertions.push(ObjectRedactionEntry {
+            tag_id: CanonicalEventDot::new(event.event_id.clone(), 0).map_err(schema_violation)?,
+            value: ObjectRedactionAssertionValue::CrossObject(payload),
+        });
+        value
+            .assertions
+            .sort_unstable_by(|left, right| left.tag_id.cmp(&right.tag_id));
+        value
+            .validate_for_subject(target)
+            .map_err(schema_violation)?;
+        diesel::sql_query(
+            "INSERT INTO object_redaction_current_states \
+             (realm_id,target_ref,current_commit_id,current_stream_position,value,updated_at) \
+             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (realm_id,target_ref) DO UPDATE SET \
+             current_commit_id=EXCLUDED.current_commit_id, \
+             current_stream_position=EXCLUDED.current_stream_position, \
+             value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
+        )
+        .bind::<Text, _>(event.realm_id.as_str())
+        .bind::<Text, _>(target)
+        .bind::<Text, _>(commit.commit_id.as_str())
+        .bind::<BigInt, _>(before)
+        .bind::<Jsonb, _>(&serde_json::to_value(&value).map_err(PersistenceError::database)?)
+        .bind::<Timestamptz, _>(commit.committed_at)
+        .execute(conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        diesel::sql_query("UPDATE blobs SET redacted=true WHERE id=$1 AND realm_id=$2")
+            .bind::<Text, _>(target)
+            .bind::<Text, _>(event.realm_id.as_str())
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::database)?;
+    }
+    Ok(())
 }
 
 /// The `object_redaction` value a first `ak.message.redact` of a Message

@@ -48,6 +48,19 @@ enum SelfEventRoute {
     GuardedUnit,
 }
 
+fn route_submitted_event(event: &arkret_wire::Event) -> ServiceResult<SelfEventRoute> {
+    if event.kind == arkret_wire::EventKind::Redaction
+        && event
+            .payload
+            .get("target_ref")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|target| arkret_wire::BlobRef::new(target).is_ok())
+    {
+        return Ok(SelfEventRoute::GuardedUnit);
+    }
+    self_event_route(&event.kind)
+}
+
 /// Select the self Event unit for `kind` before any authority cut is read.
 ///
 /// Every other active standard kind has no current-state authority cut here
@@ -180,7 +193,7 @@ pub(super) async fn refuse_unrouted_event(
     state: &AppState,
     event: &arkret_wire::Event,
 ) -> ServiceResult<Option<AuthoritySubmitResponseBody>> {
-    match self_event_route(&event.kind) {
+    match route_submitted_event(event) {
         Ok(_) => Ok(None),
         Err(unsupported @ ServiceError::UnsupportedEventKind(_)) => {
             if let Some(original) =
@@ -222,7 +235,7 @@ pub(super) async fn refuse_unrouted_event(
 /// whether its producer was resolved locally or from a forward.
 pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> ServiceResult<()> {
     let event = &request.event;
-    if self_event_route(&event.kind)? != SelfEventRoute::GuardedUnit {
+    if route_submitted_event(event)? != SelfEventRoute::GuardedUnit {
         return Err(ServiceError::UnsupportedEventKind(format!(
             "{} is admitted only on its producer's own Station",
             event.kind.as_str()
@@ -673,7 +686,7 @@ impl AuthorityProtocolPort for AppState {
         if let Some(outcome) = Box::pin(refuse_unrouted_event(self, event)).await? {
             return Ok(outcome);
         }
-        match self_event_route(&event.kind)? {
+        match route_submitted_event(event)? {
             SelfEventRoute::Mls => {
                 if request.approval_signatures.is_some() {
                     return Err(ServiceError::SchemaViolation(

@@ -445,6 +445,19 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn check_blob_presign(
+        &self,
+        station: &DidCoreId,
+        reference: &arkret_wire::BlobRef,
+        blob: &coland_storage::BlobRecord,
+        nonce: Option<&str>,
+    ) -> ServiceResult<Option<coland_storage::BlobPresignDenial>> {
+        Ok(self
+            .store()
+            .check_blob_presign(station, reference, blob, nonce)
+            .await?)
+    }
+
     /// Native provider asset read without an Account credential or projection.
     pub async fn acquire_mimi_public_blob_delivery(
         &self,

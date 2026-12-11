@@ -19,6 +19,7 @@ use crate::capability_grant_current_states::{
     commit_realm_authority_root_current_state_in_connection,
 };
 
+mod blob_presign;
 mod handoff_current;
 mod handoff_replica;
 pub(crate) mod membership_compensation;
@@ -3217,6 +3218,16 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .validate()
         .map_err(invalid)?;
         Ok(Some(commits))
+    }
+
+    async fn check_blob_presign(
+        &self,
+        station: &arkret_wire::DidCoreId,
+        reference: &arkret_wire::BlobRef,
+        blob: &coland_storage::BlobRecord,
+        nonce: Option<&str>,
+    ) -> PersistenceResult<Option<coland_storage::BlobPresignDenial>> {
+        blob_presign::check(&self.pool, station, reference, blob, nonce).await
     }
 
     async fn acquire_mimi_public_blob_delivery(

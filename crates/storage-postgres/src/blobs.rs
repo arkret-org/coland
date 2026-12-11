@@ -18,6 +18,23 @@ pub(crate) async fn blob_for_delivery_in_connection(
         .map_err(PersistenceError::database).and_then(|row| row.map(BlobRecord::try_from).transpose())
 }
 
+pub(crate) async fn blob_at_snapshot(
+    conn: &mut diesel_async::AsyncPgConnection,
+    reference: &arkret_wire::BlobRef,
+) -> PersistenceResult<Option<BlobRecord>> {
+    let sql = "SELECT sha256,size_bytes,storage_backend,storage_key,media_type,filename,realm_id,\
+               NULLIF(payload->'encryption','null'::jsonb) AS encryption,legal_hold,redacted,visibility,uploaded_by,created_at \
+               FROM blobs WHERE id=$1";
+    sql_query(sql)
+        .bind::<Text, _>(reference.as_str())
+        .get_result::<BlobRow>(conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .map(BlobRecord::try_from)
+        .transpose()
+}
+
 pub(crate) async fn put_blob_if_absent_in_connection(
     conn: &mut diesel_async::AsyncPgConnection,
     blob_ref: &str,
@@ -115,7 +132,7 @@ impl BlobStore for PgBlobStore {
              storage_key = EXCLUDED.storage_key, \
              payload = EXCLUDED.payload, \
              legal_hold = EXCLUDED.legal_hold, \
-             redacted = EXCLUDED.redacted, \
+             redacted = blobs.redacted OR EXCLUDED.redacted, \
              visibility = EXCLUDED.visibility, \
              created_at = EXCLUDED.created_at \
              WHERE blobs.payload->'encryption' = EXCLUDED.payload->'encryption'",

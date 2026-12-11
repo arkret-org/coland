@@ -226,12 +226,6 @@ async fn commit_in_connection_inner(
     }
     let payload: CallCreatePayload = serde_json::from_value(serde_json::json!(&event.payload))
         .map_err(|_| invalid("Call create payload is invalid"))?;
-    payload.validate().map_err(|_| {
-        PersistenceError::Conflict(format!(
-            "{}: Call genesis initial_state is not an initial lifecycle state",
-            ConflictCode::CallStateTransitionInvalid
-        ))
-    })?;
     crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
         conn, event, commit, prepared,
     )
@@ -248,17 +242,10 @@ async fn commit_in_connection_inner(
             "capability_denied: Call creator lacks exact scope membership".to_owned(),
         ));
     }
-    if payload.initial_state == CallLifecycleState::Scheduled {
-        // Until the Calendar cut, disclosure boundary, and canonical
-        // occurrence are wired, do not accept signed-but-unverified intent.
-        return Err(PersistenceError::Conflict(
-            "unsupported_feature: the installed Call executor cannot verify a Calendar schedule source".to_owned(),
-        ));
-    }
     let call_id = CallId::from_event_id(&event.event_id);
     let value = serde_json::to_value(CallStateCurrentValue {
         from: None,
-        to: payload.initial_state,
+        to: payload.initial_state.into(),
         failure_reason_code: None,
     })
     .map_err(PersistenceError::database)?;

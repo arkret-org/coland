@@ -26,20 +26,24 @@ async fn footprint(pool: &PgPool) -> Value {
 }
 
 #[tokio::test]
-async fn three_initial_states_derive_call_ids_and_exact_replay_preserves_current() {
+async fn two_initial_states_derive_call_ids_and_exact_replay_preserves_current() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let discussion = ordinary_realm::open_human_discussion(&pool, "call-initial").await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mut head = discussion.head.clone();
-    for state in ["scheduled", "ringing", "connecting"] {
-        let request = ordinary_realm::next_request(
-            &head.authority_commit,
-            EventKind::CallCreate,
-            head.authority_commit.event.actor_id.signing_principal_id(),
-            json!({"initial_state":state}),
-            head.authority_commit.commit.committed_at + chrono::Duration::seconds(1),
-        );
+    for state in ["ringing", "connecting"] {
+        let request = ordinary_realm::source_request(
+            &pool,
+            ordinary_realm::next_request(
+                &head.authority_commit,
+                EventKind::CallCreate,
+                head.authority_commit.event.actor_id.signing_principal_id(),
+                json!({"initial_state":state}),
+                head.authority_commit.commit.committed_at + chrono::Duration::seconds(1),
+            ),
+        )
+        .await;
         uow.commit_event(request.clone()).await.unwrap();
         let before = footprint(&pool).await;
         uow.commit_event(request.clone()).await.unwrap();
@@ -207,43 +211,48 @@ async fn refused(uow: &PgEventCommitUnitOfWork, pool: &PgPool, request: EventCom
 }
 
 #[tokio::test]
-async fn terminal_states_supplied_call_ids_and_wrong_scope_have_no_writes() {
+async fn retired_schedule_other_invalid_creates_and_wrong_scope_have_no_writes() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let discussion = ordinary_realm::open_human_discussion(&pool, "call-refusal").await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let head = &discussion.head.authority_commit;
-    for state in ["active", "ended", "missed", "failed", "cancelled"] {
-        let before = footprint(&pool).await;
-        let request = ordinary_realm::next_request(
-            head,
-            EventKind::CallCreate,
-            head.event.actor_id.signing_principal_id(),
-            json!({"initial_state":state}),
-            head.commit.committed_at,
-        );
-        let error = uow.commit_event(request).await.unwrap_err();
-        assert_eq!(
-            error.conflict_code(),
-            Some(coland_storage::ConflictCode::CallStateTransitionInvalid),
-            "{state}: {error}"
-        );
-        assert_eq!(footprint(&pool).await, before);
-    }
     for payload in [
+        json!({"initial_state":"scheduled"}),
+        json!({"initial_state":"ringing","schedule_binding":{
+            "strand_id":arkret_wire::StrandId::from_event_id(&head.event.event_id),
+            "schedule_source_ref":{
+                "event_id":head.event.event_id,
+                "commit_id":head.commit.commit_id,
+                "stream_ref":head.commit.stream_ref,
+                "stream_position":head.commit.stream_position
+            },
+            "occurrence":null
+        }}),
+        json!({"initial_state":"active"}),
+        json!({"initial_state":"ended"}),
+        json!({"initial_state":"missed"}),
+        json!({"initial_state":"failed"}),
+        json!({"initial_state":"cancelled"}),
         json!({"initial_state":"unknown"}),
         json!({"initial_state":false}),
         json!({}),
         json!({"initial_state":"ringing","call_id":arkret_wire::CallId::from_event_id(&head.event.event_id)}),
     ] {
         let before = footprint(&pool).await;
-        let request = ordinary_realm::next_request(
-            head,
-            EventKind::CallCreate,
-            head.event.actor_id.signing_principal_id(),
-            payload,
-            head.commit.committed_at,
-        );
+        // Give every invalid shape the same genuine, accepted AccountDevice
+        // source as a valid create, so refusal cannot be explained by auth.
+        let request = ordinary_realm::source_request(
+            &pool,
+            ordinary_realm::next_request(
+                head,
+                EventKind::CallCreate,
+                head.event.actor_id.signing_principal_id(),
+                payload,
+                head.commit.committed_at + chrono::Duration::seconds(1),
+            ),
+        )
+        .await;
         let error = uow.commit_event(request).await.unwrap_err();
         assert!(
             matches!(error, coland_storage::PersistenceError::SchemaViolation(_)),

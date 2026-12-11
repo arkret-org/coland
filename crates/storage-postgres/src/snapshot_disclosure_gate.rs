@@ -1465,10 +1465,9 @@ async fn call_creation_fact(
             serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(PersistenceError::database)?;
-    payload.validate().map_err(rejected)?;
     Ok(CallCreationFact {
         stream,
-        initial_state: payload.initial_state,
+        initial_state: payload.initial_state.into(),
     })
 }
 

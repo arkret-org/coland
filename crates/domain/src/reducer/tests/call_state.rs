@@ -139,7 +139,7 @@ fn call_create_derives_call_id_and_establishes_initial_state() {
     );
     expect_rejected(
         apply_call(&mut state, &with_focus, &hlc),
-        arkret_wire::ReasonCode::CALL_STATE_TRANSITION_INVALID,
+        arkret_wire::ErrorCode::SCHEMA_VIOLATION,
     );
 }
 
@@ -162,6 +162,43 @@ fn call_create_without_optional_focus_establishes_initial_state() {
     assert_eq!(
         call_facet_value(&state, realm, facet::CALL_STATE, &call_id).unwrap(),
         &serde_json::json!("connecting")
+    );
+}
+
+#[test]
+fn retired_calendar_schedule_never_projects_a_call() {
+    let mut state = ProjectionState::new();
+    let hlc = ServerHlc::new("test");
+    for payload in [
+        serde_json::json!({"initial_state":"scheduled"}),
+        serde_json::json!({"initial_state":"ringing","schedule_binding":null}),
+    ] {
+        let input = call_input(
+            arkret_wire::EventKind::CallCreate.as_str(),
+            TEST_REALM,
+            payload,
+        );
+        let call = arkret_identifiers::CallId::from_event_id(&input.event_id).to_string();
+        expect_rejected(
+            apply_call(&mut state, &input, &hlc),
+            arkret_wire::ErrorCode::SCHEMA_VIOLATION,
+        );
+        assert!(call_facet_value(&state, TEST_REALM, facet::CALL_STATE, &call).is_none());
+    }
+
+    let call = create_call(&mut state, &hlc, TEST_REALM, "ringing");
+    let retired = call_input(
+        arkret_wire::EventKind::CallState.as_str(),
+        TEST_REALM,
+        serde_json::json!({"call_id":call,"state_transition":{"from":"ringing","to":"scheduled"}}),
+    );
+    expect_rejected(
+        apply_call(&mut state, &retired, &hlc),
+        arkret_wire::ErrorCode::SCHEMA_VIOLATION,
+    );
+    assert_eq!(
+        call_facet_value(&state, TEST_REALM, facet::CALL_STATE, &call),
+        Some(&serde_json::json!("ringing")),
     );
 }
 
@@ -193,7 +230,7 @@ fn call_state_projects_independent_state_focus_and_roster_facets() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test");
     let realm = TEST_REALM;
-    let call_id = create_call(&mut state, &hlc, realm, "scheduled");
+    let call_id = create_call(&mut state, &hlc, realm, "ringing");
     let participant = serde_json::json!({
         "actor_id": call_actor("ak:did_core:web:bob.example"),
         "device_id": "ak:device:01904100-0000-7000-8000-d00000000001"
@@ -203,7 +240,7 @@ fn call_state_projects_independent_state_focus_and_roster_facets() {
         realm,
         serde_json::json!({
             "call_id": call_id,
-            "state_transition": {"from": "scheduled", "to": "ringing"},
+            "state_transition": {"from": "ringing", "to": "connecting"},
             "focus": {"mode": "sfu", "session_focus": "fra-1"},
             "roster_delta": {"operation": "join", "participant": participant}
         }),
@@ -215,7 +252,7 @@ fn call_state_projects_independent_state_focus_and_roster_facets() {
     );
     assert_eq!(
         call_facet_value(&state, realm, facet::CALL_STATE, &call_id).unwrap(),
-        &serde_json::json!("ringing")
+        &serde_json::json!("connecting")
     );
     assert_eq!(
         call_facet_value(&state, realm, facet::CALL_FOCUS, &call_id).unwrap()["session_focus"],
@@ -481,7 +518,7 @@ fn call_transition_rejects_wrong_predecessor_and_terminal_exit() {
         realm,
         serde_json::json!({
             "call_id": call_id,
-            "state_transition": {"from": "scheduled", "to": "connecting"}
+            "state_transition": {"from": "connecting", "to": "active"}
         }),
     );
     expect_rejected(

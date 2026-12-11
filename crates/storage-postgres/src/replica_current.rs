@@ -478,13 +478,12 @@ async fn upsert_call_genesis(
             arkret_wire::EventKind::CallCreate => {
                 let payload: CallCreatePayload =
                     serde_json::from_value(serde_json::json!(&event.payload)).map_err(malformed)?;
-                payload.validate().map_err(malformed)?;
                 if event.event_id != create {
                     return Err(malformed("Call genesis identity differs"));
                 }
                 serde_json::to_value(CallStateCurrentValue {
                     from: None,
-                    to: payload.initial_state,
+                    to: payload.initial_state.into(),
                     failure_reason_code: None,
                 })
                 .map_err(malformed)?
@@ -1515,10 +1514,9 @@ pub(crate) async fn advance_in_connection(
                 return Err(malformed("Call replica Event and covering Commit differ"));
             }
             let body: CallCreatePayload = serde_json::from_value(payload()?).map_err(malformed)?;
-            body.validate().map_err(malformed)?;
             let value = serde_json::to_value(CallStateCurrentValue {
                 from: None,
-                to: body.initial_state,
+                to: body.initial_state.into(),
                 failure_reason_code: None,
             })
             .map_err(malformed)?;

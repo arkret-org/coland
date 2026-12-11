@@ -257,22 +257,17 @@ impl ProjectionState {
     /// Project a validated `ak.call.create` Event. The CallId is the accepted
     /// Event identity with a typed prefix; it is never supplied by the author.
     pub(crate) fn apply_call_create(&mut self, operation: &Operation) -> ProjectionEffect {
-        if operation.payload.get("call_id").is_some() {
-            return ProjectionEffect::Rejected {
-                reason: "call_id_must_be_event_derived".to_owned(),
-            };
-        }
         let payload = match serde_json::from_value::<CallCreatePayload>(operation.payload.clone()) {
-            Ok(payload) if payload.validate().is_ok() => payload,
-            _ => {
+            Ok(payload) => payload,
+            Err(_) => {
                 return ProjectionEffect::Rejected {
-                    reason: arkret_wire::ReasonCode::CALL_STATE_TRANSITION_INVALID.to_owned(),
+                    reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
                 };
             }
         };
         let event_id = operation.context.event_id.clone();
         let call_id = arkret_identifiers::CallId::from_event_id(&event_id).to_string();
-        let initial_state = call_lifecycle_wire(payload.initial_state);
+        let initial_state = call_lifecycle_wire(payload.initial_state.into());
         let realm_id = operation.realm_id.to_string();
         let state_facet = FacetRef::new(facet::CALL_STATE, &call_id);
         match self
@@ -616,10 +611,6 @@ impl ProjectionState {
             _ => return Err(arkret_wire::ReasonCode::CALL_STATE_TRANSITION_INVALID),
         }
         let legal = match from {
-            "scheduled" => matches!(
-                to,
-                "ringing" | "connecting" | "cancelled" | "missed" | "failed"
-            ),
             "ringing" => matches!(
                 to,
                 "connecting" | "active" | "missed" | "cancelled" | "failed"
@@ -776,7 +767,6 @@ fn is_terminal_call_state(state: &str) -> bool {
 
 fn call_lifecycle_wire(state: CallLifecycleState) -> &'static str {
     match state {
-        CallLifecycleState::Scheduled => "scheduled",
         CallLifecycleState::Ringing => "ringing",
         CallLifecycleState::Connecting => "connecting",
         CallLifecycleState::Active => "active",

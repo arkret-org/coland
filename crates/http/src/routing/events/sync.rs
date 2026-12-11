@@ -247,6 +247,15 @@ async fn content_delivery_guard_inner(
                 _ => "other",
             };
             tracing::warn!(diagnostic, "current content delivery guard refused");
+            if let coland_services::ServiceError::Conflict(detail) = &error
+                && coland_storage::ConflictCode::from_detail(detail)
+                    == Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+            {
+                return crate::app_error!(
+                    TemporarilyUnavailable,
+                    "content delivery capacity is temporarily exhausted"
+                );
+            }
             if (input.remote_watch_read.is_some()) && !error.is_not_found() {
                 return crate::app_error!(
                     RevisionUnavailable,

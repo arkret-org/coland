@@ -39,6 +39,8 @@ async fn main() -> anyhow::Result<()> {
         coland_storage_postgres::PoolTuning {
             max_size: config.db_pool_max_size,
             acquire_timeout_seconds: config.db_pool_acquire_timeout_seconds,
+            delivery_max_concurrent: config.db_delivery_max_concurrent,
+            delivery_acquire_timeout_ms: config.db_delivery_acquire_timeout_ms,
         },
     )
     .await?;

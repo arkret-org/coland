@@ -564,6 +564,10 @@ pub struct AppConfig {
     pub db_pool_max_size: Option<usize>,
     /// Env: `COLAND_DB_POOL_ACQUIRE_TIMEOUT_SECS`.
     pub db_pool_acquire_timeout_seconds: Option<u64>,
+    /// Env: `COLAND_DB_DELIVERY_MAX_CONCURRENT`.
+    pub db_delivery_max_concurrent: Option<usize>,
+    /// Env: `COLAND_DB_DELIVERY_WAIT_TIMEOUT_MS`.
+    pub db_delivery_acquire_timeout_ms: Option<u64>,
     /// Resumable (tus) blob upload — staging directory for in-progress
     /// upload parts before they are completed into the blob store. See
     /// spec crypto-media/media-and-blob.md §2.1.
@@ -1007,6 +1011,8 @@ impl AppConfig {
             otel: OtelConfig::default(),
             db_pool_max_size: None,
             db_pool_acquire_timeout_seconds: None,
+            db_delivery_max_concurrent: None,
+            db_delivery_acquire_timeout_ms: None,
             resumable_upload_dir: PathBuf::from("./coland-resumable-uploads"),
             public_blob_refs: Default::default(),
             resumable_upload_incomplete_ttl_seconds: 86_400,
@@ -1400,6 +1406,34 @@ impl AppConfig {
         let db_pool_acquire_timeout_seconds =
             env_non_empty(values, "COLAND_DB_POOL_ACQUIRE_TIMEOUT_SECS")
                 .and_then(|value| value.parse::<u64>().ok());
+        let db_delivery_max_concurrent =
+            env_non_empty(values, "COLAND_DB_DELIVERY_MAX_CONCURRENT")
+                .map(|value| {
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "COLAND_DB_DELIVERY_MAX_CONCURRENT must be a positive integer"
+                            )
+                        })
+                })
+                .transpose()?;
+        let db_delivery_acquire_timeout_ms =
+            env_non_empty(values, "COLAND_DB_DELIVERY_WAIT_TIMEOUT_MS")
+                .map(|value| {
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|ms| *ms > 0)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "COLAND_DB_DELIVERY_WAIT_TIMEOUT_MS must be a positive integer"
+                            )
+                        })
+                })
+                .transpose()?;
         let resumable_upload_dir = env_non_empty(values, "COLAND_RESUMABLE_UPLOAD_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("./coland-resumable-uploads"));
@@ -1536,6 +1570,8 @@ impl AppConfig {
             otel,
             db_pool_max_size,
             db_pool_acquire_timeout_seconds,
+            db_delivery_max_concurrent,
+            db_delivery_acquire_timeout_ms,
             resumable_upload_dir,
             public_blob_refs,
             resumable_upload_incomplete_ttl_seconds,

@@ -1396,6 +1396,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
+ "metrics",
  "object_store",
  "opentelemetry 0.32.0",
  "opentelemetry-otlp",
@@ -1676,6 +1677,7 @@ dependencies = [
  "futures-util",
  "hmac 0.13.0",
  "horme",
+ "metrics",
  "parking_lot 0.12.5",
  "pq-sys",
  "rand 0.10.2",
@@ -1683,6 +1685,8 @@ dependencies = [
  "rand_core 0.10.1",
  "reqwest",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "salvo",
  "serde",
  "serde_json",
@@ -1690,11 +1694,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "url",
  "uuid",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]

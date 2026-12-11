@@ -57,9 +57,7 @@ use std::future::Future;
 use std::sync::{Mutex, OnceLock};
 
 use diesel::sql_types::Text;
-use diesel_async::pooled_connection::AsyncDieselConnectionManager;
-use diesel_async::pooled_connection::deadpool::Pool;
-use diesel_async::{AsyncConnection, AsyncPgConnection};
+use diesel_async::AsyncPgConnection;
 use horme::RunQueryDsl;
 
 use crate::db::{Db, PgPool};
@@ -427,7 +425,10 @@ pub async fn contract_pool() -> crate::db::PgPool {
     let admin_url = configured_url();
     let database = contract_database(&admin_url);
     let url = replace_database(&admin_url, &database);
-    if AsyncPgConnection::establish(&url).await.is_err() {
+    let probe_target = crate::pg_tls::PgTarget::parse(&url).unwrap_or_else(|error| {
+        panic!("parsing the contract test database URL failed: {error}")
+    });
+    if probe_target.establish_diesel().await.is_err() {
         ensure_database(&admin_url, &database).await;
     }
     Db::connect(Some(&url), crate::db::PoolTuning::default())
@@ -526,7 +527,10 @@ async fn try_claim(
     admin_url: &str,
     slot: u32,
 ) -> Option<AsyncPgConnection> {
-    let mut session = match AsyncPgConnection::establish(slot_url).await {
+    let session_target = crate::pg_tls::PgTarget::parse(slot_url).unwrap_or_else(|error| {
+        panic!("parsing the test slot database URL failed: {error}")
+    });
+    let mut session = match session_target.establish_diesel().await {
         Ok(session) => session,
         Err(_) => {
             ensure_database(admin_url, slot_database).await;
@@ -623,15 +627,21 @@ fn migrated_slots() -> &'static Mutex<BTreeSet<String>> {
 const POOL_MAX_CONNECTIONS: usize = 4;
 
 fn build_pool(url: &str) -> PgPool {
-    let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new(url);
-    Pool::builder(manager)
-        .max_size(POOL_MAX_CONNECTIONS)
-        .build()
-        .unwrap_or_else(|error| panic!("building the test connection pool failed: {error}"))
+    crate::db::build_pool(
+        url,
+        crate::db::PoolTuning {
+            max_size: Some(POOL_MAX_CONNECTIONS),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|error| panic!("building the test connection pool failed: {error}"))
 }
 
 async fn connect(url: &str) -> AsyncPgConnection {
-    AsyncPgConnection::establish(url)
+    let target = crate::pg_tls::PgTarget::parse(url)
+        .unwrap_or_else(|error| panic!("parsing the test database URL failed: {error}"));
+    target
+        .establish_diesel()
         .await
         .unwrap_or_else(|error| panic!("connecting to the test database failed: {error}"))
 }

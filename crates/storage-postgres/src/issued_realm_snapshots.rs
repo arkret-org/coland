@@ -52,6 +52,7 @@ pub(crate) struct SnapshotIssuanceConnection {
     connection: Option<diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>>,
     realm_lock: String,
     runtime: tokio::runtime::Handle,
+    tls: crate::pg_tls::PgMakeTlsConnect,
 }
 
 #[derive(QueryableByName)]
@@ -65,10 +66,12 @@ impl SnapshotIssuanceConnection {
         pool: &PgPool,
         realm: &arkret_wire::RealmId,
     ) -> PersistenceResult<Self> {
+        let tls = crate::db::pool_runtime_state(pool).tls.clone();
         let mut guard = Self {
             connection: Some(pg_conn(pool).await?),
             realm_lock: format!("coland-snapshot-issuance:{}", realm.as_str()),
             runtime: tokio::runtime::Handle::current(),
+            tls,
         };
         sql_query("SELECT pg_advisory_lock_shared($1)")
             .bind::<super::BigInt, _>(crate::sync_cursor::retention::LOCK_KEY)
@@ -129,12 +132,13 @@ impl Drop for SnapshotIssuanceConnection {
         if let Some(connection) = self.connection.take() {
             let connection = diesel_async::pooled_connection::deadpool::Object::take(connection);
             let cancel = connection.cancel_token();
+            let tls = self.tls.clone();
             // A backend waiting on a lock need not observe TCP EOF yet. Send
-            // PostgreSQL's cancellation request as well as closing the detached
-            // session. The pool establishes these connections with NoTls.
+            // PostgreSQL's cancellation request using the pool's TLS config as
+            // well as closing the detached session.
             drop(connection);
             self.runtime.spawn(async move {
-                let _ = cancel.cancel_query(tokio_postgres::NoTls).await;
+                let _ = cancel.cancel_query(tls).await;
             });
         }
     }

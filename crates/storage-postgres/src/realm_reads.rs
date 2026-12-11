@@ -87,10 +87,8 @@ pub(crate) async fn revalidate_in_connection(
     Ok(sources)
 }
 
-type Connection = diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>;
 struct ReadGuard {
-    connection: Option<Connection>,
-    runtime: tokio::runtime::Handle,
+    lease: Option<crate::db::DeliveryLease>,
     at: chrono::DateTime<chrono::Utc>,
     expires: chrono::DateTime<chrono::Utc>,
     proofs: Vec<(
@@ -114,26 +112,16 @@ impl AccountContentDeliveryGuard for ReadGuard {
             })
     }
     async fn finish(mut self: Box<Self>) -> PersistenceResult<()> {
-        if let Some(conn) = self.connection.as_mut() {
+        if let Some(lease) = self.lease.as_mut() {
             sql_query("ROLLBACK")
-                .execute(&mut **conn)
+                .execute(lease.connection_mut())
                 .await
                 .map_err(PersistenceError::database)?;
         }
-        drop(self.connection.take());
-        Ok(())
-    }
-}
-impl Drop for ReadGuard {
-    fn drop(&mut self) {
-        if let Some(conn) = self.connection.take() {
-            let conn = Connection::take(conn);
-            let cancel = conn.cancel_token();
-            drop(conn);
-            self.runtime.spawn(async move {
-                let _ = cancel.cancel_query(tokio_postgres::NoTls).await;
-            });
+        if let Some(lease) = self.lease.take() {
+            lease.release_transaction("finished");
         }
+        Ok(())
     }
 }
 
@@ -153,17 +141,16 @@ pub(crate) async fn ordinary_delivery_guard(
         return Err(unavailable("Realm reader requires its current managed cut"));
     }
     let mut guard = Box::new(ReadGuard {
-        connection: Some(crate::pg_conn(pool).await?),
-        runtime: tokio::runtime::Handle::current(),
+        lease: Some(crate::db::DeliveryLease::acquire(pool, "realm_read").await?),
         at: chrono::Utc::now(),
         expires: input
             .credential_expires_at
             .ok_or_else(|| unavailable("Realm reader credential expiry missing"))?,
         proofs: Vec::new(),
     });
-    let conn = guard.connection.as_mut().unwrap();
+    let conn = guard.lease.as_mut().unwrap().connection_mut();
     sql_query("BEGIN")
-        .execute(&mut **conn)
+        .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
     let pcr = crate::human_account_identity::human_realm_in_connection(conn, account).await?;

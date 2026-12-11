@@ -89,6 +89,7 @@ pub trait EventNotificationRelay: Send + Sync {
 
 impl EventBroadcast {
     pub(crate) fn publish_refresh_hint(&self, realm_id: String) -> bool {
+        metrics::counter!("coland_event_notifications_total", "source" => "local").increment(1);
         let notification = EventNotification {
             realm_id,
             kind: EventNotificationKind::RealmRefreshHint,
@@ -123,6 +124,7 @@ impl EventBroadcast {
         &self,
         notification: EventNotification,
     ) -> Result<usize, broadcast::error::SendError<EventNotification>> {
+        metrics::counter!("coland_event_notifications_total", "source" => "local").increment(1);
         if let Some(relay) = &self.relay {
             relay.publish(notification.clone());
         }
@@ -133,6 +135,7 @@ impl EventBroadcast {
         &self,
         notification: EventNotification,
     ) -> Result<usize, broadcast::error::SendError<EventNotification>> {
+        metrics::counter!("coland_event_notifications_total", "source" => "pg_notify").increment(1);
         self.local.send(notification)
     }
 }

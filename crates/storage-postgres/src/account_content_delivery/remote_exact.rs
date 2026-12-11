@@ -138,15 +138,7 @@ pub(super) async fn acquire(
     outcome
         .validate_for_request(request, authority.generation)
         .map_err(PersistenceError::database)?;
-    let mut held = Box::new(DeliveryGuard {
-        connection: Some(crate::pg_conn(pool).await?),
-        runtime: tokio::runtime::Handle::current(),
-        clock: None,
-    });
-    sql_query("BEGIN ISOLATION LEVEL REPEATABLE READ")
-        .execute(held.connection())
-        .await
-        .map_err(PersistenceError::database)?;
+    let mut held = DeliveryGuard::begin_with_sql(pool, "BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     lock_scope_evidence_owner(held.connection(), input).await?;
     #[derive(QueryableByName)]
     struct ObservedAuthority {

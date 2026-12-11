@@ -692,6 +692,14 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 };
                 match crate::routing::identity::applet_managed_device::content_delivery_guard_for_input(state, native, input).await {
                     Ok(guard) => Some(guard),
+                    Err(error) if error.code == crate::error::ErrorCode::TemporarilyUnavailable => {
+                        res.headers_mut().insert(
+                            salvo::http::header::RETRY_AFTER,
+                            salvo::http::HeaderValue::from_static("1"),
+                        );
+                        error.write(req, depot, res).await;
+                        return;
+                    }
                     Err(_) => { render_error(res, StatusCode::NOT_FOUND, "not_found", "not found"); return; }
                 }
             } else if let Some(session) = session.as_ref() {
@@ -723,6 +731,14 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     .await
                 {
                     Ok(guard) => guard,
+                    Err(error) if error.code == crate::error::ErrorCode::TemporarilyUnavailable => {
+                        res.headers_mut().insert(
+                            salvo::http::header::RETRY_AFTER,
+                            salvo::http::HeaderValue::from_static("1"),
+                        );
+                        error.write(req, depot, res).await;
+                        return;
+                    }
                     Err(_) => {
                         render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                         return;

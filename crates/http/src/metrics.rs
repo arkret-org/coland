@@ -205,6 +205,42 @@ fn prometheus_handle() -> Result<&'static PrometheusHandle, String> {
             DB_POOL_IN_USE,
             "PostgreSQL pool connections currently checked out."
         );
+        describe_counter!(
+            "coland_event_notifications_total",
+            "Event notifications dispatched by source (local vs pg_notify)."
+        );
+        describe_counter!(
+            "coland_pg_notification_reconnect_total",
+            "PostgreSQL notification listener reconnect attempts and outcomes."
+        );
+        describe_gauge!(
+            "coland_delivery_inflight",
+            "Number of guarded content deliveries currently holding a database cut."
+        );
+        describe_gauge!(
+            "coland_delivery_budget_capacity",
+            "Configured concurrency budget for guarded content deliveries."
+        );
+        describe_counter!(
+            "coland_delivery_budget_rejected_total",
+            "Guarded content deliveries rejected due to concurrency budget wait timeout or closure."
+        );
+        describe_counter!(
+            "coland_delivery_release_total",
+            "Guarded content delivery transactions released by outcome."
+        );
+        describe_counter!(
+            "coland_delivery_cancel_total",
+            "Interrupted content delivery cancellation lifecycle stages."
+        );
+        describe_histogram!(
+            "coland_delivery_reclaim_duration_seconds",
+            "Time from delivery finish or client disconnect to capacity reclamation."
+        );
+        describe_histogram!(
+            "coland_delivery_db_cancel_duration_seconds",
+            "Duration of PostgreSQL cancel_query calls for interrupted deliveries."
+        );
         describe_gauge!(
             FEDERATION_OUTBOX_DEPTH,
             "Federation outbox rows still owed to a peer (pending or leased)."

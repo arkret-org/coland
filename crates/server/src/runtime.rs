@@ -14,7 +14,7 @@ use futures_util::future::poll_fn;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio_postgres::{AsyncMessage, NoTls};
+use tokio_postgres::AsyncMessage;
 
 use crate::object_storage::build_object_storage;
 
@@ -314,14 +314,32 @@ impl PgEventNotificationWorker {
         local: EventBroadcast,
         mut drain: tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
     ) {
+        let mut reconnect_attempt: u64 = 0;
         loop {
             if drain.borrow().is_some() {
                 break;
             }
             tokio::select! {
-                result = self.listen_once(&local) => {
-                    if let Err(error) = result {
-                        tracing::warn!(%error, "PostgreSQL event notification listener stopped");
+                result = self.listen_once(&local, reconnect_attempt > 0) => {
+                    reconnect_attempt = reconnect_attempt.saturating_add(1);
+                    match result {
+                        Ok(()) => {
+                            metrics::counter!("coland_pg_notification_reconnect_total", "outcome" => "eof").increment(1);
+                            tracing::info!(
+                                event = "pg_notification_listener_eof",
+                                attempt = reconnect_attempt,
+                                "PostgreSQL event notification listener closed; scheduling reconnect"
+                            );
+                        }
+                        Err(error) => {
+                            metrics::counter!("coland_pg_notification_reconnect_total", "outcome" => "error").increment(1);
+                            tracing::warn!(
+                                event = "pg_notification_listener_disconnected",
+                                attempt = reconnect_attempt,
+                                %error,
+                                "PostgreSQL event notification listener stopped; scheduling reconnect"
+                            );
+                        }
                     }
                 }
                 changed = drain.changed() => {
@@ -344,8 +362,9 @@ impl PgEventNotificationWorker {
         }
     }
 
-    async fn listen_once(&self, local: &EventBroadcast) -> anyhow::Result<()> {
-        let (client, mut connection) = tokio_postgres::connect(&self.database_url, NoTls).await?;
+    async fn listen_once(&self, local: &EventBroadcast, is_reconnect: bool) -> anyhow::Result<()> {
+        let target = coland_storage_postgres::pg_tls::PgTarget::parse(&self.database_url)?;
+        let (client, mut connection) = target.connect_raw().await?;
         let (sender, mut receiver) = mpsc::channel::<String>(128);
         // Drive the connection while issuing LISTEN. Awaiting the command before
         // polling Connection deadlocks its own request/response transport.
@@ -370,6 +389,17 @@ impl PgEventNotificationWorker {
             client
                 .batch_execute(&format!("LISTEN {EVENT_NOTIFICATION_CHANNEL}"))
                 .await?;
+            if is_reconnect {
+                metrics::counter!(
+                    "coland_pg_notification_reconnect_total",
+                    "outcome" => "connected"
+                )
+                .increment(1);
+                tracing::info!(
+                    event = "pg_notification_listener_reconnected",
+                    "PostgreSQL event notification listener reconnected"
+                );
+            }
             while let Some(reference) = receiver.recv().await {
                 let Ok(id) = uuid::Uuid::parse_str(&reference) else {
                     tracing::warn!("ignored malformed PostgreSQL event notification reference");
@@ -451,9 +481,8 @@ mod notification_tests {
         .await
         .expect("the relay listener must stop and the publisher must flush");
 
-        let (client, connection) = tokio_postgres::connect(database.url(), NoTls)
-            .await
-            .unwrap();
+        let target = coland_storage_postgres::pg_tls::PgTarget::parse(database.url()).unwrap();
+        let (client, connection) = target.connect_raw().await.unwrap();
         let connection = tokio::spawn(connection);
         let rows = client
             .query(
@@ -488,9 +517,9 @@ mod notification_tests {
         let first_listener = first.clone();
         let second_listener = second.clone();
         let first_task =
-            tokio::spawn(async move { first_listener.listen_once(&first_local).await });
+            tokio::spawn(async move { first_listener.listen_once(&first_local, false).await });
         let second_task =
-            tokio::spawn(async move { second_listener.listen_once(&second_local).await });
+            tokio::spawn(async move { second_listener.listen_once(&second_local, false).await });
         let large_body = serde_json::json!({"ciphertext": "x".repeat(32_768)});
         let exchange = async {
             let mut received_first = false;

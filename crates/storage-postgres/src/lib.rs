@@ -24,6 +24,7 @@ pub(crate) use serde_json::Value;
 pub(crate) use uuid::Uuid;
 
 pub mod db;
+pub mod pg_tls;
 pub mod query_rows;
 pub mod schema;
 

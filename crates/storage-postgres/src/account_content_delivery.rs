@@ -11,8 +11,6 @@ use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
 
-type Connection = diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>;
-
 pub(crate) async fn realm_delivery_floor_in_connection(
     conn: &mut AsyncPgConnection,
     stream: &arkret_wire::CommitStreamRef,
@@ -45,8 +43,7 @@ pub(crate) async fn realm_delivery_floor_in_connection(
 }
 
 pub(crate) struct DeliveryGuard {
-    connection: Option<Connection>,
-    runtime: tokio::runtime::Handle,
+    lease: Option<crate::db::DeliveryLease>,
     clock: Option<DeliveryClockProof>,
 }
 
@@ -288,12 +285,17 @@ impl DeliveryClockProof {
 }
 impl DeliveryGuard {
     pub(crate) async fn begin(pool: &crate::PgPool) -> PersistenceResult<Box<Self>> {
+        Self::begin_with_sql(pool, "BEGIN").await
+    }
+    pub(crate) async fn begin_with_sql(
+        pool: &crate::PgPool,
+        begin_sql: &str,
+    ) -> PersistenceResult<Box<Self>> {
         let mut guard = Box::new(Self {
-            connection: Some(crate::pg_conn(pool).await?),
-            runtime: tokio::runtime::Handle::current(),
+            lease: Some(crate::db::DeliveryLease::acquire(pool, "delivery").await?),
             clock: None,
         });
-        sql_query("BEGIN")
+        sql_query(begin_sql)
             .execute(guard.connection())
             .await
             .map_err(PersistenceError::database)?;
@@ -315,7 +317,9 @@ impl DeliveryGuard {
             .execute(self.connection())
             .await
             .map_err(PersistenceError::database)?;
-        drop(self.connection.take());
+        if let Some(lease) = self.lease.take() {
+            lease.release_transaction("committed");
+        }
         Ok(())
     }
     pub(crate) fn set_private_clock(&mut self, clock: Option<DeliveryClockProof>) {
@@ -327,7 +331,10 @@ impl DeliveryGuard {
             .is_none_or(|proof| proof.permits_at(chrono::Utc::now()))
     }
     pub(crate) fn connection(&mut self) -> &mut AsyncPgConnection {
-        self.connection.as_mut().expect("content cut is held")
+        self.lease
+            .as_mut()
+            .expect("content cut is held")
+            .connection_mut()
     }
 }
 #[async_trait::async_trait]
@@ -342,20 +349,10 @@ impl AccountContentDeliveryGuard for DeliveryGuard {
             .execute(self.connection())
             .await
             .map_err(PersistenceError::database)?;
-        drop(self.connection.take());
-        Ok(())
-    }
-}
-impl Drop for DeliveryGuard {
-    fn drop(&mut self) {
-        if let Some(connection) = self.connection.take() {
-            let connection = Connection::take(connection);
-            let cancel = connection.cancel_token();
-            drop(connection);
-            self.runtime.spawn(async move {
-                let _ = cancel.cancel_query(tokio_postgres::NoTls).await;
-            });
+        if let Some(lease) = self.lease.take() {
+            lease.release_transaction("finished");
         }
+        Ok(())
     }
 }
 #[track_caller]
@@ -942,15 +939,7 @@ async fn acquire_realm_actor_material(
     let credential_expiry = input
         .credential_expires_at
         .ok_or_else(|| unavailable("material credential has no expiry"))?;
-    let mut held = Box::new(DeliveryGuard {
-        connection: Some(crate::pg_conn(pool).await?),
-        runtime: tokio::runtime::Handle::current(),
-        clock: None,
-    });
-    sql_query("BEGIN")
-        .execute(held.connection())
-        .await
-        .map_err(PersistenceError::database)?;
+    let mut held = DeliveryGuard::begin(pool).await?;
     lock_scope_evidence_owner(held.connection(), input).await?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(
         held.connection(),
@@ -1250,15 +1239,7 @@ async fn acquire_remote_watch_delivery(
     outcome
         .validate_for_generation(request, authority.generation)
         .map_err(|error| unavailable(error))?;
-    let mut held = Box::new(DeliveryGuard {
-        connection: Some(crate::pg_conn(pool).await?),
-        runtime: tokio::runtime::Handle::current(),
-        clock: None,
-    });
-    sql_query("BEGIN")
-        .execute(held.connection())
-        .await
-        .map_err(PersistenceError::database)?;
+    let mut held = DeliveryGuard::begin(pool).await?;
     lock_scope_evidence_owner(held.connection(), input).await?;
     #[derive(QueryableByName)]
     struct ObservedAuthority {
@@ -2580,15 +2561,7 @@ async fn acquire_with_native_reply(
     reply: Option<NativeReplyContext<'_>>,
 ) -> PersistenceResult<Option<Box<dyn AccountContentDeliveryGuard>>> {
     let input = input.clone();
-    let mut guard = Box::new(DeliveryGuard {
-        connection: Some(crate::pg_conn(pool).await?),
-        runtime: tokio::runtime::Handle::current(),
-        clock: None,
-    });
-    sql_query("BEGIN")
-        .execute(guard.connection())
-        .await
-        .map_err(PersistenceError::database)?;
+    let mut guard = DeliveryGuard::begin(pool).await?;
     lock_scope_evidence_owner(guard.connection(), &input).await?;
     if let Some(items) = input.agent_membership_list.as_deref() {
         return Box::pin(agent_membership::acquire(
@@ -3345,4 +3318,216 @@ async fn acquire_owned_delivery_guard(
         ));
     }
     Ok(Some(guard))
+}
+
+#[cfg(test)]
+mod delivery_budget_tests {
+    use std::time::{Duration, Instant};
+
+    use coland_storage::{AccountContentDeliveryGuard, ConflictCode};
+    use diesel::sql_types::Integer;
+    use diesel::{QueryableByName, sql_query};
+    use horme::RunQueryDsl;
+
+    use super::{DeliveryClockProof, DeliveryGuard};
+    use crate::db::{PoolTuning, build_pool, delivery_pool_snapshot};
+    use crate::test_database::TestDatabase;
+
+    #[derive(QueryableByName)]
+    struct PidRow {
+        #[diesel(sql_type = Integer)]
+        pid: i32,
+    }
+
+    #[derive(QueryableByName)]
+    struct ActiveRow {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        active: bool,
+    }
+
+    #[tokio::test]
+    async fn slow_read_baseline_vs_budget_protects_foreground_queries() {
+        let database = TestDatabase::lease().await;
+
+        // Baseline without delivery budget: holding all 4 raw pool connections exhausts foreground capacity.
+        let baseline_pool = build_pool(
+            database.url(),
+            PoolTuning {
+                max_size: Some(4),
+                acquire_timeout_seconds: Some(1),
+                delivery_max_concurrent: Some(4),
+                delivery_acquire_timeout_ms: Some(150),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            delivery_pool_snapshot(&baseline_pool).delivery_max_concurrent,
+            3,
+            "requested delivery_max_concurrent == pool_max_size must clamp below max_size"
+        );
+        let mut raw_slow_reads = Vec::new();
+        for _ in 0..4 {
+            raw_slow_reads.push(crate::pg_conn(&baseline_pool).await.unwrap());
+        }
+        assert!(
+            crate::pg_conn(&baseline_pool).await.is_err(),
+            "baseline unbudgeted slow reads exhaust foreground pool capacity"
+        );
+        drop(raw_slow_reads);
+
+        // Budgeted pool reserves foreground capacity and bounds excess delivery waits.
+        let budgeted_pool = build_pool(
+            database.url(),
+            PoolTuning {
+                max_size: Some(4),
+                acquire_timeout_seconds: Some(1),
+                delivery_max_concurrent: None,
+                delivery_acquire_timeout_ms: Some(150),
+            },
+        )
+        .unwrap();
+        let snap = delivery_pool_snapshot(&budgeted_pool);
+        assert_eq!(snap.pool_max_size, 4);
+        assert_eq!(snap.delivery_max_concurrent, 2);
+
+        let g1 = DeliveryGuard::begin(&budgeted_pool).await.unwrap();
+        let g2 = DeliveryGuard::begin(&budgeted_pool).await.unwrap();
+        let during = delivery_pool_snapshot(&budgeted_pool);
+        assert_eq!(during.delivery_inflight, 2);
+        assert_eq!(during.delivery_available_permits, 0);
+        assert_eq!(during.pool_in_use, 2);
+
+        // Excess slow delivery fails in bounded wait with TemporarilyUnavailable.
+        let started = Instant::now();
+        let rejected = match DeliveryGuard::begin(&budgeted_pool).await {
+            Ok(_) => panic!("third concurrent delivery must hit concurrency budget"),
+            Err(err) => err,
+        };
+        assert_eq!(
+            rejected.conflict_code(),
+            Some(ConflictCode::TemporarilyUnavailable)
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Ordinary foreground connections continue succeeding immediately.
+        let fg1 = crate::pg_conn(&budgeted_pool).await.unwrap();
+        let fg2 = crate::pg_conn(&budgeted_pool).await.unwrap();
+        drop((fg1, fg2));
+
+        g1.finish().await.unwrap();
+        g2.finish().await.unwrap();
+        let after = delivery_pool_snapshot(&budgeted_pool);
+        assert_eq!(after.delivery_inflight, 0);
+        assert_eq!(after.delivery_available_permits, 2);
+        assert_eq!(after.pool_in_use, 0);
+    }
+
+    #[derive(QueryableByName)]
+    struct LockRow {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        acquired: bool,
+    }
+
+    #[tokio::test]
+    async fn cancelled_delivery_guard_returns_capacity_and_releases_db_locks_within_bound() {
+        let database = TestDatabase::lease().await;
+        let pool = build_pool(
+            database.url(),
+            PoolTuning {
+                max_size: Some(4),
+                acquire_timeout_seconds: Some(1),
+                delivery_max_concurrent: Some(2),
+                delivery_acquire_timeout_ms: Some(150),
+            },
+        )
+        .unwrap();
+
+        let mut observer = crate::pg_conn(&pool).await.unwrap();
+
+        let mut guard = DeliveryGuard::begin(&pool).await.unwrap();
+        let backend_pid = sql_query("SELECT pg_backend_pid() AS pid")
+            .get_result::<PidRow>(guard.connection())
+            .await
+            .unwrap()
+            .pid;
+        sql_query("SELECT pg_advisory_xact_lock(99887766)")
+            .execute(guard.connection())
+            .await
+            .unwrap();
+
+        // While the guard is held, another session cannot acquire the same advisory lock.
+        let locked = sql_query("SELECT pg_try_advisory_lock(99887766) AS acquired")
+            .get_result::<LockRow>(&mut *observer)
+            .await
+            .unwrap()
+            .acquired;
+        assert!(!locked, "xact advisory lock must stay held until delivery ends");
+
+        // Simulate abrupt client disconnect before finish().
+        let drop_started = Instant::now();
+        drop(guard);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snap = delivery_pool_snapshot(&pool);
+            let still_active = sql_query(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND state <> 'idle') AS active",
+            )
+            .bind::<Integer, _>(backend_pid)
+            .get_result::<ActiveRow>(&mut *observer)
+            .await
+            .unwrap()
+            .active;
+            if snap.delivery_available_permits == 2 && snap.delivery_inflight == 0 && !still_active {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cancelled delivery did not reclaim capacity and end DB transaction in time: {snap:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(drop_started.elapsed() < Duration::from_secs(3));
+
+        // Advisory lock succeeds once the disconnected backend rolled back.
+        let reacquired = sql_query("SELECT pg_try_advisory_lock(99887766) AS acquired")
+            .get_result::<LockRow>(&mut *observer)
+            .await
+            .unwrap()
+            .acquired;
+        assert!(reacquired, "xact lock must be released after delivery cancellation");
+        sql_query("SELECT pg_advisory_unlock(99887766)")
+            .execute(&mut *observer)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn delivery_guard_clock_expiry_stops_handoff_before_exposure() {
+        let database = TestDatabase::lease().await;
+        let pool = build_pool(database.url(), PoolTuning::default()).unwrap();
+        let mut guard = DeliveryGuard::begin(&pool).await.unwrap();
+        let now = chrono::Utc::now();
+        guard.set_private_clock(Some(DeliveryClockProof {
+            checked_at: now - chrono::Duration::seconds(1),
+            key_expiry: None,
+            credential_expiry: Some(now + chrono::Duration::milliseconds(120)),
+            key_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope {
+                actions: Vec::new(),
+                resources: Vec::new(),
+                constraints: Vec::new(),
+            },
+            session_scope: None,
+            scope_operations: Vec::new(),
+            accountability: Vec::new(),
+            policies: Vec::new(),
+            positive_actions: Vec::new(),
+            native_reply: None,
+            reads: Vec::new(),
+        }));
+        assert!(guard.permits_handoff());
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert!(!guard.permits_handoff());
+        drop(guard);
+    }
 }

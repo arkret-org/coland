@@ -14,7 +14,7 @@ import tempfile
 
 from aiohttp import ClientSession, web
 from livekit import api, rtc
-from livekit.rtc._proto.room_pb2 import SIMULATE_SIGNAL_RECONNECT
+from livekit.rtc._proto.room_pb2 import SIMULATE_NODE_FAILURE, SIMULATE_SIGNAL_RECONNECT
 
 TONE = array('h', [int(14000 * sin(2 * pi * i / 60)) for i in range(480)]).tobytes()
 
@@ -40,7 +40,8 @@ async def until(check, description):
     raise AssertionError(description)
 
 
-async def run(binary, artifacts, guarded, exact_track, roster):
+async def run(binary, artifacts, guarded, exact_track, roster, durable_track=False, restart_sfu=False,
+              durable_source='audio'):
     key = secrets.token_hex(16)
     secret = secrets.token_hex(32)
     signal_port = port()
@@ -61,6 +62,7 @@ async def run(binary, artifacts, guarded, exact_track, roster):
     permitted = {'observer', 'revoked', 'unaffected', 'resume', 'renewed'}
     unavailable = set()
     deny_resumes = set()
+    retired_cids = []
     observed = []
 
     async def admission(request):
@@ -76,6 +78,8 @@ async def run(binary, artifacts, guarded, exact_track, roster):
             return web.Response(status=503)
         if identity in deny_resumes and operation == 'resume':
             permitted.discard(identity)
+        if durable_track and identity in permitted:
+            return web.json_response({'retired_cids': retired_cids if identity == 'revoked' else []})
         return web.Response(status=204 if identity in permitted else 403)
 
     def token(identity):
@@ -138,25 +142,32 @@ async def run(binary, artifacts, guarded, exact_track, roster):
     with tempfile.TemporaryDirectory(dir=artifacts, prefix='owned-sfu-') as directory:
         path = Path(directory) / 'server.yaml'
         path.write_text(json.dumps(config), encoding='utf-8')
-        with (artifacts / ('guarded-server.log' if guarded else 'stock-server.log')).open('wb') as log:
-            env = {**os.environ}
-            if guarded:
-                env.update(ARKRET_MEDIA_ADMISSION_TOKEN=permit_token,
-                           ARKRET_MEDIA_ADMISSION_URL=f'http://127.0.0.1:{authority_port}/check')
-            server = subprocess.Popen([binary, '--config', path], env=env,
-                                      stdout=log, stderr=subprocess.STDOUT)
-        try:
+        env = {**os.environ}
+        if guarded:
+            env.update(ARKRET_MEDIA_ADMISSION_TOKEN=permit_token,
+                       ARKRET_MEDIA_ADMISSION_URL=f'http://127.0.0.1:{authority_port}/check')
+        log_path = artifacts / ('guarded-server.log' if guarded else 'stock-server.log')
+
+        def start_server(log_mode):
+            with log_path.open(log_mode) as log:
+                return subprocess.Popen([binary, '--config', path], env=env,
+                                        stdout=log, stderr=subprocess.STDOUT)
+
+        async def wait_for_server(process):
             for _ in range(120):
-                assert server.poll() is None, 'owned SFU exited on startup'
+                assert process.poll() is None, 'owned SFU exited on startup'
                 try:
                     _, writer = await asyncio.open_connection('127.0.0.1', signal_port)
                     writer.close()
                     await writer.wait_closed()
-                    break
+                    return
                 except OSError:
                     await asyncio.sleep(0.05)
-            else:
-                raise TimeoutError('owned SFU did not start')
+            raise TimeoutError('owned SFU did not start')
+
+        server = start_server('wb')
+        try:
+            await wait_for_server(server)
             old_token = token('revoked')
             for room, credential in [(observer, token('observer')), (revoked, old_token),
                                      (unaffected, token('unaffected'))]:
@@ -195,23 +206,35 @@ async def run(binary, artifacts, guarded, exact_track, roster):
                 await until(lambda: counters['revoked'] > before + 10, 'unmuted track did not resume')
                 print('stock MutePublishedTrack: same SID resumed real audio after unmute', flush=True)
                 if exact_track:
-                    source = rtc.VideoSource(64, 64)
-                    screen = rtc.LocalVideoTrack.create_video_track('screen', source)
-                    screen_pub = await revoked.local_participant.publish_track(
-                        screen, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_SCREENSHARE))
-                    frame = rtc.VideoFrame(64, 64, rtc.VideoBufferType.RGBA, b'\x80\x20\x40\xff' * (64 * 64))
+                    async def publish_screen():
+                        source = rtc.VideoSource(64, 64)
+                        screen = rtc.LocalVideoTrack.create_video_track('screen', source)
+                        publication = await revoked.local_participant.publish_track(
+                            screen, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_SCREENSHARE))
+                        frame = rtc.VideoFrame(64, 64, rtc.VideoBufferType.RGBA, b'\x80\x20\x40\xff' * (64 * 64))
 
-                    async def capture_screen():
-                        while revoked.isconnected():
-                            source.capture_frame(frame)
-                            await asyncio.sleep(0.05)
+                        async def capture_screen():
+                            while revoked.isconnected():
+                                source.capture_frame(frame)
+                                await asyncio.sleep(0.05)
 
-                    tasks.append(asyncio.create_task(capture_screen()))
+                        tasks.append(asyncio.create_task(capture_screen()))
+                        return publication
+
+                    screen_pub = await publish_screen()
                     await until(lambda: screen_frames >= 5, 'observer did not receive screen frames')
                     url_control = f'{http}/_arkret_media/exact_track'
+                    stop_screen = durable_track and durable_source == 'screen_share'
+                    stopped_kind = 'screen_share' if stop_screen else 'audio'
+                    kept_kind = 'audio' if stop_screen else 'screen_share'
+                    stopped_sid = screen_pub.sid if stop_screen else old_track.sid
                     exact = {'room': room_name, 'identity': 'revoked', 'participant_sid': old_participant_sid,
-                             'track_sid': old_track.sid, 'source': 'audio', 'operation': 'verify'}
+                             'track_sid': stopped_sid, 'source': stopped_kind, 'operation': 'verify'}
                     auth = {'X-Arkret-Execution-Token': permit_token}
+
+                    def frames(kind):
+                        return counters['revoked'] if kind == 'audio' else screen_frames
+
                     async with ClientSession() as control:
                         async def apply(data, expected, headers=auth):
                             async with control.post(url_control, json=data, headers=headers) as response:
@@ -219,19 +242,44 @@ async def run(binary, artifacts, guarded, exact_track, roster):
 
                         await apply(exact, 401, {})
                         await apply({**exact, 'participant_sid': 'PA_wrong'}, 404)
-                        await apply({**exact, 'source': 'screen_share'}, 409)
+                        await apply({**exact, 'source': kept_kind}, 409)
                         async with control.post(url_control, json={**exact, 'participant_sid': ''}, headers=auth) as response:
                             assert response.status == 200
-                            assert (await response.json())['participant_sid'] == old_participant_sid
+                            publication = await response.json()
+                            assert publication['participant_sid'] == old_participant_sid
                         await apply(exact, 204)
                         await apply({**exact, 'operation': 'stop'}, 204)
                         await asyncio.sleep(0.75)
                         before_audio, before_other = counters['revoked'], counters['unaffected']
-                        before_screen = screen_frames
-                        remote_publications[old_track.sid].set_subscribed(True)
-                        await until(lambda: counters['unaffected'] > before_other + 20 and screen_frames > before_screen + 4,
-                                    'exact audio stop changed other forwarding')
-                        assert counters['revoked'] == before_audio, 'old audio returned after resubscribe'
+                        before_stop, before_kept = frames(stopped_kind), frames(kept_kind)
+                        remote_publications[stopped_sid].set_subscribed(True)
+                        await until(lambda: counters['unaffected'] > before_other + 20 and frames(kept_kind) > before_kept + 4,
+                                    'exact track stop changed other forwarding')
+                        assert frames(stopped_kind) == before_stop, 'old capture returned after resubscribe'
+                        if durable_track:
+                            retired_cids.extend(publication['capture_ids'])
+                            assert retired_cids
+                            if restart_sfu:
+                                server.terminate()
+                                await asyncio.to_thread(server.wait, 10)
+                                server = start_server('ab')
+                                await wait_for_server(server)
+                            else:
+                                await revoked.simulate_scenario(SIMULATE_NODE_FAILURE)
+                            await asyncio.wait_for(target_reconnected.wait(), 15)
+                            assert revoked.local_participant.sid != old_participant_sid
+                            before_kept = frames(kept_kind)
+                            await until(lambda: frames(kept_kind) > before_kept + 4,
+                                        'other track did not survive the complete reconnect')
+                            assert frames(stopped_kind) == before_stop, 'old capture returned after complete reconnect'
+                            await apply({**exact, 'operation': 'stop'}, 404)
+                            fresh = await publish_screen() if stop_screen else await publish(revoked)
+                            assert fresh.sid != stopped_sid
+                            await until(lambda: frames(stopped_kind) > before_stop + 10,
+                                        'explicit fresh capture did not flow after reconnect')
+                            recovery = 'SFU process restart' if restart_sfu else 'full reconnect'
+                            print(f'durable track fence: {recovery} blocked old {stopped_kind}, other track and fresh capture forwarded', flush=True)
+                            return
                         await revoked.simulate_scenario(SIMULATE_SIGNAL_RECONNECT)
                         await asyncio.wait_for(target_reconnected.wait(), 10)
                         assert revoked.local_participant.sid == old_participant_sid
@@ -372,8 +420,17 @@ if __name__ == '__main__':
     parser.add_argument('--guard', action='store_true')
     parser.add_argument('--exact-track', action='store_true')
     parser.add_argument('--roster', action='store_true')
+    parser.add_argument('--durable-track', action='store_true')
+    parser.add_argument('--restart-sfu', action='store_true')
+    parser.add_argument('--durable-source', choices=('audio', 'screen_share'), default='audio')
     args = parser.parse_args()
     if (args.exact_track or args.roster) and not args.guard:
         parser.error('--exact-track and --roster require --guard')
+    if args.durable_track and not args.exact_track:
+        parser.error('--durable-track requires --exact-track')
+    if args.restart_sfu and not args.durable_track:
+        parser.error('--restart-sfu requires --durable-track')
     args.artifacts.mkdir(exist_ok=True, parents=True)
-    asyncio.run(asyncio.wait_for(run(args.server.resolve(), args.artifacts, args.guard, args.exact_track, args.roster), timeout=60))
+    asyncio.run(asyncio.wait_for(run(args.server.resolve(), args.artifacts, args.guard,
+                                     args.exact_track, args.roster, args.durable_track,
+                                     args.restart_sfu, args.durable_source), timeout=60))

@@ -1,4 +1,4 @@
-# LiveKit 1.13.10 admission
+# LiveKit 1.13.10 media controls
 
 The Arkret admission hook builds against LiveKit tag `v1.13.10` at commit
 `e5655ac20267fa5005dccaf3f0e3bfc3ea688c07`. Use Go 1.26 and apply
@@ -18,6 +18,15 @@ private observation identifies the room instance and join sequence. A join and
 leave between polls changes the sequence and the empty interval. A missing room
 produces an unavailable observation, so backend cleanup supplies no empty
 interval for a Call lifecycle transition.
+
+Apply `livekit-v1.13.10-arkret-retired-capture.patch` after the roster patch
+to enforce the capture fence on new connections. The exact-track probe uses
+`--guard --exact-track --durable-track` for a complete reconnect and adds
+`--restart-sfu` to restart the owning SFU process. Use `--durable-source
+screen_share` to stop the screen instead of the microphone in these checks.
+The probe's authority keeps capture IDs outside the SFU process. Coland must
+persist these IDs with the accepted stop intent and return the retired IDs
+for that room and admission in the authenticated callback.
 
 Configure the patched room nodes with `ARKRET_MEDIA_ADMISSION_URL` set to the
 Coland deployment's `/_coland/media/livekit/admission` endpoint. The callback

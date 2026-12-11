@@ -1,0 +1,251 @@
+diff --git a/pkg/rtc/arkrettrack.go b/pkg/rtc/arkrettrack.go
+index 66bd463..0b05d1b 100644
+--- a/pkg/rtc/arkrettrack.go
++++ b/pkg/rtc/arkrettrack.go
+@@ -2,7 +2,61 @@
+ 
+ package rtc
+ 
+-import "github.com/livekit/protocol/livekit"
++import (
++	"slices"
++
++	"github.com/livekit/protocol/livekit"
++
++	"github.com/livekit/livekit-server/pkg/rtc/types"
++)
++
++func arkretCaptureIDs(track types.MediaTrack) []string {
++	var cids []string
++	for _, codec := range track.ToProto().Codecs {
++		for _, cid := range []string{codec.Cid, codec.SdpCid} {
++			if cid != "" && len(cid) <= 256 && !slices.Contains(cids, cid) {
++				cids = append(cids, cid)
++			}
++		}
++	}
++	return cids
++}
++
++func (p *ParticipantImpl) ArkretTrackCaptureIDs(id livekit.TrackID, source livekit.TrackSource) []string {
++	p.pendingTracksLock.RLock()
++	defer p.pendingTracksLock.RUnlock()
++	track := p.GetPublishedTrack(id)
++	if track == nil || track.Source() != source || p.IsClosed() {
++		return nil
++	}
++	return arkretCaptureIDs(track)
++}
++
++// Restore the accepted capture fence before new publishing is possible.
++// A full reconnect can have a new participant and track SID for the old CID.
++func (p *ParticipantImpl) ArkretRetireCaptureIDs(cids []string) {
++	if len(cids) == 0 {
++		return
++	}
++	p.pendingTracksLock.Lock()
++	if p.arkretStoppedCids == nil {
++		p.arkretStoppedCids = make(map[string]struct{}, len(cids))
++	}
++	for _, cid := range cids {
++		p.arkretStoppedCids[cid] = struct{}{}
++	}
++	p.pendingTracksLock.Unlock()
++	for _, track := range p.GetPublishedTracks() {
++		if track.Source() == livekit.TrackSource_MICROPHONE || track.Source() == livekit.TrackSource_SCREEN_SHARE {
++			for _, cid := range arkretCaptureIDs(track) {
++				if slices.Contains(cids, cid) {
++					p.ArkretTrackControl(track.ID(), track.Source(), true)
++					break
++				}
++			}
++		}
++	}
++}
+ 
+ // ArkretTrackControl checks the exact live publication or closes it without
+ // exposing a reversible remote mute. The caller already resolved this exact
+@@ -21,15 +75,13 @@ func (p *ParticipantImpl) ArkretTrackControl(id livekit.TrackID, source livekit.
+ 	if stop {
+ 		if p.arkretStoppedTracks == nil {
+ 			p.arkretStoppedTracks = make(map[livekit.TrackID]livekit.TrackSource)
++		}
++		if p.arkretStoppedCids == nil {
+ 			p.arkretStoppedCids = make(map[string]struct{})
+ 		}
+ 		p.arkretStoppedTracks[id] = source
+-		for _, codec := range track.ToProto().Codecs {
+-			for _, cid := range []string{codec.Cid, codec.SdpCid} {
+-				if cid != "" {
+-					p.arkretStoppedCids[cid] = struct{}{}
+-				}
+-			}
++		for _, cid := range arkretCaptureIDs(track) {
++			p.arkretStoppedCids[cid] = struct{}{}
+ 		}
+ 		p.releasePendingTrackLocked(id)
+ 		delete(p.pendingPublishingTracks, id)
+diff --git a/pkg/service/arkretadmission.go b/pkg/service/arkretadmission.go
+index c114da0..649531e 100644
+--- a/pkg/service/arkretadmission.go
++++ b/pkg/service/arkretadmission.go
+@@ -7,6 +7,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"io"
+ 	"net"
+ 	"net/http"
+ 	"net/url"
+@@ -74,20 +75,24 @@ type arkretPublishMedia struct {
+ 	Screen bool `json:"screen"`
+ }
+ 
+-func (a *arkretAdmission) permits(ctx context.Context, room livekit.RoomName, identity livekit.ParticipantIdentity, operation string, grants *auth.ClaimGrants) bool {
++type arkretAdmissionDecision struct {
++	RetiredCIDs []string `json:"retired_cids"`
++}
++
++func (a *arkretAdmission) check(ctx context.Context, room livekit.RoomName, identity livekit.ParticipantIdentity, operation string, grants *auth.ClaimGrants) *arkretAdmissionDecision {
+ 	if a == nil || grants == nil || grants.Video == nil {
+-		return false
++		return nil
+ 	}
+ 	video := grants.Video
+ 	if video.GetCanPublish() {
+ 		if len(video.CanPublishSources) == 0 {
+-			return false
++			return nil
+ 		}
+ 		for _, source := range video.CanPublishSources {
+ 			switch source {
+ 			case "microphone", "camera", "screen_share":
+ 			default:
+-				return false
++				return nil
+ 			}
+ 		}
+ 	}
+@@ -103,20 +108,45 @@ func (a *arkretAdmission) permits(ctx context.Context, room livekit.RoomName, id
+ 	}}
+ 	body, err := json.Marshal(request)
+ 	if err != nil {
+-		return false
++		return nil
+ 	}
+ 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, bytes.NewReader(body))
+ 	if err != nil {
+-		return false
++		return nil
+ 	}
+ 	req.Header.Set("Content-Type", "application/json")
+ 	req.Header.Set("Authorization", "Bearer "+a.token)
+ 	resp, err := a.client.Do(req)
+ 	if err != nil {
+-		return false
++		return nil
+ 	}
+ 	defer resp.Body.Close()
+-	return resp.StatusCode == http.StatusNoContent
++	if resp.StatusCode == http.StatusNoContent {
++		return &arkretAdmissionDecision{}
++	}
++	if resp.StatusCode != http.StatusOK {
++		return nil
++	}
++	var decision arkretAdmissionDecision
++	decoder := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
++	decoder.DisallowUnknownFields()
++	if decoder.Decode(&decision) != nil || decision.RetiredCIDs == nil || decoder.Decode(new(any)) != io.EOF {
++		return nil
++	}
++	for _, cid := range decision.RetiredCIDs {
++		if len(cid) == 0 || len(cid) > 256 {
++			return nil
++		}
++	}
++	return &decision
++}
++
++func (d *arkretAdmissionDecision) apply(participant types.LocalParticipant) {
++	if d != nil {
++		if local, ok := participant.(*rtc.ParticipantImpl); ok {
++			local.ArkretRetireCaptureIDs(d.RetiredCIDs)
++		}
++	}
+ }
+ 
+ func (a *arkretAdmission) watch(room *rtc.Room, participant types.LocalParticipant) {
+@@ -126,10 +156,12 @@ func (a *arkretAdmission) watch(room *rtc.Room, participant types.LocalParticipa
+ 		if participant.IsClosed() {
+ 			return
+ 		}
+-		if !a.permits(context.Background(), room.Name(), participant.Identity(), "active", participant.ClaimGrants()) {
++		decision := a.check(context.Background(), room.Name(), participant.Identity(), "active", participant.ClaimGrants())
++		if decision == nil {
+ 			// A late refusal belongs to this connection, never the next SID.
+ 			room.RemoveParticipant(participant.Identity(), participant.ID(), types.ParticipantCloseReasonServiceRequestRemoveParticipant)
+ 			return
+ 		}
++		decision.apply(participant)
+ 	}
+ }
+diff --git a/pkg/service/arkrettrack.go b/pkg/service/arkrettrack.go
+index eae4f44..84f1516 100644
+--- a/pkg/service/arkrettrack.go
++++ b/pkg/service/arkrettrack.go
+@@ -67,10 +67,16 @@ func (r *RoomManager) arkretExactTrack(w http.ResponseWriter, req *http.Request)
+ 		return
+ 	}
+ 	if body.Operation == "verify" && body.ParticipantSID == "" {
++		cids := participant.ArkretTrackCaptureIDs(body.TrackSID, source)
++		if len(cids) == 0 {
++			w.WriteHeader(http.StatusConflict)
++			return
++		}
+ 		w.Header().Set("Content-Type", "application/json")
+ 		_ = json.NewEncoder(w).Encode(struct {
+ 			ParticipantSID livekit.ParticipantID `json:"participant_sid"`
+-		}{participant.ID()})
++			CaptureIDs     []string              `json:"capture_ids"`
++		}{participant.ID(), cids})
+ 		return
+ 	}
+ 	w.WriteHeader(http.StatusNoContent)
+diff --git a/pkg/service/roommanager.go b/pkg/service/roommanager.go
+index a5d0325..e3a4e02 100644
+--- a/pkg/service/roommanager.go
++++ b/pkg/service/roommanager.go
+@@ -312,13 +312,15 @@ func (r *RoomManager) StartSession(
+ 	createRoom := pi.CreateRoom
+ 	roomName := livekit.RoomName(createRoom.GetName())
+ 	arkretRoom := pi.Identity != "" && strings.HasPrefix(string(roomName), arkretRoomPrefix)
++	var arkretDecision *arkretAdmissionDecision
+ 	if arkretRoom {
+ 		currentRoom := r.GetRoom(ctx, roomName)
+ 		var current types.LocalParticipant
+ 		if currentRoom != nil {
+ 			current = currentRoom.GetParticipant(pi.Identity)
+ 		}
+-		if !r.arkretAdmission.permits(ctx, roomName, pi.Identity, arkretAdmissionOperation(pi.Reconnect), pi.Grants) {
++		arkretDecision = r.arkretAdmission.check(ctx, roomName, pi.Identity, arkretAdmissionOperation(pi.Reconnect), pi.Grants)
++		if arkretDecision == nil {
+ 			if current != nil {
+ 				currentRoom.RemoveParticipant(current.Identity(), current.ID(), types.ParticipantCloseReasonServiceRequestRemoveParticipant)
+ 			}
+@@ -391,6 +393,7 @@ func (r *RoomManager) StartSession(
+ 				"participantInit", &pi,
+ 				"numParticipants", room.GetParticipantCount(),
+ 			)
++			arkretDecision.apply(participant)
+ 			iceConfig := r.getIceConfig(room.Name(), participant)
+ 			if err = room.ResumeParticipant(
+ 				participant,
+@@ -573,6 +576,7 @@ func (r *RoomManager) StartSession(
+ 		prometheus.IncrementParticipantRtcCanceled(1, enableWarp, pi.Client.GetSdk())
+ 		return err
+ 	}
++	arkretDecision.apply(participant)
+ 	iceConfig := r.setIceConfig(room.Name(), participant)
+ 
+ 	// join room

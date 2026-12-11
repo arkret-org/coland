@@ -1,0 +1,126 @@
+use arkret_models_collaboration::events_payloads::call::{
+    CallCaptureFailureReasonCode, CallLifecycleState, CallStatePayload, CallStateTransition,
+};
+use arkret_wire::{
+    ActorId, AuthoredEvent, DidUrl, Event, EventAdmissionSubmission, EventId, EventKind, ScopeRef,
+};
+use coland_services::{ServiceError, ServiceResult};
+use coland_storage::{CallDeadline, CallDeadlineProducer, SelfProducerCommitGuard};
+
+use super::AppState;
+use super::authority_self_event_unit::{AdmittedProducer, SelfEventUnitEffects, commit_event_unit};
+
+pub fn spawn_call_deadline_worker(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let issuer = state.service_core_id();
+            let now = chrono::Utc::now();
+            let deadlines = match state
+                .authority_commits()
+                .due_call_deadlines(&issuer, now)
+                .await
+            {
+                Ok(deadlines) => deadlines,
+                Err(error) => {
+                    tracing::debug!(%error, "Call deadline sources unavailable");
+                    continue;
+                }
+            };
+            for basis in deadlines {
+                if let Err(error) = submit(&state, basis).await {
+                    tracing::debug!(%error, "Call deadline was not accepted on the current cut");
+                }
+            }
+        }
+    })
+}
+
+async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {
+    let (to, failure_reason_code) = match basis.from {
+        CallLifecycleState::Ringing => (CallLifecycleState::Missed, None),
+        CallLifecycleState::Connecting => (
+            CallLifecycleState::Failed,
+            Some(CallCaptureFailureReasonCode::new("media_negotiation_timeout").map_err(schema)?),
+        ),
+        _ => return Err(schema("Call does not have a supported lifecycle deadline")),
+    };
+    let body = CallStatePayload {
+        call_id: basis.call_id.clone(),
+        state_transition: Some(CallStateTransition {
+            from: basis.from,
+            to,
+            failure_reason_code,
+        }),
+        focus: None,
+        recording_transition: None,
+        transcript_transition: None,
+        roster_delta: None,
+        moderation_delta: None,
+    };
+    let serde_json::Value::Object(payload) = serde_json::to_value(body).map_err(schema)? else {
+        return Err(schema("Call lifecycle delta is not an object"));
+    };
+    let suite = basis.realm_id.digest_suite_code().digest_suite();
+    let issuer_id = state.service_core_id();
+    let method = DidUrl::new(
+        crate::routing::federation::federation_service_signature_key_id(
+            state.service_did().as_str(),
+        ),
+    )
+    .map_err(schema)?;
+    let signing_key = state.notary_signing_key();
+    let event = Event {
+        event_id: EventId::from_digest(suite, [0; 32]),
+        kind: EventKind::CallState,
+        realm_id: basis.realm_id.clone(),
+        scope_ref: ScopeRef::Realm {
+            realm_id: basis.realm_id.clone(),
+        },
+        actor_id: ActorId::Service {
+            service_id: issuer_id.clone(),
+        },
+        executed_by: None,
+        authorization_ref: None,
+        applet_id: None,
+        external_ref: None,
+        created_at: arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+        semantic_refs: Vec::new(),
+        payload: payload.into_iter().collect(),
+        producer_proof: None,
+    };
+    let mut authored = AuthoredEvent::finalize_with_digest_suite(event, suite).map_err(schema)?;
+    let signer = arkret_signatures::Ed25519DetachedJwsSigner::new(
+        signing_key.as_ref().clone(),
+        method.as_str(),
+    );
+    arkret_signatures::sign_event(
+        &mut authored,
+        &signer,
+        arkret_signatures::SignEventOptions::new(),
+    )
+    .map_err(schema)?;
+    let submission = EventAdmissionSubmission::new(authored.into_event());
+    let producer = CallDeadlineProducer {
+        basis,
+        issuer_id,
+        method,
+        public_key: signing_key.verifying_key().to_bytes(),
+    };
+    commit_event_unit(
+        state,
+        &submission,
+        AdmittedProducer::Local(Box::new(SelfProducerCommitGuard::CallDeadline(Box::new(
+            producer,
+        )))),
+        SelfEventUnitEffects::default(),
+    )
+    .await?;
+    Ok(())
+}
+
+fn schema(error: impl std::fmt::Display) -> ServiceError {
+    ServiceError::SchemaViolation(error.to_string())
+}

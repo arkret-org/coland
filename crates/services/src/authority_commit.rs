@@ -445,6 +445,13 @@ impl AuthorityCommitApplication {
     ) -> ServiceResult<Vec<coland_storage::VerifiedLiveKitStop>> {
         Ok(self.store().claim_livekit_stops(governor).await?)
     }
+    pub async fn due_call_deadlines(
+        &self,
+        issuer: &arkret_wire::DidCoreId,
+        now: DateTime<Utc>,
+    ) -> ServiceResult<Vec<coland_storage::CallDeadline>> {
+        Ok(self.store().due_call_deadlines(issuer, now).await?)
+    }
     pub async fn confirm_livekit_stop(
         &self,
         governor: &arkret_wire::DidCoreId,

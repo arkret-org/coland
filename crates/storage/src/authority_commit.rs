@@ -534,6 +534,8 @@ impl std::fmt::Debug for MimiMappingCommit {
 /// internal persistence guard, never a caller-supplied protocol claim.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SelfProducerCommitGuard {
+    /// Native Station lifecycle timer, confined to the accepted deadline basis.
+    CallDeadline(Box<CallDeadlineProducer>),
     /// Native managed Device identity and exact signed business scope. Current
     /// permission and source provenance are rechecked in the accepting unit.
     AppletManagedDevice(Box<AppletManagedDeviceScopeGuard>),
@@ -549,6 +551,24 @@ pub enum SelfProducerCommitGuard {
         authorization_ref: arkret_wire::CommittedEventRef,
         verification_method: arkret_wire::DidUrl,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallDeadline {
+    pub realm_id: arkret_wire::RealmId,
+    pub call_id: arkret_wire::CallId,
+    pub source_commit: arkret_wire::RealmCommitId,
+    pub generation: u64,
+    pub from: arkret_models_collaboration::events_payloads::call::CallLifecycleState,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallDeadlineProducer {
+    pub basis: CallDeadline,
+    pub issuer_id: arkret_wire::DidCoreId,
+    pub method: arkret_wire::DidUrl,
+    pub public_key: [u8; 32],
 }
 
 /// Process-local evidence prepared from authenticated transport and a fresh
@@ -2559,6 +2579,14 @@ pub trait AuthorityCommitStore: Send + Sync {
         &self,
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<Option<CurrentRealmAuthority>>;
+
+    async fn due_call_deadlines(
+        &self,
+        _issuer: &arkret_wire::DidCoreId,
+        _now: DateTime<Utc>,
+    ) -> PersistenceResult<Vec<CallDeadline>> {
+        Ok(Vec::new())
+    }
 
     /// Read one accepted current membership only when this service is the
     /// Realm's current governing Station. Missing, remote, or inconsistent

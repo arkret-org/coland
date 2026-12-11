@@ -4221,6 +4221,7 @@ async fn commit_scope_current_states_inner(
         prepared,
         request.verified_media_participant.as_ref(),
         request.verified_livekit_stop.as_ref(),
+        request.self_producer_guard.as_ref(),
     )
     .await?;
 

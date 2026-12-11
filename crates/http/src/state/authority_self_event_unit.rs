@@ -548,6 +548,7 @@ async fn prepare_self_event_unit(
         );
     let decided_at_cut = direct_conversation
         || decided_at_commit_cut(&event.kind)
+        || matches!(&producer, AdmittedProducer::Local(guard) if matches!(guard.as_ref(), SelfProducerCommitGuard::CallDeadline(_)))
         || poll_at_cut
         || (event.kind == arkret_wire::EventKind::MessageCreate && producer.is_managed_device());
     if !decided_at_cut {

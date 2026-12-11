@@ -2534,6 +2534,45 @@ pub(crate) async fn check_self_producer_guard_in_connection(
     guard: &SelfProducerCommitGuard,
     committed_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
+    if let SelfProducerCommitGuard::CallDeadline(source) = guard {
+        let proof = event
+            .producer_proof
+            .as_ref()
+            .filter(|proof| proof.verification_method == source.method)
+            .ok_or_else(|| invalid("Call deadline lacks the current Station producer proof"))?;
+        if event.kind != arkret_wire::EventKind::CallState
+            || event.actor_id
+                != (arkret_wire::ActorId::Service {
+                    service_id: source.issuer_id.clone(),
+                })
+            || event.applet_id.is_some()
+            || event.authorization_ref.is_some()
+            || event.executed_by.is_some()
+            || !event.semantic_refs.is_empty()
+        {
+            return Err(invalid(
+                "Call deadline requires a direct native Service producer",
+            ));
+        }
+        let suite = event.realm_id.digest_suite_code().digest_suite();
+        event
+            .verify_event_id_matches_content_with_digest_suite(suite)
+            .map_err(invalid)?;
+        let envelope = arkret_signatures::EventProofBuilder::new()
+            .envelope_bytes(event)
+            .map_err(|error| invalid(&error.to_string()))?;
+        return arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+            proof,
+            &envelope,
+            &event.actor_id,
+            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                bytes: source.public_key.to_vec(),
+            },
+            suite,
+        )
+        .map(|_| ())
+        .map_err(|error| invalid(&error.to_string()));
+    }
     if let SelfProducerCommitGuard::AppletManagedDevice(guard) = guard {
         let current =
             crate::realm_actor_device_authority::for_event_in_connection(conn, event, committed_at)
@@ -2565,8 +2604,9 @@ pub(crate) async fn check_self_producer_guard_in_connection(
         })?
         .verification_method;
     match guard {
-        SelfProducerCommitGuard::AppletManagedDevice(_) => {
-            unreachable!("managed Device dispatched above")
+        SelfProducerCommitGuard::AppletManagedDevice(_)
+        | SelfProducerCommitGuard::CallDeadline(_) => {
+            unreachable!("native producers dispatched above")
         }
         SelfProducerCommitGuard::HumanDevice(selector)
         | SelfProducerCommitGuard::HumanDeviceEvidence { selector, .. } => {
@@ -3096,6 +3136,14 @@ pub(crate) async fn accepted_realm_roster_in_connection(
 
 #[async_trait]
 impl AuthorityCommitStore for PgAuthorityCommitStore {
+    async fn due_call_deadlines(
+        &self,
+        issuer: &arkret_wire::DidCoreId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<Vec<coland_storage::CallDeadline>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::call_state_current_states::due_call_deadlines(&mut conn, issuer, now).await
+    }
     async fn require_accepted_organization_hosting_account(
         &self,
         account: &arkret_wire::AccountId,

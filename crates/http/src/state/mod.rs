@@ -11,6 +11,8 @@ mod authority_agent_grant;
 mod authority_agent_pcr_genesis;
 
 mod authority_bootstrap_validation;
+mod authority_call_deadline;
+pub use authority_call_deadline::spawn_call_deadline_worker;
 mod authority_compensation;
 pub(crate) mod authority_consent;
 mod authority_contact;

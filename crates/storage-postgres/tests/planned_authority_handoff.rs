@@ -380,11 +380,38 @@ async fn call_current_handoff_scenario() {
     Box::pin(isolated_commit(&pool, kicked.clone()))
         .await
         .unwrap();
-    watch_tail = kicked.authority_commit.clone();
+    let ringing = Box::pin(isolated_request(
+        &fixture,
+        &pool,
+        &kicked.authority_commit,
+        EventKind::CallCreate,
+        serde_json::json!({"initial_state":"ringing"}),
+    ))
+    .await;
+    Box::pin(isolated_commit(&pool, ringing.clone()))
+        .await
+        .unwrap();
+    let ringing_id = arkret_wire::CallId::from_event_id(&ringing.authority_commit.event.event_id);
+    let original_deadline =
+        ringing.authority_commit.event.created_at + chrono::TimeDelta::seconds(60);
+    let original = store
+        .due_call_deadlines(&fixture.pcr.history.account.station_id, original_deadline)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|due| due.call_id == ringing_id)
+        .unwrap();
+    assert_eq!(
+        original.source_commit,
+        ringing.authority_commit.commit.commit_id
+    );
+    assert_eq!(original.expires_at, original_deadline);
+    watch_tail = ringing.authority_commit.clone();
     let tail = &watch_tail;
     let account = fixture.pcr.history.account.clone();
     let next: arkret_wire::DidCoreId = "ak:did_core:web:handoff-new.example".parse().unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&[83; 32]);
+    let successor_key = ed25519_dalek::SigningKey::from_bytes(&[84; 32]);
     let at = chrono::Utc::now();
     let sign_old = |material: &coland_storage::RealmStateSnapshotMaterial| {
         coland_services::authority_commit::build_signed_realm_state_snapshot(
@@ -425,6 +452,14 @@ async fn call_current_handoff_scenario() {
     Box::pin(isolated_commit(&pool, change.clone()))
         .await
         .unwrap();
+    assert!(
+        store
+            .due_call_deadlines(&account.station_id, original_deadline)
+            .await
+            .unwrap()
+            .iter()
+            .all(|candidate| candidate.call_id != ringing_id)
+    );
     let later = Box::pin(isolated_request(
         &fixture,
         &pool,
@@ -494,7 +529,7 @@ async fn call_current_handoff_scenario() {
             DetachedSignatureContext::RealmAuthorityHandoffNewAcceptance,
             arkret_wire::DidUrl::new("did:web:handoff-new.example#authority").unwrap(),
             at,
-            &key,
+            &successor_key,
         )
         .unwrap();
     let mut missing = handoff.clone();
@@ -542,6 +577,34 @@ async fn call_current_handoff_scenario() {
     let installed = store.current_authority(&realm).await.unwrap().unwrap();
     assert_eq!(installed.generation, 1);
     assert_eq!(installed.service_id, next);
+    let before_deadline = original_deadline - chrono::TimeDelta::milliseconds(1);
+    for (service, at) in [
+        (&account.station_id, original_deadline),
+        (&next, before_deadline),
+    ] {
+        assert!(
+            store
+                .due_call_deadlines(service, at)
+                .await
+                .unwrap()
+                .iter()
+                .all(|candidate| candidate.call_id != ringing_id)
+        );
+    }
+    let resumed = store
+        .due_call_deadlines(&next, original_deadline)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.call_id == ringing_id)
+        .unwrap();
+    assert_eq!(
+        resumed,
+        coland_storage::CallDeadline {
+            generation: 1,
+            ..original
+        }
+    );
     let scan = arkret_wire::StreamScanRequestBody {
         realm_id: realm.clone(),
         stream_ref: arkret_wire::CommitStreamRef::Realm {
@@ -585,7 +648,7 @@ async fn call_current_handoff_scenario() {
         coland_services::authority_commit::build_signed_realm_state_snapshot(
             material,
             arkret_wire::DidUrl::new("did:web:handoff-new.example#authority").unwrap(),
-            &key,
+            &successor_key,
             at,
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
@@ -683,6 +746,15 @@ async fn call_current_handoff_scenario() {
         &mut fresh.authority_commit.commit,
         &"did:web:handoff-new.example".parse().unwrap(),
     );
+    let fresh_commit = &mut fresh.authority_commit.commit;
+    fresh_commit.signature = arkret_signatures::detached_object::sign_detached_object(
+        &arkret_canonical::canonical::unsigned_value(fresh_commit, &["signature"]).unwrap(),
+        DetachedSignatureContext::RealmCommit,
+        arkret_wire::DidUrl::new("did:web:handoff-new.example#authority").unwrap(),
+        fresh_commit.committed_at,
+        &successor_key,
+    )
+    .unwrap();
     // The successor accepts an independent HTTP command. Keep this real
     // admission on its own default-runtime task, with cancellation tied to
     // the fixture, rather than nesting its poll stack in the whole lifecycle.
@@ -749,7 +821,7 @@ async fn call_current_handoff_scenario() {
         .unwrap();
     let application = coland_services::authority_commit::AuthorityCommitApplication::new(
         coland_services::persistence::PersistenceHandle::new(std::sync::Arc::new(
-            coland_storage_postgres::PgPersistenceStore::new(pool),
+            coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
         )),
         1024,
     );
@@ -770,6 +842,120 @@ async fn call_current_handoff_scenario() {
             .filter(|full| full.commit.producer_signer_fact_digest.is_some())
             .count(),
         facts.len()
+    );
+    let method = arkret_wire::DidUrl::new("did:web:handoff-new.example#authority").unwrap();
+    let expiry = |at| {
+        let request = ordinary_realm::next_request_for_actor(
+            &fresh.authority_commit,
+            EventKind::CallState,
+            ActorId::Service {
+                service_id: next.clone(),
+            },
+            serde_json::json!({"call_id": ringing_id,
+                "state_transition": {"from":"ringing", "to":"missed"}}),
+            at,
+        );
+        device_authorization_history::sign_event(
+            request.authority_commit.event,
+            method.clone(),
+            [84; 32],
+        )
+    };
+    let prepare_timeout = |event: arkret_wire::Event| {
+        let mut request = ordinary_realm::request_for_event(
+            &fresh.authority_commit,
+            event.clone(),
+            event.created_at,
+        );
+        request.self_producer_guard = Some(SelfProducerCommitGuard::CallDeadline(Box::new(
+            coland_storage::CallDeadlineProducer {
+                basis: resumed.clone(),
+                issuer_id: next.clone(),
+                method: method.clone(),
+                public_key: successor_key.verifying_key().to_bytes(),
+            },
+        )));
+        request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(event));
+        request
+    };
+    let mut premature = prepare_timeout(expiry(before_deadline));
+    premature.authority_commit = application
+        .prepare_self_event_transaction(
+            &premature.authority_commit.event,
+            &next,
+            method.clone(),
+            &successor_key,
+            before_deadline,
+        )
+        .await
+        .unwrap();
+    assert!(
+        Box::pin(isolated_commit(&pool, Box::new(premature)))
+            .await
+            .is_err()
+    );
+    let mut config = coland_test_support::app_config();
+    config.notary_signing_key_seed = Some([84; 32]);
+    let mut successor_identity = coland_test_support::fixture_service_identity(&config);
+    let arkret_identity::service_identity::DidCoreIdentityState::Ready { identity } =
+        &mut successor_identity
+    else {
+        panic!("successor Station fixture has no identity");
+    };
+    identity.did = "did:web:handoff-new.example".parse().unwrap();
+    identity.service_id = next.clone();
+    let successor_state = coland_test_support::app_state_with_identity(
+        config,
+        std::sync::Arc::new(coland_storage_postgres::PgPersistenceStore::new(
+            pool.clone(),
+        )),
+        successor_identity,
+        [84; 32],
+    );
+    let worker = coland_http::state::spawn_call_deadline_worker(successor_state);
+    let remaining = (original_deadline - chrono::Utc::now())
+        .to_std()
+        .unwrap_or_default();
+    let observed = tokio::time::timeout(remaining + std::time::Duration::from_secs(10), async {
+        loop {
+            let current = store
+                .call_current_cut(&realm, &ringing_id, &watcher)
+                .await
+                .unwrap()
+                .unwrap();
+            if current.lifecycle
+                == arkret_models_collaboration::events_payloads::call::CallLifecycleState::Missed
+            {
+                return current.head.commit_id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let commit_id = observed.expect("successor deadline worker did not submit");
+    let accepted = store
+        .handoff_originals(&realm)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|full| full.commit.commit_id == commit_id)
+        .unwrap();
+    assert_eq!(
+        accepted.event.actor_id,
+        ActorId::Service {
+            service_id: next.clone()
+        }
+    );
+    assert_eq!(accepted.event.kind, EventKind::CallState);
+    assert!(accepted.event.created_at >= original_deadline);
+    assert_eq!(accepted.commit.governance_generation, 1);
+    assert_eq!(
+        accepted.commit.previous_commit_ref,
+        Some(fresh.authority_commit.commit.commit_id)
+    );
+    eprintln!(
+        "[call-deadline-handoff] successor accepted its signed missed event at the original deadline"
     );
 }
 

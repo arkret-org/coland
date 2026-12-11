@@ -753,7 +753,7 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         media_identity,
         [23; 32],
     );
-    let rtc_service = salvo::Service::new(coland_http::routing::router(rtc_state));
+    let rtc_service = salvo::Service::new(coland_http::routing::router(rtc_state.clone()));
     let issuer_kid = inception.did_key_id.clone();
     let first_history = arkret_identity::build_authenticated_webvh_service_resolution(
         issuer.clone(),
@@ -1025,7 +1025,78 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         }}}),
         at + chrono::Duration::seconds(2),
     );
+    // The optional joint probe owns its SFU and uses the real Coland callback
+    // over loopback for the admission under test.
+    let joint = if let (Some(inkson_test), Some(artifact_root)) = (
+        std::env::var_os("COLAND_INKSON_FRAME_TEST"),
+        std::env::var_os("COLAND_INKSON_FRAME_ARTIFACTS"),
+    ) {
+        use salvo::conn::{Acceptor as _, Listener as _, TcpListener};
+        let acceptor = TcpListener::new("127.0.0.1:0").bind().await;
+        let address = acceptor.holdings()[0]
+            .local_addr
+            .clone()
+            .into_std()
+            .unwrap();
+        let server = salvo::Server::new(acceptor);
+        let handle = server.handle();
+        let server_task = tokio::spawn(server.serve(coland_http::routing::router(rtc_state)));
+        let signal_dir =
+            std::path::PathBuf::from(artifact_root).join(uuid::Uuid::now_v7().to_string());
+        std::fs::create_dir(&signal_dir).unwrap();
+        let log = std::fs::File::create(signal_dir.join("browser.log")).unwrap();
+        let mut child = std::process::Command::new(inkson_test)
+            .args([
+                "receiver_recomputes_remote_sender_frame_key_cross_member",
+                "--nocapture",
+            ])
+            .env(
+                "INKSON_JOINT_AUTHORITY_URL",
+                format!("http://{address}/_coland/media/livekit/admission"),
+            )
+            .env("INKSON_JOINT_AUTHORITY_TOKEN", callback_secret)
+            .env("INKSON_JOINT_RECEIVER_ID", &original_identity)
+            .env("INKSON_JOINT_ROOM", &room)
+            .env("INKSON_JOINT_SIGNAL_DIR", &signal_dir)
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(35), async {
+            while !signal_dir.join("receiving").is_file() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "browser probe exited before media: {signal_dir:?}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("browser did not receive initial media: {signal_dir:?}"));
+        Some((signal_dir, child, handle, server_task))
+    } else {
+        None
+    };
     uow.commit_event(kick.clone()).await.unwrap();
+    if let Some((signal_dir, mut child, handle, server_task)) = joint {
+        std::fs::write(signal_dir.join("revoked"), "accepted").unwrap();
+        let status = tokio::time::timeout(std::time::Duration::from_secs(45), async {
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return status;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("browser did not finish joint acceptance: {signal_dir:?}"));
+        handle.stop_graceful(Some(std::time::Duration::from_secs(1)));
+        server_task.await.unwrap();
+        assert!(
+            status.success(),
+            "browser joint probe failed: {signal_dir:?}"
+        );
+    }
     assert!(
         !store
             .check_livekit_admission(&room, &original_identity, &publish, &issuer)

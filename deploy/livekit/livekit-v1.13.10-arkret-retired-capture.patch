@@ -86,7 +86,7 @@ index 66bd463..0b05d1b 100644
  		p.releasePendingTrackLocked(id)
  		delete(p.pendingPublishingTracks, id)
 diff --git a/pkg/service/arkretadmission.go b/pkg/service/arkretadmission.go
-index c114da0..649531e 100644
+index c114da0..dbdf31b 100644
 --- a/pkg/service/arkretadmission.go
 +++ b/pkg/service/arkretadmission.go
 @@ -7,6 +7,7 @@ import (
@@ -97,8 +97,13 @@ index c114da0..649531e 100644
  	"net"
  	"net/http"
  	"net/url"
-@@ -74,20 +75,24 @@ type arkretPublishMedia struct {
+@@ -70,53 +71,84 @@ func arkretAdmissionOperation(reconnect bool) string {
+ 
+ type arkretPublishMedia struct {
+ 	Audio  bool `json:"audio"`
+-	Video  bool `json:"video"`
  	Screen bool `json:"screen"`
++	Video  bool `json:"video"`
  }
  
 -func (a *arkretAdmission) permits(ctx context.Context, room livekit.RoomName, identity livekit.ParticipantIdentity, operation string, grants *auth.ClaimGrants) bool {
@@ -126,8 +131,22 @@ index c114da0..649531e 100644
  			}
  		}
  	}
-@@ -103,20 +108,45 @@ func (a *arkretAdmission) permits(ctx context.Context, room livekit.RoomName, id
- 	}}
++	// Coland verifies the exact canonical JSON bytes. Field names here are
++	// ordered as required by RFC 8785.
+ 	request := struct {
+-		Room      livekit.RoomName            `json:"room"`
+ 		Identity  livekit.ParticipantIdentity `json:"identity"`
+-		Operation string                      `json:"operation"`
+ 		Media     arkretPublishMedia          `json:"media"`
+-	}{room, identity, operation, arkretPublishMedia{
++		Operation string                      `json:"operation"`
++		Room      livekit.RoomName            `json:"room"`
++	}{identity, arkretPublishMedia{
+ 		Audio:  video.GetCanPublishSource(livekit.TrackSource_MICROPHONE),
+ 		Video:  video.GetCanPublishSource(livekit.TrackSource_CAMERA),
+ 		Screen: video.GetCanPublishSource(livekit.TrackSource_SCREEN_SHARE),
+-	}}
++	}, operation, room}
  	body, err := json.Marshal(request)
  	if err != nil {
 -		return false
@@ -176,7 +195,7 @@ index c114da0..649531e 100644
  }
  
  func (a *arkretAdmission) watch(room *rtc.Room, participant types.LocalParticipant) {
-@@ -126,10 +156,12 @@ func (a *arkretAdmission) watch(room *rtc.Room, participant types.LocalParticipa
+@@ -126,10 +158,12 @@ func (a *arkretAdmission) watch(room *rtc.Room, participant types.LocalParticipa
  		if participant.IsClosed() {
  			return
  		}

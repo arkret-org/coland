@@ -8,6 +8,8 @@ use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 
 mod capture;
+mod deadline;
+pub(crate) use deadline::due_call_deadlines;
 
 pub(crate) fn validate_capture_current(
     realm: &arkret_wire::RealmId,
@@ -154,6 +156,7 @@ pub(crate) fn commit_in_connection<'a>(
     prepared: Option<&'a coland_storage::EventApprovalCommit>,
     verified_media: Option<&'a arkret_signatures::media::VerifiedCallParticipant>,
     verified_stop: Option<&'a coland_storage::VerifiedLiveKitStop>,
+    producer: Option<&'a coland_storage::SelfProducerCommitGuard>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     if !matches!(
         event.kind,
@@ -164,8 +167,12 @@ pub(crate) fn commit_in_connection<'a>(
     ) {
         return Box::pin(std::future::ready(Ok(())));
     }
-    crate::boxed_future(|| {
+    crate::boxed_future(|| async move {
+        if let Some(coland_storage::SelfProducerCommitGuard::CallDeadline(source)) = producer {
+            return deadline::commit(conn, event, commit, source).await;
+        }
         commit_in_connection_inner(conn, event, commit, prepared, verified_media, verified_stop)
+            .await
     })
 }
 
@@ -973,11 +980,23 @@ async fn commit_state(
         if t.from != current.lifecycle || !legal {
             return Err(conflict("call_state_transition_invalid"));
         }
-        sql_query("UPDATE call_state_current_states SET current_commit_id=$3,current_stream_position=$4,value=$5,updated_at=$6 WHERE realm_id=$1 AND call_id=$2")
-            .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(payload.call_id.as_str()).bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64)
-            .bind::<Jsonb,_>(serde_json::to_value(t).map_err(PersistenceError::database)?).bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        write_lifecycle(conn, commit, &payload.call_id, t).await?;
     }
     write_axes(conn, event, commit, &payload, verified).await?;
+    Ok(())
+}
+
+async fn write_lifecycle(
+    conn: &mut AsyncPgConnection,
+    commit: &RealmCommit,
+    call: &CallId,
+    transition: &CallStateTransition,
+) -> PersistenceResult<()> {
+    sql_query("UPDATE call_state_current_states SET current_commit_id=$3,current_stream_position=$4,value=$5,updated_at=$6 WHERE realm_id=$1 AND call_id=$2")
+        .bind::<Text,_>(commit.realm_id.as_str()).bind::<Text,_>(call.as_str())
+        .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64)
+        .bind::<Jsonb,_>(serde_json::to_value(transition).map_err(PersistenceError::database)?)
+        .bind::<Timestamptz,_>(commit.committed_at).execute(conn).await.map_err(PersistenceError::database)?;
     Ok(())
 }
 

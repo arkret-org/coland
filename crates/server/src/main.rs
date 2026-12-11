@@ -470,6 +470,10 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         coland_http::routing::spawn_livekit_control_worker(state.clone()),
     );
     workers.register(
+        "call_lifecycle_deadline",
+        coland_http::state::spawn_call_deadline_worker(state.clone()),
+    );
+    workers.register(
         "account_erasure",
         coland_http::account_erasure_worker::spawn(state.clone()),
     );

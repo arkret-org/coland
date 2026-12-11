@@ -1527,31 +1527,6 @@ CREATE INDEX canonical_events_space_idx ON public.canonical_events USING btree (
 
 CREATE INDEX canonical_events_space_received_idx ON public.canonical_events USING btree (realm_id, received_at, id);
 
--- Losing/competing canonical encodings for one Event identity. A collision is
--- by definition "same `(digest_suite, digest)`, different `canonical_bytes`",
--- so the variant's identity IS the parent's: it is reached through `event_pk`
--- and never re-stated here. Copying `event_id`/`digest_suite`/`digest` onto
--- this row would be a second, unconstrained claim about the same identity that
--- no constraint could keep coherent with `canonical_events`. Only the columns
--- that genuinely differ per variant are stored. `UNIQUE (event_pk,
--- canonical_bytes)` makes "one row per distinct encoding" a storage guarantee
--- rather than a read-then-write check.
-CREATE TABLE public.event_collision_variants (
-    pk bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    event_pk bigint NOT NULL REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,
-    actor_id text NOT NULL,
-    realm_id text,
-    kind text NOT NULL,
-    schema_id text NOT NULL,
-    canonical_bytes bytea NOT NULL,
-    envelope jsonb NOT NULL,
-    received_at timestamp with time zone NOT NULL,
-    CONSTRAINT event_collision_variants_encoding_key UNIQUE (event_pk, canonical_bytes)
-);
-
-CREATE INDEX event_collision_variants_event_pk_idx
-    ON public.event_collision_variants USING btree (event_pk);
-
 CREATE TABLE public.consent_current_states (
     holder_account_id jsonb NOT NULL,
     peer_id jsonb NOT NULL,
@@ -5664,13 +5639,6 @@ CREATE TABLE key_backup_unlock_attempt_windows (
  last_request_digest TEXT NOT NULL,
  last_attempt_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(authority_id,window_start)
-);
-
--- Unexecuted exact bytes; approval finality and business publication are separate.
-CREATE TABLE public.agent_approval_publications (
-    approval_event_pk bigint PRIMARY KEY REFERENCES public.canonical_events(pk),
-    publication_event_id bytea NOT NULL CHECK (octet_length(publication_event_id) = 33),
-    canonical_bytes bytea NOT NULL
 );
 
 -- Immutable complete ordinary account-device signer evidence. Every row is

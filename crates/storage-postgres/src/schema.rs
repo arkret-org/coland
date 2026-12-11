@@ -435,20 +435,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    event_collision_variants (pk) {
-        pk -> Int8,
-        event_pk -> Int8,
-        actor_id -> Text,
-        realm_id -> Nullable<Text>,
-        kind -> Text,
-        schema_id -> Text,
-        canonical_bytes -> Bytea,
-        envelope -> Jsonb,
-        received_at -> Timestamptz,
-    }
-}
-
-diesel::table! {
     mimi_consent_correlations (consent_id) {
         consent_id -> Text,
         requester_actor_id -> Text,
@@ -1309,7 +1295,6 @@ diesel::joinable!(invite_receive_policies -> accounts (account_pk));
 diesel::joinable!(agent_participation -> agent_principals (agent_id));
 diesel::joinable!(agent_sidecar_contexts -> agent_sidecars (sidecar_pk));
 diesel::joinable!(federation_outbox_dead_letter -> federation_outbox (outbox_id));
-diesel::joinable!(event_collision_variants -> canonical_events (event_pk));
 diesel::joinable!(event_federation_outbox -> canonical_events (event_pk));
 diesel::joinable!(canonical_events -> canonical_realms (realm_pk));
 diesel::joinable!(projection_events -> canonical_realms (realm_pk));
@@ -1357,7 +1342,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     device_revocation_linearization_heads,
     device_revocation_targets,
     devices,
-    event_collision_variants,
     event_federation_outbox,
     federation_operations,
     federation_outbox,
@@ -1410,11 +1394,3 @@ diesel::allow_tables_to_appear_in_same_query!(
     webvh_documents,
     webvh_log_events,
 );
-
-diesel::table! {
-    agent_approval_publications (approval_event_pk) {
-        approval_event_pk -> Int8,
-        publication_event_id -> Bytea,
-        canonical_bytes -> Bytea,
-    }
-}

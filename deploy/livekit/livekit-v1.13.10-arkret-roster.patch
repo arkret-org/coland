@@ -1,0 +1,124 @@
+diff --git a/pkg/rtc/arkretroster.go b/pkg/rtc/arkretroster.go
+new file mode 100644
+index 0000000..f2d0bc3
+--- /dev/null
++++ b/pkg/rtc/arkretroster.go
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package rtc
++
++import "time"
++
++type ArkretRosterObservation struct {
++	RoomSID      string     `json:"room_sid"`
++	Participants int        `json:"participants"`
++	JoinSequence uint64     `json:"join_sequence"`
++	EmptySince   *time.Time `json:"empty_since,omitempty"`
++	ObservedAt   time.Time  `json:"observed_at"`
++}
++
++// ArkretRoster also fences a join and leave between polling requests. A
++// missing or replaced room instance provides no evidence of continuity.
++func (r *Room) ArkretRoster() ArkretRosterObservation {
++	r.lock.RLock()
++	defer r.lock.RUnlock()
++	observation := ArkretRosterObservation{
++		RoomSID:      r.protoRoom.Sid,
++		Participants: len(r.participants),
++		JoinSequence: r.arkretJoinSequence,
++		ObservedAt:   time.Now().UTC(),
++	}
++	if r.arkretEmptySince.IsZero() || observation.Participants != 0 {
++		return observation
++	}
++	value := r.arkretEmptySince
++	observation.EmptySince = &value
++	return observation
++}
+diff --git a/pkg/rtc/room.go b/pkg/rtc/room.go
+index 061da28..a661761 100644
+--- a/pkg/rtc/room.go
++++ b/pkg/rtc/room.go
+@@ -143,6 +143,8 @@ type Room struct {
+ 
+ 	simulationLock                                 sync.Mutex
+ 	disconnectSignalOnResumeParticipants           map[livekit.ParticipantIdentity]time.Time
++	arkretJoinSequence                             uint64
++	arkretEmptySince                               time.Time
+ 	disconnectSignalOnResumeNoMessagesParticipants map[livekit.ParticipantIdentity]*disconnectSignalOnResumeNoMessages
+ 
+ 	userPacketDeduper *UserPacketDeduper
+@@ -490,6 +492,8 @@ func (r *Room) Join(
+ 	}
+ 
+ 	r.participants[participant.Identity()] = participant
++	r.arkretJoinSequence++
++	r.arkretEmptySince = time.Time{}
+ 	r.participantOpts[participant.Identity()] = opts
+ 	r.participantRequestSources[participant.Identity()] = requestSource
+ 
+@@ -1429,6 +1433,9 @@ func (r *Room) RemoveParticipant(
+ 	agentJob := r.agentParticpants[identity]
+ 
+ 	delete(r.participants, identity)
++	if len(r.participants) == 0 {
++		r.arkretEmptySince = time.Now().UTC()
++	}
+ 	delete(r.participantOpts, identity)
+ 	delete(r.participantRequestSources, identity)
+ 	delete(r.hasPublished, identity)
+diff --git a/pkg/service/arkretroster.go b/pkg/service/arkretroster.go
+new file mode 100644
+index 0000000..5a884c2
+--- /dev/null
++++ b/pkg/service/arkretroster.go
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package service
++
++import (
++	"crypto/subtle"
++	"encoding/json"
++	"net/http"
++	"strings"
++
++	"github.com/livekit/protocol/livekit"
++)
++
++func (r *RoomManager) arkretRoster(w http.ResponseWriter, req *http.Request) {
++	if r.arkretAdmission == nil {
++		w.WriteHeader(http.StatusNotFound)
++		return
++	}
++	if subtle.ConstantTimeCompare([]byte(req.Header.Get("X-Arkret-Execution-Token")), []byte(r.arkretAdmission.token)) != 1 {
++		w.WriteHeader(http.StatusUnauthorized)
++		return
++	}
++	roomName := req.URL.Query().Get("room")
++	if !strings.HasPrefix(roomName, arkretRoomPrefix) || len(roomName) > 64 {
++		w.WriteHeader(http.StatusBadRequest)
++		return
++	}
++	room := r.GetRoom(req.Context(), livekit.RoomName(roomName))
++	if room == nil || room.IsClosed() {
++		w.WriteHeader(http.StatusNotFound)
++		return
++	}
++	w.Header().Set("Content-Type", "application/json")
++	w.Header().Set("Cache-Control", "no-store")
++	_ = json.NewEncoder(w).Encode(room.ArkretRoster())
++}
+diff --git a/pkg/service/server.go b/pkg/service/server.go
+index 90de1f1..6dd6933 100644
+--- a/pkg/service/server.go
++++ b/pkg/service/server.go
+@@ -132,6 +132,7 @@ func NewLivekitServer(conf *config.Config,
+ 	rtcService.SetupRoutes(mux)
+ 	whipService.SetupRoutes(mux)
+ 	mux.HandleFunc("POST /_arkret_media/exact_track", s.roomManager.arkretExactTrack)
++	mux.HandleFunc("GET /_arkret_media/roster", s.roomManager.arkretRoster)
+ 	mux.Handle("/agent", agentWSService)
+ 	mux.HandleFunc("/", s.defaultHandler)
+ 

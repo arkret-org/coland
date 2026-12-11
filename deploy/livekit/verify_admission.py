@@ -40,7 +40,7 @@ async def until(check, description):
     raise AssertionError(description)
 
 
-async def run(binary, artifacts, guarded, exact_track):
+async def run(binary, artifacts, guarded, exact_track, roster):
     key = secrets.token_hex(16)
     secret = secrets.token_hex(32)
     signal_port = port()
@@ -300,6 +300,45 @@ async def run(binary, artifacts, guarded, exact_track):
                                 'unconfirmed authority left an active connection')
                     assert 'unaffected' in observer.remote_participants
                     print('guarded renewal: unavailable authority isolated to the affected admission', flush=True)
+                    if roster:
+                        url_roster = f'{http}/_arkret_media/roster'
+                        async with ClientSession() as control:
+                            async def observe(room=room_name, expected=200):
+                                async with control.get(url_roster, params={'room': room},
+                                                       headers={'X-Arkret-Execution-Token': permit_token}) as response:
+                                    assert response.status == expected
+                                    if expected == 200:
+                                        return await response.json()
+
+                            present = await observe()
+                            assert present['participants'] > 0 and 'empty_since' not in present
+                            for room in (observer, unaffected, retry, resuming):
+                                await room.disconnect()
+                            for _ in range(120):
+                                empty = await observe()
+                                if empty['participants'] == 0:
+                                    break
+                                await asyncio.sleep(0.05)
+                            else:
+                                raise AssertionError('room did not become empty')
+                            assert empty['room_sid'] == present['room_sid']
+                            assert empty['empty_since'] == (await observe())['empty_since']
+                            intervening = rtc.Room()
+                            try:
+                                await intervening.connect(url, token('unaffected'))
+                            finally:
+                                await intervening.disconnect()
+                            for _ in range(120):
+                                next_empty = await observe()
+                                if next_empty['participants'] == 0 and next_empty['join_sequence'] > empty['join_sequence']:
+                                    break
+                                await asyncio.sleep(0.05)
+                            else:
+                                raise AssertionError('rejoin did not replace the empty interval')
+                            assert next_empty['empty_since'] > empty['empty_since']
+                            assert next_empty['room_sid'] == empty['room_sid']
+                            await observe('ak_call_ffffffffffffffff', 404)
+                        print('guarded roster: empty anchor stable, intervening leg replaces it, missing room refused', flush=True)
                 else:
                     print('stock RemoveParticipant: disconnected target, stopped audio, other audio continued', flush=True)
                     await retry.connect(url, old_token)
@@ -330,8 +369,9 @@ if __name__ == '__main__':
     parser.add_argument('--artifacts', type=Path, required=True)
     parser.add_argument('--guard', action='store_true')
     parser.add_argument('--exact-track', action='store_true')
+    parser.add_argument('--roster', action='store_true')
     args = parser.parse_args()
-    if args.exact_track and not args.guard:
-        parser.error('--exact-track requires --guard')
+    if (args.exact_track or args.roster) and not args.guard:
+        parser.error('--exact-track and --roster require --guard')
     args.artifacts.mkdir(exist_ok=True, parents=True)
-    asyncio.run(asyncio.wait_for(run(args.server.resolve(), args.artifacts, args.guard, args.exact_track), timeout=60))
+    asyncio.run(asyncio.wait_for(run(args.server.resolve(), args.artifacts, args.guard, args.exact_track, args.roster), timeout=60))

@@ -12,6 +12,13 @@ exact-track probe with `--guard --exact-track`. The probe checks the room-node
 primitive with an isolated authority. Coland still requires verified capability
 and a durable, accepted intent before using this control for a moderation Event.
 
+Apply `livekit-v1.13.10-arkret-roster.patch` after those two patches to inspect
+continuous empty-roster evidence with `--guard --exact-track --roster`. The
+private observation identifies the room instance and join sequence. A join and
+leave between polls changes the sequence and the empty interval. A missing room
+produces an unavailable observation, so backend cleanup supplies no empty
+interval for a Call lifecycle transition.
+
 Configure the patched room nodes with `ARKRET_MEDIA_ADMISSION_URL` set to the
 Coland deployment's `/_coland/media/livekit/admission` endpoint. The callback
 requires HTTPS, with HTTP available for literal loopback addresses. Set

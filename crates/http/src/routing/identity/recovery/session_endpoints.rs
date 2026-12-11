@@ -895,10 +895,14 @@ fn recovery_grant_coordinates(
     ))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.recovery_session.command.create",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.recovery_session.command.create",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.recovery_session.command.create.v1"))]
 pub(super) async fn recovery_session_create(
     aa: AuthArgs,
@@ -1202,10 +1206,14 @@ pub(super) async fn recovery_session_create(
     json_ok(typed_recovery_session_state(&record)?)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.recovery_session.resource.get",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.recovery_session.resource.get",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.recovery_session.resource.get.v1"))]
 pub(super) async fn recovery_session_get(
     aa: AuthArgs,
@@ -1220,10 +1228,14 @@ pub(super) async fn recovery_session_get(
     json_ok(typed_recovery_session_state(&record)?)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.recovery_session.command.submit_proof",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.recovery_session.command.submit_proof",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
     fields(op = "ak.self.recovery_session.command.submit_proof.v1")

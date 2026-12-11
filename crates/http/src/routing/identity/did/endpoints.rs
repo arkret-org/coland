@@ -7,10 +7,14 @@ use super::*;
 pub(crate) const IDENTITY_REGISTRY_OPERATION_BUNDLES: &[&str] =
     &[arkret_wire::OperationBundleDescriptor::IDENTITY_REGISTRY_HTTP_CORE_V1];
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.registry.read.describe",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.root.identity.registry.read.describe",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.root.identity.registry.read.describe.v1"))]
 pub(crate) async fn identity_describe(
     depot: &mut Depot,
@@ -68,10 +72,7 @@ fn ensure_webvh_document_id(did: &str, document: &Value) -> Result<(), AppError>
     }
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.identity.webvh.document.get",
-    tags("identity")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.identity.webvh.document.get", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.identity.webvh.document.get"))]
 pub(crate) async fn embedded_webvh_document(
     depot: &mut Depot,
@@ -88,11 +89,9 @@ pub(crate) async fn embedded_webvh_document(
         &record.did_document,
     );
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.identity.webvh.log.get",
-    tags("identity")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.identity.webvh.log.get", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.identity.webvh.log.get"))]
 pub(crate) async fn embedded_webvh_log(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -140,8 +139,13 @@ pub(crate) async fn embedded_webvh_log(depot: &mut Depot, req: &mut Request, res
     );
     res.write_body(body).ok();
 }
+}
 
-#[salvo::oapi::endpoint(operation_id = "ak.root.identity.read.resolve", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.root.identity.read.resolve", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.root.identity.read.resolve.v1"))]
 pub(crate) async fn identity_resolve(
     body: JsonBody<IdentityResolveRequestBody>,
@@ -229,13 +233,17 @@ fn require_requested_webvh_evidence(
     Ok(())
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.document.resource.get",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.root.identity.document.resource.get",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.root.identity.document.resource.get.v1"))]
 pub(crate) async fn identity_document(
-    did: salvo::oapi::extract::QueryParam<String, true>,
+    did: salvo::extract::QueryParam<String, true>,
     depot: &mut Depot,
 ) -> JsonResult<IdentityDocumentView> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -293,10 +301,14 @@ fn identity_resolve_outcome(
     }
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.root.identity.log.read.list", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.root.identity.log.read.list", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.root.identity.log.read.list.v1"))]
 pub(crate) async fn identity_log(
-    did: salvo::oapi::extract::QueryParam<String, true>,
+    did: salvo::extract::QueryParam<String, true>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<IdentityLogListResponseBody> {
@@ -401,10 +413,14 @@ mod identity_log_tests {
     }
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.root.identity.receipts.read.list", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.root.identity.receipts.read.list", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.root.identity.receipts.read.list.v1"))]
 pub(crate) async fn identity_receipts(
-    did: salvo::oapi::extract::QueryParam<String, true>,
+    did: salvo::extract::QueryParam<String, true>,
     req: &mut Request,
 ) -> JsonResult<IdentityReceiptListResponseBody> {
     let did = did.into_inner();
@@ -435,10 +451,14 @@ pub(crate) async fn identity_receipts(
     })
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.root.identity.command.submit_did_operation",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.root.identity.command.submit_did_operation",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
     fields(op = "ak.root.identity.command.submit_did_operation.v1")

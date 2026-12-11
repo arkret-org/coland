@@ -17,8 +17,8 @@
 
 use arkret_identity::service_identity::DidCoreIdentityState;
 use arkret_models_discovery::ServiceDescribe;
+use salvo::extract::QueryParam;
 use salvo::http::StatusCode;
-use salvo::oapi::extract::QueryParam;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,7 +31,8 @@ use crate::wire::{
 };
 use crate::{JsonResult, json_ok};
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ReadyzOutcome {
     ok: bool,
     service: String,
@@ -40,7 +41,8 @@ struct ReadyzOutcome {
     checks: ReadyzChecks,
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ReadyzChecks {
     draining: ReadyzDrainingCheck,
     database: ReadyzDatabaseCheck,
@@ -50,32 +52,37 @@ struct ReadyzChecks {
     pq_hybrid_tls: ReadyzConfiguredCheck,
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ReadyzDrainingCheck {
     ok: bool,
     draining: bool,
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ReadyzDatabaseCheck {
     ok: bool,
     mode: String,
     migrations: String,
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ReadyzMigrationCheck {
     ok: bool,
     mode: String,
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ReadyzConfiguredCheck {
     ok: bool,
     configured: bool,
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ReadyzExternalWebvhProviderCheck {
     ok: bool,
     configured: bool,
@@ -101,7 +108,7 @@ pub(super) fn local_router() -> Router {
         .push(Router::with_path("self/integration/describe").get(integration_describe))
 }
 
-#[endpoint(operation_id = "org.arkret.coland.system.health")]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.system.health"];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.system.health"))]
 async fn health(depot: &mut Depot, res: &mut Response) -> JsonResult<HealthReport> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -132,8 +139,9 @@ async fn health(depot: &mut Depot, res: &mut Response) -> JsonResult<HealthRepor
         hardening: state.config().hardening_status(),
     })
 }
+}
 
-#[endpoint(operation_id = "org.arkret.coland.system.readyz")]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.system.readyz"];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.system.readyz"))]
 async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutcome> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -223,6 +231,7 @@ async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutco
         },
     })
 }
+}
 
 fn service_identity_health(state: &DidCoreIdentityState) -> Value {
     match state {
@@ -304,7 +313,11 @@ async fn database_ready(state: &AppState) -> bool {
     state.jobs().database_ready().await
 }
 
-#[endpoint(operation_id = "ak.server.read.describe")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.server.read.describe")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.server.read.describe.v1"))]
 async fn server_describe(
     service_kind: QueryParam<String, false>,
@@ -321,7 +334,7 @@ async fn server_describe(
     json_ok(build_server_description_resolved(state).await?)
 }
 
-#[endpoint(operation_id = "org.arkret.coland.system.describe")]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.system.describe"];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.system.describe"))]
 async fn coland_describe(depot: &mut Depot) -> JsonResult<ColandServiceDescription> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -335,6 +348,7 @@ async fn coland_describe(depot: &mut Depot) -> JsonResult<ColandServiceDescripti
         erasure_receipts_endpoint: "/_arkret/peer/erasure-receipts/{receipt_id}".to_owned(),
         hardening: state.config().hardening_status(),
     })
+}
 }
 
 fn unsupported_profiles_from_limits(
@@ -495,7 +509,7 @@ pub(crate) fn apply_conformance_evidence(
     description.interop_surfaces.clear();
 }
 
-#[endpoint(operation_id = "org.arkret.coland.auth.bridge.describe")]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.auth.bridge.describe"];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.auth.bridge.describe"))]
 pub(in crate::routing) async fn auth_bridge_describe() -> JsonResult<AuthBridgeDescription> {
     json_ok(AuthBridgeDescription {
@@ -545,8 +559,9 @@ pub(in crate::routing) async fn auth_bridge_describe() -> JsonResult<AuthBridgeD
         todos: Vec::new(),
     })
 }
+}
 
-#[endpoint(operation_id = "org.arkret.coland.integration.describe")]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.integration.describe"];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.integration.describe"))]
 async fn integration_describe() -> JsonResult<IntegrationManifest> {
     json_ok(IntegrationManifest {
@@ -617,6 +632,7 @@ async fn integration_describe() -> JsonResult<IntegrationManifest> {
             "publish the same integration manifest fields in the OpenAPI surface.".to_owned(),
         ],
     })
+}
 }
 
 #[cfg(test)]

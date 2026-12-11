@@ -137,10 +137,14 @@ fn transaction_account_actor(
     Ok(ActorId::account(account_id.clone()))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.security_transaction.command.create",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.security_transaction.command.create",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
     fields(op = "ak.self.security_transaction.command.create.v1")
@@ -212,10 +216,14 @@ pub(super) async fn security_transaction_create(
     json_ok(resource)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.security_transaction.resource.get",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.security_transaction.resource.get",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.security_transaction.resource.get.v1"))]
 pub(super) async fn security_transaction_get(
     aa: AuthArgs,
@@ -260,10 +268,14 @@ pub(super) async fn security_transaction_get(
     json_ok(record.resource)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.security_transaction.command.continue",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.security_transaction.command.continue",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
     fields(op = "ak.self.security_transaction.command.continue.v1")

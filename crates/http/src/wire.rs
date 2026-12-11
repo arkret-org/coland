@@ -34,7 +34,8 @@ use coland_services::protocol_artifacts as artifacts;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct HealthReport {
     pub ok: bool,
     pub service: &'static str,
@@ -61,7 +62,8 @@ pub struct HealthReport {
     pub hardening: HardeningStatus,
 }
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct ColandServiceDescription {
     #[serde(flatten)]
     pub service: ServiceDescribe,
@@ -72,7 +74,8 @@ pub struct ColandServiceDescription {
     pub hardening: HardeningStatus,
 }
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct UnsupportedProfileDescriptor {
     pub profile: String,
     pub status: String,
@@ -92,7 +95,8 @@ impl UnsupportedProfileDescriptor {
     }
 }
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct AuthBridgeDescription {
     pub contract: String,
     pub version: String,
@@ -104,7 +108,8 @@ pub struct AuthBridgeDescription {
     pub todos: Vec<String>,
 }
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct AuthBridgeAuthDescriptor {
     #[cfg(any(test, feature = "conformance-harness"))]
     pub dev_login_path: String,
@@ -113,7 +118,8 @@ pub struct AuthBridgeAuthDescriptor {
     pub principal_id_body_field: String,
 }
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct AuthBridgePushDescriptor {
     pub register_device_path: String,
     pub unregister_device_path: String,
@@ -121,7 +127,8 @@ pub struct AuthBridgePushDescriptor {
     pub register_device_mode: String,
 }
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct AuthBridgeExamples {
     pub session_grant_issue_request: Value,
     pub register_device_request: Value,
@@ -156,7 +163,8 @@ pub use coland_contracts::admin::policy::{
 };
 
 #[cfg(any(test, feature = "conformance-harness"))]
-#[derive(salvo::oapi::ToSchema, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct DevLoginRequestBody {
     pub actor: String,
     pub device_id: String,
@@ -164,7 +172,8 @@ pub struct DevLoginRequestBody {
 }
 
 #[cfg(any(test, feature = "conformance-harness"))]
-#[derive(salvo::oapi::ToSchema, Debug, Serialize)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct DevLoginResponseBody {
     pub session_credential: String,
     pub token_type: String,
@@ -174,7 +183,8 @@ pub struct DevLoginResponseBody {
     pub expires_at: DateTime<Utc>,
 }
 
-#[derive(salvo::oapi::ToSchema, Debug, Serialize)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct LocalAccountView {
     pub principal_id: arkret_wire::DidCoreId,
     pub handle: String,
@@ -232,10 +242,6 @@ pub use arkret_models_identity::identity::{
 // be verified before being projected into typed outcomes. The SDK carries the
 // authoritative typed forms (`arkret_models_crypto::{RecoveryPolicy,
 // RecoveryReceipt}`) for clients; no coland-private mirror exists.
-
-fn local_extension_operations() -> Vec<String> {
-    crate::routing::coland_extension_operation_ids()
-}
 
 fn profile_limitations() -> Vec<Value> {
     vec![
@@ -509,7 +515,8 @@ pub fn describe(
         did_binding_methods: Vec::new(),
         extra: Default::default(),
     };
-    let local_extension_operations = local_extension_operations();
+    let local_extension_operations =
+        crate::extension_operations::coland_extension_operation_ids(config);
 
     // Round 4 (B1) — ServiceDescribe: 17 required top-level fields.
     // Implemented / claimed / verified profiles are partitioned per spec
@@ -831,7 +838,7 @@ pub fn describe(
                 ],
                 "station_full_profile_gaps": full_station_gap_summary(),
                 "local_extension_operations": local_extension_operations,
-                "local_extension_operation_source": "transport_registry+live_openapi",
+                "local_extension_operation_source": "transport_registry+mounted_router",
                 "implemented_surfaces": [
                     "station",
                     "events_api_minimal",

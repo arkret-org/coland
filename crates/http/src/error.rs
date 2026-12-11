@@ -720,6 +720,7 @@ impl Writer for AppError {
 // handler renders the same canonical RFC 9457 [`Problem`], so a single `default`
 // response carrying that schema is the accurate contract regardless of which
 // `ErrorCode` fired at runtime.
+#[cfg(feature = "openapi")]
 impl salvo::oapi::EndpointOutRegister for AppError {
     fn register(components: &mut salvo::oapi::Components, operation: &mut salvo::oapi::Operation) {
         let schema =

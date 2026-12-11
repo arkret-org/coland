@@ -47,7 +47,7 @@ use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, JsonResult, guarded_json_ok, json_ok};
 #[cfg(test)]
 use coland_services::identity::SessionIdentityState as SessionRecord;
-use salvo::oapi::extract::{PathParam, QueryParam};
+use salvo::extract::{PathParam, QueryParam};
 use salvo::prelude::*;
 use serde_json::Value;
 
@@ -190,7 +190,11 @@ fn strand_assigned_to_relations(
         .collect()
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.space.read.list", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.space.read.list", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.space.read.list.v1"))]
 async fn list_space_container_projections(
     aa: AuthArgs,
@@ -243,7 +247,11 @@ async fn list_space_container_projections(
     guarded_json_ok(output, guard)
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.strand.read.list", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.strand.read.list", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.strand.read.list.v1"))]
 async fn list_strand_projections(
     aa: AuthArgs,
@@ -300,7 +308,8 @@ async fn list_strand_projections(
 /// Mirrors the projected [`ColandRelationState`] fields surfaced by the
 /// product-private `/_coland/self/relations` read. `fields` stays a free-form
 /// `serde_json` map (arbitrary relation payload values).
-#[derive(Debug, serde::Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct RelationEdgeView {
     relation_id: String,
     realm_id: String,
@@ -326,7 +335,8 @@ struct RelationEdgeView {
 /// Strongly-typed response body for `org.arkret.coland.relations.list`
 /// (`GET /_coland/self/relations`). coland product-private projection read;
 /// the DTO stays next to its implementation-private relation handler.
-#[derive(Debug, serde::Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct RelationEdgeList {
     items: Vec<RelationEdgeView>,
     total: u64,
@@ -623,13 +633,13 @@ mod relation_actor_endpoint_tests {
     }
 }
 
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.relations.list", tags("events")];
 /// `GET /_coland/self/relations?from_ref=&to_ref=&relation_kind=&state=` —
 /// list relation edges projected from accepted Events. Directly writable
 /// current values are restart-hydrated from their authority CAS rows, while
 /// derived edges remain reducer projections. Filters are AND-combined; `state`
 /// defaults to `active`. Only edges whose `realm_id` is accessible to the
 /// caller are returned, so non-members can't enumerate another Realm's graph.
-#[salvo::oapi::endpoint(operation_id = "org.arkret.coland.relations.list", tags("events"))]
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.relations.list"))]
 async fn list_relation_projections(
     aa: AuthArgs,
@@ -731,4 +741,5 @@ async fn list_relation_projections(
     items.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
     let total = total_count(items.len())?;
     json_ok(RelationEdgeList { items, total })
+}
 }

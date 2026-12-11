@@ -21,8 +21,7 @@ use arkret_models_collaboration::governance::realm_governance::{
 };
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::PathParam;
+use salvo::extract::PathParam;
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -43,11 +42,15 @@ fn de_str<T: DeserializeOwned>(field: &str, value: &str) -> Result<T, AppError> 
         .map_err(|e| AppError::internal(format!("invalid projected {field} '{value}': {e}")))
 }
 
-#[endpoint(
-    operation_id = "ak.self.realm_organization.read.list",
-    summary = "List a realm's organization relationships",
-    tags("realm_organizations")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.realm_organization.read.list",
+        summary = "List a realm's organization relationships",
+        tags("realm_organizations")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.realm_organization.read.list.v1"))]
 pub(crate) async fn list_realm_organizations(
     aa: AuthArgs,
@@ -123,11 +126,8 @@ pub(crate) async fn list_realm_organizations(
     json_ok(output)
 }
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.realm_organization.query.list",
-    summary = "List a realm's organization relationships for administration",
-    tags("admin", "realm_organizations")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.realm_organization.query.list", summary = "List a realm's organization relationships for administration",
+    tags("admin", "realm_organizations")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.admin.realm_organization.query.list")
@@ -143,6 +143,7 @@ pub(crate) async fn admin_list_realm_organizations(
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     json_ok(read_organizations(state, &realm_id, &actor).await?)
+}
 }
 
 async fn read_organizations(

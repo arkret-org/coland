@@ -22,6 +22,7 @@ pub mod config;
 pub mod content_encoding;
 pub mod deactivation_push_fanout;
 pub mod error;
+mod extension_operations;
 pub mod failpoints;
 #[cfg(test)]
 #[path = "../../storage-postgres/tests/support/historical_human.rs"]
@@ -31,12 +32,13 @@ pub mod ids;
 mod join_gate_proofs;
 pub mod jws_verify;
 pub mod metrics;
-pub mod openapi;
-pub mod openapi_routes;
+#[cfg(feature = "openapi")]
+mod openapi;
 mod principal_control;
 pub mod push_gateway_registry;
 pub mod ratelimit;
 pub mod result;
+pub mod route_dispatch;
 pub mod routing;
 pub mod runtime_settings;
 pub mod security;

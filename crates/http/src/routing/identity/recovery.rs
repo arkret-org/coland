@@ -41,8 +41,8 @@ use coland_services::identity::{
 };
 use coland_storage::RecoverySessionLifecycle as SessionState;
 use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::http::StatusCode;
-use salvo::oapi::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};

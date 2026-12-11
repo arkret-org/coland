@@ -2786,7 +2786,11 @@ fn normal_round(receipt: &RequestAcceptanceReceipt) -> Result<ContactRound, AppE
             .map_err(contact_error)?,
     })
 }
-#[salvo::oapi::endpoint(operation_id = "ak.peer.contacts.command.submit", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.contacts.command.submit", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = arkret_wire::ServiceOperationId::PEER_CONTACTS_COMMAND_SUBMIT_V1))]
 async fn peer_contacts_submit(
     depot: &mut Depot,

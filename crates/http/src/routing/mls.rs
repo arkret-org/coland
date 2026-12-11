@@ -57,7 +57,7 @@ use coland_services::events::{
 };
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use ed25519_dalek::Signer as _;
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::Value;
 
@@ -254,10 +254,14 @@ pub fn protocol_router() -> Router {
         )
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.mls.content_recovery.resource.get",
-    tags("mls.rs")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.mls.content_recovery.resource.get",
+        tags("mls.rs")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.mls.content_recovery.resource.get.v1"))]
 async fn read_content_recovery_preparation(
     aa: AuthArgs,
@@ -355,7 +359,8 @@ pub(crate) fn peer_router() -> Router {
         )
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.peer.mls.read.claim_finality", request_body=serde_json::Value, tags("mls.rs"))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id = "ak.peer.mls.read.claim_finality", request_body=serde_json::Value, tags("mls.rs")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_claim_finality(
     depot: &mut Depot,
     req: &mut Request,
@@ -433,7 +438,11 @@ pub(crate) fn mls_group_state_material_revision_unavailable() -> AppError {
 /// A member's Account Station checks the exact authenticated Actor and the current
 /// and target membership cut before asking governance for the public bytes.
 /// Governance independently repeats that check for the signed peer request.
-#[salvo::oapi::endpoint(operation_id = "ak.self.mls.read.group_state_material", tags("mls.rs"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.mls.read.group_state_material", tags("mls.rs"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.mls.read.group_state_material.v1"))]
 async fn resolve_self_mls_group_state_material(
     aa: AuthArgs,
@@ -569,11 +578,12 @@ pub(crate) async fn read_peer_group_state_material(
 // The body is parsed by hand after the peer trust check, so the extractor does
 // not document it; the registry declares this POST with a request schema, so
 // the generated document must still publish it.
-#[salvo::oapi::endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.peer.mls.read.group_state_material",
     request_body = arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
     tags("governance")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.mls.read.group_state_material.v1"))]
 async fn resolve_peer_mls_group_state_material(
     depot: &mut Depot,
@@ -811,10 +821,14 @@ pub(crate) async fn load_mls_public_blob(
 
 // ── publish ───────────────────────────────────────────────────────────
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.keypackages.upload.create",
-    tags("mls.rs")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.keypackages.upload.create",
+        tags("mls.rs")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.upload.create.v1"))]
 async fn upload_keypackage(
     aa: AuthArgs,
@@ -1019,10 +1033,14 @@ async fn upload_keypackage(
 
 // ── claim ─────────────────────────────────────────────────────────────
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.peer.keys.keypackages.command.claim",
-    tags("mls.rs")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.peer.keys.keypackages.command.claim",
+        tags("mls.rs")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.keys.keypackages.command.claim.v1"))]
 async fn peer_claim_keypackage(
     depot: &mut Depot,
@@ -1546,7 +1564,11 @@ async fn claim_keypackage_at_destination_with_room(
     Err(peer_claim_failed())
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.peer.keys.keypackages.read.claim", tags("mls.rs"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.keys.keypackages.read.claim", tags("mls.rs"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.keys.keypackages.read.claim.v1"))]
 async fn peer_query_keypackage_claim(
     depot: &mut Depot,
@@ -2568,10 +2590,14 @@ fn peer_claim_failed() -> AppError {
     crate::app_error!(ClaimFailed, "KeyPackage claim failed")
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.keypackages.command.claim",
-    tags("mls.rs")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.keypackages.command.claim",
+        tags("mls.rs")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.command.claim.v1"))]
 async fn claim_keypackage(
     aa: AuthArgs,
@@ -2940,7 +2966,11 @@ fn keypackage_claim_unknown() -> AppError {
 /// An unknown id, another endpoint's claim, a replaced Agent authorization,
 /// a failed claim without an outcome and a ledger row past its §9.2.3
 /// retention all answer the same `keypackage_unknown`. Nothing is written.
-#[salvo::oapi::endpoint(operation_id = "ak.self.keys.keypackages.read.claim", tags("mls.rs"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.keypackages.read.claim", tags("mls.rs"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.read.claim.v1"))]
 async fn query_own_keypackage_claim(
     aa: AuthArgs,
@@ -3652,10 +3682,14 @@ fn claim_failed_source_winner_matches(
         && stored.terminal_receipt == expected.terminal_receipt
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.keypackages.command.consume",
-    tags("mls.rs")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.keypackages.command.consume",
+        tags("mls.rs")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.command.consume.v1"))]
 async fn consume_keypackages(
     aa: AuthArgs,
@@ -4179,10 +4213,14 @@ fn validate_consume_receipt_replay(
     Ok(())
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.keypackages.command.revoke",
-    tags("mls.rs")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.keypackages.command.revoke",
+        tags("mls.rs")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.keypackages.command.revoke.v1"))]
 async fn revoke_keypackages(
     aa: AuthArgs,

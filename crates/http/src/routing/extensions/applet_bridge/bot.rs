@@ -7,7 +7,7 @@ use arkret_models_integration::{
 use arkret_wire::CapabilityActionId;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 
 use super::endpoints::issue_applet_authoring_preview;
@@ -36,10 +36,14 @@ fn authorization(record: &super::types::AppletRecord) -> Result<arkret_wire::Gra
     ))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.applet.bot.command.prepare",
-    tags("extensions")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.applet.bot.command.prepare",
+        tags("extensions")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn preview(
     body: JsonBody<AppletBotPreviewRequestBody>,
     depot: &mut Depot,

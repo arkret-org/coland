@@ -122,6 +122,7 @@ impl<'ex> salvo::extract::Extractible<'ex> for AdminAuth {
 
 /// Same DPoP SessionGrant security requirement as [`AuthArgs`]: the credential
 /// and proof are validated once by [`RequireAdmin`].
+#[cfg(feature = "openapi")]
 impl salvo::oapi::EndpointArgRegister for AdminAuth {
     fn register(
         components: &mut salvo::oapi::Components,

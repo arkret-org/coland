@@ -15,6 +15,7 @@ authors.workspace = true
 
 [features]
 default = []
+openapi = ["coland-http/openapi"]
 # Compile the development-only `/_arkret/_conformance/*` harness into the
 # binary. Off by default; `cotest` enables it for the SUT build.
 conformance-harness = [

@@ -22,7 +22,7 @@ use arkret_wire::{ActorId, NonEmptyString};
 use coland_services::identity::{
     AgentSidecarContextState as AgentSidecarContextRecord, AgentSidecarState as AgentSidecarRecord,
 };
-use salvo::oapi::extract::QueryParam;
+use salvo::extract::QueryParam;
 
 use super::*;
 
@@ -849,10 +849,14 @@ async fn ensure_sidecar_impl(
     }
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.agent.sidecar.command.ensure",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.agent.sidecar.command.ensure",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.agent.sidecar.command.ensure.v1"))]
 pub(super) async fn ensure_sidecar(
     aa: AuthArgs,
@@ -863,7 +867,8 @@ pub(super) async fn ensure_sidecar(
     ensure_sidecar_impl(aa, body.into_inner(), depot, req).await
 }
 
-#[salvo::oapi::endpoint(tags("identity"))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(tags("identity")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn get_sidecar(
     aa: AuthArgs,
     sidecar_id: PathParam<SidecarId>,
@@ -887,7 +892,8 @@ pub(super) async fn get_sidecar(
     json_ok(sidecar_view(state, &record, &session).await?)
 }
 
-#[salvo::oapi::endpoint(tags("identity"))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(tags("identity")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn list_sidecars(
     aa: AuthArgs,
     realm_id: QueryParam<RealmId, false>,

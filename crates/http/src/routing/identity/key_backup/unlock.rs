@@ -374,10 +374,14 @@ pub(super) async fn verify_key_backup_unlock_proof(
         .map_err(|_| AppError::capability_denied("unlock signature verification failed"))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.backups.command.issue_unlock_challenge",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.backups.command.issue_unlock_challenge",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn issue_key_backup_unlock_challenge(
     aa: AuthArgs,
     backup_id: PathParam<String>,

@@ -10,21 +10,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::AppState;
 
-/// Build the `/.well-known/arkret` router. Mounted alongside the
-/// existing `/.well-known/arkret/openapi.json` entry; salvo routes the
-/// exact-match path here and falls through to the openapi router for
-/// the `/openapi.{json,yaml}` siblings.
+/// Build the always-available Station discovery stub. The sibling OpenAPI
+/// routes are mounted only with the explicit feature.
 pub fn well_known_arkret_router() -> Router {
     Router::with_path(".well-known/arkret").get(well_known_arkret)
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct WellKnownArkretEndpoints {
-    openapi: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openapi: Option<String>,
     peer_events: String,
 }
 
-#[derive(salvo::oapi::ToSchema, Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct WellKnownArkretOutcome {
     schema: String,
     service_id: String,
@@ -35,7 +36,7 @@ struct WellKnownArkretOutcome {
     version: String,
 }
 
-#[endpoint(operation_id = "org.arkret.coland.well_known.arkret")]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.well_known.arkret"];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.well_known.arkret"))]
 async fn well_known_arkret(depot: &mut Depot) -> JsonResult<WellKnownArkretOutcome> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -54,9 +55,13 @@ async fn well_known_arkret(depot: &mut Depot) -> JsonResult<WellKnownArkretOutco
         public_base_url: state.config().public_base_url.clone(),
         fanout_topology: fanout_topology.to_owned(),
         endpoints: WellKnownArkretEndpoints {
-            openapi: format!("{}/.well-known/arkret/openapi.json", public_base_url),
+            #[cfg(feature = "openapi")]
+            openapi: Some(format!("{}/.well-known/arkret/openapi.json", public_base_url)),
+            #[cfg(not(feature = "openapi"))]
+            openapi: None,
             peer_events: format!("{}/_arkret/peer/events", public_base_url),
         },
         version: env!("CARGO_PKG_VERSION").to_owned(),
     })
+}
 }

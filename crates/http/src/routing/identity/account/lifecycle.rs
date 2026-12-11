@@ -18,7 +18,8 @@ use ed25519_dalek::Signer as _;
 
 use super::*;
 
-#[derive(Clone, Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub(crate) struct AccountLifecycleChange {
     pub principal_id: arkret_wire::DidCoreId,
     pub previous_state: String,

@@ -1,5 +1,3 @@
-use salvo::oapi::endpoint;
-
 use super::*;
 
 const AGENT_PROVISION_ALLOCATION_TTL_HOURS: i64 = 24;
@@ -182,11 +180,15 @@ fn allocation_mismatch() -> AppError {
     .with_internal_reason("agent_provision_allocation_mismatch")
 }
 
-#[endpoint(
-    operation_id = "ak.self.agent.command.provision",
-    summary = "Provision an agent",
-    tags("agents")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.agent.command.provision",
+        summary = "Provision an agent",
+        tags("agents")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.agent.command.provision.v1"))]
 pub(super) async fn provision_agent(
     aa: AuthArgs,
@@ -802,11 +804,15 @@ pub(super) async fn provision_agent(
 /// through the same anti-enumeration lookup; the PRINCIPAL is not one-time):
 ///
 /// - Bootstrap re-open (never-keyed agent): the derived runtime_state returns to
-#[endpoint(
-    operation_id = "ak.self.agent.read.list",
-    summary = "List agents",
-    tags("agents")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.agent.read.list",
+        summary = "List agents",
+        tags("agents")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.agent.read.list.v1"))]
 pub(super) async fn list_agents(
     aa: AuthArgs,
@@ -899,11 +905,15 @@ pub(super) async fn list_agents(
     })
 }
 
-#[endpoint(
-    operation_id = "ak.self.agent.resource.get",
-    summary = "Get one agent",
-    tags("agents")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.agent.resource.get",
+        summary = "Get one agent",
+        tags("agents")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.agent.resource.get.v1"))]
 pub(super) async fn get_agent(
     aa: AuthArgs,

@@ -34,7 +34,7 @@ use coland_contracts::admin::{
     AdminDeviceList, CapabilityGrantState, CapabilitySummary,
 };
 use coland_http::error::AppError;
-use salvo::oapi::extract::QueryParam;
+use salvo::extract::QueryParam;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 use util::query_param;
@@ -230,10 +230,7 @@ fn realm_membership_counts(
     counts
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.actors.query",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.actors.query", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.actors.query"))]
 pub(super) async fn admin_list_actors(
     admin: AdminAuth,
@@ -326,6 +323,7 @@ pub(super) async fn admin_list_actors(
         filters,
     })
 }
+}
 
 // ---------------------------------------------------------------------------
 // Audit
@@ -372,10 +370,7 @@ fn parse_time_bound(raw: &str, name: &str) -> Result<chrono::DateTime<chrono::Ut
         .map_err(|_| AppError::param_invalid(format!("{name} must be an RFC3339 timestamp")))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.audit.query",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.audit.query", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.audit.query"))]
 pub(super) async fn admin_query_audit(
     admin: AdminAuth,
@@ -484,6 +479,7 @@ pub(super) async fn admin_query_audit(
         filters,
     })
 }
+}
 
 // ---------------------------------------------------------------------------
 // Capabilities
@@ -513,10 +509,7 @@ fn capability_subject_matches(row: &CapabilitySummary, actor: &arkret_wire::Acto
         if subject == actor)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.capabilities.query",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.capabilities.query", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.capabilities.query"))]
 pub(super) async fn admin_list_capabilities(
     admin: AdminAuth,
@@ -633,6 +626,7 @@ pub(super) async fn admin_list_capabilities(
         filters,
     })
 }
+}
 
 // ---------------------------------------------------------------------------
 // Devices
@@ -651,10 +645,7 @@ fn admin_device_row(device: &coland_services::identity::DeviceIdentity) -> Admin
     }
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.devices.query",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.devices.query", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.devices.query"))]
 pub(super) async fn admin_list_devices(
     admin: AdminAuth,
@@ -721,6 +712,7 @@ pub(super) async fn admin_list_devices(
         has_more,
         filters,
     })
+}
 }
 
 #[cfg(test)]

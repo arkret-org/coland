@@ -28,7 +28,7 @@ use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::events::RealmMetadata as RealmMetaRecord;
 use coland_services::operation_semantics as kinds;
-use salvo::oapi::extract::{JsonBody, PathParam, QueryParam};
+use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,23 +40,21 @@ use super::{
 };
 use crate::state::{AppState, RealmDirectoryEntry};
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub(super) struct AdminCollectionOutcome {
     resource: String,
     data: Vec<Value>,
     items: Vec<Value>,
     #[serde(flatten)]
-    #[salvo(schema(value_type = serde_json::Value))]
+    #[cfg_attr(feature = "openapi", salvo(schema(value_type = serde_json::Value)))]
     resource_items: BTreeMap<String, Value>,
     total: usize,
     next_cursor: Option<String>,
     production_gap: String,
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.collection",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.collection", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.collection"))]
 pub(super) async fn admin_collection(
     admin: AdminAuth,
@@ -160,8 +158,10 @@ pub(super) async fn admin_collection(
         production_gap: "admin_authorization_and_durable_pagination".to_owned(),
     })
 }
+}
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub(super) struct AdminCreateRealmRequestBody {
     #[serde(default)]
     title: String,
@@ -170,17 +170,14 @@ pub(super) struct AdminCreateRealmRequestBody {
     #[serde(default)]
     discoverability: Option<String>,
     #[serde(default, rename = "default_join_rule")]
-    #[salvo(schema(value_type = serde_json::Value))]
+    #[cfg_attr(feature = "openapi", salvo(schema(value_type = serde_json::Value)))]
     default_join_rule: Option<JoinRule>,
     #[serde(default)]
     is_encrypted: bool,
     realm_class: String,
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.realm.create",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.realm.create", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.realm.create"))]
 pub(super) async fn admin_create_realm(
     admin: AdminAuth,
@@ -215,11 +212,9 @@ pub(super) async fn admin_create_realm(
         "Realm creation requires a caller-signed canonical ak.realm.create Event",
     ))
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.realm.get",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.realm.get", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.realm.get"))]
 pub(super) async fn admin_get_realm(
     realm_id: PathParam<String>,
@@ -228,6 +223,7 @@ pub(super) async fn admin_get_realm(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let realm_id = realm_id.into_inner();
     json_ok(admin_get_realm_item(state, &realm_id).await?)
+}
 }
 
 async fn admin_realm_items(state: &AppState) -> Vec<Value> {

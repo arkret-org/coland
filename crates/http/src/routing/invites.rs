@@ -45,9 +45,8 @@ use coland_services::events::{
 use coland_services::federation::{EnqueueFederationDeliveryCommand, FederationDeliveryRecord};
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use coland_storage::NewSourceAdmission;
+use salvo::extract::JsonBody;
 use salvo::http::HeaderValue;
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
@@ -142,7 +141,11 @@ fn invite_locator_owner(
         .ok_or_else(|| AppError::capability_denied("invite locator owner must be an Account"))
 }
 
-#[endpoint(summary = "Issue an invite locator", tags("invites"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(summary = "Issue an invite locator", tags("invites"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn issue_invite_locator(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -176,7 +179,11 @@ async fn issue_invite_locator(
     }
 }
 
-#[endpoint(summary = "Rotate an invite locator", tags("invites"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(summary = "Rotate an invite locator", tags("invites"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn rotate_invite_locator(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -211,7 +218,11 @@ async fn rotate_invite_locator(
     json_ok(locator_issue_outcome(&record, token)?)
 }
 
-#[endpoint(summary = "Revoke an invite locator", tags("invites"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(summary = "Revoke an invite locator", tags("invites"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn revoke_invite_locator(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -240,11 +251,15 @@ async fn revoke_invite_locator(
     })
 }
 
-#[endpoint(
-    operation_id = "ak.peer.invites.command.submit",
-    summary = "Submit a peer invite delivery",
-    tags("invites")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.peer.invites.command.submit",
+        summary = "Submit a peer invite delivery",
+        tags("invites")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.invites.command.submit.v1"))]
 async fn peer_invites_submit(
     depot: &mut Depot,
@@ -256,7 +271,7 @@ async fn peer_invites_submit(
         .parse_json::<InviteDeliveryRequestBody>()
         .await
         .map_err(|error| {
-            // openapi_routes.rs draws this line for every other route: a body
+            // route_dispatch.rs draws this line for every other route: a body
             // that parses as JSON but violates the declared schema is a
             // schema_violation, and only a body that never parsed is
             // json_invalid. Closed-schema violations remain schema errors.
@@ -395,11 +410,15 @@ pub(crate) async fn prepare_native_invite(
     ))
 }
 
-#[endpoint(
-    operation_id = "ak.self.invites.command.dispatch",
-    summary = "Dispatch a private invite delivery",
-    tags("invites")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.invites.command.dispatch",
+        summary = "Dispatch a private invite delivery",
+        tags("invites")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.invites.command.dispatch.v1"))]
 async fn self_invites_dispatch(
     aa: AuthArgs,
@@ -694,11 +713,15 @@ async fn enqueue_remote_invite_delivery(
 /// [`InviteDelivery::MAX_ENTRIES`]. The result is validated against the SDK
 /// cell contract before it is offered to the CAS write.
 
-#[endpoint(
-    operation_id = "ak.open.invite_locator.read.resolve",
-    summary = "Resolve an invite locator",
-    tags("invites")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.invite_locator.read.resolve",
+        summary = "Resolve an invite locator",
+        tags("invites")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.invite_locator.read.resolve.v1"))]
 async fn resolve_invite_locator(
     depot: &mut Depot,

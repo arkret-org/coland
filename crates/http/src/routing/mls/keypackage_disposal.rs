@@ -6,7 +6,8 @@ use arkret_wire::{
 
 use super::*;
 
-#[salvo::oapi::endpoint(operation_id="ak.self.keys.keypackages.read.disposal", request_body=serde_json::Value, tags("mls.rs"))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.self.keys.keypackages.read.disposal", request_body=serde_json::Value, tags("mls.rs")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn read(req: &mut Request, depot: &mut Depot) -> JsonResult<serde_json::Value> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let request = req

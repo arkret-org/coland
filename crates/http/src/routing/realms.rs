@@ -10,8 +10,7 @@ use arkret_models_collaboration::governance::realm_governance::{
 };
 use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, guarded_json_ok};
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::{PathParam, QueryParam};
+use salvo::extract::{PathParam, QueryParam};
 use salvo::prelude::*;
 
 use super::AuthArgs;
@@ -24,11 +23,15 @@ pub(crate) fn router() -> Router {
     Router::with_path("realms").push(Router::with_path("{realm_id}/links").get(list_realm_links))
 }
 
-#[endpoint(
-    operation_id = "ak.self.realm_link.read.list",
-    summary = "List typed cross-Realm links",
-    tags("realm_links")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.realm_link.read.list",
+        summary = "List typed cross-Realm links",
+        tags("realm_links")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.realm_link.read.list.v1"))]
 pub(crate) async fn list_realm_links(
     aa: AuthArgs,
@@ -87,11 +90,8 @@ pub(crate) async fn list_realm_links(
     guarded_json_ok(output, guard)
 }
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.realm_link.query.list",
-    summary = "List typed cross-Realm links for administration",
-    tags("admin", "realm_links")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.realm_link.query.list", summary = "List typed cross-Realm links for administration",
+    tags("admin", "realm_links")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.realm_link.query.list"))]
 pub(crate) async fn admin_list_realm_links(
     admin: super::admin::AdminAuth,
@@ -119,6 +119,7 @@ pub(crate) async fn admin_list_realm_links(
     let result = read_links(state, &realm, &subject, query.direction, allow.as_deref()).await?;
     let guard = link_guard(state, &session, result.clone(), allow).await?;
     guarded_json_ok(result, guard)
+}
 }
 
 fn realm_link_query(req: &Request) -> Result<RealmLinkListQuery, AppError> {

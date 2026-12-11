@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::json;
 
@@ -280,7 +280,11 @@ async fn verified_remote_device_projection(
     record.project_verified_row(account_id, device_id).ok()
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.keys.read.lookup", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.read.lookup", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.read.lookup.v1"))]
 async fn keys_query(
     aa: AuthArgs,
@@ -733,7 +737,11 @@ pub(crate) async fn current_device_projection_for_signer(
 /// the origin-signed `peer_device_key_view`, never the client-facing
 /// projection: the requesting Station is the party that verifies the
 /// attestation, and it is the one that prunes the row afterwards.
-#[salvo::oapi::endpoint(operation_id = "ak.peer.keys.read.lookup", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.keys.read.lookup", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.keys.read.lookup.v1"))]
 async fn peer_keys_query(
     depot: &mut Depot,
@@ -1012,10 +1020,7 @@ pub(crate) fn device_signature_kid_points_to_device_key(
             .is_ok_and(|controller| controller.as_str() == actor)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.gate.account.device_signing_keys.query",
-    tags("identity")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.gate.account.device_signing_keys.query", tags("identity")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.gate.account.device_signing_keys.query")
@@ -1084,6 +1089,7 @@ async fn device_signing_keys_query(
         principal_id,
         devices,
     })
+}
 }
 
 #[cfg(test)]

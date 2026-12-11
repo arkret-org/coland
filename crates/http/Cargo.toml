@@ -11,6 +11,20 @@ description = "Coland HTTP transport, middleware, routing, and OpenAPI surface."
 
 [features]
 default = []
+openapi = [
+    "salvo/oapi",
+    "dep:serde-saphyr",
+    "arkret-event-draft/openapi",
+    "arkret-models-collaboration/openapi",
+    "arkret-models-crypto/openapi",
+    "arkret-models-discovery/openapi",
+    "arkret-models-identity/openapi",
+    "arkret-models-integration/openapi",
+    "arkret-state/openapi",
+    "arkret-wire/openapi",
+    "arkret-deployment-contracts/openapi",
+    "coland-contracts/openapi",
+]
 # COT-06-002 / `service-http-binding.md` §2.1.2: the `/_arkret/_conformance/*`
 # harness is test-only observation / injection. `development_mode` already
 # decides whether it is mounted; this feature decides whether it is compiled at
@@ -33,25 +47,25 @@ arkret-canonical.workspace = true
 arkret-crypto = { workspace = true, features = ["account-data"] }
 arkret-egress-policy.workspace = true
 arkret-egress-reqwest.workspace = true
-arkret-event-draft = { workspace = true, features = ["openapi"] }
+arkret-event-draft.workspace = true
 arkret-hlc.workspace = true
 arkret-http-client.workspace = true
 arkret-identifiers.workspace = true
 arkret-identity.workspace = true
 arkret-keystore = { workspace = true, features = ["keystore-macos", "keystore-linux", "keystore-windows", "keystore-encrypted-file"] }
 arkret-mls.workspace = true
-arkret-models-collaboration = { workspace = true, features = ["openapi"] }
-arkret-models-crypto = { workspace = true, features = ["openapi"] }
-arkret-models-discovery = { workspace = true, features = ["openapi"] }
-arkret-models-identity = { workspace = true, features = ["openapi"] }
-arkret-models-integration = { workspace = true, features = ["openapi"] }
+arkret-models-collaboration.workspace = true
+arkret-models-crypto.workspace = true
+arkret-models-discovery.workspace = true
+arkret-models-identity.workspace = true
+arkret-models-integration.workspace = true
 arkret-policy.workspace = true
 arkret-rate-limit.workspace = true
 arkret-schema = { workspace = true }
 arkret-server.workspace = true
 arkret-signatures = { workspace = true, features = ["collaboration", "keypackages", "service-identity", "signer", "webvh"] }
-arkret-state = { workspace = true, features = ["openapi"] }
-arkret-wire = { workspace = true, features = ["openapi"] }
+arkret-state.workspace = true
+arkret-wire.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
 base64.workspace = true
@@ -62,19 +76,20 @@ ed25519-dalek.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 hmac.workspace = true
+inventory = "0.3"
 metrics.workspace = true
 metrics-exporter-prometheus = { workspace = true, default-features = false }
 multra.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, default-features = false, features = ["form", "json", "rustls"] }
-salvo = { workspace = true, default-features = false, features = ["cookie", "fix-http1-request-uri", "server", "server-handle", "oapi", "http1", "http2", "matched-path", "ring", "affix-state", "catch-panic", "cors", "rustls", "websocket"] }
+salvo = { workspace = true, default-features = false, features = ["cookie", "fix-http1-request-uri", "server", "server-handle", "http1", "http2", "matched-path", "ring", "affix-state", "catch-panic", "cors", "rustls", "websocket"] }
 serde = { workspace = true, features = ["derive"] }
-serde-saphyr.workspace = true
+serde-saphyr = { workspace = true, optional = true }
 serde_json.workspace = true
 sha2.workspace = true
-arkret-deployment-contracts = { workspace = true, features = ["openapi"] }
-coland-contracts = { workspace = true, features = ["openapi"] }
+arkret-deployment-contracts.workspace = true
+coland-contracts.workspace = true
 coland-domain.workspace = true
 coland-services.workspace = true
 coland-storage.workspace = true

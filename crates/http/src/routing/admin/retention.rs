@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::governance::{RetentionPolicyRecord, RetentionTombstoneRecord};
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,7 +20,8 @@ use super::audit::append_audit_log;
 use crate::routing::events::projection::retention_ttl_seconds_from_value;
 use crate::state::{AppState, EventNotification, EventNotificationKind};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ConfigureRetentionPolicyRequestBody {
     #[serde(default)]
     realm_id: Option<String>,
@@ -34,7 +35,8 @@ struct ConfigureRetentionPolicyRequestBody {
     retention_policy: Option<Value>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct SweepRetentionPolicyRequestBody {
     #[serde(default)]
     realm_id: Option<String>,
@@ -42,7 +44,8 @@ struct SweepRetentionPolicyRequestBody {
     now: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct RetentionPolicyOutcome {
     realm_id: String,
     ttl_seconds: i64,
@@ -50,7 +53,8 @@ struct RetentionPolicyOutcome {
     updated_at: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct RetentionTombstoneItem {
     event_id: String,
     realm_id: String,
@@ -63,7 +67,8 @@ struct RetentionTombstoneItem {
     physical_delete: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct RetentionSweepOutcome {
     realm_id: String,
     policy: RetentionPolicyOutcome,
@@ -79,10 +84,7 @@ pub(super) fn router() -> Router {
         .push(Router::with_path("sweep").post(sweep_retention_policy))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.retention.policy.configure",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.retention.policy.configure", tags("coland_admin")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.admin.retention.policy.configure")
@@ -124,11 +126,9 @@ async fn configure_retention_policy(
     .await;
     json_ok(policy_outcome(&record))
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.retention.sweep",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.retention.sweep", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.retention.sweep"))]
 async fn sweep_retention_policy(
     admin: AdminAuth,
@@ -230,6 +230,7 @@ async fn sweep_retention_policy(
         physical_delete_count: 0,
         tombstoned: created.iter().map(tombstone_item).collect(),
     })
+}
 }
 
 fn required_string(value: Option<&str>, field: &str) -> Result<String, AppError> {

@@ -309,7 +309,11 @@ pub(crate) async fn read_current_for_holder(
     Ok(outcome)
 }
 
-#[endpoint(operation_id = "ak.self.consent.read.current")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.consent.read.current")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn self_current(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -330,7 +334,11 @@ async fn self_current(
     json_ok(outcome)
 }
 
-#[endpoint(operation_id = "ak.peer.consent.read.current")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.consent.read.current")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_current(
     depot: &mut Depot,
     req: &mut Request,
@@ -633,7 +641,11 @@ pub(crate) async fn fresh_admission(
     Ok(outcome)
 }
 
-#[endpoint(operation_id = "ak.peer.call.invitation.read.admission")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.call.invitation.read.admission")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_admission(
     depot: &mut Depot,
     req: &mut Request,
@@ -881,7 +893,11 @@ async fn accept_local_invitation(
     super::events::sync::signal::accept_peer_signal(state, source, &request.envelope).await
 }
 
-#[endpoint(operation_id = "ak.self.call.invitation.command.send")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.call.invitation.command.send")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn self_send(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -918,7 +934,11 @@ async fn self_send(
     json_ok(deferred())
 }
 
-#[endpoint(operation_id = "ak.peer.call.invitation.command.relay")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.call.invitation.command.relay")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_relay(
     depot: &mut Depot,
     req: &mut Request,

@@ -2,7 +2,7 @@ use arkret_models_identity::{AuthenticatedServiceResolution, DidDocument};
 use arkret_wire::DidCoreId;
 use chrono::Utc;
 use coland_http::error::AppError;
-use salvo::oapi::extract::PathParam;
+use salvo::extract::PathParam;
 use salvo::prelude::*;
 
 use crate::AppResult;
@@ -19,7 +19,11 @@ pub(crate) fn service_id_and_did(
         .map_err(|e| AppError::internal(e.to_string()))?;
     Ok((core, commitment.did.clone()))
 }
-#[salvo::oapi::endpoint(operation_id = "ak.open.service.read.resolution", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.open.service.read.resolution", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn open_service_resolution(
     service_id: PathParam<String>,
     depot: &mut Depot,

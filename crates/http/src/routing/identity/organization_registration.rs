@@ -1,9 +1,12 @@
 use arkret_identifiers::DidCoreId;
 use arkret_models_identity::{
-    OrganizationRegistrationChallenge, OrganizationRegistrationChallengeRequestBody,
-    OrganizationRegistrationEnsureRequestBody, OrganizationRegistrationRefreshRequestBody,
+    OrganizationRegistrationChallenge, OrganizationRegistrationRefreshRequestBody,
     OrganizationRegistrationResponseBody, OrganizationRegistrationRevokeRequestBody,
     OrganizationRegistrationScope,
+};
+#[cfg(feature = "openapi")]
+use arkret_models_identity::{
+    OrganizationRegistrationChallengeRequestBody, OrganizationRegistrationEnsureRequestBody,
 };
 use arkret_signatures::Ed25519DetachedJwsSigner;
 use coland_http::error::AppError;
@@ -12,8 +15,7 @@ use coland_services::organization_registration::{
     OrganizationRegistrationError, OrganizationRegistrationErrorCode,
     OrganizationRegistrationReceiptSigner,
 };
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::{JsonBody, QueryParam};
+use salvo::extract::{JsonBody, QueryParam};
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -64,12 +66,13 @@ impl OrganizationRegistrationReceiptSigner for CurrentReceiptSigner {
     }
 }
 
-#[endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.root.identity.organization_registration.command.prepare",
     request_body = OrganizationRegistrationChallengeRequestBody,
     summary = "Prepare an external organization DID registration",
     tags("organization_registration")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn prepare(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -99,12 +102,13 @@ pub(crate) async fn prepare(
     json_ok(challenge)
 }
 
-#[endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.root.identity.organization_registration.command.ensure",
     request_body = OrganizationRegistrationEnsureRequestBody,
     summary = "Ensure an external organization DID registration",
     tags("organization_registration")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn ensure(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -122,11 +126,15 @@ pub(crate) async fn ensure(
     json_ok(outcome)
 }
 
-#[endpoint(
-    operation_id = "ak.root.identity.organization_registration.resource.get",
-    summary = "Get an external organization DID registration",
-    tags("organization_registration")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.root.identity.organization_registration.resource.get",
+        summary = "Get an external organization DID registration",
+        tags("organization_registration")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn get(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -155,11 +163,15 @@ pub(crate) async fn get(
     json_ok(outcome)
 }
 
-#[endpoint(
-    operation_id = "ak.root.identity.organization_registration.command.refresh",
-    summary = "Refresh an external organization DID registration",
-    tags("organization_registration")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.root.identity.organization_registration.command.refresh",
+        summary = "Refresh an external organization DID registration",
+        tags("organization_registration")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn refresh(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -178,11 +190,15 @@ pub(crate) async fn refresh(
     json_ok(outcome)
 }
 
-#[endpoint(
-    operation_id = "ak.root.identity.organization_registration.command.revoke",
-    summary = "Revoke an external organization DID registration",
-    tags("organization_registration")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.root.identity.organization_registration.command.revoke",
+        summary = "Revoke an external organization DID registration",
+        tags("organization_registration")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn revoke(
     aa: AuthArgs,
     depot: &mut Depot,

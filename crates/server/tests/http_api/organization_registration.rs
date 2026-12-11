@@ -47,44 +47,47 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     .await;
     let app = app_from_state(state);
 
-    let openapi: serde_json::Value =
-        TestClient::get("http://server/.well-known/arkret/openapi.json")
-            .send(&app)
-            .await
-            .take_json()
-            .await
-            .unwrap();
-    for (path, method, operation_id) in [
-        (
-            "/_arkret/root/identity/organization-registrations/prepare",
-            "post",
-            "ak.root.identity.organization_registration.command.prepare",
-        ),
-        (
-            "/_arkret/root/identity/organization-registrations/ensure",
-            "post",
-            "ak.root.identity.organization_registration.command.ensure",
-        ),
-        (
-            "/_arkret/root/identity/organization-registrations",
-            "get",
-            "ak.root.identity.organization_registration.resource.get",
-        ),
-        (
-            "/_arkret/root/identity/organization-registrations/refresh",
-            "post",
-            "ak.root.identity.organization_registration.command.refresh",
-        ),
-        (
-            "/_arkret/root/identity/organization-registrations/revoke",
-            "post",
-            "ak.root.identity.organization_registration.command.revoke",
-        ),
-    ] {
-        assert_eq!(
-            openapi["paths"][path][method]["operationId"],
-            serde_json::Value::String(operation_id.to_owned())
-        );
+    #[cfg(feature = "openapi")]
+    {
+        let openapi: serde_json::Value =
+            TestClient::get("http://server/.well-known/arkret/openapi.json")
+                .send(&app)
+                .await
+                .take_json()
+                .await
+                .unwrap();
+        for (path, method, operation_id) in [
+            (
+                "/_arkret/root/identity/organization-registrations/prepare",
+                "post",
+                "ak.root.identity.organization_registration.command.prepare.v1",
+            ),
+            (
+                "/_arkret/root/identity/organization-registrations/ensure",
+                "post",
+                "ak.root.identity.organization_registration.command.ensure.v1",
+            ),
+            (
+                "/_arkret/root/identity/organization-registrations",
+                "get",
+                "ak.root.identity.organization_registration.resource.get.v1",
+            ),
+            (
+                "/_arkret/root/identity/organization-registrations/refresh",
+                "post",
+                "ak.root.identity.organization_registration.command.refresh.v1",
+            ),
+            (
+                "/_arkret/root/identity/organization-registrations/revoke",
+                "post",
+                "ak.root.identity.organization_registration.command.revoke.v1",
+            ),
+        ] {
+            assert_eq!(
+                openapi["paths"][path][method]["operationId"],
+                serde_json::Value::String(operation_id.to_owned())
+            );
+        }
     }
 
     let mut unsupported_scope =

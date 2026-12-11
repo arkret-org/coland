@@ -20,7 +20,11 @@ use super::*;
 ///    for the grant's device, remove push registrations, and drop queued to-device messages. It
 ///    does NOT issue an AccountStatusRecord, emit `ak.device.revoke`, or mark the durable device
 ///    inventory record revoked; a later login restores a session for the same authorized device.
-#[salvo::oapi::endpoint(operation_id = "ak.gate.account.command.logout", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.gate.account.command.logout", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.gate.account.command.logout.v1"))]
 pub(super) async fn logout(
     aa: super::super::AuthArgs,

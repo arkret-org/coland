@@ -10,8 +10,7 @@ use arkret_wire::DidCoreId;
 use chrono::Utc;
 use coland_http::error::AppError;
 use coland_services::governance::OrganizationRecord;
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +18,8 @@ use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 use crate::{JsonResult, json_ok};
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct UpsertOrganizationRequestBody {
     organization_id: DidCoreId,
     #[serde(default)]
@@ -34,7 +34,8 @@ struct UpsertOrganizationRequestBody {
     member_count: Option<usize>,
 }
 
-#[derive(Clone, Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub(crate) struct OrganizationView {
     organization_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,7 +57,8 @@ pub(crate) struct OrganizationView {
     updated_at: String,
 }
 
-#[derive(Clone, Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct OrganizationListOutcome {
     organizations: Vec<OrganizationView>,
     total: usize,
@@ -89,11 +91,8 @@ pub(crate) async fn refresh_organization_projection(
     Ok(())
 }
 
-#[endpoint(
-    operation_id = "org.arkret.coland.organization.query.list",
-    summary = "List organizations",
-    tags("organizations")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.organization.query.list", summary = "List organizations",
+    tags("organizations")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.organization.query.list"))]
 async fn list_organizations(
     aa: AuthArgs,
@@ -118,12 +117,10 @@ async fn list_organizations(
         total,
     })
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.organization.command.upsert",
-    summary = "Create or update an organization",
-    tags("organizations")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.organization.command.upsert", summary = "Create or update an organization",
+    tags("organizations")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.organization.command.upsert"))]
 async fn upsert_organization(
     aa: AuthArgs,
@@ -172,6 +169,7 @@ async fn upsert_organization(
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     json_ok(organization_record_view(state, &record))
+}
 }
 
 /// Resolve organization consent at its signed historical DID state before the

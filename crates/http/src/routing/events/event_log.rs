@@ -35,8 +35,8 @@ use coland_http::error::{AppError, ErrorCode};
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::events::AcceptedEvent;
 use coland_services::identity::SessionIdentityState as SessionRecord;
+use salvo::extract::PathParam;
 use salvo::http::StatusCode;
-use salvo::oapi::extract::PathParam;
 use salvo::prelude::*;
 use serde_json::Value;
 #[cfg(test)]

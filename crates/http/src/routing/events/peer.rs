@@ -192,7 +192,11 @@ fn internal_channel_request_is_authentic(
     true
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.peer.account_status.command.submit", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.account_status.command.submit", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_account_status_submit(
     depot: &mut Depot,
     req: &mut Request,
@@ -579,7 +583,11 @@ fn account_status_idempotency_is_pending(record: &coland_services::jobs::Idempot
             == Some(ACCOUNT_STATUS_IDEMPOTENCY_RESERVED_STATE)
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.peer.account_status.read.resolve", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.account_status.read.resolve", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn peer_account_status_resolve(
     depot: &mut Depot,
     req: &mut Request,
@@ -1052,7 +1060,11 @@ async fn validate_account_status_publication(
     Ok(())
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.peer.signal.command.relay", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.signal.command.relay", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.signal.command.relay.v1"))]
 async fn peer_signal_relay(
     depot: &mut Depot,
@@ -1168,7 +1180,11 @@ mod peer_event_submission_parse_tests {
     }
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.peer.events.command.submit", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.events.command.submit", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.events.command.submit.v1"))]
 async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let state = depot.get_typed::<AppState>().expect("state injected");

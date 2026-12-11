@@ -15,8 +15,7 @@ use arkret_models_identity::account::{
 };
 use coland_http::error::AppError;
 use coland_services::identity::{AccountDataState, FindAgentControllerQuery, IdentityService};
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::PathParam;
+use salvo::extract::PathParam;
 use salvo::prelude::*;
 use serde_json::Value;
 
@@ -408,11 +407,15 @@ pub(crate) async fn submit_account_data(
     Err(account_data_cas_conflict(key, current.as_ref()))
 }
 
-#[endpoint(
-    operation_id = "ak.self.account_data.resource.get",
-    summary = "Get an account-data entry",
-    tags("account_data")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.account_data.resource.get",
+        summary = "Get an account-data entry",
+        tags("account_data")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.account_data.resource.get.v1"))]
 async fn get_account_data(
     aa: AuthArgs,
@@ -458,11 +461,15 @@ async fn get_account_data(
     }
 }
 
-#[endpoint(
-    operation_id = "ak.self.account_data.read.list",
-    summary = "List account-data entries",
-    tags("account_data")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.account_data.read.list",
+        summary = "List account-data entries",
+        tags("account_data")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.account_data.read.list.v1"))]
 async fn list_account_data(
     aa: AuthArgs,

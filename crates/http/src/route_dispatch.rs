@@ -1,14 +1,87 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::Arc;
 
+use anyhow::bail;
 use salvo::http::Method;
 use salvo::prelude::*;
-use serde_json::Value;
+use salvo::routing::FilterInfo;
 
 use crate::util::render_error;
 
-#[derive(Clone)]
-pub struct ArkretOpenApiDoc(pub Value);
+/// Walk the live salvo router and collect every registered `path -> methods`
+/// pair. This is the single source of truth for the 404/405 known-route table
+/// and is independent of OpenAPI generation.
+pub(crate) type RegisteredRoutes = BTreeMap<String, BTreeSet<String>>;
+
+pub(crate) fn collect_registered_routes(router: &Router) -> anyhow::Result<RegisteredRoutes> {
+    fn walk(
+        router: &Router,
+        parent_path: &str,
+        parent_method: Option<&str>,
+        routes: &mut RegisteredRoutes,
+    ) -> anyhow::Result<()> {
+        let mut path = parent_path.to_owned();
+        let mut method = parent_method.map(str::to_owned);
+        for filter in router.filters() {
+            match filter.info() {
+                FilterInfo::Path(fragment) => path = join_route_path(&path, &fragment),
+                FilterInfo::Method(candidate) => {
+                    let candidate = candidate.as_str().to_ascii_lowercase();
+                    if candidate == "options" {
+                        return Ok(());
+                    }
+                    if let Some(existing) = &method
+                        && existing != &candidate
+                    {
+                        bail!(
+                            "route `{path}` has conflicting method filters `{existing}` and `{candidate}`"
+                        );
+                    }
+                    method = Some(candidate);
+                }
+                FilterInfo::Scheme(_)
+                | FilterInfo::Host(_)
+                | FilterInfo::Port(_)
+                | FilterInfo::Other(_) => {}
+            }
+        }
+
+        if router.goal.is_some()
+            && let Some(method) = &method
+            && !path.contains("{**")
+        {
+            routes
+                .entry(path.clone())
+                .or_default()
+                .insert(method.clone());
+        }
+        for child in router.routers() {
+            walk(child, &path, method.as_deref(), routes)?;
+        }
+        Ok(())
+    }
+
+    let mut routes = RegisteredRoutes::new();
+    walk(router, "", None, &mut routes)?;
+    Ok(routes)
+}
+
+fn join_route_path(parent: &str, fragment: &str) -> String {
+    let parent = parent.trim_matches('/');
+    let fragment = fragment.trim_matches('/');
+    match (parent.is_empty(), fragment.is_empty()) {
+        (true, true) => "/".to_owned(),
+        (true, false) => format!("/{fragment}"),
+        (false, true) => format!("/{parent}"),
+        (false, false) => format!("/{parent}/{fragment}"),
+    }
+}
+
+/// Return the path/method registry from the state-independent production
+/// router, including transport-specialized endpoints without OpenAPI metadata.
+pub fn product_registered_routes() -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
+    collect_registered_routes(&crate::routing::application_surface_router(true))
+}
 
 /// Catch-all handler under `/_arkret/*` (and the deployment-local
 /// `/_coland/*` operator + product namespace, which carries its own
@@ -20,12 +93,15 @@ pub struct ArkretOpenApiDoc(pub Value);
 ///   an `Allow` header listing supported methods.
 ///
 /// Salvo's own 405 logic doesn't populate `Allow`, so we do the
-/// disambiguation here using the registered OpenAPI route table (see
-/// [`KNOWN_ROUTES`] / [`allow_methods_for_path`]).
+/// disambiguation using [`KnownRoutes`] for this service instance.
 #[handler]
-pub async fn api_not_found(req: &mut Request, res: &mut Response) {
+pub async fn api_not_found(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let path = req.uri().path();
-    if let Some(methods) = allow_methods_for_path(path) {
+    if let Some(methods) = depot
+        .get_typed::<KnownRoutes>()
+        .ok()
+        .and_then(|routes| routes.allow_methods_for_path(path))
+    {
         let allow = methods
             .iter()
             .map(|m| m.as_str())
@@ -51,49 +127,28 @@ pub async fn api_not_found(req: &mut Request, res: &mut Response) {
     );
 }
 
-/// Map of registered route patterns → supported HTTP methods. Populated
-/// once at startup from a direct walk of the live salvo router (see
-/// [`cached_arkret_openapi_doc`] / `collect_registered_routes`) so that
-/// [`api_not_found`] can decide whether to return 404
-/// (`unrecognized_endpoint`) or 405 (`method_not_allowed` + `Allow` header)
-/// for a given request path. This is deliberately independent of the
-/// generated OpenAPI document, so 404/405 correctness never depends on
-/// `#[endpoint]` annotation coverage.
-///
-/// Keys are route patterns with `{param}` segments, e.g.
-/// `/_coland/self/spaces/{space_id}`. Pattern→URI matching is segment-based
-/// (see [`pattern_matches_path`]) so concrete URIs like
-/// `/_coland/self/spaces/ak:space:abc` resolve back to their declaring
-/// pattern without any regex compilation.
-static KNOWN_ROUTES: OnceLock<Vec<(String, Vec<Method>)>> = OnceLock::new();
+/// Path/method patterns from one live application router, never from the
+/// documentation. Each mounted service gets its own independent table so the
+/// development harness cannot affect a different service in the same process.
+#[derive(Clone)]
+pub(crate) struct KnownRoutes(Arc<Vec<(String, Vec<Method>)>>);
 
-pub fn populate_known_routes(registered_routes: &BTreeMap<String, BTreeSet<String>>) {
-    let _ = KNOWN_ROUTES.get_or_init(|| {
-        let mut out: Vec<(String, Vec<Method>)> = Vec::new();
-        for (path, methods) in registered_routes {
-            // The protocol surface (`/_arkret/...`, trust segments
-            // self/gate/root/find/peer/open/edge) is spec-mandated to return
-            // the canonical error envelope; the deployment-local
-            // `/_coland/...` operator + product namespace carries its own
-            // catch-all, so it participates in 404/405 disambiguation too —
-            // otherwise the two mounts would answer wrong-method requests
-            // differently. Other prefixes (`/health`, `/.well-known/...`) are
-            // out of scope for the `unrecognized_endpoint` /
-            // `method_not_allowed` contract.
-            if !(path.starts_with("/_arkret/") || path.starts_with("/_coland/")) {
-                continue;
-            }
-            let methods: Vec<Method> = methods
+impl KnownRoutes {
+    pub(crate) fn from_registered(registered_routes: &RegisteredRoutes) -> Self {
+        Self(Arc::new(
+            registered_routes
                 .iter()
-                .filter_map(|method| method_name_to_method(method))
-                .collect();
-            if methods.is_empty() {
-                continue;
-            }
-            out.push((path.clone(), methods));
-        }
-        out
-    });
+                .filter(|(path, _)| path.starts_with("/_arkret/") || path.starts_with("/_coland/"))
+                .filter_map(|(path, methods)| {
+                    let methods: Vec<_> = methods
+                        .iter()
+                        .filter_map(|method| method_name_to_method(method))
+                        .collect();
+                    (!methods.is_empty()).then(|| (path.clone(), methods))
+                })
+                .collect(),
+        ))
+    }
 }
 
 fn method_name_to_method(method: &str) -> Option<Method> {
@@ -116,42 +171,45 @@ fn method_name_to_method(method: &str) -> Option<Method> {
 /// by any registered pattern that matches it. Returns `None` when the
 /// path doesn't correspond to a known route (→ caller emits 404), or
 /// `Some(methods)` otherwise (→ caller emits 405 with `Allow`).
-fn allow_methods_for_path(path: &str) -> Option<Vec<Method>> {
-    let routes = KNOWN_ROUTES.get()?;
-    // `http::Method` doesn't implement `Ord`, so we collect into a `Vec`
-    // and de-duplicate by string identity. The ordering used for the
-    // emitted `Allow` header is the canonical CRUD order
-    // (`METHOD_HEADER_ORDER`) so two distinct route patterns that
-    // contribute the same method set yield a stable, comparable header.
-    let mut all: Vec<Method> = Vec::new();
-    let mut matched = false;
-    for (pattern, methods) in routes {
-        if pattern_matches_path(pattern, path) {
-            matched = true;
-            for m in methods {
-                if !all.iter().any(|existing| existing == m) {
-                    all.push(m.clone());
+impl KnownRoutes {
+    fn allow_methods_for_path(&self, path: &str) -> Option<Vec<Method>> {
+        let routes = self.0.iter();
+        // `http::Method` doesn't implement `Ord`, so we collect into a `Vec`
+        // and de-duplicate by string identity. The ordering used for the
+        // emitted `Allow` header is the canonical CRUD order
+        // (`METHOD_HEADER_ORDER`) so two distinct route patterns that
+        // contribute the same method set yield a stable, comparable header.
+        let mut all: Vec<Method> = Vec::new();
+        let mut matched = false;
+        for (pattern, methods) in routes {
+            if pattern_matches_path(pattern, path) {
+                matched = true;
+                for m in methods {
+                    if !all.iter().any(|existing| existing == m) {
+                        all.push(m.clone());
+                    }
                 }
             }
         }
-    }
-    if !matched {
-        return None;
-    }
-    let mut sorted: Vec<Method> = Vec::with_capacity(all.len());
-    for canonical in METHOD_HEADER_ORDER {
-        if let Some(idx) = all.iter().position(|m| m == canonical) {
-            sorted.push(all.remove(idx));
+        if !matched {
+            return None;
         }
+        let mut sorted: Vec<Method> = Vec::with_capacity(all.len());
+        for canonical in METHOD_HEADER_ORDER {
+            if let Some(idx) = all.iter().position(|m| m == canonical) {
+                sorted.push(all.remove(idx));
+            }
+        }
+        // Append anything left over (shouldn't happen — protocol is bounded
+        // to the canonical set) so we never silently drop methods.
+        sorted.extend(all);
+        Some(sorted)
     }
-    // Append anything left over (shouldn't happen — protocol is bounded
-    // to the canonical set) so we never silently drop methods.
-    sorted.extend(all);
-    Some(sorted)
-}
 
-pub(crate) fn is_registered_route(method: &Method, path: &str) -> bool {
-    allow_methods_for_path(path).is_some_and(|methods| methods.iter().any(|item| item == method))
+    pub(crate) fn is_registered(&self, method: &Method, path: &str) -> bool {
+        self.allow_methods_for_path(path)
+            .is_some_and(|methods| methods.iter().any(|item| item == method))
+    }
 }
 
 /// Canonical order for the `Allow` response header. Matches the order
@@ -167,7 +225,7 @@ const METHOD_HEADER_ORDER: &[Method] = &[
     Method::OPTIONS,
 ];
 
-/// Segment-based match between an OpenAPI pattern (which may contain
+/// Segment-based match between a router path pattern (which may contain
 /// `{param}` placeholders) and a concrete request path. Both must have
 /// the same segment count; literal segments must compare byte-equal and
 /// `{...}` segments accept any non-empty single segment.

@@ -25,8 +25,8 @@ use coland_services::identity::{
     DidDocumentState as WebvhDocumentRecord, DidLogCommitResult as WebvhLogCommitOutcome,
     DidLogEvent as WebvhLogRecord,
 };
+use salvo::extract::JsonBody;
 use salvo::http::{StatusCode, header};
-use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 

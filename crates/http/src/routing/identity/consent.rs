@@ -6,7 +6,7 @@
 use arkret_models_collaboration::consent_operations::{
     ConsentPage, ConsentRequestRequestBody, ConsentRequestResponseBody,
 };
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 
 use super::AuthArgs;

@@ -1,8 +1,12 @@
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 
 use super::*;
 
-#[salvo::oapi::endpoint(operation_id = "ak.find.directory.read.search_realms", tags("spaces"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.find.directory.read.search_realms", tags("spaces"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.find.directory.read.search_realms.v1"))]
 pub(super) async fn search_realms(
     body: JsonBody<DirectorySearchRealmsRequestBody>,
@@ -62,7 +66,11 @@ pub(super) async fn search_realms(
     json_ok(outcome)
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.find.directory.read.resolve_realm", tags("spaces"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.find.directory.read.resolve_realm", tags("spaces"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.find.directory.read.resolve_realm.v1"))]
 pub(super) async fn resolve_realm(
     body: JsonBody<DirectoryResolveRealmRequestBody>,

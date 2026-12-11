@@ -26,7 +26,7 @@ use coland_contracts::admin::handles::{
     AdminHandleRevokeBody, AdminHandleView,
 };
 use coland_http::error::AppError;
-use salvo::oapi::extract::{JsonBody, PathParam, QueryParam};
+use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
@@ -125,10 +125,7 @@ async fn handle_record_by_id(
         .ok_or_else(|| AppError::not_found("handle not found"))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.handles.list",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.handles.list", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.handles.list"))]
 async fn list_handles(
     admin: AdminAuth,
@@ -176,11 +173,9 @@ async fn list_handles(
         next_cursor,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.handles.get",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.handles.get", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.handles.get"))]
 async fn get_handle(
     admin: AdminAuth,
@@ -192,11 +187,9 @@ async fn get_handle(
     let _ = require_admin_principal(state, session)?;
     json_ok(handle_record_by_id(state, &handle_id.into_inner()).await?)
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.handles.audit",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.handles.audit", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.handles.audit"))]
 async fn get_handle_audit(
     admin: AdminAuth,
@@ -226,6 +219,7 @@ async fn get_handle_audit(
         total,
         next_cursor: None,
     })
+}
 }
 
 /// True when an audit entry references the handle by its localpart id or by
@@ -278,10 +272,7 @@ fn audit_entry_to_handle_event(entry: Value) -> AdminHandleAuditEvent {
     }
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.handles.revoke",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.handles.revoke", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.handles.revoke"))]
 async fn revoke_handle(
     admin: AdminAuth,
@@ -335,11 +326,9 @@ async fn revoke_handle(
     revoked.status = Some("revoked".to_owned());
     json_ok(revoked)
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.handles.reassign",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.handles.reassign", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.handles.reassign"))]
 async fn reassign_handle(
     admin: AdminAuth,
@@ -419,6 +408,7 @@ async fn reassign_handle(
     reassigned.last_reassignment_at = Some(arkret_canonical::format_timestamp_canonical(now));
     reassigned.status = Some("active".to_owned());
     json_ok(reassigned)
+}
 }
 
 #[cfg(test)]

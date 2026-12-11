@@ -437,15 +437,19 @@ operator/product surfaces live under `/_coland/...`. Highlights:
 
 - `GET  /health` — liveness + DB / persistence probe (used as the Docker healthcheck)
 - `GET  /readyz` — readiness probe for DB, boot migrations, introspection bearer config, and external webvh boot probe state
-- `GET  /.well-known/arkret/openapi.json` and `.../openapi.yaml` — the
-  generated OpenAPI 3.1 document from coland's Salvo route wiring
+- `GET  /.well-known/arkret/openapi.json` and `.../openapi.yaml`: optional
+  documentation generated from mounted Salvo routes and Rust DTOs
+  (`cargo run -p coland --features openapi`). Default builds return 404 for
+  both and do not advertise them from `GET /.well-known/arkret`.
 - `GET  /.well-known/mimi-protocol-directory`
 - `POST /_arkret/self/events`, `GET /_arkret/self/events/describe`, …
 - `GET /_arkret/sync`, `GET /_arkret/root/identity/*`, `GET /_arkret/find/directory/*`
 - `POST /_coland/gate/auth/dev-login` (development_mode only)
 
-A complete list lives in the OpenAPI document above; `/_coland/admin/{resource}`
-and `/_coland/gate/auth/dev-login` are gated behind `COLAND_DEVELOPMENT_MODE=true`.
+Use `/_arkret/describe` for protocol capability discovery in either build.
+Optional OpenAPI documents the implementation, not the normative Arkret
+binding or JSON Schema. `/_coland/admin/{resource}` and
+`/_coland/gate/auth/dev-login` are gated behind `COLAND_DEVELOPMENT_MODE=true`.
 
 ## Development
 
@@ -467,10 +471,11 @@ just check
 just test
 ```
 
-The OpenAPI tests in `crates/server/tests/http_api/openapi.rs`
-(`served_openapi_is_generated_from_the_router`,
-`artifact_only_path_is_not_treated_as_a_registered_route`) lock the served
-operation-id surface to the live router; `crates/server/tests/http_api/` covers protocol behaviors.
+Run `cargo test --locked -p coland --test http_api openapi::` to verify default
+documentation absence, route dispatch, and typed extraction. Repeat with
+`--features openapi` to check the optional documents and component references.
+The Windows startup regression verifies a default binary; use `-OpenApi`
+to verify an explicitly enabled binary.
 
 ## Status & roadmap
 

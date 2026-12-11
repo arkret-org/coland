@@ -1,5 +1,4 @@
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
-use salvo::oapi::endpoint;
 
 use super::*;
 
@@ -35,11 +34,15 @@ fn validate_contact_request_key(req: &Request, body_key: &str) -> Result<(), App
     Ok(())
 }
 
-#[endpoint(
-    operation_id = "ak.self.contact.command.request",
-    summary = "Prepare or commit a holder-signed Contact request",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.contact.command.request",
+        summary = "Prepare or commit a holder-signed Contact request",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.contact.command.request.v1"))]
 pub(crate) async fn contact_request(
     aa: AuthArgs,
@@ -58,11 +61,15 @@ pub(crate) async fn contact_request(
     Box::pin(contact_write::request(state, &session, body)).await
 }
 
-#[endpoint(
-    operation_id = "ak.self.contact.command.respond",
-    summary = "Prepare or commit a normal Contact acceptance",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.contact.command.respond",
+        summary = "Prepare or commit a normal Contact acceptance",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.contact.command.respond.v1"))]
 pub(crate) async fn contact_respond(
     aa: AuthArgs,
@@ -81,11 +88,15 @@ pub(crate) async fn contact_respond(
     Box::pin(contact_write::respond(state, &session, body)).await
 }
 
-#[endpoint(
-    operation_id = "ak.self.contact.command.reject",
-    summary = "Prepare or commit a terminal Contact request rejection",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.contact.command.reject",
+        summary = "Prepare or commit a terminal Contact request rejection",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.contact.command.reject.v1"))]
 pub(crate) async fn contact_reject(
     aa: AuthArgs,
@@ -104,11 +115,15 @@ pub(crate) async fn contact_reject(
     Box::pin(contact_write::reject(state, &session, body)).await
 }
 
-#[endpoint(
-    operation_id = "ak.self.contact.command.scope_update",
-    summary = "Prepare or commit a directional Contact scope replacement",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.contact.command.scope_update",
+        summary = "Prepare or commit a directional Contact scope replacement",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.contact.command.scope_update.v1"))]
 pub(crate) async fn contact_scope_update(
     aa: AuthArgs,
@@ -127,11 +142,15 @@ pub(crate) async fn contact_scope_update(
     Box::pin(contact_write::scope_update(state, &session, body)).await
 }
 
-#[endpoint(
-    operation_id = "ak.self.contact.command.tombstone",
-    summary = "Prepare or commit a terminal Contact tombstone",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.contact.command.tombstone",
+        summary = "Prepare or commit a terminal Contact tombstone",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.contact.command.tombstone.v1"))]
 pub(crate) async fn contact_tombstone(
     aa: AuthArgs,
@@ -150,11 +169,15 @@ pub(crate) async fn contact_tombstone(
     Box::pin(contact_write::tombstone(state, &session, body)).await
 }
 
-#[endpoint(
-    operation_id = "ak.self.invite_receive_policy.resource.get",
-    summary = "Get the invite receive policy",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.invite_receive_policy.resource.get",
+        summary = "Get the invite receive policy",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.invite_receive_policy.resource.get.v1"))]
 pub(crate) async fn get_invite_receive_policy(
     aa: AuthArgs,
@@ -199,11 +222,15 @@ pub(crate) async fn get_invite_receive_policy(
     json_ok(policy)
 }
 
-#[endpoint(
-    operation_id = "ak.self.invite_receive_policy.resource.replace",
-    summary = "Replace the invite receive policy",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.invite_receive_policy.resource.replace",
+        summary = "Replace the invite receive policy",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
     fields(op = "ak.self.invite_receive_policy.resource.replace.v1")
@@ -247,11 +274,15 @@ pub(crate) async fn set_invite_receive_policy(
     json_ok(policy)
 }
 
-#[endpoint(
-    operation_id = "ak.self.contact.read.list",
-    summary = "List contacts",
-    tags("contacts")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.contact.read.list",
+        summary = "List contacts",
+        tags("contacts")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.contact.read.list.v1"))]
 pub(crate) async fn list_contacts(
     aa: AuthArgs,

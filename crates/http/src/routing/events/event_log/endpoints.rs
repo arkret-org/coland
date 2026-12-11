@@ -17,7 +17,11 @@ pub(in crate::routing::events) fn router() -> Router {
         .push(Router::with_path("committed-events/{event_id}").get(get_committed_event))
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.committed_event.resource.get", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.committed_event.resource.get", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.committed_event.resource.get.v1"))]
 async fn get_committed_event(
     aa: AuthArgs,
@@ -204,7 +208,11 @@ async fn principal_control_or_scoped_event(
     }))
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.events.read.delivery_status", tags("events"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.events.read.delivery_status", tags("events"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.events.read.delivery_status.v1"))]
 async fn event_delivery_status(
     aa: AuthArgs,

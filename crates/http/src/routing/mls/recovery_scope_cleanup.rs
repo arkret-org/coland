@@ -242,7 +242,8 @@ impl OriginSigner {
     }
 }
 
-#[salvo::oapi::endpoint(operation_id="ak.self.mls.command.reconcile_recovery_scope",request_body=RequestBody,tags("mls.rs"))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.self.mls.command.reconcile_recovery_scope",request_body=RequestBody,tags("mls.rs")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn reconcile(
     aa: AuthArgs,
     depot: &mut Depot,
@@ -381,7 +382,8 @@ pub(super) async fn reconcile(
     }
 }
 
-#[salvo::oapi::endpoint(operation_id="ak.peer.mls.command.reconcile_recovery_scope",request_body=Source,tags("mls.rs"))]
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(operation_id="ak.peer.mls.command.reconcile_recovery_scope",request_body=Source,tags("mls.rs")))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn reconcile_peer(
     depot: &mut Depot,
     req: &mut Request,

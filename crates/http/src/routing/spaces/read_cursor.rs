@@ -12,8 +12,7 @@ use arkret_models_collaboration::objects::read_receipts::{
 use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event, ReadCursorScope, ReadScopeKind};
 use coland_http::error::AppError;
 use coland_storage::{ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal};
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::QueryParam;
+use salvo::extract::QueryParam;
 use salvo::prelude::*;
 
 use super::AuthArgs;
@@ -195,11 +194,15 @@ fn validate_caller_signed_read_cursor(
     Ok(cursor)
 }
 
-#[endpoint(
-    operation_id = "ak.self.read_cursor.read.list",
-    summary = "List read cursors",
-    tags("read_cursor")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.read_cursor.read.list",
+        summary = "List read cursors",
+        tags("read_cursor")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.read_cursor.read.list.v1"))]
 pub(super) async fn get_read_cursors(
     aa: AuthArgs,

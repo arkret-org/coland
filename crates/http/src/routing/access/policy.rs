@@ -18,7 +18,7 @@ use arkret_identifiers::{Did, DidCoreId, RealmId, project_did_to_core_id};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::governance::PolicyDocumentRecord;
-use salvo::oapi::extract::{JsonBody, PathParam, QueryParam};
+use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
 
 use super::{now, validate_canonical_json_value};
@@ -46,10 +46,7 @@ pub(super) fn product_router() -> Router {
         )
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.policy_document.query.list",
-    tags("access")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.policy_document.query.list", tags("access")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.policy_document.query.list"))]
 async fn list_policy_documents(
     aa: AuthArgs,
@@ -84,11 +81,9 @@ async fn list_policy_documents(
         next_cursor: None,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.policy_document.resource.get",
-    tags("access")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.policy_document.resource.get", tags("access")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.policy_document.resource.get")
@@ -112,11 +107,9 @@ async fn get_policy_document(
         .map(|policy| policy_document_to_response(&policy).and_then(json_ok))
         .unwrap_or_else(|| Err(AppError::not_found("policy not found")))
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.policy_document.command.upsert",
-    tags("access")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.policy_document.command.upsert", tags("access")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.policy_document.command.upsert")
@@ -192,11 +185,9 @@ async fn upsert_policy_document(
         .map_err(|error| AppError::internal(error.to_string()))?;
     json_ok(policy_document_to_response(&record)?)
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.policy_document.resource.delete",
-    tags("access")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.policy_document.resource.delete", tags("access")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.policy_document.resource.delete")
@@ -224,6 +215,7 @@ async fn delete_policy_document(
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     json_ok(AcknowledgementResponseBody { ok: true })
+}
 }
 
 /// Decode a stored local policy document into its public response shape.

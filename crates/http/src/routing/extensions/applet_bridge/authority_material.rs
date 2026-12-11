@@ -4,15 +4,19 @@ use arkret_models_collaboration::applet_installation_authority::{
 };
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 
 use crate::state::AppState;
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.applet.authority.read.material",
-    tags("extensions")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.applet.authority.read.material",
+        tags("extensions")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn read(
     body: JsonBody<AppletAuthorityMaterialRequestBody>,
     depot: &mut Depot,

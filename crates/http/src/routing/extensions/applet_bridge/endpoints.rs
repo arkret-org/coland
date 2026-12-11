@@ -19,8 +19,8 @@ use arkret_models_integration::{
 use arkret_wire::{AppletRevokeMode, CommittedEventRef, EventId, EventKind, ProtocolOperationId};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
+use salvo::extract::JsonBody;
 use salvo::http::StatusCode;
-use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
@@ -96,7 +96,11 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
         )
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.edge.applet.read.ping", tags("extensions"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.edge.applet.read.ping", tags("extensions"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.edge.applet.read.ping.v1"))]
 async fn protocol_ping_endpoint(depot: &mut Depot) -> JsonResult<AppletPingResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -113,7 +117,11 @@ async fn protocol_ping_endpoint(depot: &mut Depot) -> JsonResult<AppletPingRespo
     })
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.edge.applet.read.describe", tags("extensions"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.edge.applet.read.describe", tags("extensions"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.edge.applet.read.describe.v1"))]
 async fn protocol_describe_endpoint(depot: &mut Depot) -> JsonResult<ServiceDescribe> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -122,10 +130,14 @@ async fn protocol_describe_endpoint(depot: &mut Depot) -> JsonResult<ServiceDesc
     ))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.applet.install.command.prepare",
-    tags("extensions")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.applet.install.command.prepare",
+        tags("extensions")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.applet.install.command.prepare.v1"))]
 async fn install_preview_endpoint(
     aa: AuthArgs,
@@ -180,7 +192,11 @@ async fn install_preview_endpoint(
     json_ok(AppletInstallPreviewResponseBody { plan })
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.applet.command.install", tags("extensions"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.applet.command.install", tags("extensions"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.applet.command.install.v1"))]
 async fn install_endpoint(
     aa: AuthArgs,
@@ -398,10 +414,14 @@ pub(super) fn verified_preview_record(
     Ok(stored_request)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.applet.revoke.command.preview",
-    tags("extensions")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.applet.revoke.command.preview",
+        tags("extensions")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.applet.revoke.command.preview.v1"))]
 async fn revoke_preview_endpoint(
     aa: AuthArgs,
@@ -426,7 +446,11 @@ async fn revoke_preview_endpoint(
     json_ok(build_revoke_plan(state, &record, &preview).await?)
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.applet.command.revoke", tags("extensions"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.applet.command.revoke", tags("extensions"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.applet.command.revoke.v1"))]
 async fn revoke_install_endpoint(
     aa: AuthArgs,
@@ -1558,10 +1582,14 @@ fn revoke_outcome_ready_for_local_effect(outcome: &AppletRevokeResponseBody) -> 
     local_fence_pending
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.edge.applet.command.transaction",
-    tags("extensions")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.edge.applet.command.transaction",
+        tags("extensions")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.edge.applet.command.transaction.v1"))]
 async fn transaction_endpoint(
     body: JsonBody<AppletTransactionRequestBody>,

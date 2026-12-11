@@ -1,5 +1,3 @@
-use salvo::oapi::endpoint;
-
 use super::*;
 
 pub(super) fn participation_scope_kind(scope: &ParticipationScope) -> &'static str {
@@ -17,11 +15,15 @@ pub(super) fn agent_participation_failed_precondition(reason: &'static str) -> A
     crate::app_error!(FailedPrecondition, reason).with_rejection_code(reason)
 }
 
-#[endpoint(
-    operation_id = "ak.self.agent.participation.resource.get",
-    summary = "Get an agent's participation policy",
-    tags("agent_participation")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.agent.participation.resource.get",
+        summary = "Get an agent's participation policy",
+        tags("agent_participation")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.agent.participation.resource.get.v1"))]
 pub(super) async fn get_agent_participation(
     aa: AuthArgs,

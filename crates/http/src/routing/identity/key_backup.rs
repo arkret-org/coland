@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use ed25519_dalek::{Signature, Verifier as _};
-use salvo::oapi::extract::{JsonBody, PathParam, QueryParam};
+use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
 use serde_json::{Value, json};
 

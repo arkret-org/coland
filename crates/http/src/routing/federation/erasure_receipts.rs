@@ -7,7 +7,7 @@ use chrono::{Duration, Utc};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::jobs::IdempotencyState;
-use salvo::oapi::extract::{JsonBody, PathParam};
+use salvo::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
 
 use super::signature::verify_inbound_peer_http_signature;
@@ -19,10 +19,14 @@ pub(crate) fn router() -> Router {
         .push(Router::with_path("{receipt_id}").get(get))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.peer.erasure_receipt.command.submit",
-    tags("federation")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.peer.erasure_receipt.command.submit",
+        tags("federation")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn submit(
     body: JsonBody<ErasureReceiptPackage>,
     depot: &mut Depot,
@@ -245,10 +249,14 @@ async fn submit(
     )
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.peer.erasure_receipt.resource.get",
-    tags("federation")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.peer.erasure_receipt.resource.get",
+        tags("federation")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn get(
     receipt_id: PathParam<String>,
     depot: &mut Depot,

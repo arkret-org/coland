@@ -25,7 +25,7 @@ use coland_services::delivery::{
     RecipientQueueSelector,
 };
 use coland_services::identity::{DeviceIdentity, SessionIdentityState};
-use salvo::oapi::extract::{JsonBody, QueryParam};
+use salvo::extract::{JsonBody, QueryParam};
 use salvo::prelude::*;
 use serde_json::{Value, json};
 

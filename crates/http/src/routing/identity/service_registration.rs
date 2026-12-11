@@ -8,8 +8,7 @@ use arkret_wire::{DidCoreId, PayloadProof, ServiceKind, project_did_to_core_id, 
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::identity::{DidDocumentState, DidLogEvent, ServiceRegistrationCommitResult};
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::{JsonBody, QueryParam};
+use salvo::extract::{JsonBody, QueryParam};
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
@@ -21,10 +20,14 @@ use super::webvh_validation::{
 };
 use crate::state::AppState;
 
-#[endpoint(
-    summary = "Ensure a service registration",
-    tags("service_registration")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        summary = "Ensure a service registration",
+        tags("service_registration")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn ensure(
     depot: &mut Depot,
     req: &mut Request,
@@ -116,7 +119,11 @@ pub(crate) async fn ensure(
     }
 }
 
-#[endpoint(summary = "Get a service registration", tags("service_registration"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(summary = "Get a service registration", tags("service_registration"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn get(
     depot: &mut Depot,
     req: &mut Request,

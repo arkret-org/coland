@@ -38,7 +38,7 @@ use coland_http::error::{AppError, ErrorCode};
 use coland_http::util::query_param;
 use coland_services::events::{AcceptedEvent, ProjectedEvent as ProjectionEventRecord};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -52,20 +52,23 @@ const MAX_CONFORMANCE_BATCH: usize = 1_000;
 const MAX_CONFORMANCE_RELATION_DEPTH: u64 = 32;
 const MAX_CONFORMANCE_ENVELOPE_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct EncodeVectorRequest {
     vector_id: String,
 
     input: Value,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct CanonicalJsonDigestOutcome {
     canonical_json: String,
     digest: String,
 }
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct SignVectorRequest {
     vector_id: String,
 
@@ -73,7 +76,8 @@ pub struct SignVectorRequest {
     signing_key_ref: String,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct SignVectorOutcome {
     canonical_bytes: String,
     digest: String,
@@ -82,7 +86,8 @@ pub struct SignVectorOutcome {
     algorithm: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct HlcClockVectorItem {
     actor: String,
     hlc: String,
@@ -90,30 +95,35 @@ pub struct HlcClockVectorItem {
     payload_hint: Value,
 }
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct HlcMergeVectorRequest {
     vector_id: String,
     clocks: Vec<HlcClockVectorItem>,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct HlcMergeVectorOutcome {
     ordered: Vec<HlcClockVectorItem>,
 }
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct CursorVectorRequest {
     vector_id: String,
 
     events: Vec<Value>,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct CursorVectorOutcome {
     cursor: String,
 }
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct EnvelopeVectorRequest {
     vector_id: String,
 
@@ -121,13 +131,15 @@ pub struct EnvelopeVectorRequest {
     ciphertext_base64url: Option<String>,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct CanonicalBytesDigestOutcome {
     canonical_bytes: String,
     digest: String,
 }
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct RedactVectorRequest {
     vector_id: String,
 
@@ -137,12 +149,14 @@ pub struct RedactVectorRequest {
     viewer_did: String,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct RedactVectorOutcome {
     projected_event: Value,
 }
 
-#[derive(Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct EraseReceiptVectorRequest {
     vector_id: String,
 
@@ -151,7 +165,8 @@ pub struct EraseReceiptVectorRequest {
     receipt: Value,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct EraseReceiptVectorOutcome {
     projected_event: Value,
     outcome: String,
@@ -161,7 +176,8 @@ pub struct EraseReceiptVectorOutcome {
     legal_hold_blocked: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct QueryVectorRequest {
     vector_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,17 +195,19 @@ pub struct QueryVectorRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chunks: Option<Vec<Value>>,
     #[serde(default, flatten, skip_serializing_if = "BTreeMap::is_empty")]
-    #[salvo(schema(value_type = serde_json::Value))]
+    #[cfg_attr(feature = "openapi", salvo(schema(value_type = serde_json::Value)))]
     extra: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct QueryVectorBarrier {
     barrier_cursor: String,
     row_count: usize,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct QueryVectorOutcome {
     vector_id: String,
 
@@ -200,7 +218,8 @@ pub struct QueryVectorOutcome {
     barrier: QueryVectorBarrier,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct ChaosOperationOutcome {
     operation_id: String,
     canonical_event: Option<CanonicalEventDiagnostic>,
@@ -208,7 +227,8 @@ pub struct ChaosOperationOutcome {
     consistent: bool,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct CanonicalEventDiagnostic {
     event_id: String,
     actor_id: String,
@@ -219,7 +239,8 @@ struct CanonicalEventDiagnostic {
     received_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ProjectionEventDiagnostic {
     event_id: String,
     realm_id: String,
@@ -255,10 +276,7 @@ fn encode_reject_for_vector(vector: &str) -> Option<(ErrorCode, &'static str)> {
     }
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.encode",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.encode", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.encode"))]
 pub async fn encode(body: JsonBody<EncodeVectorRequest>) -> JsonResult<CanonicalJsonDigestOutcome> {
     super::ensure_enabled()?;
@@ -275,11 +293,9 @@ pub async fn encode(body: JsonBody<EncodeVectorRequest>) -> JsonResult<Canonical
         digest,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.sign",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.sign", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.sign"))]
 pub async fn sign(body: JsonBody<SignVectorRequest>) -> JsonResult<SignVectorOutcome> {
     super::ensure_enabled()?;
@@ -319,11 +335,9 @@ pub async fn sign(body: JsonBody<SignVectorRequest>) -> JsonResult<SignVectorOut
         algorithm: "ed25519".to_owned(),
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.hlc_merge",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.hlc_merge", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.hlc_merge"))]
 pub async fn hlc_merge(body: JsonBody<HlcMergeVectorRequest>) -> JsonResult<HlcMergeVectorOutcome> {
     super::ensure_enabled()?;
@@ -358,11 +372,9 @@ pub async fn hlc_merge(body: JsonBody<HlcMergeVectorRequest>) -> JsonResult<HlcM
         .collect();
     json_ok(HlcMergeVectorOutcome { ordered })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.cursor",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.cursor", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.cursor"))]
 pub async fn cursor(body: JsonBody<CursorVectorRequest>) -> JsonResult<CursorVectorOutcome> {
     super::ensure_enabled()?;
@@ -407,11 +419,9 @@ pub async fn cursor(body: JsonBody<CursorVectorRequest>) -> JsonResult<CursorVec
         cursor: cursor_token,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.envelope",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.envelope", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.envelope"))]
 pub async fn envelope(
     body: JsonBody<EnvelopeVectorRequest>,
@@ -437,11 +447,9 @@ pub async fn envelope(
         digest,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.redact",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.redact", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.redact"))]
 pub async fn redact(body: JsonBody<RedactVectorRequest>) -> JsonResult<RedactVectorOutcome> {
     super::ensure_enabled()?;
@@ -493,11 +501,9 @@ pub async fn redact(body: JsonBody<RedactVectorRequest>) -> JsonResult<RedactVec
         projected_event: projected,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.erase_receipt",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.erase_receipt", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.erase_receipt"))]
 pub async fn erase_receipt(
     body: JsonBody<EraseReceiptVectorRequest>,
@@ -587,6 +593,7 @@ pub async fn erase_receipt(
         legal_hold_blocked,
     })
 }
+}
 
 /// True when the projected (post-erasure) event still leaks the original
 /// erased content body or its standalone digest. Used as a fail-closed guard so
@@ -606,10 +613,7 @@ fn projected_event_carries_plaintext(projected: &Value, original: &Value) -> boo
     serialized.contains(body) || serialized.contains(&body_digest)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.query",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.query", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.query"))]
 pub async fn query(
     body: JsonBody<QueryVectorRequest>,
@@ -677,11 +681,9 @@ pub async fn query(
         },
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.conformance.chaos_operation",
-    tags("conformance")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.conformance.chaos_operation", tags("conformance")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.conformance.chaos_operation"))]
 pub async fn chaos_operation(
     depot: &mut Depot,
@@ -723,6 +725,7 @@ pub async fn chaos_operation(
         projection_event: projection_json,
         consistent: canonical_event.is_some() == projection_event.is_some(),
     })
+}
 }
 
 /// Drop `path` from `object`, supporting dotted paths like `"payload.content"`.

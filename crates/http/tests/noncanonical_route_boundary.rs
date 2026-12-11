@@ -29,7 +29,7 @@ enum InventoryRecord {
 
 #[test]
 fn inventory_tracks_every_noncanonical_product_route_once() {
-    let actual = coland_http::openapi::product_registered_routes()
+    let actual = coland_http::route_dispatch::product_registered_routes()
         .expect("production route tree must be inspectable")
         .into_iter()
         .filter(|(path, _)| path.starts_with("/_coland/"))

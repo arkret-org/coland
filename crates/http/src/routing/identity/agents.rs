@@ -53,8 +53,8 @@ use coland_services::identity::{
     AgentPairingState as AgentPrincipalRecord, SessionIdentityState as SessionRecord,
 };
 use ed25519_dalek::Verifier as _;
+use salvo::extract::{JsonBody, PathParam};
 use salvo::http::StatusCode;
-use salvo::oapi::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
 use serde_json::{Value, json};
 

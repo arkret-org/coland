@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::json;
 
@@ -55,7 +55,11 @@ pub(super) fn derive_push_target_id(
         .map_err(|error| AppError::internal(format!("derived push target is invalid: {error}")))
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.edge.push.command.register_device", tags("interop"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.edge.push.command.register_device", tags("interop"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.edge.push.command.register_device.v1"))]
 pub(super) async fn push_register(
     body: JsonBody<PushRegisterDeviceRequestBody>,
@@ -151,10 +155,14 @@ pub(super) fn push_route_id_for_registration(
     Ok(format!("gateway:{}", sha256_hex(&canonical)))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.edge.push.command.unregister_device",
-    tags("interop")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.edge.push.command.unregister_device",
+        tags("interop")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.edge.push.command.unregister_device.v1"))]
 pub(super) async fn push_unregister(
     aa: AuthArgs,

@@ -987,17 +987,19 @@ pub fn sync_filter_digest(filter: Option<&serde_json::Value>) -> String {
 /// account-subscribe resume position, wait-for barrier state, or dropped
 /// recovery state. `revoke_scope` controls breadth (`this_cursor` default,
 /// `same_device`, `same_session`).
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.account.command.revoke_cursor",
-    summary = "Revoke an account read cursor",
-    tags("account")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.account.command.revoke_cursor",
+        summary = "Revoke an account read cursor",
+        tags("account")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.account.command.revoke_cursor.v1"))]
 pub(super) async fn account_cursor_revoke(
     aa: crate::routing::system::extract::AuthArgs,
-    body: salvo::oapi::extract::JsonBody<
-        arkret_models_identity::account::AccountCursorRevokeRequestBody,
-    >,
+    body: salvo::extract::JsonBody<arkret_models_identity::account::AccountCursorRevokeRequestBody>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> coland_http::result::JsonResult<arkret_models_identity::account::AccountCursorRevokeResponseBody>

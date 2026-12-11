@@ -522,7 +522,11 @@ mod tests {
     }
 }
 
-#[endpoint(operation_id = "ak.self.realm_state_snapshot.read.manifest_head")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.realm_state_snapshot.read.manifest_head")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
     fields(op = "ak.self.realm_state_snapshot.read.manifest_head.v1")
@@ -582,7 +586,11 @@ pub(super) async fn realm_state_snapshot_head(
     coland_http::result::guarded_json_ok(manifest, guard)
 }
 
-#[endpoint(operation_id = "ak.self.realm_state_snapshot.read.by_ref")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.realm_state_snapshot.read.by_ref")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.realm_state_snapshot.read.by_ref.v1"))]
 pub(super) async fn realm_state_snapshot_by_ref(
     depot: &mut Depot,

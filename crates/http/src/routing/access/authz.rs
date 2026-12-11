@@ -162,7 +162,11 @@ mod tests {
     }
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.authz.grants.read.effective", tags("access"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.authz.grants.read.effective", tags("access"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.authz.grants.read.effective.v1"))]
 async fn effective_grants(
     aa: AuthArgs,

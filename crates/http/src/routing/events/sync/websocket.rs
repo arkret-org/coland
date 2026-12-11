@@ -832,7 +832,7 @@ async fn response_for(
         WebSocketOpenParameters::Account(p) => {
             let mut depot = Depot::new();
             if let Some(wait_for) = p.wait_for.as_ref() {
-                depot.insert_typed(coland_http::openapi_routes::WaitForSyncToken(
+                depot.insert_typed(coland_http::route_dispatch::WaitForSyncToken(
                     wait_for.clone(),
                 ));
             }

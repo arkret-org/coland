@@ -13,7 +13,7 @@ use arkret_wire::{
 };
 use coland_http::error::AppError;
 use coland_http::result::{GuardedJsonResult, guarded_json_ok};
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 
 use super::AuthArgs;
@@ -41,7 +41,11 @@ pub(crate) fn self_router() -> Router {
     Router::with_path("signer-keys/query").post(self_query)
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.signer_keys.read.resolve", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.signer_keys.read.resolve", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn self_query(
     aa: AuthArgs,
     body: JsonBody<SignerKeysQueryRequestBody>,

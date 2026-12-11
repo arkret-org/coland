@@ -160,7 +160,7 @@ async fn health_and_describe_work_body() {
     }
     assert_eq!(
         describe["limits"]["profile_status"]["local_extension_operation_source"],
-        "transport_registry+live_openapi"
+        "transport_registry+mounted_router"
     );
     assert!(
         describe["limits"]["profile_status"]["local_extension_operations"]

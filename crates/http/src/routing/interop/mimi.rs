@@ -26,7 +26,7 @@ use coland_http::error::AppError;
 use coland_http::http_signature;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::identity::MimiConsentCorrelation;
-use salvo::oapi::extract::{JsonBody, PathParam};
+use salvo::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};

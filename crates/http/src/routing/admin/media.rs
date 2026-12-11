@@ -10,7 +10,7 @@ use coland_contracts::admin::{
 };
 use coland_http::error::AppError;
 use coland_services::delivery::BlobState as BlobRecord;
-use salvo::oapi::extract::PathParam;
+use salvo::extract::PathParam;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
@@ -60,10 +60,7 @@ fn response_from_media_cell(
     })
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.realms.media_service.get",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.realms.media_service.get", tags("coland_admin")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.admin.realms.media_service.get")
@@ -106,11 +103,9 @@ async fn admin_get_realm_media_service(
 
     json_ok(response_from_media_cell(&realm_id, value.as_ref())?)
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.media.statistics",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.media.statistics", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.media.statistics"))]
 async fn get_media_statistics(
     admin: AdminAuth,
@@ -160,11 +155,9 @@ async fn get_media_statistics(
         by_actor,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.media.by_actor",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.media.by_actor", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.media.by_actor"))]
 async fn get_media_by_actor(
     admin: AdminAuth,
@@ -194,6 +187,7 @@ async fn get_media_by_actor(
         total,
         next_cursor: None,
     })
+}
 }
 
 async fn media_snapshot(state: &AppState) -> Vec<BlobRecord> {

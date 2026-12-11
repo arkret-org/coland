@@ -30,8 +30,8 @@ use coland_services::identity::SessionIdentityState as SessionRecord;
 use coland_storage::BlobPresignDenial;
 use ed25519_dalek::Signer;
 use futures_util::StreamExt as _;
+use salvo::extract::JsonBody;
 use salvo::http::{Method, ParseError, StatusCode};
-use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
@@ -525,7 +525,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             }
         }
     };
-    if let Ok(wait) = depot.get_typed::<crate::openapi_routes::WaitForSyncToken>() {
+    if let Ok(wait) = depot.get_typed::<crate::route_dispatch::WaitForSyncToken>() {
         let Some(session) = session.as_ref() else {
             render_error(
                 res,
@@ -1266,7 +1266,11 @@ async fn try_recover_profile_avatar_blob(
     Some(record)
 }
 
-#[endpoint(operation_id = "ak.self.blob.command.presign")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.blob.command.presign")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.blob.command.presign.v1"))]
 async fn blob_presign(
     aa: crate::routing::system::extract::AuthArgs,

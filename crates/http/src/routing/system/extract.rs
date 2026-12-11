@@ -30,6 +30,7 @@ impl<'ex> Extractible<'ex> for AuthArgs {
 /// `Authorization` header (validated in [`AuthArgs::authenticated_session`]),
 /// so it contributes a security requirement rather than a request parameter or
 /// body.
+#[cfg(feature = "openapi")]
 impl salvo::oapi::EndpointArgRegister for AuthArgs {
     fn register(
         components: &mut salvo::oapi::Components,
@@ -50,6 +51,7 @@ impl salvo::oapi::EndpointArgRegister for AuthArgs {
 
 /// Salvo's closed HTTP scheme enum cannot represent DPoP. Complete the
 /// registered scheme in the serialized document without a Bearer placeholder.
+#[cfg(feature = "openapi")]
 pub(crate) fn install_session_grant_security_scheme(document: &mut serde_json::Value) {
     let Some(schemes) = document
         .pointer_mut("/components/securitySchemes")
@@ -90,7 +92,7 @@ impl AuthArgs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "openapi"))]
 mod tests {
     use salvo::oapi::{Components, EndpointArgRegister, Operation};
     use serde_json::json;

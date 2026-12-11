@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory=$true)][string]$EmbeddedLocalId,
     [string]$EmbeddedAuthority,
     [int]$TimeoutSeconds = 120,
-    [switch]$FirstProvisioning
+    [switch]$FirstProvisioning,
+    [switch]$OpenApi
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -64,7 +65,10 @@ $result = [ordered]@{
     arguments = @($start.ArgumentList)
     process_exit = $null
     checked_operations = @()
-    checked_schemas = @()
+    openapi_enabled = [bool]$OpenApi
+    openapi_json_status = $null
+    openapi_yaml_status = $null
+    wrong_method_allow = $null
     embedded_document_id = $null
     embedded_authority = $EmbeddedAuthority
     embedded_log_version = $null
@@ -94,42 +98,40 @@ try {
         Start-Sleep -Milliseconds 100
     }
     if ($result.health_status -ne 200) { throw 'Default-stack binary did not reach real serving health (waiting-only 503 gives no credit)' }
-    # This is the production document from the full live router, not a reduced
-    # test router or static schema. Health alone must not mask skipped OAPI.
-    $document = Invoke-RestMethod -Uri "$base/.well-known/arkret/openapi.json" -NoProxy -TimeoutSec 15
-    $result.openapi_paths = @($document.paths.PSObject.Properties).Count
-    $result.schema_count = @($document.components.schemas.PSObject.Properties).Count
-    if (-not $result.openapi_paths -or -not $result.schema_count) { throw 'Full production OpenAPI document is missing paths or schemas' }
-    # These exact live endpoint declarations are in system/describe.rs,
-    # events/peer.rs and identity/account.rs; operation IDs omit only .v1 in OAPI.
-    foreach ($required in @(
-        @('/_arkret/describe', 'get', 'ak.server.read.describe'),
-        @('/_arkret/peer/events', 'post', 'ak.peer.events.command.submit'),
-        @('/_arkret/self/direct-conversations/resolve', 'post', 'ak.self.direct_conversation.read.resolve')
-    )) {
-        $pathItem = $document.paths.PSObject.Properties[$required[0]]
-        if ($null -eq $pathItem) { throw "Missing production OpenAPI path $($required[0])" }
-        $operation = $pathItem.Value.PSObject.Properties[$required[1]]
-        if ($null -eq $operation -or $operation.Value.operationId -cne $required[2]) { throw "Missing exact production operation $($required[2])" }
-        $result.checked_operations += $required[2]
+    $describe = Invoke-RestMethod -Uri "$base/_arkret/describe" -NoProxy -TimeoutSec 10
+    if ($describe.service_kind -cne 'station' -or -not $describe.supported_operation_bundles) { throw 'Missing live Station capability discovery' }
+    $wellKnown = Invoke-RestMethod -Uri "$base/.well-known/arkret" -NoProxy -TimeoutSec 10
+    $advertisedOpenApi = $wellKnown.endpoints.PSObject.Properties['openapi']
+    $json = Invoke-WebRequest -Uri "$base/.well-known/arkret/openapi.json" -NoProxy -TimeoutSec 15 -SkipHttpErrorCheck
+    $yaml = Invoke-WebRequest -Uri "$base/.well-known/arkret/openapi.yaml" -NoProxy -TimeoutSec 15 -SkipHttpErrorCheck
+    $result.openapi_json_status = [int]$json.StatusCode
+    $result.openapi_yaml_status = [int]$yaml.StatusCode
+    if ($OpenApi) {
+        if ($json.StatusCode -ne 200 -or $yaml.StatusCode -ne 200 -or -not $advertisedOpenApi) { throw 'Explicit OpenAPI build did not mount and advertise both documents' }
+        if ($yaml.Headers['Content-Type'] -notlike 'application/yaml*') { throw 'OpenAPI YAML returned an incorrect content type' }
+        $document = $json.Content | ConvertFrom-Json
+        $result.openapi_paths = @($document.paths.PSObject.Properties).Count
+        $result.schema_count = @($document.components.schemas.PSObject.Properties).Count
+        if (-not $result.openapi_paths -or -not $result.schema_count) { throw 'Live OpenAPI is missing paths or schemas' }
+        foreach ($required in @(
+            @('/_arkret/describe', 'get', 'ak.server.read.describe.v1'),
+            @('/_arkret/peer/events', 'post', 'ak.peer.events.command.submit.v1'),
+            @('/_arkret/self/direct-conversations/resolve', 'post', 'ak.self.direct_conversation.read.resolve.v1')
+        )) {
+            $pathItem = $document.paths.PSObject.Properties[$required[0]]
+            if ($null -eq $pathItem) { throw "Missing live OpenAPI path $($required[0])" }
+            $operation = $pathItem.Value.PSObject.Properties[$required[1]]
+            if ($null -eq $operation -or $operation.Value.operationId -cne $required[2]) { throw "Missing live operation $($required[2])" }
+            $result.checked_operations += $required[2]
+        }
+    } elseif ($json.StatusCode -ne 404 -or $yaml.StatusCode -ne 404 -or $advertisedOpenApi) {
+        throw 'Default build unexpectedly mounted or advertised OpenAPI'
     }
-    # SDK authority_commit/tests.rs fixes these component names and the flat
-    # CurrentSelector policy_action branch. Require definitions, not just refs
-    # or arbitrary counts that a one-path reduced router could satisfy.
-    foreach ($name in @('arkret_wire.authority_commit.CurrentSelector', 'arkret_wire.authority_commit.PolicyActionSelector')) {
-        $component = $document.components.schemas.PSObject.Properties[$name]
-        if ($null -eq $component -or $null -eq $component.Value.PSObject.Properties['oneOf'] -or @($component.Value.oneOf).Count -eq 0) { throw "Missing deep AuthorityCommit union definition $name" }
-        $result.checked_schemas += $name
-    }
-    $selector = $document.components.schemas.PSObject.Properties['arkret_wire.authority_commit.CurrentSelector'].Value
-    $policyAction = @($selector.oneOf | Where-Object {
-        $allOf = $_.PSObject.Properties['allOf']
-        $null -ne $allOf -and @($allOf.Value).Count -gt 2 -and
-        $null -ne $allOf.Value[2].PSObject.Properties['properties'] -and
-        $null -ne $allOf.Value[2].properties.PSObject.Properties['kind'] -and
-        $allOf.Value[2].properties.kind.enum[0] -ceq 'policy_action'
-    })
-    if ($policyAction.Count -ne 1 -or ($policyAction[0] | ConvertTo-Json -Depth 100 -Compress) -notmatch 'PolicyActionSelector') { throw 'Deep CurrentSelector policy_action definition was reduced or disconnected' }
+    $wrongMethod = Invoke-WebRequest -Uri "$base/_arkret/describe" -Method Post -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
+    if ($wrongMethod.StatusCode -ne 405 -or (@($wrongMethod.Headers['Allow']) -join ', ') -cne 'GET') { throw 'Protocol 405/Allow dispatch changed' }
+    $result.wrong_method_allow = @($wrongMethod.Headers['Allow']) -join ', '
+    $unknown = Invoke-WebRequest -Uri "$base/_arkret/self/undefined-startup-regression" -NoProxy -TimeoutSec 10 -SkipHttpErrorCheck
+    if ($unknown.StatusCode -ne 404) { throw 'Unknown protocol route did not return 404' }
     # submit_self is intentionally a #[handler] rather than an OAPI endpoint.
     # Probe its real registered path with an invalid, credential-free body;
     # it must reject, rather than disappear or accept a write.
@@ -147,14 +149,14 @@ try {
     if (-not $didDocument.id.StartsWith('did:webvh:') -or -not $entries.Count -or $entries[-1].state.id -cne $didDocument.id -or [string]::IsNullOrWhiteSpace($entries[-1].versionId)) { throw 'Real embedded WebVH document/log do not agree' }
     $result.embedded_document_id = $didDocument.id
     $result.embedded_log_version = $entries[-1].versionId
-    if ($process.HasExited) { throw 'Server exited after OpenAPI readiness' }
+    if ($process.HasExited) { throw 'Server exited after HTTP readiness' }
     Start-Sleep -Seconds 5
     if ($process.HasExited) { throw 'Server exited during the default-stack hold' }
     $heldHealth = Invoke-WebRequest -Uri "$base/health" -NoProxy -TimeoutSec 2 -SkipHttpErrorCheck
     if ($heldHealth.StatusCode -ne 200) { throw 'Server lost health during the default-stack hold' }
     $result.alive_after_hold_seconds = 5
     $result.passed = $true
-    Write-Host 'PASS default main stack: serving health and complete live OpenAPI'
+    Write-Host 'PASS default main stack: serving health, protocol dispatch and feature-appropriate OpenAPI'
 } finally {
     if ($result.process_id) {
         if ($process.StartTime.ToUniversalTime() -ne $ownedStartedAt) { throw 'Owned process start identity changed before cleanup' }

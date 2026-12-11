@@ -17,7 +17,7 @@ use arkret_models_collaboration::governance::erasure::{
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_http::util::query_param;
-use salvo::oapi::extract::QueryParam;
+use salvo::extract::QueryParam;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,12 +26,14 @@ use super::{AdminAuth, now, realm_has_member};
 use crate::ids;
 use crate::state::AppState;
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct AuditErasureReceiptsOutcome {
     receipts: Vec<AuditErasureReceiptItem>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct AuditErasureReceiptItem {
     receipt_id: Option<String>,
     issuer_id: Option<arkret_wire::DidCoreId>,
@@ -46,7 +48,8 @@ struct AuditErasureReceiptItem {
     payload: Value,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct AuditEventsOutcome {
     events: Vec<Value>,
     next_cursor: Option<String>,
@@ -62,6 +65,7 @@ pub(super) fn ops_router() -> Router {
         .push(Router::with_path("audit/erasure-receipts").get(audit_erasure_receipts))
 }
 
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.audit.erasure_receipts.list", tags("coland_admin")];
 /// Operator view over durable `ak.audit.erasure_receipt` Events, including
 /// the canonical `fanout_status`. Receipts deliberately have no current-state
 /// projection, so this endpoint derives its list from the immutable Event log.
@@ -70,10 +74,6 @@ pub(super) fn ops_router() -> Router {
 /// not leak any post-erasure payload (the durable Events hold canonical
 /// receipt envelopes — issuer / subject / outcome / scope — which are
 /// the auditable surface by design).
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.audit.erasure_receipts.list",
-    tags("coland_admin")
-)]
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.audit.erasure_receipts.list"))]
 async fn audit_erasure_receipts(
     admin: AdminAuth,
@@ -102,6 +102,7 @@ async fn audit_erasure_receipts(
         }
     }
     json_ok(AuditErasureReceiptsOutcome { receipts })
+}
 }
 
 fn audit_erasure_receipt_item(
@@ -135,7 +136,7 @@ fn audit_erasure_receipt_item(
     })
 }
 
-#[salvo::oapi::endpoint(operation_id = "org.arkret.coland.audit.events", tags("coland_admin"))]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.audit.events", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.audit.events"))]
 async fn audit_events(
     admin: AdminAuth,
@@ -224,6 +225,7 @@ async fn audit_events(
         events,
         next_cursor,
     })
+}
 }
 
 fn audit_event_matches_realm(event: &Value, realm_id: &str) -> bool {

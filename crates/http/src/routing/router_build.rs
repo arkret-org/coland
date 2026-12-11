@@ -6,6 +6,11 @@ use salvo::http::request::SecureMaxSize;
 use salvo::prelude::*;
 
 use super::*;
+#[cfg(feature = "openapi")]
+use crate::openapi::{
+    ArkretOpenApiDoc, arkret_openapi_doc, arkret_openapi_json, arkret_openapi_yaml,
+};
+use crate::route_dispatch::{KnownRoutes, collect_registered_routes};
 use crate::state::AppState;
 
 #[derive(Clone)]
@@ -26,7 +31,10 @@ impl Handler for OperationBindingMiddleware {
         }
         let method = req.method().as_str();
         let path = req.uri().path();
-        if !crate::openapi_routes::is_registered_route(req.method(), path) {
+        if !depot
+            .get_typed::<KnownRoutes>()
+            .is_ok_and(|routes| routes.is_registered(req.method(), path))
+        {
             ctrl.call_next(req, depot, res).await;
             return;
         }
@@ -174,30 +182,39 @@ pub fn router_with_rate_limiter_and_request_size_config(
         .hoop(affix_state::inject(state))
         .hoop(rate_limit_middleware);
     let router = mount_application_routes(router, conformance_harness_enabled);
-    let doc = cached_arkret_openapi_doc(
-        &router,
-        serde_json::json!(coland_services::protocol_artifacts::registry_summary()),
-    );
-    router
-        .unshift(
-            Router::with_path(".well-known/arkret/openapi.yaml")
-                .hoop(affix_state::inject(ArkretOpenApiDoc(doc.clone())))
-                .get(arkret_openapi_yaml),
-        )
-        .unshift(
-            Router::with_path(".well-known/arkret/openapi.json")
-                .hoop(affix_state::inject(ArkretOpenApiDoc(doc)))
-                .get(arkret_openapi_json),
-        )
-        .unshift(Router::new().get(home_page))
+    let registered_routes =
+        collect_registered_routes(&router).expect("production routing tree walks");
+    let router = router.hoop(affix_state::inject(KnownRoutes::from_registered(
+        &registered_routes,
+    )));
+    #[cfg(feature = "openapi")]
+    let router = {
+        let doc = std::sync::Arc::new(arkret_openapi_doc(
+            &router,
+            &registered_routes,
+            serde_json::json!(coland_services::protocol_artifacts::registry_summary()),
+        ));
+        router
+            .unshift(
+                Router::with_path(".well-known/arkret/openapi.yaml")
+                    .hoop(affix_state::inject(ArkretOpenApiDoc(doc.clone())))
+                    .get(arkret_openapi_yaml),
+            )
+            .unshift(
+                Router::with_path(".well-known/arkret/openapi.json")
+                    .hoop(affix_state::inject(ArkretOpenApiDoc(doc)))
+                    .get(arkret_openapi_json),
+            )
+    };
+    router.unshift(Router::new().get(home_page))
 }
 
 /// Build the same state-independent application route tree used by the live
 /// service. OpenAPI inventory checks use this entry point so route coverage is
 /// derived from production router declarations instead of a committed copy of
 /// the generated document.
-pub(crate) fn openapi_surface_router() -> Router {
-    mount_application_routes(Router::new(), true)
+pub(crate) fn application_surface_router(conformance_harness_enabled: bool) -> Router {
+    mount_application_routes(Router::new(), conformance_harness_enabled)
 }
 
 fn mount_application_routes(router: Router, conformance_harness_enabled: bool) -> Router {
@@ -538,7 +555,7 @@ mod tests {
     /// Live `/_arkret` routes as `(METHOD, path pattern)`, from a walk of the
     /// production router (not from the OpenAPI annotations).
     fn mounted_protocol_routes() -> Vec<(String, String)> {
-        crate::openapi::product_registered_routes()
+        crate::route_dispatch::product_registered_routes()
             .expect("production router walks")
             .into_iter()
             .filter(|(path, _)| path.starts_with("/_arkret/"))

@@ -78,10 +78,14 @@ fn random_base64url(bytes: usize) -> Base64UrlString {
 /// Owning the backup is checked here rather than only at DELETE time so an
 /// unrelated principal cannot use this endpoint to learn whether a backup id
 /// exists.
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.backups.command.issue_delete_challenge",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.backups.command.issue_delete_challenge",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(
     skip_all,
     fields(op = "ak.self.keys.backups.command.issue_delete_challenge.v1")

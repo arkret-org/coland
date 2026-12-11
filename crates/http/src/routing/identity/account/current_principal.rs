@@ -13,10 +13,14 @@ fn validation(error: arkret_wire::WireError) -> AppError {
     }
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.current_principal.read.resolve",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.current_principal.read.resolve",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(super) async fn resolve(
     aa: AuthArgs,
     depot: &mut Depot,

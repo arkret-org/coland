@@ -5,7 +5,7 @@
 //! [`AdminActor`] row with the account lifecycle linkage codmin needs.
 
 use coland_contracts::admin::AdminActor;
-use salvo::oapi::extract::PathParam;
+use salvo::extract::PathParam;
 use salvo::prelude::*;
 use serde_json::json;
 
@@ -19,10 +19,7 @@ pub(super) fn router() -> Router {
         .push(Router::with_path("{actor_id}").get(get_actor))
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.actors.get",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.actors.get", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.actors.get"))]
 async fn get_actor(
     admin: AdminAuth,
@@ -78,4 +75,5 @@ async fn get_actor(
     .await;
 
     json_ok(actor)
+}
 }

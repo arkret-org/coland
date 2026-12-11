@@ -57,7 +57,11 @@ const MAX_SIGNAL_ENVELOPE_BYTES: usize = 64 * 1024;
 /// `ak.self.signal.command.send.v1`.
 ///
 /// The body is a batch of `1..=64` `ak.schema.signal_envelope.v1` [`SignalEnvelope`] items.
-#[endpoint(operation_id = "ak.self.signal.command.send")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.signal.command.send")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.signal.command.send.v1"))]
 pub(super) async fn submit_signal(
     aa: crate::routing::system::extract::AuthArgs,

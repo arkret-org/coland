@@ -1,8 +1,6 @@
-use salvo::oapi::endpoint;
-
 use super::*;
 
-#[endpoint(operation_id = "org.arkret.coland.interop.mimi.protocol_directory")]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.interop.mimi.protocol_directory"];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.interop.mimi.protocol_directory")
@@ -13,8 +11,13 @@ pub(super) async fn mimi_protocol_directory(
     let state = depot.get_typed::<AppState>().expect("state injected");
     json_ok(mimi_provider_directory_value(state)?)
 }
+}
 
-#[endpoint(operation_id = "ak.open.mimi.read.provider_directory")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.open.mimi.read.provider_directory")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.read.provider_directory.v1"))]
 pub(super) async fn mimi_provider_directory(
     depot: &mut Depot,
@@ -23,12 +26,13 @@ pub(super) async fn mimi_provider_directory(
     json_ok(mimi_provider_directory_value(state)?)
 }
 
-#[endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.open.mimi.exchange.request_key_material",
     summary = "Request MIMI key material",
     request_body = arkret_models_crypto::KeyPackagesClaimRequestBody,
     tags("mimi")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.exchange.request_key_material.v1"))]
 pub(super) async fn mimi_key_material(
     depot: &mut Depot,
@@ -43,11 +47,15 @@ pub(super) async fn mimi_key_material(
     crate::routing::mls::mimi_claim_keypackage(depot, req, &room).await
 }
 
-#[endpoint(
-    operation_id = "ak.open.mimi.command.update_room",
-    summary = "Update a MIMI room",
-    tags("mimi")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.mimi.command.update_room",
+        summary = "Update a MIMI room",
+        tags("mimi")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.update_room.v1"))]
 pub(super) async fn mimi_room_update(
     strand_id: PathParam<String>,
@@ -144,11 +152,15 @@ pub(super) async fn mimi_room_update(
     })
 }
 
-#[endpoint(
-    operation_id = "ak.open.mimi.command.notify",
-    summary = "MIMI notify",
-    tags("mimi")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.mimi.command.notify",
+        summary = "MIMI notify",
+        tags("mimi")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.notify.v1"))]
 pub(super) async fn mimi_notify(
     strand_id: PathParam<String>,
@@ -201,11 +213,15 @@ pub(super) async fn mimi_notify(
     })
 }
 
-#[endpoint(
-    operation_id = "ak.open.mimi.command.submit_message",
-    summary = "Submit a MIMI message",
-    tags("mimi")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.mimi.command.submit_message",
+        summary = "Submit a MIMI message",
+        tags("mimi")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.submit_message.v1"))]
 pub(super) async fn mimi_room_message(
     strand_id: PathParam<String>,
@@ -311,11 +327,15 @@ pub(super) async fn mimi_room_message(
     })
 }
 
-#[endpoint(
-    operation_id = "ak.open.mimi.command.request_consent",
-    summary = "Request MIMI consent",
-    tags("mimi")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.mimi.command.request_consent",
+        summary = "Request MIMI consent",
+        tags("mimi")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.request_consent.v1"))]
 pub(super) async fn mimi_consent_request(
     aa: AuthArgs,
@@ -383,11 +403,15 @@ pub(super) async fn mimi_consent_request(
     })
 }
 
-#[endpoint(
-    operation_id = "ak.open.mimi.command.update_consent",
-    summary = "Update MIMI consent",
-    tags("mimi")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.mimi.command.update_consent",
+        summary = "Update MIMI consent",
+        tags("mimi")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.update_consent.v1"))]
 pub(super) async fn mimi_consent_update(
     aa: AuthArgs,
@@ -1084,11 +1108,15 @@ pub(super) fn request_has_bearer_session(req: &Request) -> bool {
         .is_some_and(|value| value.trim().to_ascii_lowercase().starts_with("bearer "))
 }
 
-#[endpoint(
-    operation_id = "ak.open.mimi.read.identifiers",
-    summary = "Query MIMI identifiers",
-    tags("mimi")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.mimi.read.identifiers",
+        summary = "Query MIMI identifiers",
+        tags("mimi")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.read.identifiers.v1"))]
 pub(super) async fn mimi_identifiers_query(
     body: JsonBody<MimiIdentifierQueryRequestBody>,
@@ -1154,11 +1182,15 @@ pub(super) async fn mimi_identifiers_query(
     })
 }
 
-#[endpoint(
-    operation_id = "ak.open.mimi.command.proxy_download",
-    summary = "Proxy a MIMI download",
-    tags("mimi")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.mimi.command.proxy_download",
+        summary = "Proxy a MIMI download",
+        tags("mimi")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.mimi.command.proxy_download.v1"))]
 pub(super) async fn mimi_proxy_download(
     body: JsonBody<MimiProxyDownloadRequestBody>,

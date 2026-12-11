@@ -25,8 +25,7 @@ use arkret_models_collaboration::device_pairing::{
 use arkret_models_collaboration::governance::agent_artifacts::PublicKey;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
 use salvo::prelude::*;
 
 use crate::state::AppState;
@@ -39,11 +38,15 @@ pub(crate) fn open_router() -> Router {
         .push(Router::with_path("requests/status").post(device_pairing_status))
 }
 
-#[endpoint(
-    operation_id = "ak.open.device_pairing.command.stage",
-    summary = "Stage a device pairing short-link request",
-    tags("device_pairing")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.device_pairing.command.stage",
+        summary = "Stage a device pairing short-link request",
+        tags("device_pairing")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.device_pairing.command.stage.v1"))]
 pub(super) async fn stage_device_pairing(
     depot: &mut Depot,
@@ -65,11 +68,15 @@ pub(super) async fn stage_device_pairing(
     json_ok(outcome)
 }
 
-#[endpoint(
-    operation_id = "ak.open.device_pairing.read.resolve",
-    summary = "Resolve a device pairing bootstrap",
-    tags("device_pairing")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.device_pairing.read.resolve",
+        summary = "Resolve a device pairing bootstrap",
+        tags("device_pairing")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.device_pairing.read.resolve.v1"))]
 pub(super) async fn resolve_device_pairing(
     depot: &mut Depot,
@@ -92,11 +99,15 @@ pub(super) async fn resolve_device_pairing(
     json_ok(outcome)
 }
 
-#[endpoint(
-    operation_id = "ak.open.device_pairing.read.status",
-    summary = "Poll a device pairing request status",
-    tags("device_pairing")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.open.device_pairing.read.status",
+        summary = "Poll a device pairing request status",
+        tags("device_pairing")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.open.device_pairing.read.status.v1"))]
 pub(super) async fn device_pairing_status(
     depot: &mut Depot,

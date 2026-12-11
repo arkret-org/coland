@@ -66,24 +66,13 @@ use system::extract::AuthArgs;
 
 // Router construction (router builders, CORS handler, root/preflight handlers).
 mod router_build;
-// OpenAPI document construction + the coland-extension operation table.
-// 404/405 disambiguation, framework error catcher, sync-token guard, and the
-// `ArkretOpenApiDoc` depot type.
 // Snapshot manifest builders + small inventory/token helpers.
 mod realm_state_snapshot;
 
 // Public router entry points (`crate::routing::router` and the rate-limiter /
 // request-size variants stay reachable at the same paths for `lib.rs`).
-// OpenAPI internals + 404/405 helpers shared across the routing children. The
-// glob re-exports keep these reachable from `super::*` in the child modules
-// (and from `wire.rs` via `crate::routing::coland_extension_operation_ids`).
-pub(crate) use coland_http::openapi::coland_extension_operation_ids;
-use coland_http::openapi::{arkret_openapi_json, arkret_openapi_yaml, cached_arkret_openapi_doc};
-// Framework error catcher + OpenAPI doc depot type consumed by `crate::service`
-// and `crate::routing` children.
-pub use coland_http::openapi_routes::ArkretOpenApiDoc;
-pub(crate) use coland_http::openapi_routes::error_catcher;
-use coland_http::openapi_routes::{api_not_found, wait_for_sync_token};
+pub(crate) use coland_http::route_dispatch::error_catcher;
+use coland_http::route_dispatch::{api_not_found, wait_for_sync_token};
 /// Boot-time worker re-export (`events` is crate-private; `main` only needs
 /// this one entry point from it).
 pub use events::sync::acquire_native_message_reply_cut;
@@ -96,7 +85,7 @@ pub use interop::{spawn_public_push_revoke_retry_worker, spawn_resumable_upload_
 // via `crate::routing::*`.
 pub(crate) use realm_state_snapshot::realm_state_snapshot_manifest_for_realm;
 // CORS handler consumed by `crate::service`.
-pub(crate) use router_build::{cors_handler_for_origin_spec, openapi_surface_router};
+pub(crate) use router_build::{application_surface_router, cors_handler_for_origin_spec};
 pub use router_build::{
     router, router_with_rate_limiter_and_request_size_config, router_with_rate_limiter_config,
 };

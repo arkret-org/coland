@@ -54,7 +54,11 @@ pub(crate) fn protocol_router() -> Router {
         .push(Router::with_path("directory/resolve-realm").post(resolve_realm))
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.find.directory.read.describe", tags("spaces"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.find.directory.read.describe", tags("spaces"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.find.directory.read.describe.v1"))]
 async fn directory_describe(depot: &mut Depot) -> JsonResult<ServiceDescribe> {
     let state = depot.get_typed::<AppState>().expect("state injected");

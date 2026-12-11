@@ -19,9 +19,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Duration;
 use coland_http::error::{AppError, ErrorCode};
 use coland_services::identity::SessionIdentityState as SessionRecord;
-use salvo::http::StatusCode;
 #[cfg(any(test, feature = "conformance-harness"))]
-use salvo::oapi::extract::JsonBody;
+use salvo::extract::JsonBody;
+use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};

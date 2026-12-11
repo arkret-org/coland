@@ -1521,6 +1521,7 @@ dependencies = [
  "garth",
  "hex",
  "hmac 0.13.0",
+ "inventory",
  "metrics",
  "metrics-exporter-prometheus",
  "multra",

@@ -178,10 +178,14 @@ pub(super) async fn owned_key_backup_snapshot(
     Ok(snapshot)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.keys.backups.resource.replace",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.keys.backups.resource.replace",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.resource.replace.v1"))]
 pub(super) async fn put_key_backup(
     aa: AuthArgs,
@@ -501,7 +505,11 @@ async fn persist_key_backup_idempotency(
     }
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.unlock", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.unlock", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.command.unlock.v1"))]
 pub(super) async fn unlock_key_backup(
     aa: AuthArgs,
@@ -666,7 +674,11 @@ pub(super) async fn unlock_key_backup(
     )
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.delete", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.command.delete", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.backups.command.delete.v1"))]
 pub(super) async fn delete_key_backup(
     aa: AuthArgs,

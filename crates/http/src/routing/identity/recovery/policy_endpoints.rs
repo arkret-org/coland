@@ -80,10 +80,14 @@ pub(super) fn recovery_policy_ref_from_summary(
         })
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.recovery_policy.resource.get",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.recovery_policy.resource.get",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.recovery_policy.resource.get.v1"))]
 pub(super) async fn recovery_policy_get(
     aa: AuthArgs,
@@ -112,10 +116,7 @@ pub(super) async fn recovery_policy_get(
     })
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.identity.recovery_policies.get",
-    tags("identity")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.identity.recovery_policies.get", tags("identity")];
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.identity.recovery_policies.get")
@@ -138,6 +139,7 @@ pub(super) async fn recovery_policies_get(
         .map(typed_recovery_policy_summary)
         .collect::<Result<Vec<_>, _>>()?;
     json_ok(ColandRecoveryPoliciesOutcome { policies })
+}
 }
 
 /// The self admission boundary owns this high-risk branch. The approval

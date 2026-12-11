@@ -12,7 +12,11 @@ struct PagePosition {
     after: KeyBackupListPosition,
 }
 
-#[salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.read.list", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backups.read.list", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn list_key_backups(
     aa: AuthArgs,
     agent_id: QueryParam<String, false>,
@@ -88,10 +92,7 @@ pub(crate) async fn list_key_backups(
     })
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.key_backups.query.list",
-    tags("admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.key_backups.query.list", tags("admin")];
 pub(crate) async fn list_key_backups_admin(
     admin: crate::routing::admin::AdminAuth,
     cursor: QueryParam<String, false>,
@@ -113,6 +114,7 @@ pub(crate) async fn list_key_backups_admin(
     )
     .await
     .and_then(|(page, _)| json_ok(page))
+}
 }
 
 #[allow(clippy::too_many_arguments)]

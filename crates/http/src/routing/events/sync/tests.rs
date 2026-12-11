@@ -2435,7 +2435,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
         .unwrap()
         .value;
     let mut depot = Depot::new();
-    depot.insert_typed(coland_http::openapi_routes::WaitForSyncToken(token));
+    depot.insert_typed(coland_http::route_dispatch::WaitForSyncToken(token));
     let mut response = Response::new();
     let request = Request::new();
     let body = serde_json::from_value(json!({"catchup": true})).unwrap();

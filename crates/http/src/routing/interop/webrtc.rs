@@ -36,9 +36,8 @@ use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::identity::SessionIdentityState as SessionRecord;
 use ed25519_dalek::Signer as _;
+use salvo::extract::JsonBody;
 use salvo::http::HeaderValue;
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::JsonBody;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
@@ -372,11 +371,15 @@ struct IceConfigRequestContext {
     pub turn_required: bool,
 }
 
-#[endpoint(
-    operation_id = "ak.self.media.read.ice_config",
-    summary = "Get media ICE configuration",
-    tags("media")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.media.read.ice_config",
+        summary = "Get media ICE configuration",
+        tags("media")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.media.read.ice_config.v1"))]
 async fn arkret_ice_config(
     aa: AuthArgs,
@@ -1728,11 +1731,15 @@ fn focus_unavailable_error(message: impl Into<String>) -> AppError {
         .with_reason_code(arkret_wire::ReasonCode::FOCUS_UNAVAILABLE_FOR_CLIENT)
 }
 
-#[endpoint(
-    operation_id = "ak.self.call.media.exchange.issue_token",
-    summary = "Exchange a call media token",
-    tags("media")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.call.media.exchange.issue_token",
+        summary = "Exchange a call media token",
+        tags("media")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.call.media.exchange.issue_token.v1"))]
 async fn arkret_rtc_token(
     aa: AuthArgs,
@@ -1854,7 +1861,11 @@ async fn home_media_device_key(
     .map_err(AppError::capability_denied)
 }
 
-#[endpoint(operation_id = "ak.peer.call.media.exchange.issue_token")]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.peer.call.media.exchange.issue_token")
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn peer_rtc_token(
     depot: &mut Depot,
     req: &mut Request,

@@ -58,8 +58,8 @@ use coland_services::identity::{
     AccountProfileState as AccountRecord, AgentPairingState, ContactRecord, DeviceIdentity,
     DirectConversationBindingRecord, SessionIdentityState as SessionRecord,
 };
+use salvo::extract::{JsonBody, PathParam};
 use salvo::http::StatusCode;
-use salvo::oapi::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -77,17 +77,18 @@ use crate::wire::LocalAccountView;
 /// Deployment-local Station projection result. The Account
 /// Authority owns `AccountRegisterResponseBody` and its signed binding receipt;
 /// this internal edge only confirms the durable local projection.
-#[derive(Debug, Serialize, salvo::oapi::ToSchema)]
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct AccountProjectionRegisterOutcome {
     principal_id: DidCoreId,
     state: AccountStatus,
-    #[salvo(schema(value_type = serde_json::Value))]
+    #[cfg_attr(feature = "openapi", salvo(schema(value_type = serde_json::Value)))]
     devices: Vec<AccountDeviceSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[salvo(schema(value_type = Option<serde_json::Value>))]
+    #[cfg_attr(feature = "openapi", salvo(schema(value_type = Option<serde_json::Value>)))]
     primary_handle_claim: Option<arkret_models_identity::HandleClaim>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[salvo(schema(value_type = Option<serde_json::Value>))]
+    #[cfg_attr(feature = "openapi", salvo(schema(value_type = Option<serde_json::Value>)))]
     profile: Option<ActorProfile>,
     registration_audit: AccountRegistrationAudit,
 }
@@ -211,7 +212,8 @@ fn direct_conversation_routes() -> Router {
         .push(Router::with_path("resolve").post(direct_conversation_resolve))
 }
 
-#[derive(Clone, Debug, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 #[serde(deny_unknown_fields)]
 struct LocalAccountRegisterRequestBody {
     pub did: String,
@@ -675,7 +677,7 @@ fn agent_direct_authorization_basis_from_record(
     Some(basis)
 }
 
-#[salvo::oapi::endpoint(operation_id = "org.arkret.coland.account.register", tags("identity"))]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.account.register", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.account.register"))]
 async fn local_account_register(
     depot: &mut Depot,
@@ -763,8 +765,9 @@ async fn local_account_register(
 
     json_ok(account_response(account, state))
 }
+}
 
-#[salvo::oapi::endpoint(operation_id = "org.arkret.coland.account.me", tags("identity"))]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.account.me", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.account.me"))]
 async fn local_account_me(
     aa: AuthArgs,
@@ -786,11 +789,9 @@ async fn local_account_me(
 
     json_ok(account_response(account, state))
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.accounts.localparts.list",
-    tags("identity")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.accounts.localparts.list", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.accounts.localparts.list"))]
 async fn list_account_localparts(
     account_principal_id: PathParam<String>,
@@ -816,11 +817,9 @@ async fn list_account_localparts(
         localparts: records.into_iter().map(account_localpart_view).collect(),
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.accounts.localparts.add",
-    tags("identity")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.accounts.localparts.add", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.accounts.localparts.add"))]
 async fn add_account_localpart(
     account_principal_id: PathParam<String>,
@@ -860,6 +859,7 @@ async fn add_account_localpart(
     json_ok(AccountLocalpartUpdateResponseBody {
         localpart: account_localpart_view(record),
     })
+}
 }
 
 #[salvo::handler]
@@ -921,6 +921,7 @@ async fn account_viewer_impl(
     })
 }
 
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.gate.account.command.project", tags("identity")];
 /// `POST /_coland/gate/account/project` — deployment-local Station
 /// projection invoked only after the Account Authority has completed the
 /// canonical registration operation.
@@ -930,10 +931,6 @@ async fn account_viewer_impl(
 /// branch.
 /// It requires the configured service bearer, never accepts the client-facing
 /// `identity_creation` branch, and does not create a handle as a side effect.
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.gate.account.command.project",
-    tags("identity")
-)]
 #[tracing::instrument(
     skip_all,
     fields(op = "org.arkret.coland.gate.account.command.project")
@@ -1066,6 +1063,7 @@ async fn project_account(
         registration_audit,
     })
 }
+}
 
 pub(crate) fn profile_admission_error(
     code: Option<coland_storage::ConflictCode>,
@@ -1167,7 +1165,11 @@ async fn resolved_actor_profile_evidence(
         })?;
     Ok(Some(row))
 }
-#[salvo::oapi::endpoint(operation_id = "ak.self.actor_profile.read.resolve", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.self.actor_profile.read.resolve", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.actor_profile.read.resolve.v1"))]
 async fn resolve_actor_profiles(
     aa: AuthArgs,
@@ -1238,10 +1240,14 @@ async fn resolve_actor_profiles(
     json_ok(outcome)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.identity.read.resolution_audit",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.identity.read.resolution_audit",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.identity.read.resolution_audit.v1"))]
 async fn read_principal_resolution_audit(
     aa: AuthArgs,
@@ -1499,10 +1505,14 @@ fn direct_current_membership_blocker(
     None
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "ak.self.direct_conversation.read.resolve",
-    tags("identity")
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "ak.self.direct_conversation.read.resolve",
+        tags("identity")
+    )
 )]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.direct_conversation.read.resolve.v1"))]
 async fn direct_conversation_resolve(
     aa: AuthArgs,

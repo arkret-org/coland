@@ -31,20 +31,15 @@ pub(super) fn router() -> Router {
         .put(put_settings)
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.settings.get",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.settings.get", tags("coland_admin")];
 async fn get_settings(depot: &mut Depot) -> JsonResult<RuntimeSettings> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let _session = AdminAuth::from_depot(depot).session()?;
     json_ok((*state.settings()).clone())
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.settings.update",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.settings.update", tags("coland_admin")];
 async fn put_settings(depot: &mut Depot, req: &mut Request) -> JsonResult<RuntimeSettings> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = AdminAuth::from_depot(depot).session()?;
@@ -95,4 +90,5 @@ async fn put_settings(depot: &mut Depot, req: &mut Request) -> JsonResult<Runtim
     )
     .await;
     json_ok(next)
+}
 }

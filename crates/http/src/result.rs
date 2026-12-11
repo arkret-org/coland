@@ -25,7 +25,8 @@ pub fn empty_ok() -> EmptyResult {
 }
 
 /// Marker response type used by [`empty_ok`].
-#[derive(Clone, Debug, Default, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 pub struct EmptyResponseBody {}
 
 /// The SDK response retains its schema while its publication owns a live cut.
@@ -43,12 +44,14 @@ pub fn guarded_json_ok<T>(
     Ok(GuardedJson { value, guard })
 }
 
+#[cfg(feature = "openapi")]
 impl<T: salvo::oapi::ToSchema> salvo::oapi::ToResponses for GuardedJson<T> {
     fn to_responses(components: &mut salvo::oapi::Components) -> salvo::oapi::Responses {
         <Json<T> as salvo::oapi::ToResponses>::to_responses(components)
     }
 }
 
+#[cfg(feature = "openapi")]
 impl<T: salvo::oapi::ToSchema> salvo::oapi::EndpointOutRegister for GuardedJson<T> {
     fn register(components: &mut salvo::oapi::Components, operation: &mut salvo::oapi::Operation) {
         <Json<T> as salvo::oapi::EndpointOutRegister>::register(components, operation);

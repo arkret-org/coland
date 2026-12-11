@@ -305,11 +305,12 @@ async fn recheck_self_cut(
     Ok(())
 }
 
-#[salvo::oapi::endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.self.mls.read.roster_authority",
     request_body = serde_json::Value,
     tags("mls.rs")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.mls.read.roster_authority.v1"))]
 pub(super) async fn resolve_self_mls_roster_authority(
     aa: AuthArgs,
@@ -791,11 +792,12 @@ pub(super) async fn leaf_creation_history(
     }))
 }
 
-#[salvo::oapi::endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.peer.mls.read.roster_authority",
     request_body = serde_json::Value,
     tags("governance")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.mls.read.roster_authority.v1"))]
 pub(super) async fn resolve_peer_mls_roster_authority(
     depot: &mut Depot,

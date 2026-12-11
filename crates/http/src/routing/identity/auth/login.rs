@@ -110,7 +110,7 @@ pub(crate) fn account_existing_session_error(
 }
 
 #[cfg(any(test, feature = "conformance-harness"))]
-#[salvo::oapi::endpoint(operation_id = "org.arkret.coland.auth.dev_login", tags("identity"))]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.auth.dev_login", tags("identity")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.auth.dev_login"))]
 pub(super) async fn dev_login(
     depot: &mut Depot,
@@ -249,6 +249,7 @@ pub(super) async fn dev_login(
         device_id: device_id.to_string(),
         expires_at,
     })
+}
 }
 
 /// Refresh the session metadata for a device without replacing identity

@@ -7,7 +7,7 @@ use arkret_models_identity::{
 use arkret_wire::{AccountId, Did, DidCoreId, Hash};
 use coland_http::error::AppError;
 use coland_services::identity::PinnedDidVersionStatus;
-use salvo::oapi::extract::{PathParam, QueryParam};
+use salvo::extract::{PathParam, QueryParam};
 use salvo::prelude::*;
 
 use crate::state::AppState;
@@ -25,7 +25,11 @@ pub(super) fn open_router() -> Router {
 /// device-revocation gate receipt uses.
 const PROJECTION_ATTESTATION_TTL_SECONDS: i64 = 600;
 
-#[salvo::oapi::endpoint(operation_id = "ak.open.identity.read.resolution", tags("identity"))]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(operation_id = "ak.open.identity.read.resolution", tags("identity"))
+)]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn open_principal_resolution(
     principal_id: PathParam<String>,
     station_id: QueryParam<String, true>,

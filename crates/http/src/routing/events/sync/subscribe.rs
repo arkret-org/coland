@@ -117,7 +117,7 @@ pub(super) async fn account_response(
     }
     let filter_value = sync_filter_value(body.filter.as_ref());
     let wait_for_event_id =
-        if let Ok(wait_for) = depot.get_typed::<coland_http::openapi_routes::WaitForSyncToken>() {
+        if let Ok(wait_for) = depot.get_typed::<coland_http::route_dispatch::WaitForSyncToken>() {
             match parse_and_validate_barrier_cursor(
                 &wait_for.0,
                 &state,
@@ -253,7 +253,7 @@ pub(super) async fn account_response(
                                     return;
                                 }
                                 let wait = depot
-                                    .get_typed::<coland_http::openapi_routes::WaitForSyncToken>()
+                                    .get_typed::<coland_http::route_dispatch::WaitForSyncToken>()
                                     .ok()
                                     .map(|wait| wait.0.as_str());
                                 if let Err(error) =
@@ -344,7 +344,7 @@ pub(super) async fn account_response(
     let mut rx = state.subscribe_event_notifications();
     if let Some(event_id) = wait_for_event_id.as_deref() {
         let barrier_result = wait_for_account_projection_barrier(&state, &mut rx, event_id).await;
-        if let Ok(wait) = depot.get_typed::<coland_http::openapi_routes::WaitForSyncToken>()
+        if let Ok(wait) = depot.get_typed::<coland_http::route_dispatch::WaitForSyncToken>()
             && let Err(error) = parse_and_validate_barrier_cursor(
                 &wait.0,
                 &state,
@@ -366,7 +366,7 @@ pub(super) async fn account_response(
         );
     }
     let wait_for_token = depot
-        .get_typed::<coland_http::openapi_routes::WaitForSyncToken>()
+        .get_typed::<coland_http::route_dispatch::WaitForSyncToken>()
         .ok()
         .map(|wait| wait.0.clone());
     if let Err(error) =

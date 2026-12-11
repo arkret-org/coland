@@ -12,7 +12,7 @@ use coland_contracts::admin::{
 };
 use coland_http::error::AppError;
 use coland_storage::ServiceRouteStoredKey;
-use salvo::oapi::extract::{PathParam, QueryParam};
+use salvo::extract::{PathParam, QueryParam};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -197,10 +197,7 @@ fn summary(detail: &AdminServiceRouteDetail) -> AdminServiceRouteSummary {
     }
 }
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.service_routes.list",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.service_routes.list", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.service_routes.list"))]
 async fn admin_list_service_routes(
     admin: AdminAuth,
@@ -249,11 +246,9 @@ async fn admin_list_service_routes(
         has_more,
     })
 }
+}
 
-#[salvo::oapi::endpoint(
-    operation_id = "org.arkret.coland.admin.service_routes.get",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.service_routes.get", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.service_routes.get"))]
 async fn admin_get_service_route(
     admin: AdminAuth,
@@ -280,6 +275,7 @@ async fn admin_get_service_route(
     )
     .await;
     json_ok(detail)
+}
 }
 
 #[cfg(test)]

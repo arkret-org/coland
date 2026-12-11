@@ -15,8 +15,7 @@ use coland_contracts::admin::{
 };
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use salvo::oapi::endpoint;
-use salvo::oapi::extract::{JsonBody, PathParam};
+use salvo::extract::{JsonBody, PathParam};
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,20 +25,23 @@ use super::{AdminAuth, require_admin_principal};
 use crate::routing::identity::account::{AccountLifecycleChange, set_account_lifecycle_state};
 use crate::state::AppState;
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct ColandAdminAccountStatusRequestBody {
     status: String,
     #[serde(default)]
     reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct AdminAccountStateActionRequestBody {
     #[serde(default)]
     reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, salvo::oapi::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 struct AdminAccountLifecycleOutcome {
     account_id: arkret_wire::DidCoreId,
     previous_state: String,
@@ -69,10 +71,7 @@ pub(super) fn router() -> Router {
         .push(Router::with_path("accounts/{account_id}/deactivate").post(deactivate_account))
 }
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.get_server_status",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.get_server_status", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.get_server_status"))]
 async fn get_server_status(admin: AdminAuth, depot: &mut Depot) -> JsonResult<AdminServerStatus> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -111,11 +110,9 @@ async fn get_server_status(admin: AdminAuth, depot: &mut Depot) -> JsonResult<Ad
         },
     })
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.get_server_info",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.get_server_info", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.get_server_info"))]
 async fn get_server_info(admin: AdminAuth, depot: &mut Depot) -> JsonResult<AdminServerInfo> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -133,11 +130,9 @@ async fn get_server_info(admin: AdminAuth, depot: &mut Depot) -> JsonResult<Admi
         allow_public_registration: state.account_registration_policy().enabled,
     })
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.get_server_stats",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.get_server_stats", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.get_server_stats"))]
 async fn get_server_stats(admin: AdminAuth, depot: &mut Depot) -> JsonResult<AdminServerStats> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -182,11 +177,9 @@ async fn get_server_stats(admin: AdminAuth, depot: &mut Depot) -> JsonResult<Adm
         generated_at: arkret_canonical::format_timestamp_canonical(super::now()),
     })
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.update_account_status",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.update_account_status", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.update_account_status"))]
 async fn update_account_status(
     admin: AdminAuth,
@@ -206,11 +199,9 @@ async fn update_account_status(
     let status = status.to_owned();
     admin_set_account_status(state, &session.actor, &account_id, &status, body.reason).await
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.lock_account",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.lock_account", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.lock_account"))]
 async fn lock_account(
     admin: AdminAuth,
@@ -220,11 +211,9 @@ async fn lock_account(
 ) -> JsonResult<AdminAccountLifecycleOutcome> {
     admin_account_state_action(admin, depot, account_id, body, "locked").await
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.unlock_account",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.unlock_account", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.unlock_account"))]
 async fn unlock_account(
     admin: AdminAuth,
@@ -234,11 +223,9 @@ async fn unlock_account(
 ) -> JsonResult<AdminAccountLifecycleOutcome> {
     admin_account_state_action(admin, depot, account_id, body, "active").await
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.suspend_account",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.suspend_account", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.suspend_account"))]
 async fn suspend_account(
     admin: AdminAuth,
@@ -248,11 +235,9 @@ async fn suspend_account(
 ) -> JsonResult<AdminAccountLifecycleOutcome> {
     admin_account_state_action(admin, depot, account_id, body, "suspended").await
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.unsuspend_account",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.unsuspend_account", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.unsuspend_account"))]
 async fn unsuspend_account(
     admin: AdminAuth,
@@ -262,11 +247,9 @@ async fn unsuspend_account(
 ) -> JsonResult<AdminAccountLifecycleOutcome> {
     admin_account_state_action(admin, depot, account_id, body, "active").await
 }
+}
 
-#[endpoint(
-    operation_id = "org.arkret.coland.admin.deactivate_account",
-    tags("coland_admin")
-)]
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.deactivate_account", tags("coland_admin")];
 #[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.deactivate_account"))]
 async fn deactivate_account(
     admin: AdminAuth,
@@ -275,6 +258,7 @@ async fn deactivate_account(
     body: JsonBody<AdminAccountStateActionRequestBody>,
 ) -> JsonResult<AdminAccountLifecycleOutcome> {
     admin_account_state_action(admin, depot, account_id, body, "deactivated").await
+}
 }
 
 async fn admin_account_state_action(

@@ -887,9 +887,8 @@ fn load_livekit_config(values: &BTreeMap<String, String>) -> LiveKitConfig {
 
 /// Federation fanout topology. Selected at config-load
 /// time via `COLAND_FEDERATION_FANOUT_TOPOLOGY` env var (`mesh` | `hub`).
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, salvo::oapi::ToSchema,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum FederationFanoutTopology {
     /// Default — broadcast every accepted Event to every peer in

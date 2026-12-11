@@ -2,7 +2,6 @@
 use arkret_models_integration::management_review::*;
 use coland_http::error::AppError;
 use coland_http::result::AppResult;
-use salvo::oapi::endpoint;
 use salvo::prelude::*;
 
 use crate::routing::system::extract::AuthArgs;
@@ -15,11 +14,12 @@ pub(super) fn router() -> Router {
         .push(Router::with_path("decisions").post(decide_review))
 }
 
-#[endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.self.management_review.command.request",
     request_body = ManagementReviewRequestBody,
     tags("management_review")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.management_review.command.request.v1"))]
 async fn request_review(
     aa: AuthArgs,
@@ -124,11 +124,12 @@ async fn request_review(
     Ok(ManagementReviewResponse::from(outcome))
 }
 
-#[endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.self.management_review.read.status",
     request_body = ManagementReviewLookupRequestBody,
     tags("management_review")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.management_review.read.status.v1"))]
 async fn review_status(
     aa: AuthArgs,
@@ -178,11 +179,12 @@ async fn review_status(
     Ok(ManagementReviewResponse::from(outcome))
 }
 
-#[endpoint(
+#[cfg_attr(feature = "openapi", salvo::oapi::endpoint(
     operation_id = "ak.self.management_review.command.decide",
     request_body = ManagementReviewDecisionRequestBody,
     tags("management_review")
-)]
+))]
+#[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.self.management_review.command.decide.v1"))]
 async fn decide_review(
     aa: AuthArgs,
@@ -325,11 +327,13 @@ impl From<coland_services::ServiceResult<ManagementReviewResponseBody>>
         }
     }
 }
+#[cfg(feature = "openapi")]
 impl salvo::oapi::ToResponses for ManagementReviewResponse {
     fn to_responses(components: &mut salvo::oapi::Components) -> salvo::oapi::Responses {
         <Json<ManagementReviewResponseBody> as salvo::oapi::ToResponses>::to_responses(components)
     }
 }
+#[cfg(feature = "openapi")]
 impl salvo::oapi::EndpointOutRegister for ManagementReviewResponse {
     fn register(components: &mut salvo::oapi::Components, operation: &mut salvo::oapi::Operation) {
         <Json<ManagementReviewResponseBody> as salvo::oapi::EndpointOutRegister>::register(

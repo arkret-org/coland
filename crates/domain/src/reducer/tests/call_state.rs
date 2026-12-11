@@ -481,7 +481,8 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
         serde_json::json!({"call_id":call_id,
         "recording_transition":{"recording_id":"segment","from":"stopped","to":"failed",
         "expected_commit_id":stop.event_id.as_str().replace("ak:event:","ak:realm_commit:"),
-        "capture_metadata":{"recording_stop_event_id":stop.event_id,"failure_reason_code":"storage_failed"}}}),
+        "capture_metadata":{"recording_start_event_id":start.event_id,
+                "recording_stop_event_id":stop.event_id,"failure_reason_code":"storage_failed"}}}),
     );
     expect_call_state_projected(apply_call(&mut state, &failed, &hlc));
     assert_eq!(
@@ -498,7 +499,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
         serde_json::json!({
         "call_id":call_id,"recording_id":"segment","recording_agent_id":"ak:did_core:web:media.example",
         "capture_kind":"transcript","mode":"audio","visible_notice":true,
-        "capture_metadata":{"retention":{"consent_confirmed":true}}}),
+        "capture_metadata":{"key_ref":capture_key_ref(),"retention":{"consent_confirmed":true}}}),
     );
     expect_rejected(
         apply_call(&mut state, &reused, &hlc),

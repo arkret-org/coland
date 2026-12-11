@@ -322,6 +322,7 @@ async def run(binary, artifacts, guarded, exact_track, roster):
                             else:
                                 raise AssertionError('room did not become empty')
                             assert empty['room_sid'] == present['room_sid']
+                            assert empty['room_instance'] == present['room_instance']
                             assert empty['empty_since'] == (await observe())['empty_since']
                             intervening = rtc.Room()
                             try:
@@ -337,6 +338,7 @@ async def run(binary, artifacts, guarded, exact_track, roster):
                                 raise AssertionError('rejoin did not replace the empty interval')
                             assert next_empty['empty_since'] > empty['empty_since']
                             assert next_empty['room_sid'] == empty['room_sid']
+                            assert next_empty['room_instance'] == empty['room_instance']
                             await observe('ak_call_ffffffffffffffff', 404)
                         print('guarded roster: empty anchor stable, intervening leg replaces it, missing room refused', flush=True)
                 else:

@@ -1,9 +1,9 @@
 diff --git a/pkg/rtc/arkretroster.go b/pkg/rtc/arkretroster.go
 new file mode 100644
-index 0000000..f2d0bc3
+index 0000000..fbb7dd5
 --- /dev/null
 +++ b/pkg/rtc/arkretroster.go
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,34 @@
 +// SPDX-License-Identifier: Apache-2.0
 +
 +package rtc
@@ -12,6 +12,7 @@ index 0000000..f2d0bc3
 +
 +type ArkretRosterObservation struct {
 +	RoomSID      string     `json:"room_sid"`
++	RoomInstance string     `json:"room_instance"`
 +	Participants int        `json:"participants"`
 +	JoinSequence uint64     `json:"join_sequence"`
 +	EmptySince   *time.Time `json:"empty_since,omitempty"`
@@ -25,6 +26,7 @@ index 0000000..f2d0bc3
 +	defer r.lock.RUnlock()
 +	observation := ArkretRosterObservation{
 +		RoomSID:      r.protoRoom.Sid,
++		RoomInstance: r.arkretRosterInstance,
 +		Participants: len(r.participants),
 +		JoinSequence: r.arkretJoinSequence,
 +		ObservedAt:   time.Now().UTC(),
@@ -37,19 +39,28 @@ index 0000000..f2d0bc3
 +	return observation
 +}
 diff --git a/pkg/rtc/room.go b/pkg/rtc/room.go
-index 061da28..a661761 100644
+index 061da28..3aa6f8d 100644
 --- a/pkg/rtc/room.go
 +++ b/pkg/rtc/room.go
-@@ -143,6 +143,8 @@ type Room struct {
+@@ -143,6 +143,9 @@ type Room struct {
  
  	simulationLock                                 sync.Mutex
  	disconnectSignalOnResumeParticipants           map[livekit.ParticipantIdentity]time.Time
 +	arkretJoinSequence                             uint64
 +	arkretEmptySince                               time.Time
++	arkretRosterInstance                           string
  	disconnectSignalOnResumeNoMessagesParticipants map[livekit.ParticipantIdentity]*disconnectSignalOnResumeNoMessages
  
  	userPacketDeduper *UserPacketDeduper
-@@ -490,6 +492,8 @@ func (r *Room) Join(
+@@ -271,6 +274,7 @@ func NewRoom(
+ 		agentDispatches:                      make(map[string]*agentDispatch),
+ 		serverInfo:                           serverInfo,
+ 		participants:                         make(map[livekit.ParticipantIdentity]types.LocalParticipant),
++		arkretRosterInstance:                 guid.New("AR_"),
+ 		participantOpts:                      make(map[livekit.ParticipantIdentity]*ParticipantOptions),
+ 		participantRequestSources:            make(map[livekit.ParticipantIdentity]routing.MessageSource),
+ 		hasPublished:                         make(map[livekit.ParticipantIdentity]bool),
+@@ -490,6 +494,8 @@ func (r *Room) Join(
  	}
  
  	r.participants[participant.Identity()] = participant
@@ -58,7 +69,7 @@ index 061da28..a661761 100644
  	r.participantOpts[participant.Identity()] = opts
  	r.participantRequestSources[participant.Identity()] = requestSource
  
-@@ -1429,6 +1433,9 @@ func (r *Room) RemoveParticipant(
+@@ -1429,6 +1435,9 @@ func (r *Room) RemoveParticipant(
  	agentJob := r.agentParticpants[identity]
  
  	delete(r.participants, identity)

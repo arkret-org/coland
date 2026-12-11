@@ -7,14 +7,13 @@
 //! verifier and identity configuration, and exposes helpers for pooled
 //! connections, migrations, `LISTEN`/`NOTIFY`, and `CancelToken::cancel_query`.
 
-use std::fmt;
 use std::future::Future;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::{fmt, io};
 
 use diesel::ConnectionResult;
 use diesel_async::AsyncPgConnection;
@@ -23,11 +22,15 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
+};
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::config::SslMode as TokioSslMode;
-use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, NoTls, NoTlsStream, TlsConnect, TlsStream};
+use tokio_postgres::tls::{
+    ChannelBinding, MakeTlsConnect, NoTls, NoTlsStream, TlsConnect, TlsStream,
+};
 use tokio_postgres::{Client, Config, Connection, Socket};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream as RustlsClientStream;
@@ -134,7 +137,10 @@ impl PgTarget {
             Ok(connected) => Ok(connected),
             Err(first_err) if self.fallback_tls_config.is_some() => {
                 let tls_cfg = self.fallback_tls_config.as_ref().expect("checked is_some");
-                tls_cfg.connect(self.tls.clone()).await.map_err(|_| first_err)
+                tls_cfg
+                    .connect(self.tls.clone())
+                    .await
+                    .map_err(|_| first_err)
             }
             Err(error) => Err(error),
         }
@@ -142,9 +148,7 @@ impl PgTarget {
 
     pub async fn establish_diesel(&self) -> ConnectionResult<AsyncPgConnection> {
         let (client, connection) = self.connect_raw().await.map_err(|error| {
-            diesel::ConnectionError::BadConnection(format!(
-                "PostgreSQL connection failed: {error}"
-            ))
+            diesel::ConnectionError::BadConnection(format!("PostgreSQL connection failed: {error}"))
         })?;
         AsyncPgConnection::try_from_client_and_connection(client, connection).await
     }
@@ -183,9 +187,8 @@ pub fn redact_database_url(raw: &str) -> String {
 pub fn extract_tls_params(raw: &str) -> anyhow::Result<(String, PgTlsParams)> {
     let trimmed = raw.trim();
     if trimmed.starts_with("postgres://") || trimmed.starts_with("postgresql://") {
-        let mut parsed = url::Url::parse(trimmed).map_err(|error| {
-            anyhow::anyhow!("invalid PostgreSQL URI: {error}")
-        })?;
+        let mut parsed = url::Url::parse(trimmed)
+            .map_err(|error| anyhow::anyhow!("invalid PostgreSQL URI: {error}"))?;
         let mut params = PgTlsParams::default();
         let mut kept_pairs: Vec<(String, String)> = Vec::new();
         for (key, value) in parsed.query_pairs() {
@@ -312,9 +315,9 @@ fn parse_libpq_kv(input: &str) -> anyhow::Result<Vec<(String, String)>> {
             let mut closed = false;
             while let Some(c) = chars.next() {
                 if c == '\\' {
-                    let escaped = chars
-                        .next()
-                        .ok_or_else(|| anyhow::anyhow!("unterminated escape in connection string"))?;
+                    let escaped = chars.next().ok_or_else(|| {
+                        anyhow::anyhow!("unterminated escape in connection string")
+                    })?;
                     value.push(escaped);
                 } else if c == '\'' {
                     closed = true;
@@ -366,7 +369,9 @@ impl PgMakeTlsConnect {
 
         let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
-            .map_err(|error| anyhow::anyhow!("failed to configure TLS protocol versions: {error}"))?;
+            .map_err(|error| {
+                anyhow::anyhow!("failed to configure TLS protocol versions: {error}")
+            })?;
 
         let mut config = if !verify_ca {
             builder
@@ -411,11 +416,17 @@ impl PgMakeTlsConnect {
             let builder_with_roots = if !verify_ca {
                 ClientConfig::builder_with_provider(Arc::clone(&provider))
                     .with_safe_default_protocol_versions()
-                    .map_err(|error| anyhow::anyhow!("failed to configure TLS protocol versions: {error}"))?
+                    .map_err(|error| {
+                        anyhow::anyhow!("failed to configure TLS protocol versions: {error}")
+                    })?
                     .dangerous()
-                    .with_custom_certificate_verifier(Arc::new(NoVerifyServerCertVerifier(provider)))
+                    .with_custom_certificate_verifier(Arc::new(NoVerifyServerCertVerifier(
+                        provider,
+                    )))
                     .with_client_auth_cert(certs, key)
-                    .map_err(|error| anyhow::anyhow!("invalid PostgreSQL client certificate/key: {error}"))?
+                    .map_err(|error| {
+                        anyhow::anyhow!("invalid PostgreSQL client certificate/key: {error}")
+                    })?
             } else {
                 let roots = load_root_store(explicit_ca)?;
                 let verifier = WebPkiServerVerifier::builder_with_provider(
@@ -431,11 +442,15 @@ impl PgMakeTlsConnect {
                 };
                 ClientConfig::builder_with_provider(provider)
                     .with_safe_default_protocol_versions()
-                    .map_err(|error| anyhow::anyhow!("failed to configure TLS protocol versions: {error}"))?
+                    .map_err(|error| {
+                        anyhow::anyhow!("failed to configure TLS protocol versions: {error}")
+                    })?
                     .dangerous()
                     .with_custom_certificate_verifier(verifier)
                     .with_client_auth_cert(certs, key)
-                    .map_err(|error| anyhow::anyhow!("invalid PostgreSQL client certificate/key: {error}"))?
+                    .map_err(|error| {
+                        anyhow::anyhow!("invalid PostgreSQL client certificate/key: {error}")
+                    })?
             };
             config = builder_with_roots;
         }
@@ -479,10 +494,7 @@ fn load_certificates(path: &Path) -> anyhow::Result<Vec<CertificateDer<'static>>
     let mut certs = Vec::new();
     for item in CertificateDer::pem_slice_iter(&bytes) {
         let cert = item.map_err(|error| {
-            anyhow::anyhow!(
-                "invalid PEM certificate in {}: {error}",
-                path.display()
-            )
+            anyhow::anyhow!("invalid PEM certificate in {}: {error}", path.display())
         })?;
         certs.push(cert);
     }
@@ -501,9 +513,8 @@ fn load_private_key(path: &Path) -> anyhow::Result<PrivateKeyDer<'static>> {
             path.display()
         )
     })?;
-    PrivateKeyDer::from_pem_slice(&bytes).map_err(|error| {
-        anyhow::anyhow!("invalid PEM private key in {}: {error}", path.display())
-    })
+    PrivateKeyDer::from_pem_slice(&bytes)
+        .map_err(|error| anyhow::anyhow!("invalid PEM private key in {}: {error}", path.display()))
 }
 
 #[derive(Debug)]
@@ -598,9 +609,7 @@ impl ServerCertVerifier for NoVerifyServerCertVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
 
@@ -757,15 +766,15 @@ where
                     return ChannelBinding::none();
                 };
                 match certificate_signature_digest(end_entity.as_ref()) {
-                    Some(ChannelBindingHash::Sha256) => {
-                        ChannelBinding::tls_server_end_point(Sha256::digest(end_entity.as_ref()).to_vec())
-                    }
-                    Some(ChannelBindingHash::Sha384) => {
-                        ChannelBinding::tls_server_end_point(Sha384::digest(end_entity.as_ref()).to_vec())
-                    }
-                    Some(ChannelBindingHash::Sha512) => {
-                        ChannelBinding::tls_server_end_point(Sha512::digest(end_entity.as_ref()).to_vec())
-                    }
+                    Some(ChannelBindingHash::Sha256) => ChannelBinding::tls_server_end_point(
+                        Sha256::digest(end_entity.as_ref()).to_vec(),
+                    ),
+                    Some(ChannelBindingHash::Sha384) => ChannelBinding::tls_server_end_point(
+                        Sha384::digest(end_entity.as_ref()).to_vec(),
+                    ),
+                    Some(ChannelBindingHash::Sha512) => ChannelBinding::tls_server_end_point(
+                        Sha512::digest(end_entity.as_ref()).to_vec(),
+                    ),
                     None => ChannelBinding::none(),
                 }
             }

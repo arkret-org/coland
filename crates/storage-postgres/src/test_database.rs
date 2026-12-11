@@ -425,9 +425,8 @@ pub async fn contract_pool() -> crate::db::PgPool {
     let admin_url = configured_url();
     let database = contract_database(&admin_url);
     let url = replace_database(&admin_url, &database);
-    let probe_target = crate::pg_tls::PgTarget::parse(&url).unwrap_or_else(|error| {
-        panic!("parsing the contract test database URL failed: {error}")
-    });
+    let probe_target = crate::pg_tls::PgTarget::parse(&url)
+        .unwrap_or_else(|error| panic!("parsing the contract test database URL failed: {error}"));
     if probe_target.establish_diesel().await.is_err() {
         ensure_database(&admin_url, &database).await;
     }
@@ -527,9 +526,8 @@ async fn try_claim(
     admin_url: &str,
     slot: u32,
 ) -> Option<AsyncPgConnection> {
-    let session_target = crate::pg_tls::PgTarget::parse(slot_url).unwrap_or_else(|error| {
-        panic!("parsing the test slot database URL failed: {error}")
-    });
+    let session_target = crate::pg_tls::PgTarget::parse(slot_url)
+        .unwrap_or_else(|error| panic!("parsing the test slot database URL failed: {error}"));
     let mut session = match session_target.establish_diesel().await {
         Ok(session) => session,
         Err(_) => {

@@ -169,9 +169,13 @@ pub(crate) struct DeliveryLease {
 }
 
 impl DeliveryLease {
-    pub(crate) async fn acquire(pool: &PgPool, guard_kind: &'static str) -> PersistenceResult<Self> {
+    pub(crate) async fn acquire(
+        pool: &PgPool,
+        guard_kind: &'static str,
+    ) -> PersistenceResult<Self> {
         let state = pool_runtime_state(pool);
-        metrics::gauge!("coland_delivery_budget_capacity").set(state.delivery_max_concurrent as f64);
+        metrics::gauge!("coland_delivery_budget_capacity")
+            .set(state.delivery_max_concurrent as f64);
         let permit = tokio::time::timeout(
             state.delivery_wait_timeout,
             Arc::clone(&state.delivery_semaphore).acquire_owned(),

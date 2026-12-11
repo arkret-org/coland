@@ -138,7 +138,8 @@ pub(super) async fn acquire(
     outcome
         .validate_for_request(request, authority.generation)
         .map_err(PersistenceError::database)?;
-    let mut held = DeliveryGuard::begin_with_sql(pool, "BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+    let mut held =
+        DeliveryGuard::begin_with_sql(pool, "BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     lock_scope_evidence_owner(held.connection(), input).await?;
     #[derive(QueryableByName)]
     struct ObservedAuthority {

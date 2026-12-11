@@ -3349,7 +3349,8 @@ mod delivery_budget_tests {
     async fn slow_read_baseline_vs_budget_protects_foreground_queries() {
         let database = TestDatabase::lease().await;
 
-        // Baseline without delivery budget: holding all 4 raw pool connections exhausts foreground capacity.
+        // Baseline without delivery budget: holding all 4 raw pool connections exhausts foreground
+        // capacity.
         let baseline_pool = build_pool(
             database.url(),
             PoolTuning {
@@ -3461,7 +3462,10 @@ mod delivery_budget_tests {
             .await
             .unwrap()
             .acquired;
-        assert!(!locked, "xact advisory lock must stay held until delivery ends");
+        assert!(
+            !locked,
+            "xact advisory lock must stay held until delivery ends"
+        );
 
         // Simulate abrupt client disconnect before finish().
         let drop_started = Instant::now();
@@ -3478,7 +3482,8 @@ mod delivery_budget_tests {
             .await
             .unwrap()
             .active;
-            if snap.delivery_available_permits == 2 && snap.delivery_inflight == 0 && !still_active {
+            if snap.delivery_available_permits == 2 && snap.delivery_inflight == 0 && !still_active
+            {
                 break;
             }
             assert!(
@@ -3495,7 +3500,10 @@ mod delivery_budget_tests {
             .await
             .unwrap()
             .acquired;
-        assert!(reacquired, "xact lock must be released after delivery cancellation");
+        assert!(
+            reacquired,
+            "xact lock must be released after delivery cancellation"
+        );
         sql_query("SELECT pg_advisory_unlock(99887766)")
             .execute(&mut *observer)
             .await

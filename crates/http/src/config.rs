@@ -1406,20 +1406,19 @@ impl AppConfig {
         let db_pool_acquire_timeout_seconds =
             env_non_empty(values, "COLAND_DB_POOL_ACQUIRE_TIMEOUT_SECS")
                 .and_then(|value| value.parse::<u64>().ok());
-        let db_delivery_max_concurrent =
-            env_non_empty(values, "COLAND_DB_DELIVERY_MAX_CONCURRENT")
-                .map(|value| {
-                    value
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "COLAND_DB_DELIVERY_MAX_CONCURRENT must be a positive integer"
-                            )
-                        })
-                })
-                .transpose()?;
+        let db_delivery_max_concurrent = env_non_empty(values, "COLAND_DB_DELIVERY_MAX_CONCURRENT")
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "COLAND_DB_DELIVERY_MAX_CONCURRENT must be a positive integer"
+                        )
+                    })
+            })
+            .transpose()?;
         let db_delivery_acquire_timeout_ms =
             env_non_empty(values, "COLAND_DB_DELIVERY_WAIT_TIMEOUT_MS")
                 .map(|value| {

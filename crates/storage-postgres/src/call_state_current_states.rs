@@ -984,13 +984,19 @@ async fn commit_state(
     }
     crate::boxed_future(|| capture::transitions(conn, event, commit, &payload, &current)).await?;
     if let Some(t) = &payload.state_transition {
-        use CallLifecycleState::*;
+        use CallLifecycleState as State;
         let legal = match t.from {
-            Scheduled => matches!(t.to, Ringing | Connecting | Cancelled | Missed | Failed),
-            Ringing => matches!(t.to, Connecting | Active | Missed | Cancelled | Failed),
-            Connecting => matches!(t.to, Active | Failed | Ended),
-            Active => matches!(t.to, Ended | Failed),
-            _ => false,
+            State::Ringing => matches!(
+                t.to,
+                State::Connecting
+                    | State::Active
+                    | State::Missed
+                    | State::Cancelled
+                    | State::Failed
+            ),
+            State::Connecting => matches!(t.to, State::Active | State::Failed | State::Ended),
+            State::Active => matches!(t.to, State::Ended | State::Failed),
+            State::Ended | State::Missed | State::Failed | State::Cancelled => false,
         };
         if t.from != current.lifecycle || !legal {
             return Err(conflict("call_state_transition_invalid"));

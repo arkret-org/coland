@@ -34,6 +34,14 @@ pub struct HumanFixture {
 
 impl HumanFixture {
     pub async fn new(pool: &PgPool, station: Did) -> Self {
+        Box::pin(Self::build(pool, station, None)).await
+    }
+
+    pub async fn new_at(pool: &PgPool, station: Did, at: chrono::DateTime<chrono::Utc>) -> Self {
+        Box::pin(Self::build(pool, station, Some(at))).await
+    }
+
+    async fn build(pool: &PgPool, station: Did, at: Option<chrono::DateTime<chrono::Utc>>) -> Self {
         let mut pcr = pcr_genesis::PcrGenesisFixture::new(station.clone());
         let mut previous = None;
         for (index, transaction) in pcr.unit.transactions.iter_mut().enumerate() {
@@ -49,10 +57,11 @@ impl HumanFixture {
         let persistence = PgPersistenceStore::new(pool.clone());
         pcr.register_private_owner(&persistence).await.unwrap();
         let guard = pcr.admit_founding_device(&persistence).await.unwrap();
-        let mut unit = ordinary_realm::bootstrap_unit_for_account(
+        let mut unit = ordinary_realm::bootstrap_unit_for_account_at(
             &format!("human-history-{}", uuid::Uuid::now_v7()),
             &pcr.history.account,
             &station,
+            at.unwrap_or_else(chrono::Utc::now),
         );
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         let mut previous = None;

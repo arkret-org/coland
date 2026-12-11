@@ -376,6 +376,305 @@ async fn call_empty_deadline_scenario() {
     assert_eq!(due.expires_at, expected);
 }
 
+#[test]
+fn three_call_only_deadlines_write_terminal_originals() {
+    std::thread::spawn(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(Box::pin(call_deadline_terminals_scenario()));
+    })
+    .join()
+    .unwrap();
+}
+
+async fn call_deadline_terminals_scenario() {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+    use arkret_models_collaboration::events_payloads::call::CallLifecycleState as State;
+    use arkret_wire::{CallId, Did, RealmCommitId};
+    use chrono::{DateTime, TimeDelta, Utc};
+    use diesel::sql_types::Text;
+    use diesel_async::RunQueryDsl;
+    use serde_json::json;
+
+    #[derive(diesel::QueryableByName)]
+    struct TerminalCommit {
+        #[diesel(sql_type = Text)]
+        current_commit_id: String,
+    }
+
+    struct Expected {
+        call_id: CallId,
+        from: State,
+        to: State,
+        source_commit: RealmCommitId,
+        roster_commit: Option<RealmCommitId>,
+        expires_at: DateTime<Utc>,
+        failure_reason: Option<&'static str>,
+    }
+
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let station: Did = "did:web:call-terminal-deadlines.example".parse().unwrap();
+    // Sign and admit the ordinary Realm and its Calls at genuine historical cuts.
+    // No SQL timestamp edits, global clock changes or test-only production guard.
+    let past = Utc::now() - TimeDelta::minutes(5);
+    let fixture_pool = pool.clone();
+    let fixture_station = station.clone();
+    let fixture = tokio::spawn(async move {
+        std::sync::Arc::new(
+            Box::pin(HumanFixture::new_at(&fixture_pool, fixture_station, past)).await,
+        )
+    })
+    .await
+    .unwrap();
+    let admission = fixture.clone();
+    let admission_pool = pool.clone();
+    tokio::spawn(async move { Box::pin(admission.admit(&admission_pool)).await })
+        .await
+        .unwrap();
+
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let account = &fixture.pcr.history.account;
+    let station_id = &account.station_id;
+    let mut head = fixture.unit.transactions.last().unwrap().clone();
+    let realm = head.event.realm_id.clone();
+    let mut expected = Vec::new();
+    for (initial_state, from, to, timeout, failure_reason) in [
+        ("ringing", State::Ringing, State::Missed, 60, None),
+        (
+            "connecting",
+            State::Connecting,
+            State::Failed,
+            120,
+            Some("media_negotiation_timeout"),
+        ),
+    ] {
+        head = append_deadline_fixture_event(
+            &fixture,
+            &pool,
+            &head,
+            EventKind::CallCreate,
+            json!({"initial_state":initial_state}),
+        )
+        .await;
+        expected.push(Expected {
+            call_id: CallId::from_event_id(&head.event.event_id),
+            from,
+            to,
+            source_commit: head.commit.commit_id.clone(),
+            roster_commit: None,
+            expires_at: head.commit.committed_at + TimeDelta::seconds(timeout),
+            failure_reason,
+        });
+    }
+    head = append_deadline_fixture_event(
+        &fixture,
+        &pool,
+        &head,
+        EventKind::CallCreate,
+        json!({"initial_state":"connecting"}),
+    )
+    .await;
+    let active_id = CallId::from_event_id(&head.event.event_id);
+    let actor = ActorId::account(account.clone());
+    let device = &fixture.pcr.history.founding_device_id;
+    let activated = append_deadline_fixture_event(
+        &fixture,
+        &pool,
+        &head,
+        EventKind::CallState,
+        json!({
+            "call_id":active_id,
+            "state_transition":{"from":"connecting","to":"active"},
+            "roster_delta":{"operation":"join","participant":{"actor_id":actor,"device_id":device}}
+        }),
+    )
+    .await;
+    let left = append_deadline_fixture_event(
+        &fixture,
+        &pool,
+        &activated,
+        EventKind::CallState,
+        json!({
+            "call_id":active_id,
+            "roster_delta":{"operation":"leave","actor_id":actor,"device_id":device,
+                "expected_commit_id":activated.commit.commit_id}
+        }),
+    )
+    .await;
+    expected.push(Expected {
+        call_id: active_id,
+        from: State::Active,
+        to: State::Ended,
+        source_commit: activated.commit.commit_id,
+        roster_commit: Some(left.commit.commit_id),
+        expires_at: left.commit.committed_at + TimeDelta::seconds(120),
+        failure_reason: None,
+    });
+
+    for want in &expected {
+        let early = want.expires_at - TimeDelta::milliseconds(1);
+        assert!(
+            store
+                .due_call_deadlines(station_id, early)
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.call_id != want.call_id)
+        );
+        let due = store
+            .due_call_deadlines(station_id, want.expires_at)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.call_id == want.call_id)
+            .expect("origin Call commit and exact deadline agree");
+        assert_eq!(due.from, want.from);
+        assert_eq!(due.source_commit, want.source_commit);
+        assert_eq!(due.roster_commit, want.roster_commit);
+        assert_eq!(due.expires_at, want.expires_at);
+        assert_eq!(due.generation, 0);
+    }
+
+    let station_seed = historical_human::station_authority_seed();
+    let mut config = coland_test_support::app_config();
+    config.notary_signing_key_seed = Some(station_seed);
+    let mut identity = coland_test_support::fixture_service_identity(&config);
+    let arkret_identity::service_identity::DidCoreIdentityState::Ready { identity: ready } =
+        &mut identity
+    else {
+        panic!("deadline fixture Station has no identity")
+    };
+    ready.did = station;
+    ready.service_id = station_id.clone();
+    let state = coland_test_support::app_state_with_identity(
+        config,
+        std::sync::Arc::new(coland_storage_postgres::PgPersistenceStore::new(
+            pool.clone(),
+        )),
+        identity,
+        station_seed,
+    );
+    let worker = coland_http::state::spawn_call_deadline_worker(state);
+    let terminals = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let mut terminal_count = 0;
+            for want in &expected {
+                let current = store
+                    .call_current_cut(&realm, &want.call_id, &actor)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if current.lifecycle == want.to {
+                    terminal_count += 1;
+                }
+            }
+            if terminal_count == expected.len() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    terminals.expect("production Station must write each terminal Call state");
+    let accepted = store.handoff_originals(&realm).await.unwrap();
+    for want in &expected {
+        // The cut's stream head advances for all three Calls. Read the exact
+        // lifecycle revision of this Call, not the stream-wide head.
+        let terminal = {
+            let mut conn = pool.get().await.unwrap();
+            diesel::sql_query(
+                "SELECT current_commit_id FROM call_state_current_states WHERE realm_id=$1 AND call_id=$2",
+            )
+            .bind::<Text, _>(realm.as_str())
+            .bind::<Text, _>(want.call_id.as_str())
+            .get_result::<TerminalCommit>(&mut *conn)
+            .await
+            .unwrap()
+        };
+        let full = accepted
+            .iter()
+            .find(|full| full.commit.commit_id.as_str() == terminal.current_commit_id)
+            .expect("the exact terminal revision carries its accepted original");
+        let event = &full.event;
+        let commit = &full.commit;
+        assert_eq!(event.kind, EventKind::CallState);
+        assert_eq!(
+            event.actor_id,
+            ActorId::Service {
+                service_id: station_id.clone()
+            }
+        );
+        assert_eq!(event.payload["call_id"], json!(want.call_id));
+        let transition = &event.payload["state_transition"];
+        assert_eq!(transition["from"], json!(want.from));
+        assert_eq!(transition["to"], json!(want.to));
+        assert_eq!(
+            transition.get("failure_reason_code"),
+            want.failure_reason.map(|value| json!(value)).as_ref()
+        );
+        let signed_basis = &transition["timeout_basis"];
+        assert_eq!(
+            signed_basis["expected_commit_id"],
+            json!(want.source_commit)
+        );
+        assert_eq!(
+            signed_basis.get("expected_roster_commit_id"),
+            want.roster_commit
+                .as_ref()
+                .map(|value| json!(value))
+                .as_ref()
+        );
+        assert_eq!(signed_basis["governance_generation"], "0");
+        assert!(event.created_at >= want.expires_at);
+        assert_eq!(commit.governance_generation, 0);
+        assert_eq!(commit.stream_ref, left.commit.stream_ref);
+        let fact = store
+            .producer_signer_fact(event, commit)
+            .await
+            .unwrap()
+            .expect("accepted terminal must retain the original Station signer fact");
+        assert_eq!(
+            commit.producer_signer_fact_digest,
+            Some(fact.digest().unwrap())
+        );
+        let HistoricalProducerSignerFact::CallService(fact) = fact else {
+            panic!("deadline cannot be attributed to another producer class")
+        };
+        assert_eq!(fact.actor, event.actor_id);
+        assert_eq!(
+            fact.verification_method,
+            event.producer_proof.as_ref().unwrap().verification_method
+        );
+        assert_eq!(fact.accepted_at, commit.committed_at);
+        assert_eq!(fact.key.governance_generation, commit.governance_generation);
+        assert!(fact.key.media_assignment_ref.is_none());
+    }
+    assert!(
+        store
+            .due_call_deadlines(station_id, Utc::now())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+async fn append_deadline_fixture_event(
+    fixture: &std::sync::Arc<HumanFixture>,
+    pool: &PgPool,
+    head: &coland_storage::AuthorityCommitTransaction,
+    kind: EventKind,
+    payload: serde_json::Value,
+) -> coland_storage::AuthorityCommitTransaction {
+    let request = Box::pin(isolated_request(fixture, pool, head, kind, payload)).await;
+    let accepted = request.authority_commit.clone();
+    Box::pin(isolated_commit(pool, request)).await.unwrap();
+    accepted
+}
 async fn call_current_handoff_scenario() {
     eprintln!("[2133-handoff] starting complete PG fixture");
     let database = TestDatabase::lease().await;

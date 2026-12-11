@@ -152,7 +152,15 @@ pub fn bootstrap_unit_with_join_rule(
     seed: &str,
     join_rule: &str,
 ) -> OrdinaryRealmBootstrapCommitUnit {
-    bootstrap_unit_with_join_rule_for_station(seed, join_rule, "since_join", None, &station(), None)
+    bootstrap_unit_with_join_rule_for_station(
+        seed,
+        join_rule,
+        "since_join",
+        None,
+        &station(),
+        None,
+        chrono::Utc::now(),
+    )
 }
 
 /// A formal ordinary Realm whose founder is the exact accepted Account.
@@ -161,6 +169,16 @@ pub fn bootstrap_unit_for_account(
     account: &arkret_wire::AccountId,
     governing_did: &arkret_wire::Did,
 ) -> OrdinaryRealmBootstrapCommitUnit {
+    bootstrap_unit_for_account_at(seed, account, governing_did, chrono::Utc::now())
+}
+
+/// A signed historical fixture may set its original acceptance time before admission.
+pub fn bootstrap_unit_for_account_at(
+    seed: &str,
+    account: &arkret_wire::AccountId,
+    governing_did: &arkret_wire::Did,
+    at: chrono::DateTime<chrono::Utc>,
+) -> OrdinaryRealmBootstrapCommitUnit {
     bootstrap_unit_with_join_rule_for_station(
         seed,
         "public",
@@ -168,6 +186,7 @@ pub fn bootstrap_unit_for_account(
         Some(account),
         &arkret_wire::project_did_to_core_id(governing_did).unwrap(),
         Some(governing_did),
+        at,
     )
 }
 
@@ -185,6 +204,7 @@ pub fn bootstrap_unit_with_history_for_account(
         Some(account),
         &arkret_wire::project_did_to_core_id(governing_did).unwrap(),
         Some(governing_did),
+        chrono::Utc::now(),
     )
 }
 
@@ -195,14 +215,14 @@ fn bootstrap_unit_with_join_rule_for_station(
     founding_account: Option<&arkret_wire::AccountId>,
     governing_station: &arkret_wire::DidCoreId,
     governing_did: Option<&arkret_wire::Did>,
+    at: chrono::DateTime<chrono::Utc>,
 ) -> OrdinaryRealmBootstrapCommitUnit {
     use arkret_models_collaboration::authority_commit::{
         OrdinaryRealmBootstrapUnitKind, OrdinaryRealmBootstrapUnitSubmission,
         SelfAuthoritySubmitRequestBody,
     };
 
-    let at =
-        chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
+    let at = arkret_canonical::normalize_timestamp_canonical(at);
     let station = governing_station.clone();
     let actor = arkret_wire::ActorId::account(
         founding_account

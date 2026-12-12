@@ -2671,7 +2671,10 @@ async fn commit_prepared_event_authority(
     if !(event.kind == arkret_wire::EventKind::CallState
         && matches!(
             request.self_producer_guard.as_ref(),
-            Some(coland_storage::SelfProducerCommitGuard::CallDeadline(_))
+            Some(
+                coland_storage::SelfProducerCommitGuard::CallDeadline(_)
+                    | coland_storage::SelfProducerCommitGuard::CaptureClosure(_)
+            )
         ))
     {
         crate::boxed_future(|| {
@@ -3988,8 +3991,10 @@ async fn commit_one_inner(
             )?;
             Some(fact)
         }
-    } else if let Some(coland_storage::SelfProducerCommitGuard::CallDeadline(source)) =
-        request.self_producer_guard.as_ref()
+    } else if let Some((_, method, public_key, generation)) = request
+        .self_producer_guard
+        .as_ref()
+        .and_then(|guard| guard.call_station_signer())
     {
         // A Station's native deadline is not an Account Device operation.
         // Bind the immutable fact to that precise internal guard before checking
@@ -3997,14 +4002,14 @@ async fn commit_one_inner(
         let commit = &request.authority_commit.commit;
         let fact = request.authority_commit.producer_signer_fact.as_ref();
         use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
-        let public_key = arkret_canonical::base64url_encode(source.public_key);
+        let public_key = arkret_canonical::base64url_encode(public_key);
         if request.forwarded_agent_producer.is_some()
             || request.applet_producer_guard.is_some()
             || !matches!(fact, Some(HistoricalProducerSignerFact::CallService(fact))
                 if fact.actor == event.actor_id
-                    && fact.verification_method == source.method
+                    && fact.verification_method == *method
                     && fact.key.public_key_base64url.as_str() == public_key
-                    && fact.key.governance_generation == source.basis.generation
+                    && fact.key.governance_generation == generation
                     && fact.key.media_assignment_ref.is_none()
                     && fact.accepted_at == commit.committed_at)
         {

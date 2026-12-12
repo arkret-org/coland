@@ -446,6 +446,19 @@ impl AuthorityCommitApplication {
             .check_call_media_release(request, issuer)
             .await?)
     }
+    pub async fn live_call_leases(
+        &self,
+        issuer: &str,
+        actor: &arkret_wire::ActorId,
+        endpoint: &arkret_wire::EndpointId,
+        expires: chrono::DateTime<chrono::Utc>,
+        scope: Option<(&[String], &arkret_models_identity::SessionGrantScope)>,
+    ) -> ServiceResult<Vec<arkret_models_collaboration::SignalStreamFrame>> {
+        Ok(self
+            .store()
+            .live_call_leases(issuer, actor, endpoint, expires, scope)
+            .await?)
+    }
     pub async fn call_current_cut(
         &self,
         realm: &arkret_wire::RealmId,
@@ -478,6 +491,13 @@ impl AuthorityCommitApplication {
         now: DateTime<Utc>,
     ) -> ServiceResult<Vec<coland_storage::CallDeadline>> {
         Ok(self.store().due_call_deadlines(issuer, now).await?)
+    }
+    pub async fn due_capture_closures(
+        &self,
+        issuer: &arkret_wire::DidCoreId,
+        now: DateTime<Utc>,
+    ) -> ServiceResult<Vec<coland_storage::CaptureClosure>> {
+        Ok(self.store().due_capture_closures(issuer, now).await?)
     }
     pub async fn confirm_livekit_stop(
         &self,
@@ -2274,10 +2294,15 @@ impl AuthorityCommitApplication {
             stream_position: previous.stream_position,
             commit_id: previous.commit_id,
         };
-        let fact = if matches!(
-            &guard,
-            coland_storage::SelfProducerCommitGuard::Agent { .. }
-        ) {
+        let station_fact = guard
+            .call_station_signer()
+            .map(|_| guard.call_signer_fact(event, committed_at))
+            .transpose()?;
+        let fact = if station_fact.is_some()
+            || matches!(
+                &guard,
+                coland_storage::SelfProducerCommitGuard::Agent { .. }
+            ) {
             None
         } else {
             Some(
@@ -2299,7 +2324,9 @@ impl AuthorityCommitApplication {
             verification_method,
             signing_key,
             committed_at,
-            fact.clone().map(Into::into).as_ref(),
+            station_fact
+                .or_else(|| fact.clone().map(Into::into))
+                .as_ref(),
         )?;
         Ok(self
             .store()

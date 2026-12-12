@@ -3,7 +3,7 @@ use arkret_models_collaboration::events_payloads::call::{
     CallTimeoutBasis,
 };
 use arkret_wire::{
-    ActorId, AuthoredEvent, DidUrl, Event, EventAdmissionSubmission, EventId, EventKind, ScopeRef,
+    ActorId, AuthoredEvent, DidUrl, Event, EventAdmissionSubmission, EventId, EventKind,
 };
 use coland_services::{ServiceError, ServiceResult};
 use coland_storage::{CallDeadline, CallDeadlineProducer, SelfProducerCommitGuard};
@@ -19,6 +19,23 @@ pub fn spawn_call_deadline_worker(state: AppState) -> tokio::task::JoinHandle<()
             interval.tick().await;
             let issuer = state.service_core_id();
             let now = chrono::Utc::now();
+            if state.is_draining() {
+                break;
+            }
+            match state
+                .authority_commits()
+                .due_capture_closures(&issuer, now)
+                .await
+            {
+                Ok(closures) => {
+                    for basis in closures {
+                        if let Err(error) = Box::pin(submit_capture(&state, basis)).await {
+                            tracing::debug!(%error,"Capture closure superseded or no longer admissible");
+                        }
+                    }
+                }
+                Err(error) => tracing::debug!(%error,"Capture closure sources unavailable"),
+            }
             let deadlines = match state
                 .authority_commits()
                 .due_call_deadlines(&issuer, now)
@@ -67,10 +84,36 @@ async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {
         roster_delta: None,
         moderation_delta: None,
     };
+    let (event, method, public_key) = sign(state, &basis.stream_ref, &body)?;
+    let guard = SelfProducerCommitGuard::CallDeadline(Box::new(CallDeadlineProducer {
+        basis,
+        issuer_id: state.service_core_id(),
+        method: method.clone(),
+        public_key,
+    }));
+    submit_signed(state, event, guard, method).await
+}
+
+fn schema(error: impl std::fmt::Display) -> ServiceError {
+    ServiceError::SchemaViolation(error.to_string())
+}
+
+fn sign(
+    state: &AppState,
+    stream: &arkret_wire::StreamRef,
+    body: &CallStatePayload,
+) -> ServiceResult<(Event, DidUrl, [u8; 32])> {
+    body.validate().map_err(schema)?;
     let serde_json::Value::Object(payload) = serde_json::to_value(body).map_err(schema)? else {
         return Err(schema("Call lifecycle delta is not an object"));
     };
-    let suite = basis.realm_id.digest_suite_code().digest_suite();
+    let suite = match stream {
+        arkret_wire::StreamRef::Realm { realm_id } => realm_id.digest_suite_code().digest_suite(),
+        arkret_wire::StreamRef::Sidecar { sidecar_id } => {
+            sidecar_id.digest_suite_code().digest_suite()
+        }
+        _ => return Err(schema("unsupported Call parent")),
+    };
     let issuer_id = state.service_core_id();
     let method = DidUrl::new(
         crate::routing::federation::federation_service_signature_key_id(
@@ -83,9 +126,7 @@ async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {
         event_id: EventId::from_digest(suite, [0; 32]),
         kind: EventKind::CallState,
 
-        scope_ref: ScopeRef::Realm {
-            realm_id: basis.realm_id.clone(),
-        },
+        scope_ref: stream.scope_ref(),
         actor_id: ActorId::Service {
             service_id: issuer_id.clone(),
         },
@@ -109,25 +150,74 @@ async fn submit(state: &AppState, basis: CallDeadline) -> ServiceResult<()> {
         arkret_signatures::SignEventOptions::new(),
     )
     .map_err(schema)?;
-    let submission = EventAdmissionSubmission::new(authored.into_event());
-    let producer = CallDeadlineProducer {
-        basis,
-        issuer_id,
-        method,
-        public_key: signing_key.verifying_key().to_bytes(),
-    };
-    commit_event_unit(
-        state,
-        &submission,
-        AdmittedProducer::Local(Box::new(SelfProducerCommitGuard::CallDeadline(Box::new(
-            producer,
-        )))),
-        SelfEventUnitEffects::default(),
+
+    let event = authored.into_event();
+    let public_key = signing_key.verifying_key().to_bytes();
+    let proof = event
+        .producer_proof
+        .as_ref()
+        .ok_or_else(|| schema("missing governance signature"))?;
+    let bytes = arkret_signatures::EventProofBuilder::new()
+        .envelope_bytes(&event)
+        .map_err(schema)?;
+    arkret_signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+        proof,
+        &bytes,
+        &event.actor_id,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: public_key.to_vec(),
+        },
+        suite,
     )
-    .await?;
-    Ok(())
+    .map_err(schema)?;
+    Ok((event, method, public_key))
 }
 
-fn schema(error: impl std::fmt::Display) -> ServiceError {
-    ServiceError::SchemaViolation(error.to_string())
+async fn submit_capture(
+    state: &AppState,
+    basis: coland_storage::CaptureClosure,
+) -> ServiceResult<()> {
+    let (event, method, public_key) = sign(state, &basis.stream_ref, &basis.body)?;
+    let guard =
+        SelfProducerCommitGuard::CaptureClosure(Box::new(coland_storage::CaptureClosureProducer {
+            basis,
+            issuer_id: state.service_core_id(),
+            method: method.clone(),
+            public_key,
+        }));
+    submit_signed(state, event, guard, method).await
+}
+
+async fn submit_signed(
+    state: &AppState,
+    event: Event,
+    guard: SelfProducerCommitGuard,
+    method: DidUrl,
+) -> ServiceResult<()> {
+    if event.scope_ref.sidecar_id().is_some() {
+        state
+            .authority_commits()
+            .commit_sidecar_control(
+                &event,
+                None,
+                None,
+                Vec::new(),
+                None,
+                guard,
+                method,
+                state.notary_signing_key().as_ref(),
+                chrono::Utc::now(),
+            )
+            .await?;
+    } else {
+        let submission = EventAdmissionSubmission::new(event);
+        commit_event_unit(
+            state,
+            &submission,
+            AdmittedProducer::Local(Box::new(guard)),
+            SelfEventUnitEffects::default(),
+        )
+        .await?;
+    }
+    Ok(())
 }

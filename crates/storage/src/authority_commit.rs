@@ -544,6 +544,7 @@ impl std::fmt::Debug for MimiMappingCommit {
 pub enum SelfProducerCommitGuard {
     /// Native Station lifecycle timer, confined to the accepted deadline basis.
     CallDeadline(Box<CallDeadlineProducer>),
+    CaptureClosure(Box<CaptureClosureProducer>),
     /// Native managed Device identity and exact signed business scope. Current
     /// permission and source provenance are rechecked in the accepting unit.
     AppletManagedDevice(Box<AppletManagedDeviceScopeGuard>),
@@ -561,9 +562,25 @@ pub enum SelfProducerCommitGuard {
     },
 }
 
+/// A local scheduling candidate. Admission rebuilds the same axes under lock.
+#[derive(Clone, Debug)]
+pub struct CaptureClosure {
+    pub stream_ref: arkret_wire::StreamRef,
+    pub generation: u64,
+    pub body: arkret_models_collaboration::events_payloads::call::CallStatePayload,
+}
+
+impl PartialEq for CaptureClosure {
+    fn eq(&self, other: &Self) -> bool {
+        self.stream_ref == other.stream_ref
+            && self.generation == other.generation
+            && matches!((serde_json::to_value(&self.body),serde_json::to_value(&other.body)),(Ok(a),Ok(b)) if a==b)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallDeadline {
-    pub realm_id: arkret_wire::RealmId,
+    pub stream_ref: arkret_wire::StreamRef,
     pub call_id: arkret_wire::CallId,
     pub source_commit: arkret_wire::StreamCommitId,
     pub roster_commit: Option<arkret_wire::StreamCommitId>,
@@ -589,7 +606,88 @@ pub struct AppletManagedDeviceScopeGuard {
     pub service_did_document: arkret_identity::DidDocument,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureClosureProducer {
+    pub basis: CaptureClosure,
+    pub issuer_id: arkret_wire::DidCoreId,
+    pub method: arkret_wire::DidUrl,
+    pub public_key: [u8; 32],
+}
+
+impl CaptureClosureProducer {
+    pub fn signer_fact(
+        &self,
+        event: &arkret_wire::Event,
+        committed_at: DateTime<Utc>,
+    ) -> PersistenceResult<
+        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    > {
+        SelfProducerCommitGuard::CaptureClosure(Box::new(self.clone()))
+            .call_signer_fact(event, committed_at)
+    }
+}
+
 impl SelfProducerCommitGuard {
+    pub fn call_signer_fact(
+        &self,
+        event: &arkret_wire::Event,
+        committed_at: DateTime<Utc>,
+    ) -> PersistenceResult<
+        arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    > {
+        use arkret_models_collaboration::authority_commit::{
+            CallServiceHistoricalSignerFact, CallServiceHistoricalSignerFactKind,
+            HistoricalProducerSignerFact,
+        };
+        let invalid =
+            || crate::PersistenceError::Conflict("governing Call service identity differs".into());
+        let (issuer, method, key, generation) = self.call_station_signer().ok_or_else(invalid)?;
+        if event.kind != arkret_wire::EventKind::CallState
+            || event.actor_id
+                != (arkret_wire::ActorId::Service {
+                    service_id: issuer.clone(),
+                })
+            || event.actual_signer() != &event.actor_id
+            || event
+                .producer_proof
+                .as_ref()
+                .map(|p| &p.verification_method)
+                != Some(method)
+        {
+            return Err(invalid());
+        }
+        Ok(HistoricalProducerSignerFact::CallService(
+            CallServiceHistoricalSignerFact {
+                kind: CallServiceHistoricalSignerFactKind::CallService,
+                event_id: event.event_id.clone(),
+                actor: event.actual_signer().clone(),
+                verification_method: method.clone(),
+                key: arkret_models_identity::CallServiceHistoricalSigningKey {
+                    public_key_base64url: arkret_wire::Base64UrlString::new(
+                        arkret_canonical::base64url_encode(key),
+                    )
+                    .map_err(crate::PersistenceError::database)?,
+                    governance_generation: generation,
+                    media_assignment_ref: None,
+                },
+                accepted_at: arkret_canonical::normalize_timestamp_canonical(committed_at),
+            },
+        ))
+    }
+    pub fn call_station_signer(
+        &self,
+    ) -> Option<(&arkret_wire::DidCoreId, &arkret_wire::DidUrl, [u8; 32], u64)> {
+        match self {
+            Self::CallDeadline(s) => {
+                Some((&s.issuer_id, &s.method, s.public_key, s.basis.generation))
+            }
+            Self::CaptureClosure(s) => {
+                Some((&s.issuer_id, &s.method, s.public_key, s.basis.generation))
+            }
+            _ => None,
+        }
+    }
+
     pub fn human_device_selector(&self) -> Option<&crate::DeviceRevocationGateSelector> {
         match self {
             Self::HumanDevice(selector) | Self::HumanDeviceEvidence { selector, .. } => {
@@ -2036,6 +2134,17 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
+    async fn live_call_leases(
+        &self,
+        issuer: &str,
+        actor: &arkret_wire::ActorId,
+        endpoint: &arkret_wire::EndpointId,
+        expires: chrono::DateTime<chrono::Utc>,
+        scope: Option<(&[String], &arkret_models_identity::SessionGrantScope)>,
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::SignalStreamFrame>> {
+        let _ = (issuer, actor, endpoint, expires, scope);
+        Ok(Vec::new())
+    }
     async fn call_current_cut(
         &self,
         _realm: &arkret_wire::RealmId,
@@ -2660,6 +2769,13 @@ pub trait AuthorityCommitStore: Send + Sync {
         _issuer: &arkret_wire::DidCoreId,
         _now: DateTime<Utc>,
     ) -> PersistenceResult<Vec<CallDeadline>> {
+        Ok(Vec::new())
+    }
+    async fn due_capture_closures(
+        &self,
+        _issuer: &arkret_wire::DidCoreId,
+        _now: DateTime<Utc>,
+    ) -> PersistenceResult<Vec<CaptureClosure>> {
         Ok(Vec::new())
     }
 

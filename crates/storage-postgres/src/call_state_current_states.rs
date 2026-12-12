@@ -9,7 +9,8 @@ use horme::{OptionalExtension, RunQueryDsl};
 
 pub(crate) mod capture;
 pub(crate) use capture::capture_blob_access;
-mod deadline;
+pub(crate) mod deadline;
+pub(crate) mod lease;
 pub(crate) mod private;
 pub(crate) mod scope;
 pub(crate) use deadline::due_call_deadlines;
@@ -172,6 +173,9 @@ pub(crate) fn commit_in_connection<'a>(
             return Err(invalid(
                 "Call Event is not in its exact ordinary Realm stream",
             ));
+        }
+        if let Some(coland_storage::SelfProducerCommitGuard::CaptureClosure(source)) = producer {
+            return Box::pin(capture::commit_closure(conn, event, commit, source)).await;
         }
         if let Some(coland_storage::SelfProducerCommitGuard::CallDeadline(source)) = producer {
             return deadline::commit(conn, event, commit, source).await;

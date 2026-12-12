@@ -1118,11 +1118,16 @@ pub(crate) fn validate_producer_fact_binding(
 ) -> PersistenceResult<()> {
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
-            let suite = event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-                .digest_suite_code()
-                .digest_suite();
+            let suite = match &commit.stream_ref {
+                arkret_wire::StreamRef::Sidecar { .. } => {
+                    event.event_id.digest_suite_code().digest_suite()
+                }
+                _ => event
+                    .require_realm_id()
+                    .map_err(PersistenceError::wire_validation)?
+                    .digest_suite_code()
+                    .digest_suite(),
+            };
             fact.validate_commit_binding(
                 &arkret_wire::CommittedEventFullView {
                     event: event.clone(),
@@ -1249,15 +1254,15 @@ pub(crate) async fn producer_source_for_commit_in_connection(
 ) -> PersistenceResult<
     Option<arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact>,
 > {
-    let event_realm_id = event
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?;
     if event.kind == arkret_wire::EventKind::RealmCreate
         && matches!(
             arkret_wire::GenesisGovernance::from_genesis(event),
             Ok(arkret_wire::GenesisGovernance::Organization)
         )
     {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         let fact = match crate::organization_pcr_genesis::fact_for_commit_in_connection(conn, event, commit).await? {
             Some(fact) => Some(fact),
             None if crate::organization_hosting::has_accepted_source_in_connection(conn, &event_realm_id).await? =>
@@ -1268,6 +1273,9 @@ pub(crate) async fn producer_source_for_commit_in_connection(
         return Ok(fact);
     }
     let row = if event.kind == arkret_wire::EventKind::RealmGhostCreate {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         sql_query("SELECT fact AS payload FROM realm_ghost_private_signer_facts WHERE commit_id=$1 AND realm_id=$2 AND event_id=$3")
             .bind::<Text, _>(commit.commit_id.as_str())
             .bind::<Text, _>(event_realm_id.as_str())
@@ -1280,6 +1288,9 @@ pub(crate) async fn producer_source_for_commit_in_connection(
         commit.stream_ref,
         arkret_wire::StreamRef::RealmControl { .. }
     ) {
+        let event_realm_id = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
         sql_query("SELECT fact AS payload FROM realm_actor_private_signer_facts WHERE commit_id=$1 AND realm_id=$2 AND event_id=$3")
             .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(event.event_id.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?

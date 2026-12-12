@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod closure;
+pub(crate) use closure::{commit_closure, producer_revoked};
 mod key_source;
 mod source_authority;
 #[cfg(test)]
@@ -413,6 +415,19 @@ pub(super) async fn scoped_transitions(
     payload: &CallStatePayload,
     current: Option<&coland_storage::CallCurrentCut>,
 ) -> PersistenceResult<()> {
+    if payload
+        .recording_transition
+        .as_ref()
+        .is_some_and(|t| t.timeout_basis.is_some())
+        || payload
+            .transcript_transition
+            .as_ref()
+            .is_some_and(|t| t.timeout_basis.is_some())
+    {
+        return Err(invalid(
+            "Only the governing service may close a capture on timeout",
+        ));
+    }
     if let Some(transition) = &payload.recording_transition {
         crate::boxed_future(|| {
             transition_recording(conn, event, commit, payload, transition, current)

@@ -400,7 +400,13 @@ async fn append(
         )
         .into());
     }
-    if let Some(fact) = &position.fact {
+    if position.guard.call_station_signer().is_some() {
+        let fact = position.guard.call_signer_fact(event, c.committed_at)?;
+        crate::agent_producer_signer_keys::retain_prepared_producer_in_connection(
+            conn, event, c, &fact,
+        )
+        .await?;
+    } else if let Some(fact) = &position.fact {
         crate::agent_producer_signer_keys::retain_prepared_account_device_in_connection(
             conn, event, c, fact,
         )
@@ -597,14 +603,9 @@ pub(crate) async fn control(
     let sidecar: arkret_models_collaboration::sidecar::Sidecar =
         serde_json::from_value(row.value).map_err(PersistenceError::database)?;
     let owner = &sidecar.controller_account_id;
-    let actor = event
-        .actor_id
-        .as_account_id()
-        .ok_or_else(|| denied("direct account required"))?;
     if !crate::sidecar_access::is_owning_station_in_connection(conn, owner).await? {
         return Err(denied("private stream belongs to a different home").into());
     }
-    crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
     crate::authority_commit::check_self_producer_guard_in_connection(
         conn,
         event,
@@ -612,25 +613,44 @@ pub(crate) async fn control(
         c.committed_at,
     )
     .await?;
-    if actor == owner
-        || !(call_mls
-            || matches!(
-                event.kind,
-                EventKind::SidecarEndpointConfirm | EventKind::MessageCreate
-            )
-            || crate::call_state_current_states::scope::is_durable_call(&event.kind))
-    {
-        if actor != owner
-            || position.fact.is_none()
-            || crate::agent_producer_signer_keys::prepare_local_account_device_source_in_connection(
-                conn,
-                event,
-                c.committed_at,
-            )
-            .await?
-                != position.fact
+    if let Some((issuer, method, _, generation)) = position.guard.call_station_signer() {
+        // Loss of participation can itself force a closure. Authenticate the
+        // owning Station independently of current controller device access.
+        if issuer != &owner.station_id
+            || generation != 0
+            || c.signature.verification_method != *method
+            || event.kind != EventKind::CallState
+            || position.fact.is_some()
+            || position.invitation.is_some()
+            || position.mls_state.is_some()
+            || !position.welcomes.is_empty()
+            || position.original.is_some()
         {
-            return Err(denied("current controller device required").into());
+            return Err(denied("private closure requires the owning Station alone").into());
+        }
+    } else {
+        crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
+        let actor = event
+            .actor_id
+            .as_account_id()
+            .ok_or_else(|| denied("direct account required"))?;
+        if actor == owner
+            || !(call_mls
+                || matches!(
+                    event.kind,
+                    EventKind::SidecarEndpointConfirm | EventKind::MessageCreate
+                )
+                || crate::call_state_current_states::scope::is_durable_call(&event.kind))
+        {
+            if actor != owner || position.fact.is_none() {
+                return Err(denied("current controller device required").into());
+            }
+            let current = crate::agent_producer_signer_keys::prepare_local_account_device_source_in_connection(
+                conn, event, c.committed_at,
+            ).await?;
+            if current != position.fact {
+                return Err(denied("controller device source changed").into());
+            }
         }
     }
     let existing=sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.state='committed' AND c.stream_ref=$2")
@@ -685,6 +705,10 @@ pub(crate) async fn control(
             validate_control(conn, event, position, &sidecar, &cut).await?;
         }
         EventKind::MessageCreate => {
+            let actor = event
+                .actor_id
+                .as_account_id()
+                .ok_or_else(|| denied("direct account required"))?;
             let cut = crate::sidecar_authority_cut::locked_in_connection(
                 conn,
                 &sidecar.source_realm_id,
@@ -818,7 +842,17 @@ pub(crate) async fn control(
     }
     // Capture validation reads the immutable signer fact written by append.
     // Both operations share this transaction and roll back on admission failure.
-    if matches!(
+    if let coland_storage::SelfProducerCommitGuard::CaptureClosure(source) = &position.guard {
+        Box::pin(crate::call_state_current_states::capture::commit_closure(
+            conn, event, c, source,
+        ))
+        .await?;
+    } else if let coland_storage::SelfProducerCommitGuard::CallDeadline(source) = &position.guard {
+        Box::pin(crate::call_state_current_states::deadline::commit(
+            conn, event, c, source,
+        ))
+        .await?;
+    } else if matches!(
         event.kind,
         EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart
     ) {

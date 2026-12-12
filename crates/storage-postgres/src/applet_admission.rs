@@ -694,7 +694,8 @@ async fn verify_admin_producer(
         .map_err(rejected)?;
     match guard {
         coland_storage::SelfProducerCommitGuard::AppletManagedDevice(_)
-        | coland_storage::SelfProducerCommitGuard::CallDeadline(_) => {
+        | coland_storage::SelfProducerCommitGuard::CallDeadline(_)
+        | coland_storage::SelfProducerCommitGuard::CaptureClosure(_) => {
             return Err(rejected(
                 "this producer cannot administer an Applet installation",
             ));

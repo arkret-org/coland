@@ -134,6 +134,29 @@ pub(super) async fn require_current(
             .bind::<Text,_>(&scope_key).bind::<Jsonb,_>(serde_json::json!(actor_id))
             .bind::<Text,_>(selected.as_str()).bind::<Jsonb,_>(serde_json::json!(endpoint))
             .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+        let row=sql_query("SELECT value AS payload FROM call_component_current_states WHERE source_stream_ref=$1 AND call_id=$2 AND selector->>'kind'='call_roster' FOR SHARE")
+            .bind::<Jsonb,_>(serde_json::json!(accepting.stream_ref))
+            .bind::<Text,_>(opening.call_id.as_str())
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        let roster: arkret_models_collaboration::events_payloads::call::CallRosterCurrentValue =
+            serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        let entitled = roster
+            .active_participants()
+            .map_err(PersistenceError::database)?
+            .into_iter()
+            .any(|(p, join)| {
+                p.actor_id == *actor_id
+                    && p.endpoint == *endpoint
+                    && join.stream_ref == accepting.stream_ref
+                    && coland_storage::call_lease::covers(
+                        &join.commit_id,
+                        group.value.current_key_access_revision,
+                        accepting.committed_at,
+                    )
+            });
+        if !entitled {
+            return Err(refused("producer has no current call media lease"));
+        }
         if !leaf || actor_id != &event.actor_id {
             return Err(refused("producer is absent from the winning call tree"));
         }

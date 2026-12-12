@@ -495,6 +495,10 @@ async fn current_delivery(
         WebSocketServerFrame::Data {
             payload: WebSocketDataPayload::Signal(_),
             ..
+        }
+        | WebSocketServerFrame::ChannelControl {
+            payload: WebSocketChannelControlPayload::Signal(_),
+            ..
         } => Some(WebSocketOperationId::SignalStreamSubscribe),
         _ => None,
     };
@@ -505,6 +509,29 @@ async fn current_delivery(
         return Err(ErrorCode::CapabilityDenied);
     }
     match frame {
+        WebSocketServerFrame::ChannelControl {
+            payload: WebSocketChannelControlPayload::Signal(control),
+            ..
+        } => {
+            if let SignalStreamFrame::CallMediaLease {
+                scope_ref,
+                call_id,
+                roster_join_commit_id,
+                authorization_event_ref,
+                ..
+            } = control.as_ref()
+            {
+                let current =
+                    Box::pin(super::signal::live_call_leases(state, &credential.session)).await;
+                let Some(fresh)=current.into_iter().find(|lease|matches!(lease,SignalStreamFrame::CallMediaLease{
+                    scope_ref:s,call_id:c,roster_join_commit_id:j,authorization_event_ref:a,..
+                } if s==scope_ref && c==call_id && j==roster_join_commit_id && a==authorization_event_ref)) else {return Ok(Delivery::DiscardSignal);};
+                if !coland_storage::call_lease::handoff(&fresh) {
+                    return Ok(Delivery::DiscardSignal);
+                }
+                **control = fresh;
+            }
+        }
         WebSocketServerFrame::Data {
             payload: WebSocketDataPayload::Signal(signal),
             ..

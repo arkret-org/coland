@@ -1112,7 +1112,10 @@ pub(super) fn signal_response(
             let session = session.clone();
             async move {
                 let frame = match candidate {
-                    SignalCandidate::Control(frame) => frame,
+                    SignalCandidate::Control(frame) => {
+                        if matches!(&frame,SignalStreamFrame::CallMediaLease{..}) && !coland_storage::call_lease::handoff(&frame){return None;}
+                        frame
+                    },
                     SignalCandidate::Envelope(envelope) => {
                         match admitted_signal_frame(&state, &session, envelope).await {
                             Ok(frame) => frame,
@@ -1140,6 +1143,43 @@ pub(super) enum SignalCandidate {
     Envelope(SignalEnvelope),
 }
 
+pub(super) async fn live_call_leases(
+    state: &AppState,
+    session: &SessionIdentityState,
+) -> Vec<SignalStreamFrame> {
+    let Ok(actor) =
+        crate::routing::identity::session_actor::validated_session_actor(state, session).await
+    else {
+        return vec![];
+    };
+    let Ok(endpoint) = signal_recipient_endpoint(session) else {
+        return vec![];
+    };
+    let scope = if let Some(agent) = session.agent_session() {
+        if agent.freshness_state != arkret_wire::FreshnessState::Fresh {
+            return vec![];
+        }
+        let (Some(grant), Some(details)) = (&session.session_grant, &agent.metadata.scope_details)
+        else {
+            return vec![];
+        };
+        Some((grant.scopes.as_slice(), details))
+    } else {
+        None
+    };
+    state
+        .authority_commits()
+        .live_call_leases(
+            state.service_id(),
+            &actor,
+            &endpoint,
+            session.expires_at,
+            scope,
+        )
+        .await
+        .unwrap_or_default()
+}
+
 pub(super) fn signal_candidates(
     state: AppState,
     session: SessionIdentityState,
@@ -1165,6 +1205,8 @@ pub(super) fn signal_candidates(
         let deadline = max_duration_ms.map(|ms|tokio::time::Instant::now()+std::time::Duration::from_millis(ms));
         let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms));
         heartbeat.tick().await;
+        let mut lease_refresh=tokio::time::interval(std::time::Duration::from_secs(25));
+        lease_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut poll = tokio::time::interval(std::time::Duration::from_millis(
             SIGNAL_SUBSCRIBE_POLL_MS,
         ));
@@ -1191,6 +1233,17 @@ pub(super) fn signal_candidates(
                     };
                     yield SignalCandidate::Control(frame);
                     break;
+                }
+                _ = lease_refresh.tick() => {
+                    if !super::subscribe::stream_session_current(&state, &session, grant.as_deref()).await {
+                        yield SignalCandidate::Control(SignalStreamFrame::Unauthorized {reason:None});
+                        break;
+                    }
+                    for frame in Box::pin(live_call_leases(&state,&session)).await {
+                        if matches!(&frame,SignalStreamFrame::CallMediaLease{authority_valid_until,..} if *authority_valid_until>chrono::Utc::now()){
+                            yield SignalCandidate::Control(frame);
+                        }
+                    }
                 }
                 _ = poll.tick() => {
                     if !super::subscribe::stream_session_current(&state, &session, grant.as_deref()).await {

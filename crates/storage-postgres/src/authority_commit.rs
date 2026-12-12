@@ -2590,16 +2590,16 @@ pub(crate) async fn check_self_producer_guard_in_connection(
     guard: &SelfProducerCommitGuard,
     committed_at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    if let SelfProducerCommitGuard::CallDeadline(source) = guard {
+    if let Some((issuer, method, public_key, _)) = guard.call_station_signer() {
         let proof = event
             .producer_proof
             .as_ref()
-            .filter(|proof| proof.verification_method == source.method)
+            .filter(|proof| proof.verification_method == *method)
             .ok_or_else(|| invalid("Call deadline lacks the current Station producer proof"))?;
         if event.kind != arkret_wire::EventKind::CallState
             || event.actor_id
                 != (arkret_wire::ActorId::Service {
-                    service_id: source.issuer_id.clone(),
+                    service_id: issuer.clone(),
                 })
             || event.applet_id.is_some()
             || event.authorization_ref.is_some()
@@ -2610,11 +2610,15 @@ pub(crate) async fn check_self_producer_guard_in_connection(
                 "Call deadline requires a direct native Service producer",
             ));
         }
-        let suite = event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            .digest_suite_code()
-            .digest_suite();
+        let suite = match &event.scope_ref {
+            arkret_wire::ScopeRef::Realm { realm_id } => {
+                realm_id.digest_suite_code().digest_suite()
+            }
+            arkret_wire::ScopeRef::Sidecar { .. } => {
+                event.event_id.digest_suite_code().digest_suite()
+            }
+            _ => return Err(invalid("Station timer requires the exact call stream")),
+        };
         event
             .verify_event_id_matches_content_with_digest_suite(suite)
             .map_err(invalid)?;
@@ -2626,7 +2630,7 @@ pub(crate) async fn check_self_producer_guard_in_connection(
             &envelope,
             &event.actor_id,
             &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: source.public_key.to_vec(),
+                bytes: public_key.to_vec(),
             },
             suite,
         )
@@ -2665,7 +2669,8 @@ pub(crate) async fn check_self_producer_guard_in_connection(
         .verification_method;
     match guard {
         SelfProducerCommitGuard::AppletManagedDevice(_)
-        | SelfProducerCommitGuard::CallDeadline(_) => {
+        | SelfProducerCommitGuard::CallDeadline(_)
+        | SelfProducerCommitGuard::CaptureClosure(_) => {
             unreachable!("native producers dispatched above")
         }
         SelfProducerCommitGuard::HumanDevice(selector)
@@ -3212,6 +3217,15 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         let mut conn = pg_conn(&self.pool).await?;
         crate::call_state_current_states::due_call_deadlines(&mut conn, issuer, now).await
     }
+    async fn due_capture_closures(
+        &self,
+        issuer: &arkret_wire::DidCoreId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> PersistenceResult<Vec<coland_storage::CaptureClosure>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::call_state_current_states::deadline::due_capture_closures(&mut conn, issuer, now)
+            .await
+    }
     async fn require_accepted_organization_hosting_account(
         &self,
         account: &arkret_wire::AccountId,
@@ -3255,6 +3269,24 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
             }
             Ok(true)
         }).await.map_err(PgTransactionError::into_persistence)
+    }
+    async fn live_call_leases(
+        &self,
+        issuer: &str,
+        actor: &arkret_wire::ActorId,
+        endpoint: &arkret_wire::EndpointId,
+        expires: chrono::DateTime<chrono::Utc>,
+        scope: Option<(&[String], &arkret_models_identity::SessionGrantScope)>,
+    ) -> PersistenceResult<Vec<arkret_models_collaboration::SignalStreamFrame>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            Ok(Box::pin(crate::call_state_current_states::lease::read(
+                conn, issuer, actor, endpoint, expires, scope,
+            ))
+            .await?)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
     async fn call_current_cut(
         &self,

@@ -36,6 +36,7 @@ mod account_status;
 mod accounts;
 mod actor_private_events;
 mod actor_profiles;
+pub mod call_lease;
 mod organization_pcr_genesis;
 pub mod session_budget;
 pub use organization_pcr_genesis::OrganizationPcrGenesisAdmissionWrite;

@@ -506,10 +506,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 source_stream_ref,
                 revision,
                 value,
-            } = row
-            else {
-                continue;
-            };
+            } = row;
             let (key, value) = match (selector, key) {
                 (Selected::Sidecar {}, CurrentSelector::Sidecar { sidecar_id }) => (
                     SidecarRowSelector::Sidecar { sidecar_id },

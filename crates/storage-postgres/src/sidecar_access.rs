@@ -169,35 +169,9 @@ pub(crate) async fn can_reply_in_connection(
     else {
         return Ok(false);
     };
-    let Some(admission) = cut
-        .desired_agents
-        .iter()
-        .find(|a| &a.agent_account_id == agent)
-    else {
-        return Ok(false);
-    };
-    let permitted = sql_query(
-        "SELECT COALESCE((SELECT (e.envelope->'payload'->>'reply_allowed')::boolean
-       FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
-       WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.permission.set' AND e.state='committed'
-         AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'agent_account_id'=$3
-         AND e.envelope->'payload'->>'controller_join_event_id'=$4
-         AND e.envelope->'payload'->>'agent_join_event_id'=$5
-         AND e.envelope->'payload'->>'admission_generation'=$6
-       ORDER BY c.stream_position DESC LIMIT 1),FALSE) AS present",
-    )
-    .bind::<Jsonb, _>(serde_json::json!(arkret_wire::StreamRef::Sidecar {
-        sidecar_id: sidecar.clone()
-    }))
-    .bind::<Jsonb, _>(serde_json::json!(ActorId::account(owner)))
-    .bind::<Jsonb, _>(serde_json::json!(agent))
-    .bind::<Text, _>(cut.controller_join_event_ref.as_str())
-    .bind::<Text, _>(admission.agent_join_event_ref.as_str())
-    .bind::<Text, _>(admission.admission_generation.to_string())
-    .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    if !permitted.present {
+    if !reply_allowed(conn, &cut, agent, i64::MAX as u64).await?
+        || !has_context(conn, &owner, realm, sidecar).await?
+    {
         return Ok(false);
     }
     Ok(
@@ -230,4 +204,67 @@ async fn local_station_in_connection(
     .await
     .map_err(PersistenceError::database)?;
     serde_json::from_value(row.payload).map_err(PersistenceError::database)
+}
+
+pub(crate) async fn reply_allowed(
+    conn: &mut AsyncPgConnection,
+    cut: &crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    agent: &arkret_wire::AccountId,
+    through: u64,
+) -> PersistenceResult<bool> {
+    let Some(entry) = cut
+        .desired_agents
+        .iter()
+        .find(|item| &item.agent_account_id == agent)
+    else {
+        return Ok(false);
+    };
+    let permitted = sql_query(
+        "SELECT COALESCE((SELECT (e.envelope->'payload'->>'reply_allowed')::boolean
+       FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+       WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.permission.set' AND e.state='committed'
+         AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'agent_account_id'=$3
+         AND e.envelope->'payload'->>'controller_join_event_id'=$4
+         AND e.envelope->'payload'->>'agent_join_event_id'=$5
+         AND e.envelope->'payload'->>'admission_generation'=$6 AND c.stream_position<=$7
+       ORDER BY c.stream_position DESC LIMIT 1),FALSE) AS present",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(arkret_wire::StreamRef::Sidecar {
+        sidecar_id: cut.sidecar_id.clone()
+    }))
+    .bind::<Jsonb, _>(serde_json::json!(ActorId::account(
+        cut.controller_account_id.clone()
+    )))
+    .bind::<Jsonb, _>(serde_json::json!(agent))
+    .bind::<Text, _>(cut.controller_join_event_ref.as_str())
+    .bind::<Text, _>(entry.agent_join_event_ref.as_str())
+    .bind::<Text, _>(entry.admission_generation.to_string())
+    .bind::<diesel::sql_types::BigInt, _>(
+        i64::try_from(through).map_err(PersistenceError::database)?,
+    )
+    .get_result::<crate::query_rows::ExistsRow>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    Ok(permitted.present)
+}
+
+/// The unique (owner, source project) pair identifies one private stream.
+/// A valid context is independently backed by the original owner attachment.
+pub(crate) async fn has_context(
+    conn: &mut AsyncPgConnection,
+    owner: &AccountId,
+    realm: &RealmId,
+    id: &SidecarId,
+) -> PersistenceResult<bool> {
+    let row=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states s
+        JOIN sidecar_current_states p ON p.sidecar_id=s.sidecar_id AND p.source_stream_ref=s.source_stream_ref
+        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.context.attach'
+        WHERE p.source_realm_id=$1 AND s.sidecar_id=$2 AND p.controller_account_id=$3 AND p.value->>'state'='active'
+        AND e.envelope->'scope_ref'=s.source_stream_ref AND e.envelope->'actor_id'=$4 AND e.envelope->'payload'=s.value
+        AND s.value->'source_context_ref'=s.context_ref AND e.envelope->>'event_id'=s.attach_event_id) AS present")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str()).bind::<Jsonb,_>(serde_json::json!(owner))
+        .bind::<Jsonb,_>(serde_json::json!(ActorId::account(owner.clone())))
+        .get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
+    Ok(row.present)
 }

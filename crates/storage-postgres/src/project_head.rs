@@ -13,7 +13,7 @@ use super::{
 static PROCESS: LazyLock<(uuid::Uuid, std::time::Instant)> =
     LazyLock::new(|| (uuid::Uuid::now_v7(), std::time::Instant::now()));
 
-fn ticks() -> i64 {
+pub(crate) fn ticks() -> i64 {
     i64::try_from(PROCESS.1.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 

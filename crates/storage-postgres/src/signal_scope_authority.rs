@@ -1,4 +1,5 @@
 //! Read-only Signal governance from covered canonical cuts, never UI mirrors.
+pub(crate) mod private;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_event_draft::EventPayloadExt as _;
@@ -803,16 +804,10 @@ async fn declared_commit(
     let Some(row) = row else { return Ok(None) };
     let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(unavailable)?;
     commit.validate_shape().map_err(unavailable)?;
-    Ok((commit.commit_id == *id
-        && commit.stream_ref == *stream
-        && *commit
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            == *stream
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-        && commit.committed_at <= sent_at)
-        .then_some(commit))
+    Ok(
+        (commit.commit_id == *id && commit.stream_ref == *stream && commit.committed_at <= sent_at)
+            .then_some(commit),
+    )
 }
 
 const PRODUCT_ACTIONS: [&str; 3] = [
@@ -1090,7 +1085,13 @@ async fn read_in_connection(
     conn: &mut AsyncPgConnection,
     query: SignalScopeAuthorityQuery<'_>,
 ) -> PersistenceResult<Option<SignalScopeAuthority>> {
+    if let ScopeRef::Sidecar { sidecar_id } = query.scope {
+        return Box::pin(private::read(conn, query, sidecar_id)).await;
+    }
     let SignalScopeAuthorityQuery {
+        sender_endpoint: _,
+        recipient: _,
+
         scope,
         authority_commit_id,
         sender,

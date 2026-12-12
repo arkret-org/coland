@@ -217,7 +217,7 @@ pub(crate) async fn read(
     }
 }
 
-async fn bound_native_key_scope(
+pub(crate) async fn bound_native_key_scope(
     conn: &mut AsyncPgConnection,
     agent: &arkret_wire::AccountId,
     controller: &arkret_wire::AccountId,
@@ -297,6 +297,68 @@ async fn bound_native_key_scope(
         return Err(unavailable("controller Station differs"));
     }
     Ok((key, provision))
+}
+
+/// A private action is resolved solely at H and never enters a project
+/// content_intent. The session alone cannot replace the write-time gate.
+async fn private_write_eligible(
+    conn: &mut AsyncPgConnection,
+    request: &AgentSessionAuthorityRequest,
+    realm: &RealmId,
+    key: &AgentKeyAuthorizePayload,
+    provision: &AgentKeyScope,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<bool> {
+    if request.resource_scope.realm_ids.as_slice() != [realm.clone()]
+        || !request.resource_scope.strand_ids.is_empty()
+        || !request.resource_scope.track_names.is_empty()
+    {
+        return Ok(false);
+    }
+    let owner = &request.controller_account_id;
+    let agent = &request.agent_account_id;
+    let row=sql_query("SELECT to_jsonb(sidecar_id) AS payload FROM sidecar_current_states WHERE source_realm_id=$1 AND controller_account_id=$2 AND value->>'state'='active'")
+        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::json!(owner))
+        .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(row) = row else { return Ok(false) };
+    let id = serde_json::from_value(row.payload).map_err(unavailable)?;
+    let Some(cut) = crate::sidecar_access::cut_in_connection(conn, realm, &id).await? else {
+        return Ok(false);
+    };
+    crate::project_head::require_current(conn, realm, &owner.station_id).await?;
+    if &cut.controller_account_id != owner
+        || !crate::sidecar_access::has_context(conn, owner, realm, &id).await?
+        || !crate::sidecar_access::reply_allowed(conn, &cut, agent, i64::MAX as u64).await?
+        || !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
+            conn,
+            &cut,
+            Some((
+                &agent.principal_id,
+                &request.verification_method,
+                Some(&request.agent_key_authorization_ref),
+            )),
+        )
+        .await?
+        .contains(&agent.principal_id)
+    {
+        return Ok(false);
+    }
+    let actor = ActorId::account(agent.clone());
+    let facts = coland_storage::OperationFacts {
+        object_kind: Some("message".into()),
+        ..Default::default()
+    };
+    let operation = coland_storage::AuthorizationOperation {
+        actor: &actor,
+        target: &WireResourceSelector::realm(realm.clone()),
+        actions: &[CapabilityActionId::SIDECAR_WRITE],
+        facts: &facts,
+        at,
+    };
+    Ok([&key.agent_key_scope, provision].iter().all(|scope| {
+        crate::agent_management_admission::require_key_scope_content_ceiling(scope, &operation)
+            .is_ok()
+    }))
 }
 
 async fn native_key_scope(
@@ -452,7 +514,7 @@ pub(crate) async fn home_content_queries(
     if authority.service_id == request.agent_account_id.station_id.as_str() {
         return Ok(None);
     }
-    let (key, _birth_scope) = native_key_scope(conn, request, at).await?;
+    let (key, provision) = native_key_scope(conn, request, at).await?;
     // Use the two accepted originals held by H to name the query. Only G's
     // live decision establishes their currency for issuance.
     let pair = crate::agent_interaction_current_states::governed_join_pair(
@@ -490,6 +552,12 @@ pub(crate) async fn home_content_queries(
     let mut service_operations = Vec::new();
     let mut intents = Vec::new();
     for name in &request.requested_scope {
+        if name == CapabilityActionId::SIDECAR_WRITE {
+            if private_write_eligible(conn, request, &target.realm, &key, &provision, at).await? {
+                service_operations.push(name.clone());
+            }
+            continue;
+        }
         if arkret_wire::ServiceOperationId::from_wire(name).is_some() {
             if key.agent_key_scope.actions.contains(name) {
                 service_operations.push(name.clone());
@@ -566,7 +634,7 @@ async fn read_at_cut(
     request: &AgentSessionAuthorityRequest,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<AgentSessionAuthorityView> {
-    let (key, _birth_scope) = native_key_scope(conn, request, at).await?;
+    let (key, provision) = native_key_scope(conn, request, at).await?;
     let target = content_target(conn, request).await?;
     let realm = &target.realm;
     let governed = sql_query("SELECT EXISTS(SELECT 1 FROM realm_authorities WHERE realm_id=$1 AND service_id=$2) AS present")
@@ -579,45 +647,8 @@ async fn read_at_cut(
     }
     let purpose = crate::account_stream_scan::realm_purpose(conn, realm).await?;
     use arkret_models_collaboration::events_payloads::realm::RealmPurpose;
-    let personal = purpose == Some(RealmPurpose::PrincipalControl)
-        && matches!(target.scope, ScopeRef::Realm { .. })
-        && crate::human_account_identity::human_realm_in_connection(
-            conn,
-            &request.controller_account_id,
-        )
-        .await?
-            == *realm;
-    // This is a credential ceiling. Each private consumer still verifies its exact
-    // Sidecar, accepted enrollment and current endpoint at the point of delivery.
-    let mut enabled_private_read = false;
-    let mut private_reply = false;
-    if personal {
-        let rows=sql_query("SELECT to_jsonb(sidecar_id) AS payload FROM sidecar_current_states WHERE source_realm_id=$1 AND controller_account_id=$2 AND value->>'state'='active' ORDER BY sidecar_id")
-            .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(&request.controller_account_id).map_err(unavailable)?)
-            .load::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        for row in rows {
-            let id = serde_json::from_value(row.payload).map_err(unavailable)?;
-            if let Some(cut) = crate::sidecar_access::cut_in_connection(conn, realm, &id).await?
-                && cut
-                    .desired_agents
-                    .iter()
-                    .any(|a| a.agent_account_id == request.agent_account_id)
-            {
-                enabled_private_read = true;
-                private_reply |= crate::sidecar_authority_cut::enrollment(
-                    conn,
-                    realm,
-                    &id,
-                    &request.agent_account_id,
-                )
-                .await?
-                .is_some_and(|r| r.value["private_reply_allowed"] == true);
-            }
-        }
-    }
     let direct = match purpose {
         Some(RealmPurpose::Collaboration) => false,
-        Some(RealmPurpose::PrincipalControl) if personal && enabled_private_read => false,
         Some(RealmPurpose::DirectConversation)
             if matches!(target.scope, ScopeRef::Realm { .. }) =>
         {
@@ -667,7 +698,6 @@ async fn read_at_cut(
         }
     }
     if !direct
-        && !personal
         && authorization.agent_ceiling.as_ref().is_none_or(|ceiling| {
             ceiling.controller.actor != ActorId::account(request.controller_account_id.clone())
         })
@@ -676,7 +706,7 @@ async fn read_at_cut(
             "current controller/membership backing is unavailable",
         ));
     }
-    let can_read = enabled_private_read || read_source(conn, request, &target, direct).await?;
+    let can_read = read_source(conn, request, &target, direct).await?;
     let direct_write = if direct && can_read {
         let bound = crate::direct_conversation_admission::binding_current_snapshot_in_connection(
             conn, realm,
@@ -706,7 +736,7 @@ async fn read_at_cut(
         scopes.push(format!("strand:{realm}:{strand}"));
     }
     // Only shared project actions inherit Realm and Strand participation policy.
-    let project_participation = !direct && !personal;
+    let project_participation = !direct;
     let private_selection = if project_participation {
         crate::agent_participation_admission::selection_snapshot(
             conn,
@@ -746,6 +776,13 @@ async fn read_at_cut(
     let mut granted_scope = Vec::new();
     let mut approvable_scope = BTreeSet::new();
     'action: for action in &request.requested_scope {
+        if action == CapabilityActionId::SIDECAR_WRITE {
+            if !direct && private_write_eligible(conn, request, realm, &key, &provision, at).await?
+            {
+                granted_scope.push(action.clone());
+            }
+            continue;
+        }
         if arkret_wire::ServiceOperationId::from_wire(action).is_some() {
             if key.agent_key_scope.actions.contains(action) {
                 granted_scope.push(action.clone());
@@ -785,9 +822,8 @@ async fn read_at_cut(
         }
         let mut action_refs = BTreeSet::new();
         let mut action_requires_approval = false;
-        let profile_write = (private_reply && action_id == CapabilityActionId::MessageCreate)
-            || (direct_write
-                && crate::direct_conversation_admission::participant_session_action(action));
+        let profile_write = direct_write
+            && crate::direct_conversation_admission::participant_session_action(action);
         for track in &tracks {
             let facts = coland_storage::OperationFacts {
                 issuance_budget: request

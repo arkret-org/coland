@@ -1,3 +1,5 @@
+DROP TABLE IF EXISTS mls_roster_frozen_manifests;
+DROP TABLE IF EXISTS mls_roster_leaf_origins;
 DROP FUNCTION IF EXISTS member_join_eligible(text,text,text);
 DROP TABLE IF EXISTS member_join_dispositions;
 DROP TABLE IF EXISTS member_join_origins;

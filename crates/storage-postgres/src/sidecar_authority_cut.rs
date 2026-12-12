@@ -712,6 +712,11 @@ async fn access_for_cut(
     Option<arkret_wire::MlsGroupValue>,
     bool,
 )> {
+    if &cut.source_realm_id != realm || &cut.sidecar_id != sidecar {
+        return Err(PersistenceError::Conflict(
+            "capability_denied: private access cut changed".into(),
+        ));
+    }
     let effective =
         crate::sidecar_effective_access::effective_agents_in_connection(conn, &cut).await?;
     #[derive(QueryableByName)]

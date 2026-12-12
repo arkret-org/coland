@@ -158,7 +158,7 @@ pub(super) async fn continuation_heads_covered(
             return Ok(false);
         }
     }
-    Ok(true)
+    private_continuation(state, session, account, filter, after).await
 }
 
 /// Classify only a completely verified, currently disclosed remote prefix.

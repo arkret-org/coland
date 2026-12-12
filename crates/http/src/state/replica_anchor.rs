@@ -1134,17 +1134,21 @@ pub(crate) async fn foreign_content_ceiling(
     home: &coland_storage::HomeContentQueries,
 ) -> Result<coland_storage::AgentSessionAuthorityView, String> {
     use arkret_models_collaboration::governance::realm_join_intake::OwnedAgentContentResponse;
-    let located = crate::routing::realm_join::resolve_verified_authority_of_service(
-        state,
-        &home.realm,
-        &home.governor,
-    )
-    .await
-    .map_err(|e| e.message)?;
-    if located.authority.current_generation() != home.generation
-        || located.authority.current_service_id() != &home.governor
-    {
-        return Err("hosted Realm tenure changed".into());
+    // An H-only write has no project intent. It is bounded by the source
+    // project verified at H, never sent to G as a project capability query.
+    if !home.intents.is_empty() {
+        let located = crate::routing::realm_join::resolve_verified_authority_of_service(
+            state,
+            &home.realm,
+            &home.governor,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        if located.authority.current_generation() != home.generation
+            || located.authority.current_service_id() != &home.governor
+        {
+            return Err("hosted Realm tenure changed".into());
+        }
     }
     let mut view = coland_storage::AgentSessionAuthorityView {
         binding: issue.clone(),
@@ -1217,6 +1221,19 @@ pub(crate) async fn foreign_content_ceiling(
         view.strand_ids = d.strand_ids;
         view.capability_grant_refs = refs;
         view.policy_refs = d.policy_refs;
+    }
+    if view.realm_ids.is_empty()
+        && view
+            .granted_scope
+            .iter()
+            .any(|action| action == arkret_wire::CapabilityActionId::SIDECAR_WRITE)
+    {
+        if issue.resource_scope.realm_ids.as_slice() != [home.realm.clone()]
+            || !issue.resource_scope.strand_ids.is_empty()
+        {
+            return Err("private write lacks its source project binding".into());
+        }
+        view.realm_ids = issue.resource_scope.realm_ids.clone();
     }
     let current = state
         .persistence()

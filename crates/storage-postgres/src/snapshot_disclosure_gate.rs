@@ -1822,8 +1822,8 @@ fn disclose_proved_rows(
                 realm_floor.is_some() && realm_id == &material.realm_id
             }
             StreamRef::Sidecar { sidecar_id } => {
-                (facts.sidecar_floors.contains_key(sidecar_id)
-                    || facts.sidecar_public_floors.contains_key(sidecar_id))
+                facts.sidecar_floors.contains_key(sidecar_id)
+                    || facts.sidecar_public_floors.contains_key(sidecar_id)
             }
             _ => false,
         });
@@ -2032,13 +2032,13 @@ fn disclose_proved_rows(
             let visible_stream = match source_stream_ref {
                 StreamRef::Realm { realm_id } => realm_id == &material.realm_id,
                 StreamRef::Sidecar { sidecar_id } => {
-                    (facts.sidecar_floors.contains_key(sidecar_id)
+                    facts.sidecar_floors.contains_key(sidecar_id)
                         || matches!(selector, CurrentSelector::MlsGroup {
                                 scope_ref: arkret_wire::ScopeRef::Sidecar {
                                     sidecar_id: scope_sidecar,
                                 }
                             } if scope_sidecar == sidecar_id
-                                && facts.sidecar_public_floors.contains_key(sidecar_id)))
+                                && facts.sidecar_public_floors.contains_key(sidecar_id))
                 }
                 _ => false,
             };
@@ -2173,6 +2173,13 @@ fn disclose_proved_rows(
                 sidecar_id,
                 source_context_ref,
             } => {
+                if source_stream_ref
+                    != &(StreamRef::Sidecar {
+                        sidecar_id: sidecar_id.clone(),
+                    })
+                {
+                    return Err(rejected("Sidecar control differs from its stream"));
+                }
                 let controls: arkret_models_collaboration::sidecar::SidecarExchangeControlsValue =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
                 controls

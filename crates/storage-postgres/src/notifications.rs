@@ -353,11 +353,7 @@ impl NotificationStore for PgNotificationStore {
         record.notification.validate().map_err(|error| {
             PersistenceError::Internal(format!("notification record is invalid: {error}"))
         })?;
-        let NotificationSource::Event(source) = &record.notification.source else {
-            return Err(PersistenceError::Internal(
-                "recipient notification must have an Event source".to_owned(),
-            ));
-        };
+        let NotificationSource::Event(source) = &record.notification.source;
         let realm_id = source.scope_ref.realm_id().map(RealmId::as_str);
         crate::realm_identity::ensure_optional_realm_pk(&mut conn, realm_id).await?;
         let preview = record

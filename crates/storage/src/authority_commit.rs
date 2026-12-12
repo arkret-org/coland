@@ -1135,6 +1135,14 @@ pub struct VerifiedMlsWelcome {
 /// The Station service signs a manifest over these complete ordered records;
 /// leaf indices and the claim batch never enter this result.
 #[derive(Clone, Debug)]
+pub struct MlsRosterProjection {
+    pub governance_generation: u64,
+    pub target_ratchet_tree_ref: arkret_wire::BlobRef,
+    pub sources:
+        Vec<arkret_models_collaboration::mls_roster_authority::MlsRosterInstallationSource>,
+}
+
+#[derive(Clone, Debug)]
 pub struct MlsRosterAuthorityFacts {
     pub sidecar_backup_strategy: Option<arkret_wire::EncryptionBackupStrategy>,
     pub group_info_ref: arkret_wire::BlobRef,
@@ -1567,6 +1575,8 @@ pub struct ReplicaBootstrapInstall {
 /// Inputs for the same read-only Signal eligibility cut used by every layer.
 #[derive(Clone, Copy, Debug)]
 pub struct SignalScopeAuthorityQuery<'a> {
+    pub sender_endpoint: Option<(&'a arkret_wire::EndpointId, chrono::DateTime<chrono::Utc>)>,
+    pub recipient: Option<(&'a arkret_wire::ActorId, &'a arkret_wire::EndpointId)>,
     pub scope: &'a arkret_wire::ScopeRef,
     pub authority_commit_id: &'a StreamCommitId,
     pub sender: &'a arkret_wire::ActorId,
@@ -1909,6 +1919,11 @@ impl AccountContentDeliveryInput {
 /// serialized, signed, cached or accepted as a reusable authorization token.
 #[async_trait]
 pub trait AccountContentDeliveryGuard: Send {
+    /// Available only while handing off a verified original Sidecar deposit.
+    fn deposit_signer_key(&self) -> Option<&arkret_models_integration::DepositSignerKey> {
+        None
+    }
+
     /// Publish native Blob metadata in the same transaction as its held
     /// authorization cut. Ordinary read guards cannot perform this write.
     async fn commit_native_blob_upload(
@@ -2418,6 +2433,28 @@ pub trait AuthorityCommitStore: Send + Sync {
             "unsupported_feature: atomic MLS roster authorization is unavailable".to_owned(),
         ))
     }
+    /// Rebuild the original sources from this Station's authenticated public
+    /// transitions. Caller authorization is repeated by the enclosing read.
+    async fn mls_roster_projection(
+        &self,
+        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        records: &[arkret_models_collaboration::mls_roster_authority::MlsRosterRecord],
+    ) -> PersistenceResult<Option<MlsRosterProjection>> {
+        let _ = (request, records);
+        Ok(None)
+    }
+    async fn mls_roster_frozen_manifest(
+        &self,
+        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        issue: Option<
+            &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
+        >,
+    ) -> PersistenceResult<
+        Option<arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest>,
+    > {
+        let _ = (request, issue);
+        Ok(None)
+    }
 
     /// Evaluate current and target-cut membership, history and policy in one
     /// repeatable-read transaction. `source_peer` additionally requires the
@@ -2433,6 +2470,13 @@ pub trait AuthorityCommitStore: Send + Sync {
         Err(crate::PersistenceError::Conflict(
             "unsupported_feature: atomic MLS material authorization is unavailable".to_owned(),
         ))
+    }
+
+    async fn signal_recipient_sidecars(
+        &self,
+        _actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<Vec<arkret_wire::SidecarId>> {
+        Ok(Vec::new())
     }
 
     async fn signal_recipient_realms(

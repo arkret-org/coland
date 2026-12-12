@@ -4,8 +4,8 @@ use arkret_canonical::base64url::base64url_decode;
 use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
 use arkret_models_identity::{
-    CurrentDeviceSigningKey, CurrentSignerKeyQuerySender, HistoricalSignerKeyQuerySender,
-    ResolvedSignerKey, SignerKeyQueryResponseBody, SignerKeyQuerySelector, SignerKeyResolution,
+    CurrentDeviceSigningKey, CurrentSignerKeyQuerySender, ResolvedSignerKey,
+    SignerKeyQueryResponseBody, SignerKeyQuerySelector, SignerKeyResolution,
     SignerKeysQueryRequestBody,
 };
 use arkret_wire::{

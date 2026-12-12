@@ -295,6 +295,16 @@ async fn retain_outcome_with_self_admission(
     outcome: SignerKeyResolution,
     provenance: Option<(&arkret_wire::AccountId, &'static str, &Value)>,
 ) -> PersistenceResult<()> {
+    if commit.event_ref != event.event_id
+        || commit.stream_ref
+            != event
+                .stream_ref()
+                .map_err(PersistenceError::wire_validation)?
+    {
+        return Err(PersistenceError::Conflict(
+            "historical producer target changed".into(),
+        ));
+    }
     outcome
         .validate_for_stream(&commit.stream_ref)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

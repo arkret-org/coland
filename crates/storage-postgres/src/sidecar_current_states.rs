@@ -757,6 +757,33 @@ pub(crate) async fn control(
                 {
                     return Err(denied("private reply requires current authority").into());
                 }
+                let (key, provision) = crate::agent_session_authority::bound_native_key_scope(
+                    conn,
+                    actor,
+                    owner,
+                    &authorization_ref.event_id,
+                    verification_method,
+                    c.committed_at,
+                )
+                .await?;
+                let target =
+                    arkret_wire::WireResourceSelector::realm(sidecar.source_realm_id.clone());
+                let facts = coland_storage::OperationFacts {
+                    object_kind: Some("message".into()),
+                    ..Default::default()
+                };
+                let operation = coland_storage::AuthorizationOperation {
+                    actor: &event.actor_id,
+                    target: &target,
+                    actions: &[arkret_wire::CapabilityActionId::SIDECAR_WRITE],
+                    facts: &facts,
+                    at: c.committed_at,
+                };
+                for scope in [&key.agent_key_scope, &provision] {
+                    crate::agent_management_admission::require_key_scope_content_ceiling(
+                        scope, &operation,
+                    )?;
+                }
             } else {
                 return Err(denied("direct private endpoint required").into());
             }
@@ -837,6 +864,15 @@ pub(crate) async fn confirmed_audience(
     cut: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
     genesis: &arkret_wire::EventId,
 ) -> PersistenceResult<bool> {
+    confirmed_audience_at(conn, cut, genesis, i64::MAX).await
+}
+
+pub(crate) async fn confirmed_audience_at(
+    conn: &mut AsyncPgConnection,
+    cut: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
+    genesis: &arkret_wire::EventId,
+    through: i64,
+) -> PersistenceResult<bool> {
     use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
     use arkret_models_collaboration::sidecar::SidecarEncryptionMode;
     let stream = StreamRef::Sidecar {
@@ -845,10 +881,11 @@ pub(crate) async fn confirmed_audience(
     let row = sql_query(
         "SELECT e.envelope->'payload' AS value FROM stream_commits c
        JOIN canonical_events e ON e.pk=c.event_pk
-       WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed'
+       WHERE c.stream_ref=$1 AND c.stream_position<=$2 AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed'
        ORDER BY c.stream_position DESC LIMIT 1",
     )
     .bind::<Jsonb, _>(json!(stream))
+    .bind::<BigInt,_>(through)
     .get_result::<SourceValue>(conn)
     .await
     .optional()

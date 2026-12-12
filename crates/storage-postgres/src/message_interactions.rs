@@ -9,7 +9,7 @@ use arkret_models_collaboration::events_payloads::poll::PollContentBlock;
 use arkret_models_collaboration::poll::{PollPartition, VerifiedPollVote};
 use arkret_wire::{CommittedEventRef, Event, EventId, EventKind, StreamCommit};
 use coland_storage::{PersistenceError, PersistenceResult};
-use diesel::sql_types::{Binary, Jsonb, Text};
+use diesel::sql_types::{Binary, Jsonb};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
 use serde_json::Value;

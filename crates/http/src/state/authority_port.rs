@@ -565,6 +565,63 @@ impl AuthorityProtocolPort for AppState {
             && event.kind == arkret_wire::EventKind::MlsGenesis
         {
             let guard = super::verify_self_event_producer(self, session, event).await?;
+            if let (
+                arkret_wire::EventKind::MessageCreate,
+                arkret_wire::ScopeRef::Sidecar { sidecar_id },
+                Some(agent),
+            ) = (&event.kind, &event.scope_ref, session.agent_session())
+            {
+                let denied = || {
+                    ServiceError::protocol(
+                        arkret_wire::ErrorCode::CapabilityDenied,
+                        "private runtime write is not authorized".to_owned(),
+                    )
+                };
+                let scope = agent.metadata.scope_details.as_ref().ok_or_else(denied)?;
+                let [project] = scope.realm_ids.as_slice() else {
+                    return Err(denied());
+                };
+                if !scope.strand_ids.is_empty() || scope.constraints.allowed_strand_ids.is_some() {
+                    return Err(denied());
+                }
+                let owner = arkret_wire::AccountId::new(
+                    scope.controller_principal_id.clone(),
+                    agent.metadata.account_id.station_id.clone(),
+                );
+                let cut = self
+                    .authority_commits()
+                    .sidecar_participant_authority_cut(project, sidecar_id, &owner)
+                    .await?
+                    .ok_or_else(denied)?;
+                if cut.controller_account_id != owner
+                    || cut.sidecar_id != *sidecar_id
+                    || cut.source_realm_id != *project
+                    || !cut
+                        .desired_agents
+                        .iter()
+                        .any(|a| a.agent_account_id == agent.metadata.account_id)
+                {
+                    return Err(denied());
+                }
+                let target = arkret_wire::WireResourceSelector::realm(project.clone());
+                let facts = coland_storage::OperationFacts {
+                    object_kind: Some("message".into()),
+                    ..Default::default()
+                };
+                let operation = coland_storage::AuthorizationOperation {
+                    actor: event.actual_signer(),
+                    target: &target,
+                    actions: &[arkret_wire::CapabilityActionId::SIDECAR_WRITE],
+                    facts: &facts,
+                    at: chrono::Utc::now(),
+                };
+                coland_storage::require_session_content_ceiling(
+                    &agent.metadata.scopes,
+                    scope,
+                    &operation,
+                )
+                .map_err(|_| denied())?;
+            }
             let method = arkret_wire::DidUrl::new(
                 crate::routing::federation::federation_service_signature_key_id(
                     self.service_did().as_str(),

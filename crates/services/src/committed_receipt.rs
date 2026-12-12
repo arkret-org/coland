@@ -11,7 +11,7 @@ use arkret_canonical::DigestSuite;
 use arkret_identity::{
     RealmAuthorityChainError, RealmAuthorityKeyDirectory, VerifiedRealmAuthority,
 };
-use arkret_wire::{AccountDeviceProducer, DidCoreId, ErrorCode, Event, StreamCommit, StreamRef};
+use arkret_wire::{AccountDeviceProducer, DidCoreId, ErrorCode, Event, StreamCommit};
 use coland_storage::DeviceRevocationStore;
 
 use crate::{ServiceError, ServiceResult};

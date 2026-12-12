@@ -3864,6 +3864,25 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<coland_storage::MlsRosterAuthorityRead> {
         crate::mls_roster_authority_read::read(&self.pool, request, issuer, source_peer).await
     }
+    async fn mls_roster_projection(
+        &self,
+        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        records: &[arkret_models_collaboration::mls_roster_authority::MlsRosterRecord],
+    ) -> PersistenceResult<Option<coland_storage::MlsRosterProjection>> {
+        crate::mls_roster_authority_read::installation::projection(&self.pool, request, records)
+            .await
+    }
+    async fn mls_roster_frozen_manifest(
+        &self,
+        request:&arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityReadRequestBody,
+        issue: Option<
+            &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
+        >,
+    ) -> PersistenceResult<
+        Option<arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest>,
+    > {
+        crate::mls_roster_authority_read::installation::frozen(&self.pool, request, issue).await
+    }
 
     async fn mls_member_group_state_material_read(
         &self,
@@ -6130,6 +6149,13 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         query: coland_storage::SignalScopeAuthorityQuery<'_>,
     ) -> PersistenceResult<Option<coland_storage::SignalScopeAuthority>> {
         crate::signal_scope_authority::read(&self.pool, query).await
+    }
+
+    async fn signal_recipient_sidecars(
+        &self,
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<Vec<arkret_wire::SidecarId>> {
+        crate::signal_scope_authority::private::streams(&self.pool, actor).await
     }
 
     async fn signal_recipient_realms(

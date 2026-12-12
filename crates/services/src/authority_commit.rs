@@ -2702,6 +2702,13 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn signal_recipient_sidecars(
+        &self,
+        actor: &arkret_wire::ActorId,
+    ) -> ServiceResult<Vec<arkret_wire::SidecarId>> {
+        Ok(self.store().signal_recipient_sidecars(actor).await?)
+    }
+
     pub async fn signal_recipient_realms(
         &self,
         actor: &arkret_wire::ActorId,

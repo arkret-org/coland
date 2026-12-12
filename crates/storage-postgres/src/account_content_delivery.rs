@@ -2305,10 +2305,7 @@ async fn revalidate_content_inputs_in_connection(
         }
         let arkret_models_collaboration::objects::read_receipts::NotificationIdentity::Projection(
             id,
-        ) = &delta.id
-        else {
-            return Err(unavailable("ordinary notification identity differs"));
-        };
+        ) = &delta.id;
         content
             .verify_id(account, id)
             .map_err(|_| unavailable("ordinary notification recipient differs"))?;

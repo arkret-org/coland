@@ -1,7 +1,7 @@
 //! Native history requests and grants recheck independent same-cut authority.
 
 use arkret_event_draft::{EventContentEnvelopesExt as _, EventPayloadExt as _};
-use arkret_wire::{EventKind, ScopeRef, StreamRef};
+use arkret_wire::{EventKind, ScopeRef};
 use coland_storage::{AuthorityCommitTransaction, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};

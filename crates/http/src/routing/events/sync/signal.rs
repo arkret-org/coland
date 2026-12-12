@@ -376,7 +376,7 @@ pub(crate) async fn verify_signal_scope_authority(
     envelope: &SignalEnvelope,
     actor: &arkret_wire::ActorId,
 ) -> Result<coland_storage::SignalScopeAuthority, AppError> {
-    verify_signal_scope_authority_with_product(state, envelope, actor, false, None).await
+    verify_signal_scope_authority_with_product(state, envelope, actor, false, None, None).await
 }
 
 async fn verify_signal_scope_authority_with_product(
@@ -384,14 +384,25 @@ async fn verify_signal_scope_authority_with_product(
     envelope: &SignalEnvelope,
     actor: &arkret_wire::ActorId,
     include_product_authority: bool,
+    recipient: Option<(&arkret_wire::ActorId, &arkret_wire::EndpointId)>,
     product_agent: Option<(
         &arkret_wire::AccountId,
         &arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
     )>,
 ) -> Result<coland_storage::SignalScopeAuthority, AppError> {
+    let endpoint = match &envelope.sender_device_id {
+        Some(device) => arkret_wire::EndpointId::Device {
+            device_id: device.clone(),
+        },
+        None => arkret_wire::EndpointId::AgentRuntime {
+            verification_method: envelope.proof.verification_method.clone(),
+        },
+    };
     let authority = state
         .authority_commits()
         .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {
+            sender_endpoint: Some((&endpoint, envelope.expires_at)),
+            recipient,
             include_product_authority,
             product_agent,
 
@@ -1332,11 +1343,13 @@ pub(crate) async fn admitted_signal_frame(
         // The final product read already validates both governance cuts. Keep
         // it after the signer lookup. A revoked recipient can also lose
         // directory access, so qualify the scope before returning a key error.
+        let endpoint = signal_recipient_endpoint(session)?;
         let current = verify_signal_scope_authority_with_product(
             state,
             &envelope,
             sender_actor,
             true,
+            Some((&current_actor, &endpoint)),
             product_agent
                 .as_ref()
                 .map(|(controller, scope)| (controller, scope)),
@@ -1431,6 +1444,9 @@ async fn signal_product_agent(
         .as_agent_key_authorize()
         .map_err(|_| signal_proof_invalid("Agent product key ceiling is invalid"))?
         .agent_key_scope;
+    if matches!(envelope.scope_ref, arkret_wire::ScopeRef::Sidecar { .. }) {
+        return Ok(Some((controller, scope)));
+    }
     scope.actions.retain(|action| {
         matches!(
             action.as_str(),
@@ -1527,17 +1543,58 @@ async fn require_signal_content_mapping(
     Ok(())
 }
 
+fn signal_recipient_endpoint(
+    session: &SessionIdentityState,
+) -> Result<arkret_wire::EndpointId, AppError> {
+    if let Some(device) = session.human_device_id() {
+        return Ok(arkret_wire::EndpointId::Device {
+            device_id: arkret_wire::DeviceId::new(device)
+                .map_err(|e| AppError::param_invalid(e.to_string()))?,
+        });
+    }
+    if let Some(grant) = session.session_grant.as_ref()
+        && let arkret_models_identity::session_credential::SessionGrantHolderBinding::AgentRuntime {
+            verification_method,
+            ..
+        } = &grant.holder_binding
+    {
+        return Ok(arkret_wire::EndpointId::AgentRuntime {
+            verification_method: verification_method.clone(),
+        });
+    }
+    Err(signal_proof_invalid(
+        "Signal recipient has no current endpoint",
+    ))
+}
+
+async fn signal_stream_keys(
+    state: &AppState,
+    actor: &arkret_wire::ActorId,
+) -> Result<Vec<String>, AppError> {
+    let realms = state
+        .authority_commits()
+        .signal_recipient_realms(actor)
+        .await
+        .map_err(|_| signal_rail_unavailable("establish live recipient cut"))?;
+    let sidecars = state
+        .authority_commits()
+        .signal_recipient_sidecars(actor)
+        .await
+        .map_err(|_| signal_rail_unavailable("establish private recipient cut"))?;
+    Ok(realms
+        .into_iter()
+        .map(|id| id.to_string())
+        .chain(sidecars.into_iter().map(|id| id.to_string()))
+        .collect())
+}
+
 async fn signal_subscription_start(
     state: &AppState,
     session: &SessionIdentityState,
 ) -> Result<BTreeMap<String, u64>, AppError> {
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, session).await?;
-    let realms = state
-        .authority_commits()
-        .signal_recipient_realms(&actor)
-        .await
-        .map_err(|_| signal_rail_unavailable("establish live recipient cut"))?;
+    let realms = signal_stream_keys(state, &actor).await?;
     let mut starts = BTreeMap::new();
     for realm in realms {
         let records = state
@@ -1573,18 +1630,23 @@ pub(crate) async fn pending_signals_for_subscriber(
         return delivered;
     };
     let actor_key = actor.to_string();
-    let Ok(member_realms) = state
-        .authority_commits()
-        .signal_recipient_realms(&actor)
-        .await
-    else {
+    let Ok(member_realms) = signal_stream_keys(state, &actor).await else {
         return delivered;
+    };
+    let Ok(endpoint) = signal_recipient_endpoint(session) else {
+        return delivered;
+    };
+    let endpoint_key = match &endpoint {
+        arkret_wire::EndpointId::Device { device_id } => device_id.as_str(),
+        arkret_wire::EndpointId::AgentRuntime {
+            verification_method,
+        } => verification_method.as_str(),
     };
     for realm in member_realms {
         let realm_id = realm.to_string();
         let Ok(watermark) = state
             .deliveries()
-            .signal_watermark(&actor_key, session.require_human_device_id(), &realm_id)
+            .signal_watermark(&actor_key, endpoint_key, &realm_id)
             .await
         else {
             continue;
@@ -1606,7 +1668,7 @@ pub(crate) async fn pending_signals_for_subscriber(
             // A device never receives its own Signal back.
             if record.sender_actor_id == actor_key
                 && record.sender_device_id.as_deref()
-                    == Some(session.require_human_device_id().as_str())
+                    == session.human_device_id().map(String::as_str)
             {
                 continue;
             }
@@ -1618,12 +1680,7 @@ pub(crate) async fn pending_signals_for_subscriber(
         if highest > watermark
             && let Err(error) = state
                 .deliveries()
-                .advance_signal_watermark(
-                    account_id,
-                    session.require_human_device_id(),
-                    &realm_id,
-                    highest,
-                )
+                .advance_signal_watermark(account_id, endpoint_key, &realm_id, highest)
                 .await
         {
             tracing::warn!(%error,"Signal subscriber watermark is unavailable");

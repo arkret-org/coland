@@ -2377,7 +2377,8 @@ CREATE TABLE public.content_original_roots (
     root_context jsonb CHECK (root_context IS NULL OR jsonb_typeof(root_context) = 'object'),
     backup_actor_id text,
     source_backed boolean NOT NULL DEFAULT false,
-    CHECK ((backup_actor_id IS NULL) = source_backed),
+    -- A source-free Agent original can commit its root without a package.
+    CHECK (NOT source_backed OR backup_actor_id IS NULL),
     CHECK (root_context IS NOT NULL OR source_backed),
     FOREIGN KEY (event_id, source_backed) REFERENCES public.content_originals(event_id, source_backed),
     PRIMARY KEY (event_id, root_ref)
@@ -4789,6 +4790,7 @@ CREATE TABLE project_head_observations (
 );
 
 CREATE TABLE sidecar_current_states (
+ deposit_series_id TEXT NOT NULL UNIQUE,
  source_realm_id TEXT NOT NULL,
  sidecar_id TEXT NOT NULL PRIMARY KEY,
  controller_account_id JSONB NOT NULL,
@@ -5157,6 +5159,28 @@ CREATE TABLE mls_leaf_replacements (
     PRIMARY KEY (scope_key, predecessor),
     UNIQUE (scope_key, claim_id)
 );
+
+-- Public leaf creation evidence, indexed by the authenticated winning
+-- transition. Never disclose the RFC tree index on a roster response.
+CREATE TABLE mls_roster_leaf_origins (
+    scope_key text COLLATE "C" NOT NULL,
+    origin_event_ref text NOT NULL,
+    origin_signature_key text NOT NULL,
+    actor_id jsonb NOT NULL,
+    leaf_index bigint NOT NULL CHECK (leaf_index >= 0),
+    created_epoch bigint NOT NULL CHECK (created_epoch >= 0),
+    PRIMARY KEY (scope_key, origin_event_ref, origin_signature_key),
+    UNIQUE (scope_key, created_epoch, leaf_index)
+);
+
+-- Freeze the complete signed manifest at issuance. The records themselves
+-- remain the immutable native originals and are rechecked at every read.
+CREATE TABLE mls_roster_frozen_manifests (
+    selector jsonb PRIMARY KEY,
+    full_manifest_digest text NOT NULL,
+    manifest jsonb NOT NULL
+);
+CREATE INDEX mls_roster_frozen_by_manifest ON mls_roster_frozen_manifests(full_manifest_digest);
 
 CREATE TABLE mls_roster_add_claims (
  scope_key TEXT COLLATE "C" NOT NULL,

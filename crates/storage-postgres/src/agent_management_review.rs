@@ -1938,7 +1938,7 @@ mod tests {
     fn rule(id: &str, priority: i64, admin: &str, min_approver_count: u64) -> Value {
         json!({"rule_id":id,"priority":priority,"kind":"agent","agent_target":{"kind":"all"},
             "agent_operations":["join","publish"],"effect":"require_review",
-            "review_requirement":{"approver_actor_ids":[ActorId::account(account(admin)),ActorId::account(account("second-admin"))],"min_approver_count":min_approver_count,"max_age_seconds":3600}})
+            "review_requirement":{"approver_actor_ids":[ActorId::account(account(admin)),ActorId::account(account("second-admin"))],"min_approver_count":min_approver_count,"max_age_ms":3600000}})
     }
     #[test]
     fn management_review_preserves_all_highest_priority_thresholds() {

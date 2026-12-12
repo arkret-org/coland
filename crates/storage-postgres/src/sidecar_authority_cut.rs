@@ -119,6 +119,41 @@ pub(crate) async fn in_connection(
     in_connection_for_state(conn, realm, sidecar, controller, true).await
 }
 
+/// This gate governs membership of the project-wide audience. It grants no
+/// right to read a private original or an endpoint's Welcome.
+pub(crate) fn project_management_allows(
+    policies: &[arkret_models_collaboration::governance::operation_wire::Policy],
+    realm: &RealmId,
+    controller: &AccountId,
+    agent: &AccountId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<bool> {
+    use arkret_models_collaboration::governance::operation_wire::AgentPolicyOperation;
+    use arkret_policy::agent_management::{AgentManagementContext, evaluate_agent_management};
+    let resources = crate::agent_management_admission::selector_content_resources(
+        realm,
+        &arkret_wire::WireResourceSelector::realm(realm.clone()),
+    )?;
+    for operation in [AgentPolicyOperation::Read, AgentPolicyOperation::Deliver] {
+        let effect = evaluate_agent_management(
+            Some(policies),
+            &AgentManagementContext {
+                realm_id: realm,
+                ownership: Some((controller, agent)),
+                operation,
+                content_action: Some(arkret_wire::CapabilityActionId::EventRead),
+                resources: Some(&resources),
+                at,
+            },
+        )
+        .map_err(|e| PersistenceError::Conflict(format!("revision_unavailable: {e}")))?;
+        if effect != arkret_wire::PolicyEffect::Allow {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 async fn in_connection_for_state(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
@@ -190,6 +225,10 @@ async fn in_connection_for_state(
         .bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(controller.station_id.as_str())
         .bind::<Text,_>(&controller_pcr.realm_id)
         .load::<AgentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let policies = crate::policy_current_states::read_replicated_mls_management_policies(
+        conn, realm, controller,
+    )
+    .await?;
     let mut desired = Vec::new();
     let at = chrono::Utc::now();
     for agent in agents {
@@ -302,6 +341,9 @@ async fn in_connection_for_state(
         }
         if status.value.get("state").and_then(Value::as_str) == Some("active") && authorized {
             let agent_account_id = AccountId::new(agent_id, controller.station_id.clone());
+            if !project_management_allows(&policies, realm, controller, &agent_account_id, at)? {
+                continue;
+            }
             #[derive(QueryableByName)]
             struct Generation {
                 #[diesel(sql_type=BigInt)]

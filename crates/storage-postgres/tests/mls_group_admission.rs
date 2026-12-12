@@ -2526,6 +2526,147 @@ async fn same_station_add_installs_signed_history_atomically() {
         frozen_claim_resolution(&pool).await,
         serde_json::json!(resolution),
     );
+    let accepted = &commit.authority_commit;
+    let delivery = &accepted.welcomes[0].delivery;
+    let blobs = &accepted.mls_state.as_ref().unwrap().public_blobs;
+    let (add_info, add_tree) = (&blobs[0].bytes, &blobs[1].bytes);
+    // Preserve the complete already-accepted MLS submission separately from
+    // canonical installation. This storage regression uses the actual accepted
+    // Add and its real Welcome; it does not assert peer HTTP authorization.
+    {
+        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        let origin_database = TestDatabase::lease().await;
+        let origin_pool = origin_database.pool();
+        if let Some(owner) = accepted.event.actual_signer().as_account_id() {
+            let mut conn = origin_pool.get().await.unwrap();
+            diesel::sql_query("INSERT INTO accounts(principal_id,station_id) VALUES($1,$2) ON CONFLICT(principal_id,station_id) DO NOTHING")
+                .bind::<diesel::sql_types::Text,_>(owner.principal_id.as_str())
+                .bind::<diesel::sql_types::Text,_>(owner.station_id.as_str())
+                .execute(&mut *conn).await.unwrap();
+        }
+        let origin = PgAuthorityCommitStore {
+            pool: origin_pool.clone(),
+        };
+        let submission =
+            SelfAuthoritySubmitRequestBody::MlsCommit(arkret_wire::MlsCommitSubmission {
+                mls_group_state_material: Some(arkret_wire::MlsGroupStateMaterial::from_bytes(
+                    add_info, add_tree,
+                )),
+                approval_signatures: None,
+                recovery_source: None,
+                commit_event: accepted.event.clone(),
+                welcomes: vec![delivery.clone()],
+                idempotency_key: arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap(),
+            });
+        submission.validate().unwrap();
+        origin
+            .queue_event(&accepted.event, accepted.commit.committed_at)
+            .await
+            .unwrap();
+        origin
+            .retain_forwarded_submission(&accepted.event, &submission, accepted.commit.committed_at)
+            .await
+            .unwrap();
+        origin
+            .retain_forwarded_outcome(
+                &accepted.event,
+                &arkret_wire::AuthoritySubmitResponseBody::Accepted {
+                    status: arkret_wire::AuthorityCommitStatus::Committed,
+                    commit: accepted.commit.clone(),
+                },
+                accepted.commit.committed_at,
+            )
+            .await
+            .unwrap();
+        drop(origin);
+        let reopened = PgAuthorityCommitStore {
+            pool: origin_pool.clone(),
+        };
+        let retained = reopened
+            .queued_event(&accepted.event.event_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.status, coland_storage::QueuedEventStatus::Queued);
+        assert!(retained.committed.is_none());
+        let attempt = retained.forward_attempt.unwrap();
+        assert_eq!(attempt.original_submission, Some(submission.clone()));
+        assert_eq!(
+            attempt.accepted_commit().cloned(),
+            Some(accepted.commit.clone())
+        );
+        assert_eq!(
+            attempt.status,
+            coland_storage::ForwardAttemptStatus::Forwarding
+        );
+        for alter_welcome in [true, false] {
+            let mut changed = submission.clone();
+            let SelfAuthoritySubmitRequestBody::MlsCommit(ref mut value) = changed else {
+                unreachable!()
+            };
+            if alter_welcome {
+                // Validly shaped but different complete Welcome bytes must not
+                // replace the frozen request, even when its Event is identical.
+                value.welcomes[0].ciphertext_base64url =
+                    arkret_wire::Base64UrlString::new("AQ").unwrap();
+                let mut unsigned = serde_json::to_value(&value.welcomes[0]).unwrap();
+                unsigned.as_object_mut().unwrap().remove("producer_proof");
+                value.welcomes[0].producer_proof =
+                    arkret_signatures::detached_object::sign_detached_object(
+                        &unsigned,
+                        arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
+                        delivery.producer_proof.verification_method.clone(),
+                        value.welcomes[0].producer_proof.created_at,
+                        &ed25519_dalek::SigningKey::from_bytes(
+                            &device_authorization_history::DeviceHistoryFixtureOptions::default()
+                                .founding_device_signing_seed,
+                        ),
+                    )
+                    .unwrap();
+            } else {
+                value.idempotency_key = arkret_wire::UuidV7::new(uuid::Uuid::now_v7()).unwrap();
+            }
+            changed.validate().unwrap();
+            let error = reopened
+                .retain_forwarded_submission(
+                    &accepted.event,
+                    &changed,
+                    accepted.commit.committed_at,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.conflict_code(),
+                Some(coland_storage::ConflictCode::DuplicateConflict)
+            );
+            assert_eq!(
+                reopened
+                    .queued_event(&accepted.event.event_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forward_attempt,
+                Some(attempt.clone())
+            );
+        }
+        assert!(
+            reopened
+                .committed_event(&accepted.event.event_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        #[derive(diesel::QueryableByName)]
+        struct ForwardOnlyFootprint {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            installed: i64,
+        }
+        let mut conn = origin_pool.get().await.unwrap();
+
+        let footprint = diesel::sql_query("SELECT (SELECT count(*) FROM stream_commits) + (SELECT count(*) FROM realm_authorities) + (SELECT count(*) FROM replica_stream_anchors) + (SELECT count(*) FROM replica_authorization_cuts) + (SELECT count(*) FROM replica_authorization_rows) + (SELECT count(*) FROM current_state_heads) + (SELECT count(*) FROM realm_state_snapshots) + (SELECT count(*) FROM member_state_current_states) + (SELECT count(*) FROM agent_producer_signer_keys) + (SELECT count(*) FROM federation_outbox) AS installed")
+            .get_result::<ForwardOnlyFootprint>(&mut *conn).await.unwrap();
+        assert_eq!(footprint.installed, 0);
+    }
 }
 
 /// encryption-and-audit.md §2.2 cross-Station recipient: the governance Station

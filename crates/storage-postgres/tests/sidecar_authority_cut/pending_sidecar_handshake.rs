@@ -1,10 +1,10 @@
-use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork};
+use coland_storage::AuthorityCommitStore;
 
 use super::{
-    PendingHandshakeChecks, PgAuthorityCommitStore, PgEventCommitUnitOfWork, SidecarId,
-    TestDatabase, accepted_controller, assert_no_general_pcr_snapshot, historical_control_source,
-    ordinary_realm, pending_agent_handshake_reads, project_agent_change, provision_owned_agent,
-    read, sidecar_agent,
+    PendingHandshakeChecks, PgAuthorityCommitStore, SidecarId, TestDatabase, accepted_controller,
+    assert_no_general_pcr_snapshot, historical_control_source, ordinary_realm,
+    pending_agent_handshake_reads, project_agent_change, provision_owned_agent, read,
+    sidecar_agent,
 };
 
 pub(super) async fn run(checks: PendingHandshakeChecks) {
@@ -31,12 +31,24 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         .unwrap();
     let parent = realm.transactions.last().unwrap();
     let (agent, genesis, provision_ref) = provision_owned_agent(&pool, &principal).await;
-    let create = Box::pin(ordinary_realm::sourced_private_create(
+    let project_strand = Box::pin(ordinary_realm::sidecar_project_strand(
         &pool, parent, controller,
     ))
     .await;
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    uow.commit_event(create.clone()).await.unwrap();
+    let source_strand =
+        arkret_wire::StrandId::from_event_id(&project_strand.authority_commit.event.event_id);
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool,
+        &project_strand.authority_commit,
+        controller,
+    ))
+    .await;
+    let initial_attach = Box::pin(ordinary_realm::ensure_private(
+        &pool,
+        &create,
+        &source_strand,
+    ))
+    .await;
     let realm_id = &ordinary_realm::source_realm(&create);
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
     let no_key = read(&pool, realm_id, &sidecar, controller)
@@ -115,7 +127,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     );
     let join = project_agent_change(
         &pool,
-        parent,
+        &project_strand.authority_commit,
         controller,
         &agent,
         Some(&parent.event.event_id),
@@ -147,7 +159,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     Box::pin(pending_agent_handshake_reads(
         &pool,
         &principal,
-        &create.authority_commit,
+        &initial_attach.authority_commit,
         parent,
         &create.authority_commit.event.event_id,
         &agent,
@@ -223,14 +235,18 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
             .unwrap(),
         coland_storage::AccountStreamScan::NotAuthorized
     ));
+    let controller_pcr = &principal.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .unwrap();
     assert_no_general_pcr_snapshot(
         store
-            .realm_state_snapshot_material_for_account(realm_id, &agent)
+            .realm_state_snapshot_material_for_account(controller_pcr, &agent)
             .await,
     );
     assert!(matches!(
         store
-            .list_realm_streams_for_account(realm_id, &agent, &controller.station_id)
+            .list_realm_streams_for_account(controller_pcr, &agent, &controller.station_id)
             .await
             .unwrap(),
         coland_storage::AccountRealmStreamList::NotVisible

@@ -91,6 +91,7 @@ pub(super) async fn acquire(
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(guard.connection(), &home).await?;
     let mut ready = std::collections::BTreeSet::new();
+    let mut policies = None;
     for id in scopes {
         if &crate::sidecar_authority_cut::source_project(guard.connection(), &id).await? != project
         {
@@ -104,6 +105,26 @@ pub(super) async fn acquire(
         )
         .await?
         .ok_or_else(denied)?;
+        if policies.is_none() {
+            let current = crate::policy_current_states::read_replicated_mls_management_policies(
+                guard.connection(),
+                project,
+                owner,
+            )
+            .await?;
+            if !crate::sidecar_authority_cut::project_management_allows(
+                &current,
+                project,
+                owner,
+                account,
+                chrono::Utc::now(),
+            )? {
+                return Err(PersistenceError::Conflict(
+                    "capability_denied: Agent management refuses content disclosure".into(),
+                ));
+            }
+            policies = Some(current);
+        }
         if !crate::sidecar_access::desired_participant(&cut, &actor) {
             return Err(denied());
         }
@@ -135,6 +156,18 @@ pub(super) async fn acquire(
         expiry,
     )
     .await?;
+    let clock = guard.clock.as_mut().ok_or_else(denied)?;
+    let policies = policies.ok_or_else(denied)?;
+    if !crate::sidecar_authority_cut::project_management_allows(
+        &policies,
+        project,
+        owner,
+        account,
+        clock.checked_at,
+    )? {
+        return Err(denied());
+    }
+    clock.policies = policies;
     let physical = EndpointId::AgentRuntime {
         verification_method: endpoint.verification_method.clone(),
     };

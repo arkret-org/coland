@@ -186,12 +186,7 @@ pub struct SpaceContainerProjection {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_by: Option<String>,
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Stream-F (Wave 1B) — `realm_destroyed_orphan` flag set by the
-    /// `ak.realm.destroy` cascade when this container's home Realm is
-    /// destroyed. Spec `realm-and-space.md` §2.5.1 ¶6: orphaned
-    /// containers become read-only locked projections; no
-    /// `ak.strand.move` / `ak.space.parent` / `ak.space.update` may
-    /// revive them. Defaults to `false`.
+    /// A tombstoned home Realm leaves this container read-only.
     pub orphaned: bool,
 }
 
@@ -539,21 +534,9 @@ pub struct ColandRealmState {
     /// `cross_domain_replay_rejected`. Stored as the canonical
     /// `ak:trust_domain:<scope>` string form.
     pub trust_domain: Option<String>,
-    /// Stream-F (Wave 1B) — Realm terminal-state marker. Set by
-    /// `apply_realm_lifecycle` when a `ak.realm.tombstone` or
-    /// `ak.realm.destroy` event is projected. Possible values:
-    ///   - `None` — Realm is live.
-    ///   - `Some("tombstoned")` — `ak.realm.tombstone` accepted; the `successor_realm_id` field
-    ///     carries the migration target.
-    ///   - `Some("destroyed")` — `ak.realm.destroy` accepted; no successor.
-    ///
-    /// Both terminal states block non-audit writes via
-    /// `routing::events::event_log::terminal_realm_check`. Spec
-    /// `realm-and-space.md` §2.5 / §2.5.1.
+    /// An accepted tombstone closes non-audit writes.
     pub terminal_state: Option<String>,
-    /// Stream-F (Wave 1B) — for `ak.realm.tombstone` only: the
-    /// `ak:realm:<44-char-token>` of the successor Realm that takes over child
-    /// Space/Strand placement. `None` for live or destroyed Realms.
+    /// The distinct successor named by the accepted tombstone.
     pub successor_realm_id: Option<String>,
     /// COT-06-004 — the Realm's default Strand pointer (`ak:strand:<44-char-token>`).
     /// Set by `ak.realm.set_default_strand` (`apply_realm_set_default_strand`);

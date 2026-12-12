@@ -7,7 +7,7 @@
 //! writer or StreamCommit, in the registered precedence order:
 //!
 //! 1. `binding_integrity` for `ak.direct_conversation.bound`;
-//! 2. `terminal_guard` for `ak.realm.destroy` and `ak.realm.tombstone`;
+//! 2. `terminal_guard` for `ak.realm.tombstone`;
 //! 3. `exact_two_projection` for every write;
 //! 4. `third_party_member_guard` for invite and membership candidates;
 //! 5. `invite_guard` for invite flows;

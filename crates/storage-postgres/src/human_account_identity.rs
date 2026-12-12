@@ -281,7 +281,7 @@ pub(crate) async fn require_accepted_human_pcr_in_connection(
         }
     }
     require_complete_held_sources(conn, held_pcr, &streams, &originals).await?;
-    let terminal = sql_query("SELECT EXISTS(SELECT 1 FROM committed_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind IN ('ak.realm.tombstone','ak.realm.destroy')) AS present")
+    let terminal = sql_query("SELECT EXISTS(SELECT 1 FROM committed_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.kind='ak.realm.tombstone') AS present")
         .bind::<Text,_>(held_pcr.as_str()).get_result::<PresentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     if terminal.present {
         return Err(unavailable("human PCR current is terminal"));

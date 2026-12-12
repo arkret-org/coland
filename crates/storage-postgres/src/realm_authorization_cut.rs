@@ -4551,7 +4551,7 @@ impl RealmLifecycleGates {
             "SELECT e.kind FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
              WHERE e.realm_id=$1 AND c.realm_id=e.realm_id AND e.state='committed' \
                AND e.kind IN ('ak.realm.archive','ak.realm.restore','ak.realm.freeze',\
-                              'ak.realm.unfreeze','ak.realm.tombstone','ak.realm.destroy') \
+                              'ak.realm.unfreeze','ak.realm.tombstone') \
              ORDER BY c.stream_position ASC",
         )
         .bind::<Text, _>(realm_id.as_str())

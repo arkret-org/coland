@@ -229,7 +229,7 @@ pub(crate) async fn lists_for_actor_in_connection(
     }
     let terminal = diesel::sql_query(
         "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states \
-             WHERE realm_id=$1 AND state_family IN ('realm_tombstone','realm_destroy')) AS present",
+             WHERE realm_id=$1 AND state_family='realm_tombstone') AS present",
     )
     .bind::<Text, _>(realm_id.as_str())
     .get_result::<crate::ExistsRow>(&mut *conn)

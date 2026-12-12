@@ -4,7 +4,7 @@
 use super::*;
 
 /// Reject any non-audit-class write on a Realm whose lifecycle state is
-/// terminal (`ak.realm.tombstone` or `ak.realm.destroy` applied). Spec T07.
+/// terminal (`ak.realm.tombstone` applied). Spec T07.
 ///
 /// Returns `Some((ErrorCode::FailedPrecondition, reason))` when the write
 /// MUST be rejected; `None` otherwise.
@@ -19,7 +19,7 @@ pub fn terminal_realm_check(
     {
         return Some((
             ErrorCode::FailedPrecondition,
-            "Realm has reached ak.realm.tombstone or ak.realm.destroy \
+            "Realm has reached ak.realm.tombstone \
              terminal state; only audit-class events are accepted",
         ));
     }
@@ -28,7 +28,7 @@ pub fn terminal_realm_check(
 
 /// Reject ordinary writes on a Realm with the reversible `ak.realm.freeze`
 /// facet set. Lifecycle/admin escape hatches remain admissible so an
-/// authorized actor can unfreeze, tombstone, or destroy the Realm.
+/// authorized actor can unfreeze or tombstone the Realm.
 pub fn frozen_realm_check(realm_frozen: bool, kind: &str, payload: &Value) -> Option<&'static str> {
     if realm_frozen
         && !kind

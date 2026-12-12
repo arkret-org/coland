@@ -667,8 +667,8 @@ impl ProjectionState {
     /// before this rename, so no extraction was needed.
     ///
     /// Spec seals:
-    ///   - `realm-and-space.md` §2.5 (terminal state distinction: tombstone vs destroy)
-    ///   - `realm-and-space.md` §2.5.1 (destroy cascade rules)
+    ///   - `realm-and-space.md` §2.6 (Realm lifecycle)
+    ///   - `realm-and-space.md` §2.6.1 (tombstone cascade)
     ///   - `realm-and-space.md` §2.5.2 (erasure receipt fanout — reducer leg only; the actual
     ///     federation push lives outside)
     pub(crate) fn apply_realm_lifecycle(
@@ -708,13 +708,7 @@ impl ProjectionState {
         //   ak.realm.profile    → ak.component.realm.profile.v1 (registered state model, singleton)
         //   ak.realm.archive    → ak.component.realm.archive.v1 (registered state model, singleton)
         //   ak.realm.freeze     → ak.component.realm.freeze.v1 (registered state model, singleton)
-        //   ak.realm.tombstone  → ak.component.realm.tombstone.v1 (registered state model,
-        // singleton)   ak.realm.tombstone    → ak.component.realm.destroy.v1 (registered
-        // state model, singleton)
-        //
-        // Stream-F (Wave 1B): tombstone and destroy are both terminal but
-        // write distinct cell families. Bottom = reject; a second
-        // terminal-state write rejects with `realm_already_terminal`.
+        //   ak.realm.tombstone  → ak.component.realm.tombstone.v1 (terminal singleton)
         let payload_object = operation.payload.get("object").and_then(Value::as_object);
         let realm_id = operation_realm.to_string();
         let agent_status = if kind == arkret_wire::EventKind::RealmCreate
@@ -828,10 +822,7 @@ impl ProjectionState {
             }
         }
 
-        // Stream-F (Wave 1B): terminal-state preflight. A Realm already
-        // in `tombstoned` or `destroyed` state MUST NOT accept another
-        // terminal-state write (cell family is registered state model with
-        // bottom=reject; the structured cache mirrors that).
+        // The terminal singleton cannot be overwritten.
         if let Some(existing) = self.realm_states.get(&realm_id)
             && existing.terminal_state.is_some()
             && matches!(&kind, arkret_wire::EventKind::RealmTombstone)
@@ -1017,9 +1008,7 @@ impl ProjectionState {
                 );
             }
             arkret_wire::EventKind::RealmTombstone => {
-                // The tombstone facet carries `successor_realm_id` so a
-                // Station hydrating from facets alone can distinguish
-                // migration from destroy.
+                // Preserve the successor when restoring from facets alone.
                 let value = serde_json::json!({
                     "terminal_kind": "tombstone",
                     "tombstoned": true,
@@ -1043,10 +1032,7 @@ impl ProjectionState {
         }
     }
 
-    /// Stream-F (Wave 1B + Wave 2C) — `ak.realm.tombstone` child-cascade.
-    /// Spec `realm-and-space.md` §2.5.1:
-    ///   ¶6 child Space-container placement (same Realm) → mark
-    ///      `realm_destroyed_orphan` (locked read-only projection).
+    /// Keep same-Realm child containers as read-only projections.
     pub(crate) fn cascade_realm_terminal(&mut self, terminal_realm_id: &str) {
         // ¶6 same-Realm child Space-container cascade.
         let mut orphaned_count = 0_usize;

@@ -1,5 +1,5 @@
 //! Exercise native history-only root issue/consume/handoff against the real
-//! accepted encrypted Profile produced by the parent adapter test.
+//! accepted encrypted discussion Message produced by the parent adapter test.
 
 use arkret_models_crypto::*;
 use arkret_wire::{CommittedEventRef, SchemaId};
@@ -230,7 +230,8 @@ pub(super) async fn exercise(
         if mutation != "signature" {
             sign(&mut bad);
         } else {
-            bad.signature_proof.signature = random();
+            // Keep the Ed25519 wire shape and exercise actual signature verification.
+            sign_with(&mut bad, &[122; 32]);
         }
         assert!(
             consume(pool, &reader, &bad, package).await.is_err(),
@@ -350,11 +351,13 @@ pub(super) async fn exercise(
             .await
             .is_err()
     );
-    let (replacement, authorization, method, seed, _session_id) = if unresolved_claim {
-        Box::pin(claim_fence::recover(pool, fixture)).await
-    } else {
-        Box::pin(identity_recovery::recover(pool, fixture)).await
-    };
+    let (replacement, authorization, method, seed, _session_id) = Box::pin(claim_fence::recover(
+        pool,
+        fixture,
+        original,
+        unresolved_claim,
+    ))
+    .await;
     assert!(consume(pool, &reader, &valid, package).await.is_err());
     assert!(
         consume(pool, &new_reader, &new_proof, package)
@@ -391,7 +394,6 @@ pub(super) async fn exercise(
             model_generation_ref: 2,
         },
     );
-    use arkret_event_draft::EventPayloadExt as _;
     use coland_storage::{DeliveryPolicyStoreRegistry as _, HumanPcrHistoryRead};
     let episodes = persistence.security_transactions();
     let service = &reader.account_id.station_id;
@@ -461,7 +463,22 @@ pub(super) async fn exercise(
         assert_eq!(entry.genesis_event_ref, genesis.event.event_id);
     }
     recovery_source::exercise(pool, &replacement_reader, &reader).await;
-    history_material::exercise(pool, &replacement_reader, &reader, genesis).await;
+    let profile = fixture
+        .pcr
+        .history
+        .events
+        .iter()
+        .position(|e| e.kind == arkret_wire::EventKind::ProfileCreate)
+        .unwrap();
+    history_material::exercise(
+        pool,
+        &replacement_reader,
+        &reader,
+        genesis,
+        &fixture.pcr.history.events[profile],
+        &fixture.pcr.history.commits[profile],
+    )
+    .await;
     let mut replacement_challenge = new_challenge;
     replacement_challenge.requesting_device_id = replacement;
     replacement_challenge.request_id =

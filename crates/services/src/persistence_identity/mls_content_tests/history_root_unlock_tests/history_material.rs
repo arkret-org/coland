@@ -1,4 +1,4 @@
-//! Native own-PCR public material after a genuine two-Event recovery unit.
+//! PCR control originals and Realm public material after a genuine recovery unit.
 //! The fixture retains public Blob metadata; physical HTTP Blob delivery is separate.
 
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
@@ -8,7 +8,7 @@ use coland_storage::{
     AuthorityCommitStore as _, HumanPcrHistoryRead, HumanPcrHistoryReader,
     MlsMemberGroupStateMaterialRead as Material,
 };
-use coland_storage_postgres::{PgAuthorityCommitStore, PgPersistenceStore, PgPool};
+use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
 use diesel::sql_types::{Jsonb, Text};
 use horme::RunQueryDsl as _;
 
@@ -17,6 +17,8 @@ pub(super) async fn exercise(
     reader: &HumanPcrHistoryReader,
     old_reader: &HumanPcrHistoryReader,
     genesis: &coland_storage::AuthorityCommitTransaction,
+    profile: &arkret_wire::Event,
+    profile_commit: &arkret_wire::StreamCommit,
 ) {
     let payload: MlsGenesisPayload =
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
@@ -35,12 +37,6 @@ pub(super) async fn exercise(
     request.validate().unwrap();
     let station = &reader.account_id.station_id;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    let app = crate::authority_commit::AuthorityCommitApplication::new(
-        crate::persistence::PersistenceHandle::new(std::sync::Arc::new(PgPersistenceStore::new(
-            pool.clone(),
-        ))),
-        64,
-    );
     let mut conn = pool.get().await.unwrap();
     #[derive(diesel::QueryableByName)]
     struct Count {
@@ -48,42 +44,56 @@ pub(super) async fn exercise(
         payload: serde_json::Value,
     }
     let members = diesel::sql_query("SELECT to_jsonb(count(*)) AS payload FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2")
-        .bind::<Text,_>(request.effective_scope.require_realm_id().unwrap().as_str())
+        .bind::<Text,_>(profile.require_realm_id().unwrap().as_str())
         .bind::<Text,_>(ActorId::account(reader.account_id.clone()).to_string())
         .get_result::<Count>(&mut *conn).await.unwrap();
     assert_eq!(members.payload, serde_json::json!(0));
     drop(conn);
+    assert_ne!(
+        profile.require_realm_id().unwrap(),
+        genesis.event.require_realm_id().unwrap()
+    );
+    let Material::Authorized {
+        group_state_event: Some(original),
+    } = store
+        .mls_member_group_state_material_read(&request, station, None)
+        .await
+        .unwrap()
+    else {
+        panic!("the joined account must read its original Realm MLS material")
+    };
+    assert_eq!(original.event, genesis.event);
+    assert_eq!(original.commit, genesis.commit);
+    let owner = ActorId::account(reader.account_id.clone());
     assert!(matches!(
         store
-            .mls_member_group_state_material_read(&request, station, None)
+            .committed_event_for_member(&profile.event_id, &owner, station)
             .await
             .unwrap(),
-        Material::NotFound
+        coland_storage::MemberCommittedEventRead::OutsideOrdinaryRealmStream
     ));
 
     let mut no_status = reader.clone();
     no_status.account_status_observation = None;
     assert!(matches!(
         store
-            .read_human_pcr_group_state_material(&no_status, &request, station)
+            .read_human_pcr_history_event(&no_status, &profile.event_id, station)
             .await
             .unwrap(),
         HumanPcrHistoryRead::CurrentStatusRequired
     ));
     let HumanPcrHistoryRead::Ready {
-        value: Material::Authorized {
-            group_state_event: Some(original),
-        },
+        value: arkret_wire::CommittedEventView::Full(original),
         mut guard,
-    } = app
-        .read_human_pcr_group_state_material(reader, &request, station)
+    } = store
+        .read_human_pcr_history_event(reader, &profile.event_id, station)
         .await
         .unwrap()
     else {
-        panic!("current native owner must read its original PCR MLS material without a Member row");
+        panic!("current native owner must read the original PCR Profile without a Member row")
     };
-    assert_eq!(original.event, genesis.event);
-    assert_eq!(original.commit, genesis.commit);
+    assert_eq!(&original.event, profile);
+    assert_eq!(&original.commit, profile_commit);
     assert!(guard.prepare_handoff().await);
     guard.finish().await.unwrap();
 
@@ -118,7 +128,7 @@ pub(super) async fn exercise(
     ] {
         assert!(
             store
-                .read_human_pcr_group_state_material(&changed, &request, station)
+                .read_human_pcr_history_event(&changed, &profile.event_id, station)
                 .await
                 .is_err()
         );
@@ -128,30 +138,29 @@ pub(super) async fn exercise(
         arkret_wire::DidCoreId::new("ak:did_core:web:other-home.example").unwrap();
     assert!(matches!(
         store
-            .read_human_pcr_group_state_material(&foreign, &request, station)
+            .read_human_pcr_history_event(&foreign, &profile.event_id, station)
             .await
             .unwrap(),
         HumanPcrHistoryRead::NotApplicable
     ));
     let mut wrong_caller = request.clone();
     wrong_caller.caller_actor_id = Some(ActorId::service(station.clone()));
-    assert!(
+    assert!(matches!(
         store
-            .read_human_pcr_group_state_material(reader, &wrong_caller, station)
+            .mls_member_group_state_material_read(&wrong_caller, station, None)
             .await
-            .is_err()
-    );
+            .unwrap(),
+        Material::NotFound
+    ));
     let mut wrong_epoch = request.clone();
     wrong_epoch.epoch = 1;
-    let HumanPcrHistoryRead::Ready { value, guard } = store
-        .read_human_pcr_group_state_material(reader, &wrong_epoch, station)
-        .await
-        .unwrap()
-    else {
-        panic!("native owner role must remain separate from selected material validity");
-    };
-    assert!(matches!(value, Material::NotFound));
-    guard.finish().await.unwrap();
+    assert!(matches!(
+        store
+            .mls_member_group_state_material_read(&wrong_epoch, station, None)
+            .await
+            .unwrap(),
+        Material::NotFound
+    ));
 }
 
 #[tokio::test]

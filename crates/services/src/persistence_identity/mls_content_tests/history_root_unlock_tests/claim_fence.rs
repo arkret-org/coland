@@ -27,17 +27,19 @@ struct PreparedClaim {
 }
 
 impl PreparedClaim {
-    fn remote_intent(&self) -> KeyPackagesClaimRequestBody {
+    fn remote_intent(
+        &self,
+        target: &AccountId,
+        device: &DeviceId,
+        scope: &ScopeRef,
+    ) -> KeyPackagesClaimRequestBody {
         let mut request = self.admission.request.clone();
         request.claim_request_id = random();
-        let destination = DidCoreId::new("ak:did_core:web:remote-claim-target.example").unwrap();
-        request.service_binding.destination_id = destination.clone();
-        request.target_account_id = Some(AccountId::new(
-            DidCoreId::new("ak:did_core:web:remote-claim-member.example").unwrap(),
-            destination,
-        ));
-        request.target_device_ids =
-            vec![DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap()];
+        request.service_binding.destination_id = target.station_id.clone();
+        request.target_account_id = Some(target.clone());
+        request.target_device_ids = vec![device.clone()];
+        request.intended_scope = scope.clone();
+        request.mls_group_id = scope.canonical_mls_group_id().unwrap();
         request.target_keypackage_ref = None;
         sign_request(&mut request, 81);
         request.validate_shape().unwrap();
@@ -91,6 +93,16 @@ impl PreparedClaim {
         outcome.claim_receipt.request_digest = digest.clone();
         outcome.claim_receipt.request = request.unsigned_request();
         let method = outcome.claim_receipt.signature.kid.clone();
+        let attestation = &mut outcome.claims[0].claim_attestation;
+        attestation.request_digest = digest.clone();
+        attestation.requester_actor_id = request.requester_actor_id.clone().unwrap();
+        attestation.signature = operation_signature(
+            method.as_str(),
+            [83; 32],
+            &attestation.signing_bytes().unwrap(),
+        );
+        outcome.claim_receipt.claims_digest =
+            Hash::new(arkret_canonical::canonical_sha256(&outcome.claims).unwrap()).unwrap();
         outcome.claim_receipt.signature = operation_signature(
             method.as_str(),
             [83; 32],
@@ -100,6 +112,16 @@ impl PreparedClaim {
         forged.ledger.request_digest = digest.to_string();
         forged.ledger.outcome = Some(serde_json::to_value(outcome).unwrap());
         forged
+    }
+
+    async fn record_attempt(&self, store: &PgMlsKeyPackageStore) {
+        assert_eq!(
+            store
+                .record_peer_claim_attempt(&self.admission.request)
+                .await
+                .unwrap(),
+            coland_storage::PeerKeyPackageClaimRateDecision::Allowed
+        );
     }
 
     async fn allocate(
@@ -269,7 +291,7 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
         .unwrap();
     assert_eq!(archived.intended_scope, request.intended_scope);
     assert_eq!(
-        serde_json::to_value(&archived).unwrap()["effective_scope"],
+        serde_json::to_value(&archived).unwrap()["intended_scope"],
         serde_json::to_value(&request.intended_scope).unwrap()
     );
     assert_eq!(
@@ -330,7 +352,12 @@ async fn exercise_origin(pool: &PgPool, request: &KeyPackagesClaimRequestBody) {
     assert_eq!(row.payload["counter_count"], 0);
 }
 
-async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClaim {
+async fn prepare(
+    pool: &PgPool,
+    fixture: &RootFixture,
+    scope: &ScopeRef,
+    seed: u8,
+) -> PreparedClaim {
     let history = &fixture.pcr.history;
     let account = history.account.clone();
     let actor = ActorId::account(account.clone());
@@ -361,12 +388,6 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
     }
     let device = history.founding_device_id.clone();
     let authorize = history.events[1].event_id.clone();
-    let scope = ScopeRef::Realm {
-        realm_id: history.events[0]
-            .require_realm_id()
-            .expect("fixture Realm")
-            .clone(),
-    };
     let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
         actor.clone(),
         device.clone(),
@@ -456,13 +477,25 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
     };
     *signature = operation_signature(method.as_str(), [81; 32], &transcript);
     request.validate_shape().unwrap();
-    assert_eq!(
-        store.record_peer_claim_attempt(&request).await.unwrap(),
-        coland_storage::PeerKeyPackageClaimRateDecision::Allowed
-    );
     let digest = Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();
     let claim_id = format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7());
-    let station_method = history.authority_method();
+    let issuer = arkret_identity::build_authenticated_did_key_service_resolution(
+        account.station_id.clone(),
+        "station".into(),
+        history.station_did.clone(),
+        at,
+    )
+    .unwrap();
+    let station_method = DidUrl::new(format!(
+        "{}#{}",
+        history.station_did,
+        history
+            .station_did
+            .as_str()
+            .strip_prefix("did:key:")
+            .unwrap()
+    ))
+    .unwrap();
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes, 0).unwrap();
     let mut claim_attestation = KeyPackageClaimAttestation {
         issuer_station_id: account.station_id.clone(),
@@ -558,7 +591,7 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, seed: u8) -> PreparedClai
             request,
             requester: None,
             mimi_room_uri: None,
-            claim_issuer_resolution: None,
+            claim_issuer_resolution: Some(issuer),
         }),
         selector: DeviceRevocationGateSelector {
             principal_id: account.principal_id,
@@ -612,30 +645,142 @@ async fn waiting_on(
     }
 }
 
+// Prepare the outbound intent only after both participants have joined.
+// A Realm with an accepted Genesis can be inventoried before the Add;
+// a different discussion without that coordinate must remain pending.
+async fn join_remote_target(
+    pool: &PgPool,
+    home: &PgPool,
+    head: &coland_storage::AuthorityCommitTransaction,
+    fixture: &RootFixture,
+) -> (AccountId, DeviceId) {
+    use coland_storage::{EventCommitUnitOfWork as _, MlsGroupCurrentStore as _};
+    let owner = &fixture.pcr.history;
+    let station = &owner.account.station_id;
+
+    use super::super::{ordinary_realm, remote_member_join};
+    let did = remote_member_join::historical_claim_issuer_resolution()
+        .normalized_did_document
+        .id;
+    let member =
+        ordinary_realm::human_profile::fixture_for_did(did.clone(), "remote-claim-member").history;
+    let device = member.founding_device_id.clone();
+    let account =
+        ordinary_realm::human_profile::admit_for_station_did(home, did, "remote-claim-member")
+            .await;
+    let target = ActorId::account(account.clone());
+    let realm = head.event.require_realm_id().unwrap();
+    let request = ordinary_realm::next_human_request_for_actor(
+        head,
+        EventKind::MemberState,
+        target.clone(),
+        serde_json::json!({"realm_id":realm,"member_id":target,"membership":"join"}),
+        arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()),
+    );
+    let mut join = Box::pin(ordinary_realm::source_request(home, request)).await;
+    let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
+    if let Some(group) = groups.current(&head.event.scope_ref).await.unwrap() {
+        let signer = |tx: &coland_storage::AuthorityCommitTransaction, verification_method| {
+            let fact = tx
+                .producer_signer_fact
+                .as_ref()
+                .unwrap()
+                .as_account_device()
+                .unwrap();
+            MlsJoinSigner {
+                actor_id: fact.actor.clone(),
+                endpoint: EndpointId::Device {
+                    device_id: fact.device_id.clone(),
+                },
+                authorization_event_ref: fact.key.authorization_ref.event_id.clone(),
+                verification_method,
+            }
+        };
+        join.realm_fanout_source = Some(super::super::join_material_receipt::signed_submission(
+            &join.authority_commit,
+            &group.value,
+            (
+                signer(&join.authority_commit, member.device_verification_method),
+                member.founding_device_signing_seed,
+            ),
+            (
+                signer(head, owner.device_verification_method.clone()),
+                owner.founding_device_signing_seed,
+            ),
+        ));
+    }
+    Box::pin(remote_member_join::prepare_remote_member_join(
+        home, station, &mut join,
+    ))
+    .await;
+    coland_storage_postgres::PgEventCommitUnitOfWork::new(pool.clone())
+        .commit_event(join)
+        .await
+        .unwrap();
+    (account, device)
+}
+
 pub(super) async fn recover(
     pool: &PgPool,
     fixture: &mut RootFixture,
+    original: &coland_storage::AuthorityCommitTransaction,
+    unresolved_claim: bool,
 ) -> (DeviceId, EventId, DidUrl, [u8; 32], RecoverySessionId) {
     let store = PgMlsKeyPackageStore { pool: pool.clone() };
-    let positive = prepare(pool, fixture, 130).await;
-    assert!(positive.allocate(pool, false).await.is_err());
-    let error = positive
-        .without_local_realm_guard()
-        .allocate(pool, true)
-        .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("native managed scope guard"),
-        "{error}"
+    // A local self-allocation uses the native PCR. The remote request below
+    // independently exercises the business Realm membership.
+    let scope = fixture.pcr.history.events[1].scope_ref.clone();
+    let positive = prepare(pool, fixture, &scope, 130).await;
+    if unresolved_claim {
+        // Recording the attempt already persists an incoming source before
+        // allocation. Its PCR has no MLS Genesis, so it belongs only in the
+        // case that must stay pending.
+        positive.record_attempt(&store).await;
+        assert!(positive.allocate(pool, false).await.is_err());
+        let error = positive
+            .without_local_realm_guard()
+            .allocate(pool, true)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("native managed scope guard"),
+            "{error}"
+        );
+        assert!(matches!(
+            positive.allocate(pool, true).await.unwrap(),
+            PeerKeyPackageClaimAttemptResult::Claimed(..)
+        ));
+    }
+    use super::super::{ordinary_realm, remote_member_join};
+    let remote = coland_storage_postgres::TestDatabase::lease().await;
+    remote.bind_device_inventory_station(
+        remote_member_join::historical_claim_issuer_resolution()
+            .service_id
+            .as_str(),
     );
-    assert!(matches!(
-        positive.allocate(pool, true).await.unwrap(),
-        PeerKeyPackageClaimAttemptResult::Claimed(..)
-    ));
-    let retained_origin = positive.remote_intent();
+    let h = &fixture.pcr.history;
+    let pending;
+    let head = if unresolved_claim {
+        let unit = ordinary_realm::bootstrap_unit_for_account(
+            "awaiting-claim-genesis",
+            &h.account,
+            &h.station_did,
+        );
+        pending = Box::pin(ordinary_realm::open_discussion_unit(pool, unit)).await;
+        &pending.head.authority_commit
+    } else {
+        original
+    };
+    let (target, device) = Box::pin(join_remote_target(pool, &remote.pool(), head, fixture)).await;
+    let retained_origin = positive.remote_intent(&target, &device, &head.event.scope_ref);
     Box::pin(exercise_origin(pool, &retained_origin)).await;
-    let candidate = prepare(pool, fixture, 131).await;
-    let racing_origin = candidate.remote_intent();
+    if !unresolved_claim {
+        // This unresolved origin is for the same, locally known Genesis.
+        return Box::pin(identity_recovery::recover(pool, fixture)).await;
+    }
+    let candidate = prepare(pool, fixture, &scope, 131).await;
+    candidate.record_attempt(&store).await;
+    let racing_origin = candidate.remote_intent(&target, &device, &head.event.scope_ref);
     let id = candidate.row.id.clone();
     let request_id = candidate.ledger.claim_request_id.clone();
     let request_digest = candidate.ledger.request_digest.clone();

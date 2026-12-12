@@ -972,7 +972,7 @@ pub(super) async fn publish_human_root(
         arkret_wire::PolicyId::new(format!("ak:policy:{}", uuid::Uuid::now_v7())).unwrap();
     let mut policy: RecoveryPolicy = serde_json::from_value(json!({
         "schema":"ak.schema.recovery_policy.v1","policy_id":policy_id,
-        "account_id":fixture.pcr.history.account,"version":1,"supersedes_id":null,
+        "account_id":fixture.pcr.history.account,"policy_revision":1,"supersedes_id":null,
         "trust_domain":fixture.state.config().trust_domain,
         "issued_at":arkret_canonical::format_timestamp_canonical(at),
         "signature_proof":{"verification_method":fixture.pcr.history.device_verification_method,

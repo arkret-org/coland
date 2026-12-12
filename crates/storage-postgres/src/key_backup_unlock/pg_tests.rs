@@ -61,7 +61,7 @@ impl Fixture {
         let policy = json!({
             "schema":"ak.schema.recovery_policy.v1",
             "policy_id":"ak:policy:01904100-0000-7000-8000-000000000001",
-            "account_id":account,"version":1,"supersedes_id":null,
+            "account_id":account,"policy_revision":1,"supersedes_id":null,
             "trust_domain":"ak:trust_domain:station.example","methods":[{"kind":"did_root"}],
             "issued_at":(now-chrono::Duration::minutes(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
             "expires_at":policy_expiry.to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
@@ -310,6 +310,7 @@ impl Fixture {
             "recovery_session_id",
             "account_id",
             "proof_summary",
+            "policy_revision",
             "rejection_reason_code",
         ] {
             session.as_object_mut().unwrap().remove(field);
@@ -338,6 +339,7 @@ impl Fixture {
         session["policy_id"] = json!(ids::typed_uuid_part_expect_internal(
             typed_policy.policy_id.as_str()
         ));
+        session["policy_version"] = json!(public_session.policy_revision);
         session["policy_payload"] = policy.clone();
         session["proof_payload"] = proof_payload;
         assert_eq!(
@@ -431,7 +433,7 @@ impl Fixture {
 
     async fn add_policy(&self, version: u32, revoke: bool) {
         let mut policy = self.policy.clone();
-        policy["version"] = json!(version);
+        policy["policy_revision"] = json!(version);
         policy["policy_id"] = json!(format!("ak:policy:01904100-0000-7000-8000-{version:012}"));
         policy["supersedes_id"] = json!(format!(
             "ak:policy:01904100-0000-7000-8000-{:012}",

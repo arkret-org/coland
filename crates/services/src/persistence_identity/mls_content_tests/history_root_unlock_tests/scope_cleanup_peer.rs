@@ -47,7 +47,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
     let pool = db.pool();
     let words = arkret_crypto::identity_root::generate_bip39_identity_recovery_mnemonic().unwrap();
     let mut fixture = Box::pin(RootFixture::with_station(pool.clone(), Some(words), did)).await;
-    let _ = Box::pin(super::super::own_pcr_group(&pool, &fixture)).await;
+    let _ = Box::pin(super::super::owner_recovery_group(&pool, &mut fixture)).await;
     let status = Box::pin(pcr_history_tests::status(&pool, &fixture, None)).await;
     let mut reader = pcr_history_tests::reader(&fixture, Some(status));
     let (device, auth, ..) = Box::pin(identity_recovery::recover(&pool, &mut fixture)).await;

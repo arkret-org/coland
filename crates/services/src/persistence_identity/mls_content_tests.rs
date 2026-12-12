@@ -2,12 +2,16 @@
 //! leaf signing keys are deliberately independent. These are adapter tests,
 //! not HTTP admission or complete history-recovery acceptance.
 
+#[path = "../../../storage-postgres/tests/support/join_material_receipt.rs"]
+mod join_material_receipt;
 #[path = "../../../storage-postgres/tests/support/ordinary_realm.rs"]
 #[expect(
     dead_code,
     reason = "Only the native discussion fixture subset is used."
 )]
 mod ordinary_realm;
+#[path = "../../../storage-postgres/tests/support/remote_member_join.rs"]
+mod remote_member_join;
 
 use arkret_mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner, MlsPublicGroupTracker};
 use arkret_models_crypto::{ContentEndpoint, MlsCommitPayload, MlsGovernanceBindingPayload};
@@ -676,18 +680,20 @@ fn sealed_root_package(
         .unwrap()
 }
 
-async fn prepared_own_pcr_group(
+async fn mismatched_sidecar_creator(
+    pool: &PgPool,
     fixture: &RootFixture,
-    wrong_creator: Option<&str>,
-) -> (EventCommitRequest, ArkretMlsGroup, ContentEndpoint) {
-    let realm = fixture.pcr.history.events[0]
-        .require_realm_id()
-        .expect("fixture Realm")
-        .clone();
-    let scope = arkret_wire::ScopeRef::Realm {
-        realm_id: realm.clone(),
+    head: &coland_storage::AuthorityCommitTransaction,
+    authority_digest: arkret_wire::Hash,
+    wrong_creator: &str,
+) -> EventCommitRequest {
+    let scope = head.event.scope_ref.clone();
+    let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &scope else {
+        unreachable!()
     };
-    let binding = MlsGovernanceBindingPayload::realm(realm.clone(), None, 0, 0, 0).unwrap();
+    let binding =
+        MlsGovernanceBindingPayload::sidecar(sidecar_id.clone(), None, 0, 0, 0, authority_digest)
+            .unwrap();
     let actor = ActorId::account(fixture.pcr.history.account.clone());
     let identity = ArkretMlsIdentity::new_human_device(
         actor.clone(),
@@ -715,11 +721,10 @@ async fn prepared_own_pcr_group(
     let blobs = vec![public_blob(&info), public_blob(&tree)];
     let mut declared = endpoint.clone();
     match wrong_creator {
-        None => {}
-        Some("authorization") => {
+        "authorization" => {
             declared.authorization_event_ref = fixture.pcr.history.events[0].event_id.clone()
         }
-        Some("device") => {
+        "device" => {
             declared.endpoint = EndpointId::Device {
                 device_id: arkret_wire::DeviceId::new(format!(
                     "ak:device:{}",
@@ -730,41 +735,23 @@ async fn prepared_own_pcr_group(
         }
         _ => panic!("unknown negative creator case"),
     }
-    let event=fixture.pcr.history.event(EventKind::MlsGenesis,json!({
-        "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-        "group_info_ref":blobs[0].blob_ref,"ratchet_tree_ref":blobs[1].blob_ref,
-        "creator_leaf_authority":{"leaf_signature_key_base64url":declared.signature_key_base64url,
-            "endpoint":declared.endpoint,"authorization_event_ref":declared.authorization_event_ref},
-        "governance_binding":binding,
-        "created_at":arkret_canonical::format_timestamp_canonical(fixture.pcr.history.events[0].created_at)
-    }));
-    let previous = coland_storage::AuthorityCommitTransaction {
-        expected_authority: fixture.pcr.unit.transactions[1].expected_authority.clone(),
-        event: fixture.pcr.history.events.last().unwrap().clone(),
-        commit: fixture.pcr.history.commits.last().unwrap().clone(),
-        producer_signer_fact: None,
-        content_backup_source: None,
-        mls_state: None,
-        welcomes: vec![],
-        recipient_queue_capacity: 0,
-    };
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let mut request = ordinary_realm::request_for_event(&previous, event, at);
-    ordinary_realm::seal_final_commit(&mut request.authority_commit.commit);
-    let source = &fixture.pcr.history.commits[1];
-    request.self_producer_guard = Some(coland_storage::SelfProducerCommitGuard::HumanDevice(
-        coland_storage::DeviceRevocationGateSelector {
-            principal_id: fixture.pcr.history.account.principal_id.clone(),
-            station_id: fixture.pcr.history.account.station_id.clone(),
-            device_id: fixture.pcr.history.founding_device_id.to_string(),
-            authorization_ref: arkret_wire::CommittedEventRef {
-                event_id: fixture.pcr.history.events[1].event_id.clone(),
-                commit_id: source.commit_id.clone(),
-                stream_ref: source.stream_ref.clone(),
-                stream_position: source.stream_position,
-            },
-        },
-    ));
+    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+        .max(head.commit.committed_at);
+    let event = ordinary_realm::event_for_actor(
+        EventKind::MlsGenesis,
+        scope.clone(),
+        endpoint.actor_id.clone(),
+        json!({
+            "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
+            "group_info_ref":blobs[0].blob_ref,"ratchet_tree_ref":blobs[1].blob_ref,
+            "creator_leaf_authority":{"leaf_signature_key_base64url":declared.signature_key_base64url,
+                "endpoint":declared.endpoint,"authorization_event_ref":declared.authorization_event_ref},
+            "governance_binding":binding,
+            "created_at":arkret_canonical::format_timestamp_canonical(at)
+        }),
+        at,
+    );
+    let mut request = ordinary_realm::request_for_event(head, event, at);
     request.authority_commit.mls_state = Some(MlsStateInstallation {
         recovery_source: None,
         effective_scope: scope,
@@ -775,50 +762,146 @@ async fn prepared_own_pcr_group(
         consumed_proposals: vec![],
         public_blobs: blobs,
     });
-    (request, group, endpoint)
+    ordinary_realm::source_pcr_request(pool, request).await
 }
 
-async fn own_pcr_group(
-    pool: &PgPool,
-    fixture: &RootFixture,
-) -> (
-    coland_storage::AuthorityCommitTransaction,
-    ArkretMlsGroup,
-    ContentEndpoint,
-) {
-    let (request, mut group, endpoint) = Box::pin(prepared_own_pcr_group(fixture, None)).await;
-    PgEventCommitUnitOfWork::new(pool.clone())
-        .commit_event(request.clone())
-        .await
-        .unwrap();
-    group
-        .install_local_creator_binding(
-            endpoint.actor_id.clone(),
-            Some(endpoint.authorization_event_ref.clone()),
+async fn select_root_series(pool: &PgPool, fixture: &mut RootFixture) {
+    use arkret_models_collaboration::events_payloads::{
+        ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
+    };
+    use coland_storage::{
+        EventProjectionStoreRegistry as _, KeyBackupActiveSeriesCommitOutcome,
+        KeyBackupActiveSeriesCommitWrite,
+    };
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    let history = &mut fixture.pcr.history;
+    let head = history.commits.last().unwrap();
+    let unsigned = UnsignedKeyBackupActiveSeries::new(
+        ActorId::account(history.account.clone()),
+        arkret_models_crypto::BackupKind::SecretStorage,
+        fixture.package.series_id.clone(),
+        1,
+        vec![],
+        head.commit_id.clone(),
+        head.committed_at,
+        history.device_verification_method.clone(),
+        ControllerBackupTrustAnchor {
+            authorize_event_id: history.events[1].event_id.clone(),
+            generation_ref: 1,
+        },
+    )
+    .unwrap();
+    let signature = ed25519_dalek::SigningKey::from_bytes(&history.founding_device_signing_seed)
+        .sign(&unsigned.signing_payload_bytes().unwrap())
+        .to_bytes();
+    let pointer = unsigned
+        .attach_signature(
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(signature))
+                .unwrap(),
         )
         .unwrap();
-    (request.authority_commit, group, endpoint)
+    let event = history.event(EventKind::KeyBackupActiveSeries, json!(pointer));
+    history.append(vec![event.clone()]);
+    let commit = history.commits.last().unwrap().clone();
+    let accepted = persistence
+        .key_backups()
+        .commit_active_series_pointer(KeyBackupActiveSeriesCommitWrite {
+            queued_at: commit.committed_at,
+            commit: coland_storage::AuthorityCommitTransaction {
+                expected_authority: fixture.pcr.unit.transactions[1].expected_authority.clone(),
+                event,
+                commit: commit.clone(),
+                producer_signer_fact: None,
+                content_backup_source: None,
+                mls_state: None,
+                welcomes: vec![],
+                recipient_queue_capacity: 0,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted,
+        KeyBackupActiveSeriesCommitOutcome::Committed(commit)
+    );
+}
+
+async fn owner_recovery_group(pool: &PgPool, fixture: &mut RootFixture) -> PreparedGroup {
+    let profile = Box::pin(admit_owner_profile(pool, fixture)).await;
+    assert!(profile.producer_signer_fact.is_none());
+    fixture.pcr.history.events.push(profile.event);
+    fixture.pcr.history.commits.push(profile.commit);
+    let unit = ordinary_realm::bootstrap_unit_for_account(
+        "owner-recovery-discussion",
+        &fixture.pcr.history.account,
+        &fixture.pcr.history.station_did,
+    );
+    let discussion = Box::pin(ordinary_realm::open_discussion_unit(pool, unit)).await;
+    let mut prepared = Box::pin(prepared_group_from_discussion(pool, discussion, false)).await;
+    PgEventCommitUnitOfWork::new(pool.clone())
+        .commit_event(prepared.request.clone())
+        .await
+        .unwrap();
+    prepared
+        .group
+        .install_local_creator_binding(
+            prepared.endpoint.actor_id.clone(),
+            Some(prepared.endpoint.authorization_event_ref.clone()),
+        )
+        .unwrap();
+    prepared
 }
 
 #[tokio::test]
-async fn own_pcr_mls_genesis_refuses_mismatched_current_creator_without_membership_fallback() {
+async fn sidecar_mls_genesis_refuses_mismatched_current_creator_without_membership_fallback() {
     let database = TestDatabase::lease().await;
     database.bind_device_inventory_station("ak:did_core:web:backup-test.example");
     let pool = database.pool();
     let fixture = Box::pin(RootFixture::new(pool.clone())).await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let controller = &fixture.pcr.history.account;
+    let discussion = Box::pin(owner_discussion(&pool, &fixture)).await;
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool,
+        &discussion.head.authority_commit,
+        controller,
+    ))
+    .await;
+    let head = Box::pin(ordinary_realm::ensure_private(
+        &pool,
+        &create,
+        &discussion.strand_id,
+    ))
+    .await;
+    let authority_digest =
+        arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
+            &arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id),
+            &discussion.realm_id(),
+            controller,
+            &discussion.unit.transactions.last().unwrap().event.event_id,
+            &[],
+        )
+        .unwrap();
     for case in ["device", "authorization"] {
-        let (request, ..) = Box::pin(prepared_own_pcr_group(&fixture, Some(case))).await;
+        let request = Box::pin(mismatched_sidecar_creator(
+            &pool,
+            &fixture,
+            &head.authority_commit,
+            authority_digest.clone(),
+            case,
+        ))
+        .await;
         let before = store
             .stream_head(&request.authority_commit.commit.stream_ref)
             .await
             .unwrap();
-        let error = uow.commit_event(request.clone()).await.unwrap_err();
+        let error = Box::pin(ordinary_realm::submit_private(&pool, &request))
+            .await
+            .unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("PCR Genesis differs from its native Human creator endpoint"),
+                .contains("private Genesis must bind the authorized controller device"),
             "{case}: {error}"
         );
         assert_eq!(
@@ -843,30 +926,49 @@ async fn own_pcr_mls_genesis_refuses_mismatched_current_creator_without_membersh
 }
 
 #[tokio::test]
-async fn own_pcr_private_profile_requires_native_root_before_accepting_exact_encrypted_original() {
-    Box::pin(recover_encrypted_profile(true)).await;
+async fn realm_message_requires_native_root_before_accepting_exact_encrypted_original() {
+    Box::pin(recover_encrypted_message(true)).await;
 }
 
 #[tokio::test]
-async fn prepared_inventory_binds_original_pcr_leaf_and_recoverable_root() {
-    Box::pin(recover_encrypted_profile(false)).await;
+async fn prepared_inventory_binds_original_realm_leaf_and_recoverable_root() {
+    Box::pin(recover_encrypted_message(false)).await;
 }
 
-async fn recover_encrypted_profile(unresolved_claim: bool) {
+async fn recover_encrypted_message(unresolved_claim: bool) {
     use arkret_crypto::content_history::*;
     use arkret_models_crypto::*;
-    use coland_storage::{ActorProfileAdmissionOutcome, ActorProfileAdmissionWrite};
     let database = TestDatabase::lease().await;
-    database.bind_device_inventory_station("ak:did_core:web:backup-test.example");
+    let multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+        ed25519_dalek::SigningKey::from_bytes(&[83; 32])
+            .verifying_key()
+            .as_bytes(),
+    );
+    let station = arkret_wire::Did::new(format!("did:key:{multibase}")).unwrap();
+    database.bind_device_inventory_station(
+        arkret_wire::project_did_to_core_id(&station)
+            .unwrap()
+            .as_str(),
+    );
     let pool = database.pool();
-    let mut fixture = Box::pin(RootFixture::new_with_recovery_words(pool.clone())).await;
+    let words = arkret_crypto::identity_root::generate_bip39_identity_recovery_mnemonic().unwrap();
+    let mut fixture = Box::pin(RootFixture::with_station(
+        pool.clone(),
+        Some(words),
+        station,
+    ))
+    .await;
+    Box::pin(select_root_series(&pool, &mut fixture)).await;
     let mut conn = pool.get().await.unwrap();
     let history=diesel::sql_query("SELECT value AS payload FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access'")
         .bind::<Text,_>(fixture.pcr.history.events[0].require_realm_id().expect("fixture Realm").as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
     assert_eq!(history.payload, json!("since_join"));
     drop(conn);
-    let (genesis, group, endpoint) = Box::pin(own_pcr_group(&pool, &fixture)).await;
-    assert!(genesis.producer_signer_fact.is_none());
+    let prepared = Box::pin(owner_recovery_group(&pool, &mut fixture)).await;
+    let genesis = &prepared.request.authority_commit;
+    let endpoint = &prepared.endpoint;
+    assert!(genesis.producer_signer_fact.is_some());
+    assert_eq!(&current_binding(&pool, &prepared.request).await, endpoint);
     assert_ne!(
         endpoint.signature_key_base64url,
         arkret_canonical::base64url_encode(
@@ -884,112 +986,32 @@ async fn recover_encrypted_profile(unresolved_claim: bool) {
         group_state_ref: genesis.event.event_id.clone(),
         cipher_suite: "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519".into(),
         encryption_backup_strategy: arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
-        backup_strategy_ref: fixture.pcr.history.events[0].event_id.clone(),
+        backup_strategy_ref: prepared.strategy_event.event_id.clone(),
     };
-    let root = group.export_content_root(&context).unwrap();
+    let root = prepared.group.export_content_root(&context).unwrap();
     let package = sealed_root_package(&fixture, &context, &root);
-    let content = ContentContext {
-        root_context: context.clone(),
-        root_ref: content_root_ref(&root, &context).unwrap(),
-        purpose: ContentPurpose::EventBody,
-        encryption_scheme: arkret_wire::EncryptedPayloadScheme::EpochContentAead,
-        encryption_algorithm: ContentEncryptionAlgorithm::Aes128Gcm,
-        producer: endpoint.clone(),
-        content_key_salt: fresh_content_key_salt().unwrap(),
-    };
-    let key = derive_content_key(&root, &content).unwrap();
-    let commitment = content_key_commitment(&content, &key).unwrap();
-    let protection = ContentProtection {
-        root_refs: vec![content.root_ref.clone()],
-        blob_refs: vec![],
-        backup_refs: vec![package.backup_id.clone()],
-    };
-    let mut public = json!({"principal_id":fixture.pcr.history.account.principal_id,
-        "actor_kind":"user","display_name":"Public control profile"});
-    let raw = fixture
-        .pcr
-        .history
-        .event(EventKind::ProfileCreate, json!({"object":public}));
-    let mut outer = serde_json::to_value(&raw).unwrap();
-    for field in ["event_id", "payload", "producer_proof", "unsigned"] {
-        outer.as_object_mut().unwrap().remove(field);
-    }
-    let header = EventContentPreEncryptionHeader::reconstruct(
-        "1.0",
-        "application/json",
-        content.encryption_scheme.clone(),
-        context.effective_scope.clone(),
-        raw.kind.as_str(),
-        0,
-        context.group_state_ref.clone(),
-        arkret_canonical::canonical_json_string(&endpoint.actor_id).unwrap(),
-        EventContentRoutingContext::None,
-        EventContentMaterial {
-            content_context: content.clone(),
-            outer_event: outer,
-            protection: protection.clone(),
-            key_commitment: commitment.clone(),
-        },
-    )
-    .unwrap();
-    let plaintext = arkret_canonical::canonical_json_bytes(
-        &json!({"profile_fields":{"biography":"private PCR original"}}),
-    )
-    .unwrap();
-    let ciphertext = seal_content(&root, &header, &plaintext).unwrap();
-    let envelope = EncryptedEnvelope {
-        version: "1.0".into(),
-        content_type: "application/json".into(),
-        encryption_scheme: content.encryption_scheme.clone(),
-        encryption_context: EncryptedEnvelopeEncryptionContext::EpochContent {
-            epoch: 0,
-            group_state_ref: context.group_state_ref.clone(),
-            content_key_salt: content.content_key_salt.clone(),
-            root_ref: content.root_ref.clone(),
-            key_commitment: commitment,
-            protection,
-            routing_context: None,
-        },
-        ciphertext,
-    };
-    public["encrypted_private_fields"] = serde_json::to_value(&envelope).unwrap();
-    let event = fixture
-        .pcr
-        .history
-        .event(EventKind::ProfileCreate, json!({"object":public}));
-    let persistence = std::sync::Arc::new(coland_storage_postgres::PgPersistenceStore::new(
-        pool.clone(),
-    ));
-    let app = crate::authority_commit::AuthorityCommitApplication::new(
-        crate::persistence::PersistenceHandle::new(persistence.clone()),
-        64,
+    let body = "private owner discussion";
+    let event = encrypted_message(
+        &prepared,
+        genesis,
+        &context,
+        &root,
+        &package,
+        &fresh_content_key_salt().unwrap(),
+        body,
     );
-    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let transaction = app
-        .prepare_self_event_transaction(
-            &event,
-            &fixture.pcr.history.account.station_id,
-            fixture.pcr.history.authority_method(),
-            &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
-            at,
-        )
-        .await
-        .unwrap();
-    assert!(transaction.producer_signer_fact.is_none());
-    let write = ActorProfileAdmissionWrite {
-        commit: transaction.clone(),
-        queued_at: at,
-    };
+    let write =
+        ordinary_realm::request_for_event(genesis, event.clone(), genesis.commit.committed_at);
+    let write = Box::pin(ordinary_realm::source_request(&pool, write)).await;
+    let transaction = &write.authority_commit;
+    assert!(transaction.producer_signer_fact.is_some());
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let before = store
         .stream_head(&transaction.commit.stream_ref)
         .await
         .unwrap();
-    let missing = persistence
-        .actor_profiles()
-        .admit_profile(write.clone())
-        .await
-        .unwrap_err();
+    let missing = uow.commit_event(write.clone()).await.unwrap_err();
     assert!(
         matches!(&missing,coland_storage::PersistenceError::Conflict(message) if message == "failed_precondition: original root admission unavailable"),
         "{missing}"
@@ -1010,25 +1032,47 @@ async fn recover_encrypted_profile(unresolved_claim: bool) {
     );
     let backups = key_backup_tests::service(pool.clone());
     key_backup_tests::put(&backups, &package).await.unwrap();
-    let accepted = persistence
-        .actor_profiles()
-        .admit_profile(write.clone())
+    uow.commit_event(write.clone()).await.unwrap();
+    let original = store
+        .committed_event(&event.event_id)
         .await
+        .unwrap()
         .unwrap();
-    let ActorProfileAdmissionOutcome::Committed(original) = accepted else {
-        panic!("first original must commit")
-    };
     assert_eq!(original.event, event);
-    assert!(matches!(
-        persistence
-            .actor_profiles()
-            .admit_profile(write)
+    assert_eq!(original.commit, transaction.commit);
+    uow.commit_event(write.clone()).await.unwrap();
+    assert_eq!(
+        store
+            .stream_head(&transaction.commit.stream_ref)
             .await
-            .unwrap(),
-        ActorProfileAdmissionOutcome::Duplicate(_)
-    ));
+            .unwrap()
+            .unwrap()
+            .commit_id,
+        original.commit.commit_id
+    );
+    let envelope: EncryptedEnvelope =
+        serde_json::from_value(original.event.payload["encrypted_content"].clone()).unwrap();
+    let material = EventContentMaterial::from_original(
+        &original.event,
+        &envelope,
+        context.clone(),
+        endpoint.clone(),
+    )
+    .unwrap();
+    let content = material.content_context.clone();
+    let header = envelope
+        .reconstruct_pre_encryption_header(
+            content.encryption_scheme.clone(),
+            context.effective_scope.clone(),
+            original.event.kind.as_str(),
+            arkret_canonical::canonical_json_string(&endpoint.actor_id).unwrap(),
+            None,
+            material,
+        )
+        .unwrap();
+    let plaintext = serde_json::to_vec(&json!({"text":body})).unwrap();
     let mut conn = pool.get().await.unwrap();
-    let recorded=diesel::sql_query("SELECT content_context AS payload FROM content_key_domains WHERE event_id=$1 AND content_path='/payload/object/encrypted_private_fields'")
+    let recorded=diesel::sql_query("SELECT content_context AS payload FROM content_key_domains WHERE event_id=$1 AND content_path='/payload/encrypted_content'")
         .bind::<Text,_>(event.event_id.as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
     assert_eq!(
         serde_json::from_value::<ContentContext>(recorded.payload).unwrap(),
@@ -1039,16 +1083,12 @@ async fn recover_encrypted_profile(unresolved_claim: bool) {
         open_content(&root, &header, &envelope.ciphertext).unwrap(),
         plaintext
     );
-    fixture.pcr.history.events.push(genesis.event.clone());
-    fixture.pcr.history.commits.push(genesis.commit.clone());
-    fixture.pcr.history.events.push(transaction.event.clone());
-    fixture.pcr.history.commits.push(transaction.commit.clone());
     let (restored, protected_backup_id) = Box::pin(history_root_unlock_tests::exercise(
         &pool,
         &mut fixture,
         &package,
-        &transaction,
-        &genesis,
+        transaction,
+        genesis,
         unresolved_claim,
     ))
     .await;
@@ -1061,7 +1101,12 @@ async fn recover_encrypted_profile(unresolved_claim: bool) {
     let count = diesel::sql_query(
         "SELECT to_jsonb(count(*)) AS payload FROM member_state_current_states WHERE realm_id=$1",
     )
-    .bind::<Text, _>(event.require_realm_id().expect("Realm fixture").as_str())
+    .bind::<Text, _>(
+        fixture.pcr.history.events[0]
+            .require_realm_id()
+            .unwrap()
+            .as_str(),
+    )
     .get_result::<BindingRow>(&mut *conn)
     .await
     .unwrap();
@@ -1190,6 +1235,7 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     database.bind_device_inventory_station("ak:did_core:web:backup-test.example");
     let pool = database.pool();
     let mut fixture = Box::pin(RootFixture::new(pool.clone())).await;
+    Box::pin(select_root_series(&pool, &mut fixture)).await;
     let discussion = Box::pin(owner_discussion(&pool, &fixture)).await;
     let prepared = Box::pin(prepared_group_from_discussion(&pool, discussion, false)).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());

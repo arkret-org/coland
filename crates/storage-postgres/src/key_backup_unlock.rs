@@ -289,19 +289,19 @@ pub(crate) async fn validate_recovery_unlock_policy(
             .ok_or_else(|| rejected("recovery policy account binding missing"))?,
     )
     .map_err(PersistenceError::database)?;
-    let bound_version = bound
-        .get("version")
+    let bound_revision = bound
+        .get("policy_revision")
         .and_then(Value::as_u64)
-        .ok_or_else(|| rejected("recovery policy version missing"))?;
+        .ok_or_else(|| rejected("recovery policy revision missing"))?;
     if bound_account != account
         || session
             .get("policy_version")
             .and_then(Value::as_u64)
-            .is_some_and(|version| version != bound_version)
+            .is_some_and(|version| version != bound_revision)
     {
         return Err(rejected("recovery policy snapshot binding mismatch").into());
     }
-    let version = i32::try_from(bound_version).map_err(PersistenceError::database)?;
+    let version = i32::try_from(bound_revision).map_err(PersistenceError::database)?;
     let rows=sql_query("SELECT p.raw_payload AS payload FROM recovery_policies p JOIN policy_current_states c ON c.policy_id=('ak:policy:' || p.id::text) AND c.current_commit_id=(p.acceptance_basis #>> '{}') AND c.value=p.raw_payload WHERE p.principal_id=$1 AND p.station_id=$2 AND p.version>=$3 ORDER BY p.version ASC FOR SHARE OF p")
         .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str()).bind::<crate::Integer,_>(version)
         .load::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;

@@ -318,7 +318,7 @@ pub(crate) async fn prepare(
         .is_none()
     {
         return Err(unavailable(
-            "native Agent custody issuer is not yet qualified",
+            "only a Human Device producer requires a forwarding backup source",
         ));
     }
     let mut conn = crate::pg_conn(pool).await?;

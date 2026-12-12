@@ -141,6 +141,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::MessageRedact
         | EventKind::PollClose
         | EventKind::ModerationDecision
+        | EventKind::ModerationReviewResolve
         | EventKind::ModerationDecisionLift
         | EventKind::RealmInviteLinkCreate
         | EventKind::RealmInviteLinkRevoke
@@ -1119,6 +1120,7 @@ mod tests {
             EventKind::MessageRedact,
             EventKind::PollClose,
             EventKind::ModerationDecision,
+            EventKind::ModerationReviewResolve,
             EventKind::ModerationDecisionLift,
             EventKind::InviteCreate,
             EventKind::InviteRevoke,
@@ -1201,6 +1203,7 @@ mod tests {
             EventKind::MessageRevise,
             EventKind::MessageRedact,
             EventKind::ModerationDecision,
+            EventKind::ModerationReviewResolve,
             EventKind::ModerationDecisionLift,
             EventKind::InviteCreate,
             EventKind::InviteRevoke,

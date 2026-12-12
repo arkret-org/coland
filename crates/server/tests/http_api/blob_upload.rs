@@ -276,7 +276,7 @@ async fn canonical_upload_reads_every_member_from_form_parts_body() {
         .expect("uploaded blob metadata is stored");
     assert_eq!(stored.filename.as_deref(), Some("notes_v1.md"));
     assert!(stored.encryption.is_none());
-    assert!(stored.realm_id.is_none());
+    assert!(stored.scope_ref.is_none());
 
     // Without a `media_type` member the content part's type is the default.
     let other = b"second body";

@@ -422,6 +422,13 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         slot: CacheSlot::Shared(apply_moderation_decision_dispatch),
     },
     EffectRegistration {
+        kind: arkret_wire::event_kind_str::MODERATION_REVIEW_RESOLVE,
+        owner: EventEffectOwnership::TypedStateWriter,
+        scope: EventWireScope::DurableEvent,
+        reducer_input: true,
+        slot: CacheSlot::Shared(apply_moderation_review_dispatch),
+    },
+    EffectRegistration {
         kind: arkret_wire::CapabilityActionId::MODERATION_DECISION_LIFT,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,

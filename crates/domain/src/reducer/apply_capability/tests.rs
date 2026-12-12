@@ -202,8 +202,11 @@ mod realm_owner_authority_tests {
     use arkret_wire::CapabilityActionId;
 
     #[test]
-    fn owner_never_reaches_the_two_root_control_only_actions() {
-        for action in ["ak.realm.destroy", "ak.realm.tombstone"] {
+    fn owner_cannot_delegate_root_control() {
+        for action in [
+            CapabilityActionId::REALM_AUTHORITY_RESET,
+            CapabilityActionId::REALM_TOMBSTONE,
+        ] {
             assert!(
                 !arkret_policy::owner_may_grant(action).unwrap(),
                 "{action} is root_control_only and is not owner-grantable"

@@ -1,20 +1,6 @@
-//! P2 — moderation control-plane projection.
-//!
-//! Migrates moderation from an `/_coland/admin` write path onto protocol
-//! events. Projects the active moderation kinds into the canonical cells
-//! declared by `event-kind-registry.json`:
-//!
-//! - `ak.moderation.decision` -> `ak.component.moderation_state.v1` (or_set add, one cell per
-//!   `payload.target_ref`). The add tag is the registered dot `ak:event:<event_id>:<write_index>`
-//!   (`event-and-patch.md` §2.4.2); the add value is the decision snapshot (`decision_id` /
-//!   `issuer` / `target_ref` / `decision` / `realm_id`).
-//! - `ak.moderation.decision.lift` -> `or_set_remove_dots` on the same target cell, removing
-//!   exactly the dots enumerated in `payload.observed_dot_ids[]` (content-moderation.md §2.6). It
-//!   is deliberately NOT a bulk remove keyed by `decision_id`: §2.6 forbids
-//!   `or_set_remove_observed` here by name, because lifting one review must not implicitly lift
-//!   another issuer's decision. A replacement decision issued in the same batch is a new dot on the
-//!   same cell and coexists with what survived (§2.6 last paragraph), so an add is never
-//!   pre-tombstoned.
+//! Moderation assertions share a target cell. Each resolution is a single
+//! assertion which closes exactly its referenced reviews. Removing a
+//! replacement decision can never reactivate an earlier review.
 use super::*;
 
 fn payload_str(operation: &Operation, field: &str) -> Option<String> {
@@ -35,21 +21,52 @@ fn moderation_request_canonical_digest(operation: &Operation) -> Option<String> 
     payload_str(operation, "request_canonical_digest")
 }
 
-fn moderation_value_targets_ref(value: &Value, target_ref: &str) -> bool {
-    let Some(value_target_ref) = value.get("target_ref").and_then(Value::as_str) else {
-        return false;
-    };
-    value_target_ref == target_ref
-        || message_event_id_from_ref(value_target_ref) == message_event_id_from_ref(target_ref)
+fn moderation_state(
+    items: &Value,
+) -> Option<arkret_models_collaboration::exact_current_state::ModerationStateValue> {
+    serde_json::from_value(serde_json::json!({"assertions":items})).ok()
 }
 
 impl ProjectionState {
+    pub(crate) fn apply_moderation_review(&mut self, operation: &Operation) -> ProjectionEffect {
+        use arkret_models_collaboration::events_payloads::moderation::ModerationReviewResolvePayload;
+        let Ok(realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".into(),
+            };
+        };
+        let Ok(review) =
+            serde_json::from_value::<ModerationReviewResolvePayload>(operation.payload.clone())
+        else {
+            return ProjectionEffect::Rejected {
+                reason: "schema_violation".into(),
+            };
+        };
+        if review.validate().is_err() {
+            return ProjectionEffect::Rejected {
+                reason: "schema_violation".into(),
+            };
+        }
+        let decision_id = operation.context.event_id.to_string();
+        let realm_id = realm.to_string();
+        let mut items = self.moderation_entries(&realm_id, review.target_ref.as_str());
+        let tag = format!("{decision_id}:0");
+        items.retain(|entry| entry.get("tag_id").and_then(Value::as_str) != Some(tag.as_str()));
+        items.push(serde_json::json!({"tag_id":tag,"value":operation.payload}));
+        self.set_facet(
+            &realm_id,
+            FacetRef::new(facet::MODERATION_STATE, review.target_ref.as_str()),
+            Value::Array(items),
+        );
+        ProjectionEffect::ModerationDecisionProjected {
+            decision_id,
+            realm_id,
+        }
+    }
+
     /// Every accepted entry on one target's moderation-state facet.
     ///
-    /// The facet is a keyed set: each entry carries the `(issuer_id,
-    /// request_canonical_digest)` add tag named by
-    /// `content-moderation.md` §2.6, so a lift removes exactly the entry its
-    /// `decision_ref` produced and never another issuer's decision.
+    /// A single Event dot identifies each immutable assertion or resolution.
     fn moderation_entries(&self, realm_id: &str, target_ref: &str) -> Vec<Value> {
         self.facet_value(
             realm_id,
@@ -63,29 +80,41 @@ impl ProjectionState {
     /// Fold every live decision for one target using the normative tightening
     /// order `hard_deny > quarantine > require_review > none`.
     pub fn effective_moderation_verdict(&self, target_ref: &str) -> &'static str {
-        let mut rank = 0_u8;
+        let now = chrono::Utc::now();
+        let mut rank = 0;
         for (key, settled) in &self.facets {
-            if key.1.facet() != facet::MODERATION_STATE {
+            if key.1.facet() != facet::MODERATION_STATE
+                || !settled.value.as_array().is_some_and(|entries| {
+                    entries.iter().any(|entry| {
+                        entry
+                            .pointer("/value/target_ref")
+                            .and_then(Value::as_str)
+                            .is_some_and(|target| {
+                                message_event_id_from_ref(target)
+                                    == message_event_id_from_ref(target_ref)
+                            })
+                    })
+                })
+            {
                 continue;
             }
-            let Some(items) = settled.value.as_array() else {
-                continue;
+            let Some(state) = moderation_state(&settled.value) else {
+                return "hard_deny";
             };
-            for item in items {
-                let value = item.get("value").unwrap_or(item);
-                if !moderation_value_targets_ref(value, target_ref) {
+            for entry in &state.assertions {
+                if message_event_id_from_ref(entry.value.target_ref())
+                    != message_event_id_from_ref(target_ref)
+                {
                     continue;
                 }
-                rank = rank.max(match value.get("decision").and_then(Value::as_str) {
-                    Some("hard_deny") => 3,
-                    Some("quarantine") => 2,
-                    Some("require_review") => 1,
-                    Some("dismiss" | "soft_deny") | None => 0,
-                    // Corrupt/unregistered values fail closed. Admission never
-                    // emits these, but a damaged projection must not weaken a
-                    // surviving moderation decision.
-                    Some(_) => 3,
-                });
+                rank = rank.max(
+                    match state.active_decision_at(entry.tag_id.event_id(), now) {
+                        Some("quarantine") => 2,
+                        Some("require_review") => 1,
+                        Some("dismiss" | "soft_deny" | "allow") | None => 0,
+                        Some(_) => 3,
+                    },
+                );
             }
         }
         match rank {
@@ -98,18 +127,22 @@ impl ProjectionState {
 
     #[cfg(test)]
     fn moderation_items_for_decision(&self, decision_id: &str) -> Vec<Value> {
-        self.facets
-            .iter()
-            .filter(|(key, _)| key.1.facet() == facet::MODERATION_STATE)
-            .flat_map(|(_, settled)| settled.value.as_array().cloned().unwrap_or_default())
-            .filter(|item| {
-                let value = item.get("value").unwrap_or(item);
-                value
-                    .get("decision_id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| value == decision_id)
-            })
-            .collect()
+        let mut items = Vec::new();
+        for (key, settled) in &self.facets {
+            if key.1.facet() != facet::MODERATION_STATE {
+                continue;
+            }
+            let state = moderation_state(&settled.value).unwrap();
+            for entry in &state.assertions {
+                let id = entry.tag_id.event_id();
+                if id.as_str() == decision_id
+                    && state.active_decision_at(id, chrono::Utc::now()).is_some()
+                {
+                    items.push(serde_json::json!(entry));
+                }
+            }
+        }
+        items
     }
 
     /// True when a live entry for `decision_id` is present on its target's
@@ -121,7 +154,7 @@ impl ProjectionState {
     }
 
     /// True when a decision this Station projected has since been lifted: the
-    /// decision is known but its keyed-set entry is gone.
+    /// decision remains in the audit set but no longer contributes.
     #[cfg(test)]
     pub(crate) fn moderation_decision_is_lifted(&self, decision_id: &str) -> bool {
         self.moderation_decisions.contains_key(decision_id)
@@ -177,12 +210,12 @@ impl ProjectionState {
             };
         }
         // Structural acceptance: a sealed decision MUST name its issuer.
-        let Some(issuer) = decision_issuer(operation) else {
+        let Some(_) = decision_issuer(operation) else {
             return ProjectionEffect::Rejected {
                 reason: "moderation_decision_issuer_missing".to_owned(),
             };
         };
-        let Some(request_digest) = moderation_request_canonical_digest(operation) else {
+        let Some(_) = moderation_request_canonical_digest(operation) else {
             return ProjectionEffect::Rejected {
                 reason: "moderation_request_canonical_digest_missing".to_owned(),
             };
@@ -222,19 +255,7 @@ impl ProjectionState {
         };
         self.moderation_decisions
             .insert(decision_id.clone(), decision);
-        let mut value = operation.payload.clone();
-        if let Value::Object(map) = &mut value {
-            map.insert("decision_id".to_owned(), Value::String(decision_id.clone()));
-            map.insert("target_ref".to_owned(), Value::String(target_ref.clone()));
-            map.insert("decision".to_owned(), Value::String(decision_kind));
-            map.insert("issuer_id".to_owned(), Value::String(issuer));
-            map.insert(
-                "request_canonical_digest".to_owned(),
-                Value::String(request_digest),
-            );
-            map.entry("realm_id".to_owned())
-                .or_insert_with(|| Value::String(realm_id.clone()));
-        }
+        let value = operation.payload.clone();
         items.retain(|item| item.get("tag_id").and_then(Value::as_str) != Some(tag.as_str()));
         items.push(serde_json::json!({
             "tag_id": tag,
@@ -252,19 +273,11 @@ impl ProjectionState {
         }
     }
 
-    /// Project `ak.moderation.decision.lift` as the keyed-set removal of the
-    /// entry the named `decision_ref` produced.
-    ///
-    /// `content-moderation.md` §2.6 — the lift removes exactly the entry whose
-    /// tag the referenced decision wrote, so lifting one review never
-    /// implicitly lifts another issuer's decision. `expected_commit_id` is the
-    /// exact moderation-target revision the producer observed; a different
-    /// current revision rejects the Event as stale, while an exact retry stays
-    /// idempotent.
+    /// Preserve both the original assertion and its lift for replay.
     pub(crate) fn apply_moderation_decision_lift(
         &mut self,
         operation: &Operation,
-        now: chrono::DateTime<chrono::Utc>,
+        _now: chrono::DateTime<chrono::Utc>,
     ) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -299,24 +312,10 @@ impl ProjectionState {
         }
         let realm_id = operation_realm.to_string();
         let target = FacetRef::new(facet::MODERATION_STATE, &target_ref);
-        let _ = now;
         let mut items = self.moderation_entries(&realm_id, &target_ref);
-        let before = items.len();
-        items.retain(|item| {
-            item.get("value")
-                .unwrap_or(item)
-                .get("decision_id")
-                .and_then(Value::as_str)
-                != Some(decision_id.as_str())
-        });
-        if items.len() == before {
-            // A lift that observes no entry of its own decision is either a
-            // lift-before-decision or a lift of somebody else's tag; under a
-            // linear commit stream neither is an ordering artefact.
-            return ProjectionEffect::Rejected {
-                reason: "moderation_lift_decision_not_projected".to_owned(),
-            };
-        }
+        let tag = format!("{}:0", operation.context.event_id);
+        items.retain(|entry| entry.get("tag_id").and_then(Value::as_str) != Some(tag.as_str()));
+        items.push(serde_json::json!({"tag_id":tag,"value":operation.payload}));
         self.set_facet(&realm_id, target, Value::Array(items));
 
         ProjectionEffect::ModerationDecisionLifted {

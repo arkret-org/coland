@@ -89,7 +89,6 @@ pub(crate) async fn read_in_connection(
 
 pub(crate) struct OriginalRootIndex {
     pub actor: ActorId,
-    pub agent_custodian: Option<ActorId>,
     pub profile_custody: Option<(ActorId, arkret_wire::EventId)>,
     pub roots: Vec<(Hash, ContentRootContext)>,
 }
@@ -100,12 +99,10 @@ impl OriginalRootIndex {
         owner: &ActorId,
         scope: &arkret_wire::ScopeRef,
     ) -> bool {
-        if &self.actor == owner {
-            return true;
-        }
-        matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
-            && self.agent_custodian.as_ref() == Some(owner)
-            && matches!(self.roots.as_slice(), [(_, context)] if &context.effective_scope == scope)
+        &self.actor == owner
+            && (!matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
+                || (self.profile_custody.is_none()
+                    && matches!(self.roots.as_slice(), [(_, context)] if &context.effective_scope == scope)))
     }
 }
 
@@ -180,7 +177,6 @@ pub(crate) async fn original_index_in_connection(
     }
     Ok(OriginalRootIndex {
         actor,
-        agent_custodian: admission.agent_custodian().cloned(),
         profile_custody: admission
             .profile_custody()
             .map(|(actor, source)| (actor.clone(), source.clone())),

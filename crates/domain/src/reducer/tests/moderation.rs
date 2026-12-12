@@ -2,8 +2,7 @@ use super::*;
 
 // ── P2 moderation control-plane projection (apply_moderation.rs) ──────
 //
-// decision -> moderation-state facet entry; lift -> removal of exactly the
-// entry the named `decision_ref` wrote.
+// Decisions and their lifts remain in the audit set.
 
 const MOD_REALM: &str = "ak:realm:AUFiO2if_pcrsCPNPTKGbSLg0Q25_sBaNHxyQyo5pn7z";
 const MOD_DECISION_ID: &str = "ak:event:AaE8e4n3nA8AyIlk8Sh9_DhbS-5fInpC8DrDoA81pxI-";
@@ -64,7 +63,6 @@ fn lift_operation(decision_id: &str, expected_commit_id: Value) -> Operation {
             "decision_ref": decision_id,
             "expected_commit_id": expected_commit_id,
             "target_ref": MOD_TARGET_REF,
-            "realm_id": MOD_REALM,
         }),
     )
 }
@@ -151,11 +149,7 @@ fn moderation_decision_then_lift_converges_on_the_target_facet() {
 }
 
 #[test]
-fn lifting_one_review_never_lifts_another_issuers_decision() {
-    // `content-moderation.md` section 2.6 -- lifting one review must not
-    // implicitly lift another issuer's decision. Two issuers hold decisions on
-    // the same target; the lift removes exactly the entry its `decision_ref`
-    // wrote.
+fn lifting_one_decision_retains_both_assertions_and_the_lift() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("ak:did_core:web:test.coland");
     seed_decision(&mut state, &hlc, "ak:did_core:web:mod.example");
@@ -187,9 +181,62 @@ fn lifting_one_review_never_lifts_another_issuers_decision() {
         Some(Value::Array(items)) => items.clone(),
         other => panic!("moderation target facet should hold a keyed set, got {other:?}"),
     };
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.len(), 3);
+    for id in [MOD_DECISION_ID, OTHER_DECISION_ID] {
+        assert!(items.iter().any(|entry| entry["tag_id"] == entry_tag(id)));
+    }
+    assert!(items.iter().any(|entry| entry["value"] == lift.payload));
+}
+
+#[test]
+fn review_resolution_replaces_all_matching_pending_assertions_in_one_step() {
+    let mut state = ProjectionState::new();
+    let hlc = ServerHlc::new("ak:did_core:web:test.coland");
+    for id in [MOD_DECISION_ID, OTHER_DECISION_ID] {
+        let mut op =
+            moderation_decision_operation(id, "ak:did_core:web:mod.example", MOD_REQUEST_DIGEST);
+        op.payload["decision"] = serde_json::json!("require_review");
+        op.payload.as_object_mut().unwrap().remove("action");
+        assert!(matches!(
+            state.apply(&op, &hlc),
+            ProjectionEffect::ModerationDecisionProjected { .. }
+        ));
+    }
     assert_eq!(
-        items[0].get("tag_id").and_then(Value::as_str),
-        Some(entry_tag(OTHER_DECISION_ID).as_str())
+        state.effective_moderation_verdict(MOD_TARGET_REF),
+        "require_review"
+    );
+    let resolve = make_operation(
+        arkret_wire::EventKind::ModerationReviewResolve,
+        MOD_REALM,
+        serde_json::json!({
+            "issuer_id":"ak:did_core:web:mod.example","target_ref":MOD_TARGET_REF,
+            "decision_refs":[MOD_DECISION_ID,OTHER_DECISION_ID],
+            "expected_commit_id":accepted_commit_id(),"request_canonical_digest":MOD_REQUEST_DIGEST,
+            "resolution":"quarantine",
+        }),
+    );
+    assert!(matches!(
+        state.apply(&resolve, &hlc),
+        ProjectionEffect::ModerationDecisionProjected { .. }
+    ));
+    assert_eq!(
+        state.effective_moderation_verdict(MOD_TARGET_REF),
+        "quarantine"
+    );
+    let lift = lift_operation(resolve.context.event_id.as_str(), accepted_commit_id());
+    assert!(matches!(
+        state.apply(&lift, &hlc),
+        ProjectionEffect::ModerationDecisionLifted { .. }
+    ));
+    assert_eq!(state.effective_moderation_verdict(MOD_TARGET_REF), "none");
+    assert_eq!(
+        state
+            .facet_value(MOD_REALM, &mod_decision_facet())
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
 }

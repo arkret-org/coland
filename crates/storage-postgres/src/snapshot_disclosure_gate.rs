@@ -83,6 +83,7 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::MlsCommit,
     EventKind::MimiRoomBinding,
     EventKind::ModerationDecision,
+    EventKind::ModerationReviewResolve,
     EventKind::ModerationDecisionLift,
     EventKind::RealmOrganization,
     EventKind::CallCreate,

@@ -1,7 +1,7 @@
 //! The `moderation_state` typed current writer at the accepting StreamCommit cut.
 //!
 //! `governance/content-moderation.md` §2.6 makes every committed moderation
-//! decision and lift an assertion in the per-target `moderation_state` set:
+//! decision, resolution and lift an assertion in the per-target `moderation_state` set:
 //! each element is tagged by the accepting Event's `<event_id>:0` dot and
 //! carries the complete payload, and neither writer removes an element. The
 //! active-decision fold and the queue item status are read-side derivations.
@@ -76,14 +76,22 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    use arkret_models_collaboration::events_payloads::moderation::ModerationReviewResolution;
+    use arkret_models_collaboration::exact_current_state::{
+        ModerationAssertionValue as Assertion, ModerationStateValue,
+    };
+    use arkret_wire::{CapabilityActionId as Action, EventKind};
+    if !matches!(
+        event.kind,
+        EventKind::ModerationDecision
+            | EventKind::ModerationDecisionLift
+            | EventKind::ModerationReviewResolve
+    ) {
+        return Ok(());
+    }
     let event_realm_id = event
         .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?;
-    let lift = match event.kind {
-        arkret_wire::EventKind::ModerationDecision => false,
-        arkret_wire::EventKind::ModerationDecisionLift => true,
-        _ => return Ok(()),
-    };
+        .map_err(PersistenceError::wire_validation)?;
     arkret_schema::validate_event_for_submit(event)
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let stream = crate::scope_access::scoped_event_stream(event)?;
@@ -99,19 +107,132 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
     }
     let before = i64::try_from(commit.stream_position)
         .map_err(|_| conflict("invalid moderation decision stream position"))?;
-    let action = if lift {
-        arkret_wire::CapabilityActionId::MODERATION_DECISION_LIFT
-    } else {
-        arkret_wire::CapabilityActionId::MODERATION_DECISION
+    let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
+    let assertion: Assertion = serde_json::from_value(payload.clone())
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let mut required = Vec::new();
+    let (issuer, revision) = match (&event.kind, &assertion) {
+        (EventKind::ModerationDecision, Assertion::Decision(d)) => {
+            required.push(Action::ModerationDecision);
+            (Some(&d.issuer_id), None)
+        }
+        (EventKind::ModerationDecisionLift, Assertion::Lift(l)) => {
+            required.push(Action::ModerationDecisionLift);
+            (None, Some(&l.expected_commit_id))
+        }
+        (EventKind::ModerationReviewResolve, Assertion::Resolve(r)) => {
+            r.validate().map_err(PersistenceError::wire_validation)?;
+            if r.expires_at
+                .is_some_and(|expiry| expiry <= commit.committed_at)
+            {
+                return Err(conflict("moderation replacement expires before acceptance"));
+            }
+            required.extend([
+                Action::ModerationReviewResolve,
+                Action::ModerationDecisionLift,
+            ]);
+            if r.resolution != ModerationReviewResolution::Allow {
+                required.push(Action::ModerationDecision);
+            }
+            (Some(&r.issuer_id), Some(&r.expected_commit_id))
+        }
+        _ => {
+            return Err(conflict(
+                "moderation assertion differs from the signed kind",
+            ));
+        }
     };
+    if issuer.is_some_and(|id| id != event.actor_id.signing_principal_id()) {
+        return Err(conflict(
+            "moderation_actor_mismatch: issuer_id is not the signing issuer",
+        ));
+    }
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let cut =
         crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
-    let actions = [arkret_wire::CapabilityActionId::POLICY_MANAGE, action];
-    let approved = crate::boxed_future(|| {
-        cut.require_moderation_with_approvals(conn, event, commit, prepared, &actions)
-    })
-    .await?;
+    let realm_id = event_realm_id.as_str();
+    let target_ref = assertion.target_ref();
+    if !matches!(assertion, Assertion::Lift(_)) {
+        crate::scope_access::ensure_scope_target(
+            conn,
+            &event_realm_id,
+            &event.scope_ref,
+            target_ref,
+            before,
+        )
+        .await?;
+    }
+    let current = locked_state(conn, realm_id, target_ref).await?;
+    if current
+        .as_ref()
+        .is_some_and(|row| row.stream_ref != json!(stream))
+    {
+        return Err(target_not_found());
+    }
+    let mut entries = match &current {
+        Some(row) => assertions(&row.value)?,
+        None => Vec::new(),
+    };
+    if let Some(revision) = revision {
+        let row = current.as_ref().ok_or_else(target_not_found)?;
+        if revision.as_str() != row.current_commit_id {
+            return Err(conflict(
+                "cas_conflict: moderation_state moved past the expected revision",
+            ));
+        }
+        let state: ModerationStateValue =
+            serde_json::from_value(row.value.clone()).map_err(corrupt)?;
+        match &assertion {
+            Assertion::Lift(l) => {
+                if !matches!(
+                    state.active_decision_at(&l.decision_ref, commit.committed_at),
+                    Some("hard_deny" | "quarantine")
+                ) {
+                    return Err(conflict(
+                        "failed_precondition: decision_ref names no liftable decision",
+                    ));
+                }
+            }
+            Assertion::Resolve(r) => {
+                let mut pending = state
+                    .assertions
+                    .iter()
+                    .filter_map(|entry| {
+                        let Assertion::Decision(d) = &entry.value else {
+                            return None;
+                        };
+                        let id = entry.tag_id.event_id();
+                        (d.target_ref == r.target_ref
+                            && d.request_canonical_digest == r.request_canonical_digest
+                            && state.active_decision_at(id, commit.committed_at)
+                                == Some("require_review"))
+                        .then_some(id.as_str())
+                    })
+                    .collect::<Vec<_>>();
+                pending.sort_unstable();
+                if !pending
+                    .into_iter()
+                    .eq(r.decision_refs.iter().map(|id| id.as_str()))
+                {
+                    return Err(conflict(
+                        "failed_precondition: decision_refs differ from the active review set",
+                    ));
+                }
+            }
+            Assertion::Decision(_) => unreachable!(),
+        }
+    }
+    // Every referenced review is for this one exact scope, target and
+    // candidate. Each required action uses the same locked authority cut.
+    let mut approved = Vec::new();
+    for action in required {
+        approved.extend(
+            crate::boxed_future(|| {
+                cut.require_moderation_with_approvals(conn, event, commit, prepared, action)
+            })
+            .await?,
+        );
+    }
     crate::approval_admission::consume_and_audit(
         conn,
         event,
@@ -120,70 +241,6 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
         &json!({"moderation_admission":true,"scope_ref":event.scope_ref}),
     )
     .await?;
-    let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
-    let realm_id = event_realm_id.as_str();
-    let target_ref = if lift {
-        let typed: arkret_models_collaboration::events_payloads::moderation::ModerationDecisionLiftPayload =
-            serde_json::from_value(payload.clone())
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        typed.target_ref
-    } else {
-        let typed: arkret_models_collaboration::events_payloads::moderation::ModerationDecisionPayload =
-            serde_json::from_value(payload.clone())
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        if &typed.issuer_id != event.actor_id.signing_principal_id() {
-            return Err(conflict(
-                "moderation_actor_mismatch: issuer_id is not the signing issuer",
-            ));
-        }
-        crate::scope_access::ensure_scope_target(
-            conn,
-            &event_realm_id,
-            &event.scope_ref,
-            typed.target_ref.as_str(),
-            before,
-        )
-        .await?;
-        typed.target_ref
-    };
-    let current = locked_state(conn, realm_id, target_ref.as_str()).await?;
-    if current
-        .as_ref()
-        .is_some_and(|row| row.stream_ref != serde_json::to_value(&stream).unwrap())
-    {
-        return Err(target_not_found());
-    }
-    let mut entries = match &current {
-        Some(row) => assertions(&row.value)?,
-        None => Vec::new(),
-    };
-    if lift {
-        let typed: arkret_models_collaboration::events_payloads::moderation::ModerationDecisionLiftPayload =
-            serde_json::from_value(payload.clone())
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let Some(row) = current.as_ref() else {
-            return Err(target_not_found());
-        };
-        if typed.expected_commit_id.as_str() != row.current_commit_id {
-            return Err(conflict(
-                "cas_conflict: moderation_state moved past the expected revision",
-            ));
-        }
-        let decision_tag = assertion_tag(&typed.decision_ref);
-        let decided = entries.iter().any(|entry| {
-            entry.get("tag_id").and_then(Value::as_str) == Some(decision_tag.as_str())
-                && entry.pointer("/value/decision").is_some()
-        });
-        let lifted = entries.iter().any(|entry| {
-            entry.pointer("/value/decision_ref").and_then(Value::as_str)
-                == Some(typed.decision_ref.as_str())
-        });
-        if !decided || lifted {
-            return Err(conflict(
-                "failed_precondition: decision_ref names no active decision of this target",
-            ));
-        }
-    }
     let tag = assertion_tag(&event.event_id);
     if entries
         .iter()
@@ -210,7 +267,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
          value=EXCLUDED.value, updated_at=EXCLUDED.updated_at",
     )
     .bind::<Text, _>(realm_id)
-    .bind::<Text, _>(target_ref.as_str())
+    .bind::<Text, _>(target_ref)
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(before)
     .bind::<Jsonb, _>(&value)

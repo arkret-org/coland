@@ -1641,6 +1641,7 @@ pub(crate) async fn advance_in_connection(
             crate::policy_current_states::commit_in_connection(conn, event, commit).await?;
         }
         arkret_wire::EventKind::ModerationDecision
+        | arkret_wire::EventKind::ModerationReviewResolve
         | arkret_wire::EventKind::ModerationDecisionLift => {
             let body = payload()?;
             let target = body

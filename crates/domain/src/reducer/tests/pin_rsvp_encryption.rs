@@ -180,7 +180,7 @@ fn pin_note_accepts_encrypted_projection_payload() {
 }
 
 #[test]
-fn pin_note_rejects_envelope_without_backup_dependency() {
+fn pin_projection_leaves_producer_backup_policy_to_native_admission() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new("test");
     seed_pin_target(&mut state, &hlc);
@@ -194,10 +194,8 @@ fn pin_note_rejects_envelope_without_backup_dependency() {
 
     assert!(matches!(
         effect,
-        ProjectionEffect::Rejected { ref reason }
-            if reason == "pin_note_encrypted_payload_required"
+        ProjectionEffect::PinProjected { active: true, .. }
     ));
-    assert!(state.pins.is_empty());
 }
 
 #[test]

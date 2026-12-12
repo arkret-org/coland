@@ -96,7 +96,7 @@ async fn root_recipient_prelocks_reject_foreign_missing_and_unsupported_without_
     ] {
         let values = subjects(std::slice::from_ref(&subject));
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            let error = lock_local_root_subjects(conn, &realm, &values, &values)
+            let error = lock_local_root_subjects(conn, Some(&realm), &values, &values)
                 .await
                 .unwrap_err()
                 .into_persistence()
@@ -154,7 +154,7 @@ async fn root_recipient_prelocks_keep_all_policies_before_sorted_actor_series() 
             .transaction::<_, PgTransactionError, _>(async |conn| {
                 // No Account policy row is needed to take its existing lock.
                 // Qualification remains the later current-recipient check.
-                let error = lock_local_root_subjects(conn, &realm, &values, &values)
+                let error = lock_local_root_subjects(conn, Some(&realm), &values, &values)
                     .await
                     .unwrap_err()
                     .into_persistence()

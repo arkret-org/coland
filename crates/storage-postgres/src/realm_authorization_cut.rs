@@ -3440,19 +3440,10 @@ impl RealmAuthorizationCut {
         event: &arkret_wire::Event,
         commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
-        actions: &[&str],
+        action: CapabilityActionId,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         self.require_open_lifecycle(event)?;
-        let action = CapabilityActionId::from_wire(event.kind.as_str())
-            .filter(|action| {
-                matches!(
-                    action,
-                    CapabilityActionId::ModerationDecision
-                        | CapabilityActionId::ModerationDecisionLift
-                )
-            })
-            .ok_or_else(|| capability_denied("moderation action is unregistered"))?;
-        let mut actions = actions.to_vec();
+        let mut actions = vec![CapabilityActionId::POLICY_MANAGE, action.as_str()];
         if matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. }) {
             actions.push(CapabilityActionId::REALM_OWNER);
         }

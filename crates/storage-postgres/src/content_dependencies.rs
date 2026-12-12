@@ -148,7 +148,7 @@ pub(crate) struct LocalOriginalDependencies {
 
 async fn lock_local_root_subjects(
     conn: &mut AsyncPgConnection,
-    realm: &RealmId,
+    realm: Option<&RealmId>,
     recipients: &BTreeMap<String, ActorId>,
     actors: &BTreeMap<String, ActorId>,
 ) -> Result<(), PgTransactionError> {
@@ -158,7 +158,7 @@ async fn lock_local_root_subjects(
         if let Some(account) = recipient.as_account_id() {
             crate::pcr_recovery_policy_unit::current_policy(conn, account).await?;
         } else if let Some(subject) = recipient.as_realm_actor_id() {
-            if &subject.realm_id != realm {
+            if Some(&subject.realm_id) != realm {
                 return Err(missing("native root package belongs to another Realm").into());
             }
         } else {
@@ -167,7 +167,7 @@ async fn lock_local_root_subjects(
     }
     for actor in actors.values() {
         if let Some(subject) = actor.as_realm_actor_id() {
-            if &subject.realm_id != realm {
+            if Some(&subject.realm_id) != realm {
                 return Err(missing("native root package belongs to another Realm").into());
             }
             crate::realm_actor_content_backup::lock_namespace(conn, actor).await?;
@@ -213,36 +213,6 @@ pub(crate) async fn local_original_dependencies_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    let group = &current.group;
-    let carriers = event
-        .event_content_envelopes()
-        .map_err(|error| invalid(error.to_string()))?;
-    if carriers.is_empty() {
-        return Err(invalid("root custody requires registered encrypted content").into());
-    }
-    let tracker = arkret_mls::MlsPublicGroupTracker::restore(
-        &current.public_state,
-        event
-            .scope_ref
-            .canonical_mls_group_id()
-            .map_err(|error| invalid(error.to_string()))?
-            .as_str(),
-        group.epoch,
-    )
-    .map_err(|error| invalid(error.to_string()))?;
-    if tracker
-        .leaves()
-        .map_err(|error| invalid(error.to_string()))?
-        .iter()
-        .filter(|leaf| {
-            leaf.actor_id == endpoint.actor_id
-                && leaf.signature_key.as_str() == endpoint.signature_key_base64url
-        })
-        .count()
-        != 1
-    {
-        return Err(invalid("original producer is not one exact accepted MLS leaf").into());
-    }
     let declaration = if let Some(declaration) = &current.realm_declaration {
         declaration.clone()
     } else {
@@ -291,13 +261,72 @@ pub(crate) async fn local_original_dependencies_in_connection(
         None
     };
 
+    let retain_full_history = matches!(
+        realm.object.purpose,
+        RealmPurpose::PrincipalControl | RealmPurpose::AgentControl
+    );
+    local_packages(
+        conn,
+        event,
+        current,
+        endpoint,
+        agent_custody,
+        pcr_actor.as_ref(),
+        OriginalBasis::Realm(&declaration, retain_full_history),
+    )
+    .await
+}
+
+enum OriginalBasis<'a> {
+    Realm(&'a Event, bool),
+    Sidecar(&'a ContentRootContext),
+}
+
+/// A private original is kept by its controller. Its actual producer may be
+/// a runtime, but the immutable carrier and any replacement belong to the owner.
+async fn local_packages(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    current: &NativeContentGroup,
+    endpoint: &arkret_models_crypto::ContentEndpoint,
+    agent_custody: Option<&crate::agent_control::ProfileRootCustody>,
+    pcr_actor: Option<&ActorId>,
+    basis: OriginalBasis<'_>,
+) -> Result<LocalOriginalDependencies, PgTransactionError> {
+    let group = &current.group;
+    let carriers = event
+        .event_content_envelopes()
+        .map_err(|error| invalid(error.to_string()))?;
+    if carriers.is_empty() {
+        return Err(invalid("root custody requires registered encrypted content").into());
+    }
+    let tracker = arkret_mls::MlsPublicGroupTracker::restore(
+        &current.public_state,
+        event
+            .scope_ref
+            .canonical_mls_group_id()
+            .map_err(|error| invalid(error.to_string()))?
+            .as_str(),
+        group.epoch,
+    )
+    .map_err(|error| invalid(error.to_string()))?;
+    if tracker
+        .leaves()
+        .map_err(|error| invalid(error.to_string()))?
+        .iter()
+        .filter(|leaf| {
+            leaf.actor_id == endpoint.actor_id
+                && leaf.signature_key.as_str() == endpoint.signature_key_base64url
+        })
+        .count()
+        != 1
+    {
+        return Err(invalid("original producer is not one exact accepted MLS leaf").into());
+    }
     let mut backup_ids = BTreeSet::new();
     let mut required_roots = BTreeMap::new();
     let mut blob_refs = BTreeMap::new();
-    if matches!(
-        realm.object.purpose,
-        RealmPurpose::PrincipalControl | RealmPurpose::AgentControl
-    ) {
+    if matches!(&basis, OriginalBasis::Realm(_, true)) {
         for blob in arkret_event_draft::pcr_public_blob_dependencies(event)
             .map_err(|error| invalid(error.to_string()))?
         {
@@ -327,6 +356,83 @@ pub(crate) async fn local_original_dependencies_in_connection(
             blob_refs.insert(blob.as_str().to_owned(), blob.clone());
         }
     }
+    if required_roots.is_empty() {
+        return Err(missing("encrypted original requires a content root commitment").into());
+    }
+    if matches!(
+        endpoint.endpoint,
+        arkret_wire::EndpointId::AgentRuntime { .. }
+    ) && agent_custody.is_none()
+    {
+        let without_package = match &basis {
+            OriginalBasis::Realm(declaration, false) => {
+                let strategy = declaration
+                    .as_realm_create()
+                    .map_err(|e| invalid(e.to_string()))?
+                    .object
+                    .initial_encryption_backup_strategy;
+                let context = ContentRootContext {
+                    effective_scope: event.scope_ref.clone(),
+                    genesis_event_ref: group.genesis_event_ref.clone(),
+                    epoch: group.epoch,
+                    group_state_ref: group.current_mls_commit_event_ref.clone(),
+                    cipher_suite: group.cipher_suite.as_str().to_owned(),
+                    encryption_backup_strategy: strategy,
+                    backup_strategy_ref: declaration.event_id.clone(),
+                };
+                validate_root_basis(conn, &context, group, declaration).await?;
+                Some(context)
+            }
+            OriginalBasis::Sidecar(context) => {
+                let account = pcr_actor
+                    .and_then(ActorId::as_account_id)
+                    .ok_or_else(|| missing("private content owner unavailable"))?;
+                let row = crate::pcr_recovery_policy_unit::current_policy(conn, account)
+                    .await?
+                    .ok_or_else(|| missing("current owner recovery policy unavailable"))?;
+                let policy: arkret_models_crypto::RecoveryPolicy =
+                    serde_json::from_value(row.raw_payload).map_err(PersistenceError::database)?;
+                let now = chrono::Utc::now();
+                if &policy.account_id != account
+                    || policy.expires_at.is_some_and(|expires| expires <= now)
+                    || policy.not_before.is_some_and(|not_before| not_before > now)
+                {
+                    return Err(missing("owner recovery policy is not active").into());
+                }
+                (!policy.methods.iter().any(|method| {
+                    matches!(
+                        method,
+                        arkret_models_crypto::RecoveryMethod::RecoveryUnlock { .. }
+                    )
+                }))
+                .then(|| (*context).clone())
+            }
+            OriginalBasis::Realm(_, true) => {
+                return Err(invalid("private profile requires native custody").into());
+            }
+        };
+        if let Some(context) = without_package {
+            if !backup_ids.is_empty() {
+                return Err(invalid(
+                    "runtime content cannot borrow a backup package in this scope",
+                )
+                .into());
+            }
+            // The producer and current root remain authenticated even when
+            // this scope creates no durable backup obligation for the runtime.
+            let roots = required_roots
+                .keys()
+                .map(|root| (root.clone(), (Some(context.clone()), None)))
+                .collect();
+            return Ok(LocalOriginalDependencies {
+                roots,
+                required_roots,
+                blob_refs,
+                retain_full_history: matches!(basis, OriginalBasis::Sidecar(_)),
+                source_valid_until: chrono::DateTime::<chrono::Utc>::MAX_UTC,
+            });
+        }
+    }
     // Discover immutable actors first, then use the same actor-before-body lock
     // order as PUT, ordinary deletion, rotation and series erasure.
     let mut actors = BTreeMap::new();
@@ -337,7 +443,16 @@ pub(crate) async fn local_original_dependencies_in_connection(
         recipients.insert(recipient.to_string(), recipient);
         actors.insert(actor.to_string(), actor);
     }
-    lock_local_root_subjects(conn, &event_realm_id, &recipients, &actors).await?;
+    if let Some(owner) = pcr_actor
+        && matches!(basis, OriginalBasis::Sidecar(_))
+        && actors
+            .values()
+            .chain(recipients.values())
+            .any(|subject| subject != owner)
+    {
+        return Err(invalid("Sidecar root references must belong to the controller").into());
+    }
+    lock_local_root_subjects(conn, event.scope_ref.realm_id(), &recipients, &actors).await?;
     let mut source_valid_until = chrono::DateTime::<chrono::Utc>::MAX_UTC;
     let mut roots = RootDependencies::new();
     let mut packet_roots = BTreeMap::new();
@@ -374,9 +489,7 @@ pub(crate) async fn local_original_dependencies_in_connection(
                 context,
             )
             .await?;
-            let recipient = agent_custody
-                .map(|c| &c.endpoint.actor_id)
-                .or(pcr_actor.as_ref());
+            let recipient = agent_custody.map(|c| &c.endpoint.actor_id).or(pcr_actor);
             if recipient.is_some_and(|owner| owner != &packet.recipient_subject)
                 || agent_custody.is_some_and(|c| !packet.has_profile_custody(c))
             {
@@ -387,7 +500,18 @@ pub(crate) async fn local_original_dependencies_in_connection(
             source_valid_until = source_valid_until.min(until);
             used = true;
             selected.insert(root_ref.as_str().to_owned());
-            validate_root_basis(conn, context, group, &declaration).await?;
+            match &basis {
+                OriginalBasis::Realm(declaration, _) => {
+                    validate_root_basis(conn, context, group, declaration).await?
+                }
+                OriginalBasis::Sidecar(expected) => {
+                    if context != *expected {
+                        return Err(
+                            invalid("root does not cover the current private MLS context").into(),
+                        );
+                    }
+                }
+            }
             if let Some((previous, _)) = roots.get(root_ref.as_str()) {
                 if previous.as_ref() != Some(context) {
                     return Err(
@@ -446,8 +570,8 @@ pub(crate) async fn local_original_dependencies_in_connection(
         blob_refs,
         source_valid_until,
         retain_full_history: matches!(
-            realm.object.purpose,
-            RealmPurpose::PrincipalControl | RealmPurpose::AgentControl
+            basis,
+            OriginalBasis::Realm(_, true) | OriginalBasis::Sidecar(_)
         ),
     })
 }
@@ -580,6 +704,7 @@ async fn foreign_original_dependencies_in_connection(
 async fn require_blobs_in_connection(
     conn: &mut AsyncPgConnection,
     blob_refs: &BTreeMap<String, arkret_wire::BlobRef>,
+    scope: &arkret_wire::ScopeRef,
 ) -> Result<(), PgTransactionError> {
     for blob in blob_refs.values() {
         let exists =
@@ -588,7 +713,10 @@ async fn require_blobs_in_connection(
                 .get_result::<crate::JsonPayloadRow>(&mut *conn)
                 .await
                 .optional()?;
-        if exists.is_none() {
+        if exists.is_none_or(|row| {
+            matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
+                && row.payload.get("scope_ref") != Some(&serde_json::json!(scope))
+        }) {
             return Err(missing("original references a missing durable ciphertext blob").into());
         }
     }
@@ -629,15 +757,124 @@ pub(crate) async fn commit_in_connection(
         .actor_id
         .as_account_id()
         .is_some_and(|account| account.station_id != transaction.expected_authority.service_id);
-    let dependencies = if foreign {
+    let dependencies = if foreign
+        && matches!(endpoint.endpoint, arkret_wire::EndpointId::Device { .. })
+    {
         foreign_original_dependencies_in_connection(conn, transaction, &current, &endpoint).await?
     } else {
         if transaction.content_backup_source.is_some() {
-            return Err(invalid("same-Station original requires native local root checks").into());
+            return Err(
+                invalid("only foreign Human Device content may carry a backup source").into(),
+            );
         }
         local_original_dependencies_in_connection(conn, event, &current, &endpoint, agent_custody)
             .await?
     };
+    let source = transaction
+        .content_backup_source
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(PersistenceError::database)?;
+    persist_original(
+        conn,
+        event,
+        &transaction.commit,
+        group,
+        &endpoint,
+        dependencies,
+        source,
+    )
+    .await
+}
+
+pub(crate) async fn commit_private(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    position: &coland_storage::PrivatePosition,
+    controller: &arkret_wire::AccountId,
+) -> Result<(), PgTransactionError> {
+    let sidecar = event
+        .scope_ref
+        .sidecar_id()
+        .ok_or_else(|| invalid("private scope missing"))?;
+    let key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
+    let group = crate::mls_group_current_states::locked_group(conn, &key)
+        .await?
+        .ok_or_else(|| missing("private group unavailable"))?;
+    let current = NativeContentGroup {
+        group: group.value,
+        public_state: group.public_state,
+        realm_declaration: None,
+    };
+    let (endpoint, authorization) = if let Some(fact) = position.fact.as_ref() {
+        (
+            arkret_wire::EndpointId::Device {
+                device_id: fact.device_id.clone(),
+            },
+            fact.key.authorization_ref.event_id.clone(),
+        )
+    } else if let coland_storage::SelfProducerCommitGuard::Agent {
+        verification_method,
+        authorization_ref,
+        ..
+    } = &position.guard
+    {
+        (
+            arkret_wire::EndpointId::AgentRuntime {
+                verification_method: verification_method.clone(),
+            },
+            authorization_ref.event_id.clone(),
+        )
+    } else {
+        return Err(invalid("private original requires an authorized endpoint").into());
+    };
+    let producer = crate::content_endpoint_bindings::current_endpoint_in_connection(
+        conn,
+        event,
+        &current.group,
+        event.actor_id.clone(),
+        endpoint,
+        authorization,
+    )
+    .await?;
+    let owner = ActorId::account(controller.clone());
+    let context = crate::agent_root_backup::sidecar_context(conn, sidecar).await?;
+    let dependencies = local_packages(
+        conn,
+        event,
+        &current,
+        &producer,
+        None,
+        Some(&owner),
+        OriginalBasis::Sidecar(&context),
+    )
+    .await?;
+    persist_original(
+        conn,
+        event,
+        &position.commit,
+        &current.group,
+        &producer,
+        dependencies,
+        None,
+    )
+    .await
+}
+
+async fn persist_original(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &arkret_wire::StreamCommit,
+    group: &MlsGroupValue,
+    endpoint: &arkret_models_crypto::ContentEndpoint,
+    dependencies: LocalOriginalDependencies,
+    backup_source: Option<Value>,
+) -> Result<(), PgTransactionError> {
+    let foreign = backup_source.is_some();
+    let carriers = event
+        .event_content_envelopes()
+        .map_err(|error| invalid(error.to_string()))?;
     let LocalOriginalDependencies {
         roots,
         required_roots,
@@ -645,19 +882,19 @@ pub(crate) async fn commit_in_connection(
         retain_full_history,
         source_valid_until: _,
     } = dependencies;
-    require_blobs_in_connection(conn, &blob_refs).await?;
+    require_blobs_in_connection(conn, &blob_refs, &event.scope_ref).await?;
     let source = CommittedEventRef {
         event_id: event.event_id.clone(),
-        commit_id: transaction.commit.commit_id.clone(),
-        stream_ref: transaction.commit.stream_ref.clone(),
-        stream_position: transaction.commit.stream_position,
+        commit_id: commit.commit_id.clone(),
+        stream_ref: commit.stream_ref.clone(),
+        stream_position: commit.stream_position,
     };
     let coverage = StoredContentCoverage {
         source,
         root_refs: required_roots.into_values().collect(),
         blob_refs: blob_refs.into_values().collect(),
     };
-    freeze_coverage(conn, transaction, &coverage, retain_full_history).await?;
+    freeze_coverage(conn, event, backup_source, &coverage, retain_full_history).await?;
     for (root, (context, actor)) in &roots {
         let context = context
             .as_ref()
@@ -723,19 +960,13 @@ pub(crate) async fn commit_in_connection(
 
 async fn freeze_coverage(
     conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
+    event: &Event,
+    backup_source: Option<Value>,
     coverage: &StoredContentCoverage,
     retain_full_history: bool,
 ) -> Result<(), PgTransactionError> {
-    let event = &transaction.event;
-    let backup_source = transaction
-        .content_backup_source
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(PersistenceError::database)?;
     let inserted = sql_query("INSERT INTO content_originals(event_id,event_pk,commit_id,scope_key,coverage,retain_full_history,backup_source) SELECT $1,e.pk,c.commit_id,$3,$4,$5,$6 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
-        .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(transaction.commit.commit_id.as_str())
+        .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(coverage.source.commit_id.as_str())
         .bind::<Text,_>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
         .bind::<Jsonb,_>(serde_json::to_value(coverage).map_err(PersistenceError::database)?)
         .bind::<diesel::sql_types::Bool,_>(retain_full_history).bind::<diesel::sql_types::Nullable<Jsonb>,_>(backup_source).execute(&mut *conn).await?;
@@ -810,7 +1041,7 @@ async fn commit_plain_pcr_coverage(
         root_refs: vec![],
         blob_refs: blobs.into_iter().collect(),
     };
-    freeze_coverage(conn, transaction, &coverage, true).await
+    freeze_coverage(conn, event, None, &coverage, true).await
 }
 
 /// Policy publication precedes the actor-series/body locks in every writer.

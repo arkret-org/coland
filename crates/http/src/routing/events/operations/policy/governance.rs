@@ -443,6 +443,10 @@ pub(super) async fn validate_moderation_event_policy(
             arkret_wire::CapabilityActionId::POLICY_MANAGE,
             arkret_wire::CapabilityActionId::MODERATION_DECISION,
         ][..],
+        arkret_wire::EventKind::ModerationReviewResolve => &[
+            arkret_wire::CapabilityActionId::POLICY_MANAGE,
+            arkret_wire::CapabilityActionId::MODERATION_REVIEW_RESOLVE,
+        ][..],
         arkret_wire::EventKind::ModerationDecisionLift => &[
             arkret_wire::CapabilityActionId::POLICY_MANAGE,
             arkret_wire::CapabilityActionId::MODERATION_DECISION_LIFT,
@@ -538,7 +542,8 @@ pub(super) fn moderation_actor<'a>(
     kind: &arkret_wire::EventKind,
 ) -> Result<Option<&'a arkret_wire::ActorId>, &'static str> {
     let actor_principal = match kind {
-        arkret_wire::EventKind::ModerationDecision => operation
+        arkret_wire::EventKind::ModerationDecision
+        | arkret_wire::EventKind::ModerationReviewResolve => operation
             .payload
             .get("issuer_id")
             .and_then(Value::as_str)

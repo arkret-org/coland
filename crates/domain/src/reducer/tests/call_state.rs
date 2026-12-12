@@ -233,7 +233,7 @@ fn call_state_projects_independent_state_focus_and_roster_facets() {
     let call_id = create_call(&mut state, &hlc, realm, "ringing");
     let participant = serde_json::json!({
         "actor_id": call_actor("ak:did_core:web:bob.example"),
-        "device_id": "ak:device:01904100-0000-7000-8000-d00000000001"
+        "endpoint":{"kind":"device","device_id":"ak:device:01904100-0000-7000-8000-d00000000001"}
     });
     let input = call_input(
         arkret_wire::EventKind::CallState.as_str(),
@@ -390,7 +390,7 @@ fn recording_start_requires_consent_before_both_facets_are_written() {
         serde_json::json!({
             "call_id": call_id,
             "recording_id": recording_id,
-            "recording_agent_id": "ak:did_core:web:capture.example",
+            "capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:capture.example"},
             "capture_kind": "recording",
             "mode": "audio_video",
             "visible_notice": true,
@@ -456,7 +456,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
         arkret_wire::EventKind::CallRecordingStart.as_str(),
         TEST_REALM,
         serde_json::json!({
-        "call_id":call_id,"recording_id":"segment","recording_agent_id":"ak:did_core:web:media.example",
+        "call_id":call_id,"recording_id":"segment","capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:media.example"},
         "capture_kind":"recording","mode":"audio","visible_notice":true,
         "capture_metadata":{"key_ref":capture_key_ref(),"retention":{"consent_confirmed":true}}}),
     );
@@ -497,7 +497,7 @@ fn accepted_capture_results_do_not_reopen_permission_or_overwrite_pending_on_sto
         arkret_wire::EventKind::CallRecordingStart.as_str(),
         TEST_REALM,
         serde_json::json!({
-        "call_id":call_id,"recording_id":"segment","recording_agent_id":"ak:did_core:web:media.example",
+        "call_id":call_id,"recording_id":"segment","capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:media.example"},
         "capture_kind":"transcript","mode":"audio","visible_notice":true,
         "capture_metadata":{"key_ref":capture_key_ref(),"retention":{"consent_confirmed":true}}}),
     );

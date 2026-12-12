@@ -734,6 +734,14 @@ fn apply_policy_action_dispatch(
 /// P2 — dispatch for `ak.moderation.decision`. Projects the decision snapshot
 /// as an or_set add into the `ak.component.moderation_state.v1` cell keyed by
 /// `payload.target_ref`.
+fn apply_moderation_review_dispatch(
+    s: &mut ProjectionState,
+    op: &Operation,
+    _hlc: &ServerHlc,
+) -> ProjectionEffect {
+    s.apply_moderation_review(op)
+}
+
 fn apply_moderation_decision_dispatch(
     s: &mut ProjectionState,
     op: &Operation,

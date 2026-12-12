@@ -182,7 +182,7 @@ async fn blocked_by_moderation(
          c.commit_id,c.stream_position FROM canonical_events e \
          JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
          WHERE e.realm_id=$1 AND e.state='committed' \
-         AND e.kind IN ('ak.moderation.decision','ak.moderation.decision.lift') \
+         AND e.kind IN ('ak.moderation.decision','ak.moderation.decision.lift','ak.moderation.review.resolve') \
          AND e.envelope->'payload'->>'target_ref' IN ($1,$2) \
          AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',e.realm_id) \
          ORDER BY target_ref,c.stream_position DESC) \
@@ -210,23 +210,15 @@ async fn blocked_by_moderation(
             return Err(stale());
         }
         if state.assertions.iter().any(|entry| {
-            let ModerationAssertionValue::Decision(decision) = &entry.value else {
-                return false;
+            let action = match &entry.value {
+                ModerationAssertionValue::Decision(d) => d.action.as_deref(),
+                ModerationAssertionValue::Resolve(d) => d.action.as_deref(),
+                ModerationAssertionValue::Lift(_) => return false,
             };
-            matches!(decision.decision.as_str(), "hard_deny" | "quarantine")
-                && decision
-                    .action
-                    .as_deref()
-                    .is_none_or(|action| action == "quarantine_message")
-                && decision.effective_at.is_none_or(|at| at <= now)
-                && decision.expires_at.is_none_or(|at| now < at)
-                && !state.assertions.iter().any(|other| {
-                    matches!(&other.value, ModerationAssertionValue::Lift(lift)
-                        if lift.target_ref == decision.target_ref
-                        && lift.effective_at.is_none_or(|at| at <= now)
-                        && &lift.decision_ref == entry.tag_id.event_id()
-                        && entry.tag_id.write_index() == 0)
-                })
+            matches!(
+                state.active_decision_at(entry.tag_id.event_id(), now),
+                Some("hard_deny" | "quarantine")
+            ) && action.is_none_or(|action| action == "quarantine_message")
         }) {
             return Ok(true);
         }

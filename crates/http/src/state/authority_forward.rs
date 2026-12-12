@@ -251,27 +251,34 @@ pub(super) fn refuse_bare_mls_commit(event: &arkret_wire::Event) -> ServiceResul
     Ok(())
 }
 
-/// Match every registered encrypted original to one ordered keeper source.
+/// The actual Account Device producer determines whether this original
+/// requires a keeper source. Producer proof validation remains independent.
+fn needs_content_source(event: &Event) -> ServiceResult<bool> {
+    use arkret_event_draft::EventContentEnvelopesExt as _;
+    Ok(!event
+        .event_content_envelopes()
+        .map_err(wire_refusal)?
+        .is_empty()
+        && event
+            .account_device_producer()
+            .map_err(wire_refusal)?
+            .is_some())
+}
+
 pub(super) fn require_content_backup_source_presence(
     events: &[&Event],
     sources: Option<&[arkret_models_collaboration::content_history::ContentBackupSource]>,
 ) -> ServiceResult<()> {
-    use arkret_event_draft::EventContentEnvelopesExt as _;
     let mut required = Vec::new();
     for event in events {
-        if !event
-            .event_content_envelopes()
-            .map_err(wire_refusal)?
-            .is_empty()
-        {
+        if needs_content_source(event)? {
             required.push(&event.event_id);
         }
     }
     let valid = match sources {
         None => required.is_empty(),
         Some(sources) => {
-            !sources.is_empty()
-                && sources.len() == required.len()
+            sources.len() == required.len()
                 && sources
                     .iter()
                     .zip(required)
@@ -1151,7 +1158,6 @@ pub(crate) async fn content_backup_sources(
     destination: &DidCoreId,
     events: &[&Event],
 ) -> ServiceResult<Option<Vec<arkret_models_collaboration::content_history::ContentBackupSource>>> {
-    use arkret_event_draft::EventContentEnvelopesExt as _;
     use ed25519_dalek::Signer as _;
     if events.is_empty() || events.len() > 2 {
         return Err(ServiceError::SchemaViolation(
@@ -1160,11 +1166,7 @@ pub(crate) async fn content_backup_sources(
     }
     let mut sources = Vec::new();
     for event in events {
-        if event
-            .event_content_envelopes()
-            .map_err(wire_refusal)?
-            .is_empty()
-        {
+        if !needs_content_source(event)? {
             continue;
         }
         let method = state

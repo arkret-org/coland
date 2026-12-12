@@ -582,6 +582,7 @@ async fn transition_recording(
         })
         .await?;
         require_ready_producer(conn, event, commit, &opening, &artifact.produced_by).await?;
+        Box::pin(require_deposit(conn, &start, &opening, commit)).await?;
     } else {
         if old.value.get("status") == Some(&json!("ready")) {
             return Err(conflict(
@@ -681,6 +682,7 @@ async fn transition_transcript(
         })
         .await?;
         require_ready_producer(conn, event, commit, &opening, &artifact.produced_by).await?;
+        Box::pin(require_deposit(conn, &start, &opening, commit)).await?;
         "ready"
     } else {
         if details.transcript_start_event_id.as_ref() != Some(&start.event_id)
@@ -1296,4 +1298,123 @@ pub(crate) async fn capture_blob_access(
         }
     }
     Ok(Some(true))
+}
+
+pub(crate) fn index_for(
+    start: &Event,
+    opening: &CallRecordingStartPayload,
+) -> PersistenceResult<Value> {
+    let ScopeRef::Sidecar { sidecar_id } = &start.scope_ref else {
+        return Err(conflict("private segment required"));
+    };
+    let key = opening
+        .capture_metadata
+        .key_ref
+        .as_ref()
+        .ok_or_else(|| conflict("missing original capture key source"))?;
+    let item:arkret_models_crypto::SecretStorageContentIndex=serde_json::from_value(json!({
+        "item_kind":"call_capture_segment_key","sidecar_id":sidecar_id,"call_id":opening.call_id,
+        "recording_id":opening.recording_id,"capture_kind":opening.capture_kind,"start_event_ref":start.event_id,
+        "call_group_state_ref":key.group_state_ref
+    })).map_err(PersistenceError::database)?;
+    item.validate().map_err(PersistenceError::wire_validation)?;
+    Ok(json!(item))
+}
+
+pub(crate) async fn require_pending(
+    conn: &mut AsyncPgConnection,
+    original: &StreamCommit,
+    opening: &CallRecordingStartPayload,
+) -> PersistenceResult<()> {
+    let stream = &original.stream_ref;
+    let call = &opening.call_id;
+    let segment = &opening.recording_id;
+    let kind = opening.capture_kind;
+    let state = axis(conn, stream, &selector(kind, false, call, segment))
+        .await?
+        .ok_or_else(|| conflict("segment unavailable"))?;
+    let result = axis(conn, stream, &selector(kind, true, call, segment))
+        .await?
+        .ok_or_else(|| conflict("capture result unavailable"))?;
+    if result.current_commit_id != original.commit_id.as_str()
+        || result.value["status"] != "pending"
+    {
+        return Err(conflict("capture result no longer pending"));
+    }
+    let (_, at) = stop_source(
+        conn,
+        &state,
+        call,
+        segment,
+        kind == RecordingCaptureKind::Transcript,
+        stream,
+    )
+    .await?;
+    let now = chrono::Utc::now();
+    if now < at || now.signed_duration_since(at) >= chrono::Duration::seconds(120) {
+        return Err(conflict("capture finalization window closed"));
+    }
+    Ok(())
+}
+
+async fn require_deposit(
+    conn: &mut AsyncPgConnection,
+    start: &Event,
+    opening: &CallRecordingStartPayload,
+    commit: &StreamCommit,
+) -> PersistenceResult<()> {
+    let ScopeRef::Sidecar { sidecar_id } = &start.scope_ref else {
+        return Ok(());
+    };
+    let CaptureProducer::ParticipantEndpoint {
+        endpoint: arkret_wire::EndpointId::AgentRuntime {
+            verification_method,
+        },
+        ..
+    } = &opening.capture_producer
+    else {
+        return Ok(());
+    };
+    let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+    let owner = crate::sidecar_access::controller_account_in_connection(conn, &project, sidecar_id)
+        .await?
+        .ok_or_else(|| conflict("private owner unavailable"))?;
+    let index = index_for(start, opening)?;
+    let rows=sql_query("SELECT jsonb_build_array(b.payload,i.writer_admission) AS payload FROM key_backup_identities i
+        JOIN key_backups b ON b.id=i.id WHERE i.actor_id=$1 AND i.deleted_at IS NULL
+          AND i.content_index=$2 ORDER BY i.admitted_at DESC FOR SHARE OF i,b")
+        .bind::<Text,_>(arkret_wire::ActorId::account(owner.clone()).to_string()).bind::<Jsonb,_>(json!([index]))
+        .load::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    for row in rows {
+        let (backup, admission): (
+            arkret_models_crypto::KeyBackup,
+            crate::key_backup_authority::BackupWriterAdmission,
+        ) = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        if backup.actor_id != arkret_wire::ActorId::account(owner.clone())
+            || backup.custodian_actor_id.is_some()
+            || admission.deposit_agent() != start.actor_id.as_account_id()
+            || json!(backup.contents) != json!([index])
+            || backup
+                .expires_at
+                .flatten()
+                .is_some_and(|t| t <= commit.committed_at)
+            || &backup.signature_proof.verification_method != verification_method
+        {
+            continue;
+        }
+        admission.verify_retained_envelope(&backup)?;
+        if crate::key_backup_authority::verify_current_backup_recipient(
+            conn,
+            &backup,
+            commit.committed_at,
+        )
+        .await
+        .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err(conflict(
+        "capture requires an accepted deposit for the current owner recipient",
+    ))
 }

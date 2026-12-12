@@ -115,6 +115,7 @@ pub(crate) fn content_root_index(
         .iter()
         .filter(|item| {
             item.item_kind == arkret_models_crypto::SecretStorageItemKind::ContentEpochRoot
+                || item.capture_segment.is_some()
         })
         .cloned()
         .collect()
@@ -123,6 +124,7 @@ pub(crate) fn content_root_index(
 /// First publication of a personal epoch root is an exact native write.
 async fn require_personal_root_writer(
     conn: &mut diesel_async::AsyncPgConnection,
+    admission: &crate::key_backup_authority::BackupWriterAdmission,
     backup: &arkret_models_crypto::KeyBackup,
 ) -> PersistenceResult<()> {
     let denied =
@@ -171,7 +173,10 @@ async fn require_personal_root_writer(
         if &crate::agent_root_backup::sidecar_context(conn, sidecar_id).await? != context {
             return Err(denied());
         }
-        if subject == &owner {
+        if subject != &owner {
+            return Err(denied());
+        }
+        if admission.deposit_agent().is_none() {
             let cut = crate::sidecar_authority_cut::locked_in_connection(
                 conn, realm_id, sidecar_id, &owner,
             )
@@ -199,7 +204,7 @@ async fn require_personal_root_writer(
                 conn,
                 realm_id,
                 sidecar_id,
-                subject,
+                admission.deposit_agent().ok_or_else(denied)?,
                 &backup.signature_proof.verification_method,
                 Some(key),
             )
@@ -288,7 +293,7 @@ pub(crate) async fn put_key_backup_in_connection(
             )),
         };
     }
-    require_personal_root_writer(conn, &typed).await?;
+    require_personal_root_writer(conn, admission, &typed).await?;
     let predecessor = sql_query(format!("SELECT {IDENTITY_COLUMNS} FROM key_backup_identities WHERE actor_id=$1 AND series_id=$2 ORDER BY series_sequence DESC LIMIT 1 FOR SHARE"))
         .bind::<Text,_>(&actor).bind::<Text,_>(typed.series_id.as_str())
         .get_result::<BackupIdentityRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;

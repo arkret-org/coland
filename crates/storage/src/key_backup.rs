@@ -232,6 +232,19 @@ pub trait KeyBackupStore: Send + Sync {
         ))
     }
 
+    async fn prepare_sidecar_capture(
+        &self,
+        _input: &crate::AccountContentDeliveryInput,
+        _query: &arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery,
+    ) -> PersistenceResult<(
+        arkret_models_crypto::realm_actor_content_backup::SidecarCaptureSeriesContextResponseBody,
+        Box<dyn crate::AccountContentDeliveryGuard>,
+    )> {
+        Err(crate::PersistenceError::Conflict(
+            "capability_denied: capture preparation unavailable".into(),
+        ))
+    }
+
     async fn put_agent_root_backup(
         &self,
         _writer: AgentRootBackupWriter<'_>,

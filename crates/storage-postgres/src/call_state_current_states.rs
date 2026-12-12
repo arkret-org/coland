@@ -7,7 +7,7 @@ use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 
-mod capture;
+pub(crate) mod capture;
 pub(crate) use capture::capture_blob_access;
 mod deadline;
 pub(crate) mod private;

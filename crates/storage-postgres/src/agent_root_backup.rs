@@ -19,7 +19,10 @@ use diesel::sql_types::Text;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 
 mod controller;
+mod segment;
+use arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery;
 pub(crate) use controller::put_controller;
+pub(crate) use segment::prepare_capture;
 
 use crate::account_content_delivery::DeliveryGuard;
 use crate::{AsyncPgConnection, PgPool, PgTransactionError};
@@ -30,6 +33,7 @@ fn denied() -> PersistenceError {
 
 struct WriterCut {
     series_id: arkret_wire::BackupSeriesId,
+    private: bool,
     custody_ref: arkret_wire::EventId,
     policy_ref: arkret_models_crypto::RecoveryPolicyRef,
     recipient: arkret_models_crypto::RecoveryKeyAgreementEntry,
@@ -40,10 +44,43 @@ struct WriterCut {
     valid_until: DateTime<Utc>,
 }
 
+pub(crate) fn active_recipient(
+    policy: &RecoveryPolicy,
+    now: DateTime<Utc>,
+) -> Option<&arkret_models_crypto::RecoveryKeyEntry> {
+    if policy.validate_shape().is_err()
+        || policy.issued_at > now
+        || policy.not_before.is_some_and(|t| t > now)
+        || policy.expires_at.is_some_and(|t| t <= now)
+    {
+        return None;
+    }
+    policy
+        .methods
+        .iter()
+        .filter_map(|method| match method {
+            RecoveryMethod::RecoveryUnlock { keys } => Some(keys),
+            _ => None,
+        })
+        .flatten()
+        .find(|key| {
+            key.backup_hpke.not_before <= now
+                && key.backup_hpke.expires_at > now
+                && key.backup_hpke.revoked_at.is_none_or(|t| t > now)
+                && key.backup_hpke.hpke_suites.contains(
+                    &arkret_models_crypto::RecoveryBackupHpkeSuite::X25519AeadChacha20Poly1305V1,
+                )
+                && key.not_before <= now
+                && key.expires_at > now
+                && key.revoked_at.is_none_or(|at| now < at)
+        })
+}
+
 async fn current(
     conn: &mut AsyncPgConnection,
     input: &AccountContentDeliveryInput,
     sidecar: Option<&SidecarId>,
+    capture: Option<&SidecarCapturePrepareQuery>,
 ) -> PersistenceResult<WriterCut> {
     let now = Utc::now();
     let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
@@ -81,15 +118,16 @@ async fn current(
             .await?
             .as_ref()
             != Some(owner)
-            || !crate::sidecar_access::can_reply_in_connection(
-                conn,
-                project,
-                sidecar,
-                &account,
-                &endpoint.verification_method,
-                Some(&endpoint.authorization_ref.event_id),
-            )
-            .await?
+            || (capture.is_none()
+                && !crate::sidecar_access::can_reply_in_connection(
+                    conn,
+                    project,
+                    sidecar,
+                    &account,
+                    &endpoint.verification_method,
+                    Some(&endpoint.authorization_ref.event_id),
+                )
+                .await?)
             || crate::sidecar_authority_cut::controller_floor_in_connection(
                 conn, project, sidecar, &custodian,
             )
@@ -142,10 +180,40 @@ async fn current(
         if !permits(ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1) {
             return Err(denied());
         }
-        require_current_reply(
-            conn, project, sidecar, &account, owner, actions, details, ceilings, now,
-        )
-        .await?;
+        if let Some(query) = capture {
+            if query.sidecar_id != *sidecar {
+                return Err(denied());
+            }
+            let action = Box::pin(segment::require_source(
+                conn, input, project, owner, query, None,
+            ))
+            .await?;
+            let target = arkret_wire::WireResourceSelector::realm(project.clone());
+            let facts = coland_storage::OperationFacts {
+                object_kind: Some("call".into()),
+                ..Default::default()
+            };
+            let operation = coland_storage::AuthorizationOperation {
+                actor: &actor,
+                target: &target,
+                facts: &facts,
+                at: now,
+                actions: &[action],
+            };
+            for scope in ceilings {
+                crate::agent_management_admission::require_key_scope_content_ceiling(
+                    scope, &operation,
+                )?;
+            }
+            crate::agent_management_admission::require_session_content_ceiling(
+                actions, details, &operation,
+            )?;
+        } else {
+            require_current_reply(
+                conn, project, sidecar, &account, owner, actions, details, ceilings, now,
+            )
+            .await?;
+        }
     } else {
         let service = &owner.station_id;
         for ceiling in ceilings {
@@ -208,19 +276,27 @@ async fn current(
     {
         return Err(denied());
     }
-    let pointer = crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(
-        conn, &account,
-    )
-    .await?
-    .ok_or_else(denied)?;
-    if pointer.control_realm_id != endpoint.pcr_realm_id {
-        return Err(denied());
-    }
-    let series_id = pointer
-        .secret_storage
-        .series_id()
-        .cloned()
+    let series_id = if let Some(sidecar) = sidecar {
+        let row=sql_query("SELECT to_jsonb(deposit_series_id) AS payload FROM sidecar_current_states WHERE sidecar_id=$1 AND controller_account_id=$2 FOR SHARE")
+            .bind::<Text,_>(sidecar.as_str()).bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(owner))
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        serde_json::from_value(row.payload).map_err(PersistenceError::database)?
+    } else {
+        let pointer = crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(
+            conn, &account,
+        )
+        .await?
         .ok_or_else(denied)?;
+        if pointer.control_realm_id != endpoint.pcr_realm_id {
+            return Err(denied());
+        }
+        let series_id = pointer
+            .secret_storage
+            .series_id()
+            .cloned()
+            .ok_or_else(denied)?;
+        series_id
+    };
     let row = crate::pcr_recovery_policy_unit::current_policy(conn, owner)
         .await
         .map_err(PgTransactionError::into_persistence)?
@@ -231,20 +307,7 @@ async fn current(
         policy_id: policy.policy_id.clone(),
         policy_revision: policy.policy_revision,
     };
-    let recipient = policy
-        .methods
-        .iter()
-        .filter_map(|method| match method {
-            RecoveryMethod::RecoveryUnlock { keys } => Some(keys),
-            _ => None,
-        })
-        .flatten()
-        .find(|key| {
-            key.not_before <= now
-                && key.expires_at > now
-                && key.revoked_at.is_none_or(|at| now < at)
-        })
-        .ok_or_else(denied)?;
+    let recipient = active_recipient(&policy, now).ok_or_else(denied)?;
     let mut valid_until = expires
         .min(recipient.expires_at)
         .min(recipient.backup_hpke.expires_at);
@@ -268,8 +331,17 @@ async fn current(
     )
     .map_err(|_| denied())?
     .raw_public_key;
-    crate::key_backup::lock_backup_series_in_connection(conn, &actor).await?;
+    crate::key_backup::lock_backup_series_in_connection(
+        conn,
+        if sidecar.is_some() {
+            &custodian
+        } else {
+            &actor
+        },
+    )
+    .await?;
     Ok(WriterCut {
+        private: sidecar.is_some(),
         series_id,
         custody_ref: reference.event_id,
         policy_ref,
@@ -347,16 +419,17 @@ pub(crate) async fn sidecar_context(
     })
 }
 
-async fn current_prepare(
+async fn next_sequence(
     conn: &mut AsyncPgConnection,
-    input: &AccountContentDeliveryInput,
-    sidecar: &SidecarId,
-) -> PersistenceResult<(SidecarBackupSeriesContextResponseBody, DateTime<Utc>)> {
-    let cut = current(conn, input, Some(sidecar)).await?;
-    let root_context = sidecar_context(conn, sidecar).await?;
+    cut: &WriterCut,
+) -> PersistenceResult<(
+    u64,
+    Option<arkret_wire::BackupId>,
+    Option<arkret_wire::Hash>,
+)> {
     let predecessor = sql_query("SELECT jsonb_build_array('ak:backup:' || id::text, signing_payload_digest, series_sequence, deleted_at IS NULL) AS payload
         FROM key_backup_identities WHERE actor_id=$1 AND series_id=$2 ORDER BY series_sequence DESC LIMIT 1 FOR SHARE")
-        .bind::<Text,_>(cut.actor.to_string()).bind::<Text,_>(cut.series_id.as_str())
+        .bind::<Text,_>(cut.custodian.to_string()).bind::<Text,_>(cut.series_id.as_str())
         .get_result::<crate::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
     let (series_sequence, supersedes_id, supersedes_digest) = match predecessor {
         None => (0, None, None),
@@ -377,6 +450,68 @@ async fn current_prepare(
             )
         }
     };
+    Ok((series_sequence, supersedes_id, supersedes_digest))
+}
+
+async fn covered_root(
+    conn: &mut AsyncPgConnection,
+    cut: &WriterCut,
+    context: &ContentRootContext,
+) -> PersistenceResult<Option<arkret_models_crypto::SidecarCurrentEpochCoveredBackup>> {
+    let rows = sql_query(
+        "SELECT jsonb_build_array(b.payload,i.writer_admission) AS payload
+        FROM key_backup_identities i JOIN key_backups b ON b.id=i.id AND b.actor_id=i.actor_id
+        WHERE i.actor_id=$1 AND i.deleted_at IS NULL AND i.content_index @> $2
+          AND b.payload#>>'{encryption,recipient_key_ref}'=$3
+        ORDER BY i.admitted_at DESC FOR SHARE OF i,b",
+    )
+    .bind::<Text, _>(cut.custodian.to_string())
+    .bind::<diesel::sql_types::Jsonb, _>(
+        serde_json::json!([{"item_kind":"content_epoch_root","root_context":context}]),
+    )
+    .bind::<Text, _>(cut.recipient.key_agreement_ref.as_str())
+    .load::<crate::JsonPayloadRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    for row in rows {
+        let (backup, admission): (
+            KeyBackup,
+            crate::key_backup_authority::BackupWriterAdmission,
+        ) = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        let [item] = backup.contents.as_slice() else {
+            continue;
+        };
+        if backup.actor_id != cut.custodian
+            || backup.custodian_actor_id.is_some()
+            || item.root_context.as_ref() != Some(context)
+            || backup.recovery_policy_ref.as_ref() != Some(&cut.policy_ref)
+            || backup.expires_at.flatten().is_some_and(|t| t <= Utc::now())
+        {
+            continue;
+        }
+        admission.verify_retained_envelope(&backup)?;
+        crate::key_backup_authority::verify_current_backup_recipient(conn, &backup, Utc::now())
+            .await
+            .map_err(PgTransactionError::into_persistence)?;
+        return Ok(Some(
+            arkret_models_crypto::SidecarCurrentEpochCoveredBackup {
+                backup_id: backup.backup_id,
+                root_ref: item.root_ref.clone().ok_or_else(denied)?,
+            },
+        ));
+    }
+    Ok(None)
+}
+
+async fn current_prepare(
+    conn: &mut AsyncPgConnection,
+    input: &AccountContentDeliveryInput,
+    sidecar: &SidecarId,
+) -> PersistenceResult<(SidecarBackupSeriesContextResponseBody, DateTime<Utc>)> {
+    let cut = current(conn, input, Some(sidecar), None).await?;
+    let root_context = sidecar_context(conn, sidecar).await?;
+    let (series_sequence, supersedes_id, supersedes_digest) = next_sequence(conn, &cut).await?;
+    let current_epoch_covered_backup = covered_root(conn, &cut, &root_context).await?;
     let prepare = SidecarBackupSeriesContextResponseBody {
         sidecar_id: sidecar.clone(),
         root_context,
@@ -386,7 +521,7 @@ async fn current_prepare(
         supersedes_digest,
         recovery_policy_ref: cut.policy_ref,
         backup_hpke: cut.recipient,
-        current_epoch_covered_backup: None,
+        current_epoch_covered_backup,
     };
     prepare.validate().map_err(PersistenceError::database)?;
     Ok((prepare, cut.valid_until))
@@ -566,28 +701,59 @@ pub(crate) async fn put(
         .validate()
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
     let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
-    let first = backup
-        .contents
-        .first()
-        .and_then(|item| item.root_context.as_ref())
-        .ok_or_else(denied)?;
-    let sidecar = match &first.effective_scope {
-        ScopeRef::Sidecar { sidecar_id, .. } if backup.contents.len() == 1 => Some(sidecar_id),
-        ScopeRef::Realm { realm_id } if realm_id == &endpoint.pcr_realm_id => None,
-        _ => return Err(denied()),
-    };
-    let cut = current(held.connection(), input, sidecar).await?;
-    if let Some(id) = sidecar {
-        let item = &backup.contents[0];
-        if item.item_kind != SecretStorageItemKind::ContentEpochRoot
-            || item.root_ref.is_none()
-            || *first != sidecar_context(held.connection(), id).await?
-        {
-            return Err(denied());
-        }
+    let cut = if let [item] = backup.contents.as_slice()
+        && item.capture_segment.is_some()
+    {
+        let coords = item.capture_segment.as_ref().ok_or_else(denied)?;
+        let query = SidecarCapturePrepareQuery {
+            sidecar_id: coords.sidecar_id.clone(),
+            start_event_ref: coords.start_event_ref.clone(),
+        };
+        let cut = Box::pin(current(
+            held.connection(),
+            input,
+            Some(&query.sidecar_id),
+            Some(&query),
+        ))
+        .await?;
+        let project =
+            crate::sidecar_authority_cut::source_project(held.connection(), &query.sidecar_id)
+                .await?;
+        Box::pin(segment::require_source(
+            held.connection(),
+            input,
+            &project,
+            cut.custodian.as_account_id().ok_or_else(denied)?,
+            &query,
+            Some(item),
+        ))
+        .await?;
+        cut
     } else {
-        validate_pcr_roots(held.connection(), backup, &endpoint.pcr_realm_id).await?;
-    }
+        let first = backup
+            .contents
+            .first()
+            .and_then(|item| item.root_context.as_ref())
+            .ok_or_else(denied)?;
+        let sidecar = match &first.effective_scope {
+            ScopeRef::Sidecar { sidecar_id, .. } if backup.contents.len() == 1 => Some(sidecar_id),
+            ScopeRef::Realm { realm_id } if realm_id == &endpoint.pcr_realm_id => None,
+            _ => return Err(denied()),
+        };
+        let cut = current(held.connection(), input, sidecar, None).await?;
+        if let Some(id) = sidecar {
+            let item = &backup.contents[0];
+            if item.item_kind != SecretStorageItemKind::ContentEpochRoot
+                || item.root_ref.is_none()
+                || *first != sidecar_context(held.connection(), id).await?
+            {
+                return Err(denied());
+            }
+        } else {
+            validate_pcr_roots(held.connection(), backup, &endpoint.pcr_realm_id).await?;
+        }
+        cut
+    };
     let now = Utc::now();
     if token.is_empty()
         || token.len() > 128
@@ -595,9 +761,15 @@ pub(crate) async fn put(
         || backup.created_at > now
         || now >= cut.valid_until
         || backup.expires_at.flatten().is_some_and(|at| at <= now)
-        || backup.actor_id != cut.actor
-        || backup.custodian_actor_id.as_ref() != Some(&cut.custodian)
-        || backup.custody_authorization_ref.as_ref() != Some(&cut.custody_ref)
+        || if cut.private {
+            backup.actor_id != cut.custodian
+                || backup.custodian_actor_id.is_some()
+                || backup.custody_authorization_ref.is_some()
+        } else {
+            backup.actor_id != cut.actor
+                || backup.custodian_actor_id.as_ref() != Some(&cut.custodian)
+                || backup.custody_authorization_ref.as_ref() != Some(&cut.custody_ref)
+        }
         || backup.series_id != cut.series_id
         || backup.recovery_policy_ref.as_ref() != Some(&cut.policy_ref)
         || backup.encryption.recipient_method != KeyBackupRecipientMethod::RecoveryPublicKey

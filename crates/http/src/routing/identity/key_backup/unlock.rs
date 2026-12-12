@@ -477,7 +477,13 @@ pub(super) async fn issue_key_backup_unlock_challenge(
     challenge
         .validate_for_request(&challenge.request_body(), &challenge.backup_id)
         .map_err(|error| AppError::internal(error.to_string()))?;
-    if challenge.content_history.is_some() {
+    if challenge.content_history.is_some()
+        || (typed
+            .signature_proof
+            .agent_authorization_event_ref
+            .is_some()
+            && typed.custodian_actor_id.is_none())
+    {
         let reader = crate::routing::events::pcr_history::current_reader(state, &session).await?;
         let stored = state
             .key_backups()

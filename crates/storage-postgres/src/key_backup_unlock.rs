@@ -172,8 +172,8 @@ impl crate::key_backup::PgKeyBackupStore {
                 }
                 coland_storage::KeyBackupUnlockBasis::RecoverySession => false,
                 coland_storage::KeyBackupUnlockBasis::CurrentHumanPcrHistory { reader, proof } => {
-                    let history = proof.content_history.as_ref().ok_or_else(|| rejected("PCR history selection missing"))?;
-                    let (accepted, expires) = crate::key_backup_history::qualify(conn, reader, history, &proof.backup_id).await?;
+                    let history = proof.content_history.as_ref();
+                    let (accepted, expires) = crate::key_backup_history::qualify_request(conn, reader, history, &proof.backup_id).await?;
                     history_expires = Some(expires);
                     if serde_json::to_value(&accepted).map_err(PersistenceError::database)? != backup
                         || crate::key_backup_history::proof_digest(proof)? != request_digest {

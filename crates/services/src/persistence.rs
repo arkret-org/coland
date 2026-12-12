@@ -1260,6 +1260,20 @@ impl PersistenceHandle {
             .await
     }
 
+    pub async fn prepare_sidecar_capture(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        query: &arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery,
+    ) -> PersistenceResult<(
+        arkret_models_crypto::realm_actor_content_backup::SidecarCaptureSeriesContextResponseBody,
+        Box<dyn coland_storage::AccountContentDeliveryGuard>,
+    )> {
+        self.persistence
+            .key_backups()
+            .prepare_sidecar_capture(input, query)
+            .await
+    }
+
     pub async fn put_agent_root_backup(
         &self,
         writer: coland_storage::AgentRootBackupWriter<'_>,

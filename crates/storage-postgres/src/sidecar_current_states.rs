@@ -330,8 +330,8 @@ pub(crate) async fn commit_in_connection(
     });
     sql_query(
         "INSERT INTO sidecar_current_states \
-         (source_realm_id,sidecar_id,controller_account_id,create_event_id,current_commit_id,current_stream_position,source_stream_ref,value,updated_at) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+         (source_realm_id,sidecar_id,controller_account_id,create_event_id,current_commit_id,current_stream_position,source_stream_ref,value,updated_at,deposit_series_id) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind::<Text, _>(source.as_str())
     .bind::<Text, _>(id.as_str())
@@ -342,6 +342,7 @@ pub(crate) async fn commit_in_connection(
     .bind::<Jsonb, _>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
     .bind::<Jsonb, _>(value)
     .bind::<Timestamptz, _>(commit.committed_at)
+    .bind::<Text,_>(format!("ak:backup_series:{}",uuid::Uuid::now_v7()))
     .execute(conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -782,6 +783,12 @@ pub(crate) async fn control(
         _ => return Err(denied("unsupported private control operation").into()),
     }
     append(conn, event, position).await?;
+    if event.kind == EventKind::MessageCreate {
+        Box::pin(crate::content_dependencies::commit_private(
+            conn, event, position, owner,
+        ))
+        .await?;
+    }
     // Capture validation reads the immutable signer fact written by append.
     // Both operations share this transaction and roll back on admission failure.
     if matches!(

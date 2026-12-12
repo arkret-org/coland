@@ -128,7 +128,8 @@ impl Fixture {
                 root_ref: None,
 
                 item_kind: crypto::SecretStorageItemKind::RecoveryKeyShare,
-                secret_id: "share".into(),
+                secret_id: Some("share".into()),
+                capture_segment: None,
             }],
             ciphertext: wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 24]))
                 .unwrap(),

@@ -248,7 +248,9 @@ pub(super) async fn put_key_backup(
         let input;
         let controller_device;
         let writer = if session.agent_session().is_some() {
-            if backup.actor_id != account_actor {
+            // The Agent signs a private deposit for its controller. The locked
+            // writer cut binds both accounts and the exact Sidecar series.
+            if backup.custodian_actor_id.is_some() && backup.actor_id != account_actor {
                 return Err(AppError::capability_denied("Agent backup subject differs"));
             }
             input = super::sidecar::writer(state, &session).await?;
@@ -602,7 +604,19 @@ pub(super) async fn unlock_key_backup(
         tracing::warn!(actor=%session.actor, device=%session.require_human_device_id(), %backup_id, %request_digest, %error, "key backup unlock proof rejected");
         return Err(error);
     }
-    let history_reader = if body.proof.content_history.is_some() {
+    let deposit = backup
+        .pointer("/signature_proof/agent_authorization_event_ref")
+        .is_some()
+        && backup.get("custodian_actor_id").is_none();
+    if deposit
+        && !matches!(
+            body.proof.authority,
+            arkret_models_crypto::KeyBackupUnlockAuthority::CurrentDevice { .. }
+        )
+    {
+        return Err(AppError::not_found("key backup not found"));
+    }
+    let history_reader = if body.proof.content_history.is_some() || deposit {
         Some(crate::routing::events::pcr_history::current_reader(state, &session).await?)
     } else {
         None
@@ -662,7 +676,19 @@ pub(super) async fn unlock_key_backup(
             .await
             .map_err(|_| AppError::not_found("key backup history source unavailable"))?;
         return coland_http::result::guarded_json_ok(
-            arkret_models_integration::KeysBackupsUnlockResponseBody::Account(value),
+            if deposit {
+                arkret_models_integration::KeysBackupsUnlockResponseBody::Sidecar(
+                    arkret_models_integration::SidecarDepositBackupUnlockResponseBody {
+                        backup: value,
+                        deposit_signer_key: guard
+                            .deposit_signer_key()
+                            .ok_or_else(|| AppError::not_found("deposit source unavailable"))?
+                            .clone(),
+                    },
+                )
+            } else {
+                arkret_models_integration::KeysBackupsUnlockResponseBody::Account(value)
+            },
             Some(guard),
         );
     }

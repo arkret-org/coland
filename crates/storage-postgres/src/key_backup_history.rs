@@ -141,11 +141,14 @@ pub(crate) async fn qualify(
     history: &ContentHistoryBackupAccess,
     backup_id: &arkret_wire::BackupId,
 ) -> PersistenceResult<(KeyBackup, chrono::DateTime<chrono::Utc>)> {
-    let realm = history
-        .source
-        .stream_ref
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let realm = match &history.source.stream_ref {
+        StreamRef::Realm { realm_id } => realm_id.clone(),
+        StreamRef::Sidecar { sidecar_id } => {
+            crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
+        }
+        _ => return Err(denied("unsupported stream")),
+    };
+    let realm = &realm;
     if !matches!(
         &history.source.stream_ref,
         StreamRef::Realm { .. } | StreamRef::Sidecar { .. }
@@ -155,7 +158,9 @@ pub(crate) async fn qualify(
     }
     let (owned_realm, mut expires) = current_reader(conn, reader).await?;
     let actor = ActorId::account(reader.account_id.clone());
-    let agent_custody = if realm == &owned_realm {
+    let agent_custody = if realm == &owned_realm
+        || matches!(&history.source.stream_ref, StreamRef::Sidecar { .. })
+    {
         None
     } else {
         if !matches!(history.source.stream_ref, StreamRef::Realm { .. }) {
@@ -377,7 +382,6 @@ pub(crate) async fn verify_proof(
         || challenge.subject_actor_id != proof.subject_actor_id
         || challenge.custody_authorization_ref != proof.custody_authorization_ref
         || challenge.content_history != proof.content_history
-        || proof.content_history.is_none()
         || proof.subject_actor_id.as_ref()
             != backup.custodian_actor_id.as_ref().map(|_| &backup.actor_id)
         || proof.custody_authorization_ref != backup.custody_authorization_ref
@@ -434,13 +438,108 @@ pub(crate) fn proof_digest(proof: &KeyBackupUnlockProof) -> PersistenceResult<St
     .map_err(PersistenceError::database)
 }
 
+/// Direct lookup is restricted to one signed private item for this controller.
+/// PCR root reads still require an explicit protection selection.
+pub(crate) async fn qualify_request(
+    conn: &mut AsyncPgConnection,
+    reader: &HumanPcrHistoryReader,
+    history: Option<&ContentHistoryBackupAccess>,
+    id: &arkret_wire::BackupId,
+) -> PersistenceResult<(KeyBackup, chrono::DateTime<chrono::Utc>)> {
+    if let Some(history) = history {
+        return qualify(conn, reader, history, id).await;
+    }
+    let (_, until) = current_reader(conn, reader).await?;
+    let actor = ActorId::account(reader.account_id.clone());
+    crate::key_backup::lock_backup_series_in_connection(conn, &actor).await?;
+    let backup = crate::content_root_packages::read_retained_envelope(conn, id).await?;
+    if backup.actor_id != actor
+        || backup.custodian_actor_id.is_some()
+        || backup
+            .signature_proof
+            .agent_authorization_event_ref
+            .is_none()
+    {
+        return Err(denied("private deposit owner"));
+    }
+    let [item] = backup.contents.as_slice() else {
+        return Err(denied("single private deposit required"));
+    };
+    let sidecar = if let Some(segment) = &item.capture_segment {
+        &segment.sidecar_id
+    } else {
+        item.root_context
+            .as_ref()
+            .and_then(|v| v.effective_scope.sidecar_id())
+            .ok_or_else(|| denied("private chat root required"))?
+    };
+    let project = crate::sidecar_authority_cut::source_project(conn, sidecar).await?;
+    let floor = crate::sidecar_authority_cut::controller_floor_in_connection(
+        conn, &project, sidecar, &actor,
+    )
+    .await?
+    .ok_or_else(|| denied("private history unavailable"))?;
+    if let Some(segment) = &item.capture_segment {
+        let scope = arkret_wire::ScopeRef::Sidecar {
+            sidecar_id: sidecar.clone(),
+        };
+        let original = crate::committed_disclosure::accepted_full_event_in_connection(
+            conn,
+            &segment.start_event_ref,
+        )
+        .await?
+        .ok_or_else(|| denied("capture start unavailable"))?;
+        if original.commit.stream_position < floor.oldest_position
+            || original.event.scope_ref != scope
+            || original.event.kind != arkret_wire::EventKind::CallRecordingStart
+        {
+            return Err(denied("capture scope differs"));
+        }
+        let start = serde_json::from_value(serde_json::json!(original.event.payload))
+            .map_err(PersistenceError::database)?;
+        if crate::call_state_current_states::capture::index_for(&original.event, &start)?
+            != serde_json::json!(item)
+        {
+            return Err(denied("segment does not match start"));
+        }
+        let row=sql_query("SELECT value#>'{details,artifact,blob_ref}' AS payload FROM call_component_current_states
+            WHERE source_stream_ref=$1 AND call_id=$2 AND selector->>'recording_id'=$3 AND value->>'status'='ready'")
+            .bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(original.commit.stream_ref)).bind::<Text,_>(segment.call_id.as_str())
+            .bind::<Text,_>(segment.recording_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||denied("ready artifact unavailable"))?;
+        let reference = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        let endpoint = arkret_wire::EndpointId::Device {
+            device_id: reader.device_id.clone(),
+        };
+        if Box::pin(crate::call_state_current_states::capture_blob_access(
+            conn, &scope, &actor, &endpoint, &reference,
+        ))
+        .await?
+            != Some(true)
+        {
+            return Err(denied("capture read unavailable"));
+        }
+    }
+    let expires = recipient(conn, &backup)
+        .await?
+        .min(until)
+        .min(backup.expires_at.flatten().unwrap_or(until));
+    if expires <= chrono::Utc::now() {
+        return Err(denied("private deposit expired"));
+    }
+    Ok((backup, expires))
+}
+
 struct HistoryDelivery {
+    signer: Option<arkret_models_integration::DepositSignerKey>,
     held: Box<DeliveryGuard>,
     checked_at: chrono::DateTime<chrono::Utc>,
     expires: chrono::DateTime<chrono::Utc>,
 }
 #[async_trait::async_trait]
 impl AccountContentDeliveryGuard for HistoryDelivery {
+    fn deposit_signer_key(&self) -> Option<&arkret_models_integration::DepositSignerKey> {
+        self.signer.as_ref()
+    }
     fn permits_handoff(&self) -> bool {
         let now = chrono::Utc::now();
         self.checked_at <= now && now < self.expires
@@ -467,10 +566,7 @@ pub(crate) async fn issue(
     {
         return Err(denied("challenge caller"));
     }
-    let history = challenge
-        .content_history
-        .as_ref()
-        .ok_or_else(|| denied("selection missing"))?;
+    let history = challenge.content_history.as_ref();
     let mut held = DeliveryGuard::begin(pool).await?;
     current_reader(held.connection(), reader).await?;
     // Check a durable request identity before interpreting a changed selection.
@@ -489,7 +585,8 @@ pub(crate) async fn issue(
             ));
         }
     }
-    let (backup, _) = qualify(held.connection(), reader, history, &challenge.backup_id).await?;
+    let (backup, _) =
+        qualify_request(held.connection(), reader, history, &challenge.backup_id).await?;
     if challenge.subject_actor_id.as_ref()
         != backup.custodian_actor_id.as_ref().map(|_| &backup.actor_id)
         || challenge.custody_authorization_ref != backup.custody_authorization_ref
@@ -516,11 +613,9 @@ pub(crate) async fn delivery(
     holder: &str,
 ) -> PersistenceResult<(KeyBackup, Box<dyn AccountContentDeliveryGuard>)> {
     let mut held = DeliveryGuard::begin(pool).await?;
-    let history = proof
-        .content_history
-        .as_ref()
-        .ok_or_else(|| denied("selection missing"))?;
-    let (backup, expires) = qualify(held.connection(), reader, history, &proof.backup_id).await?;
+    let history = proof.content_history.as_ref();
+    let (backup, expires) =
+        qualify_request(held.connection(), reader, history, &proof.backup_id).await?;
     verify_proof(held.connection(), reader, proof, &backup).await?;
     let KeyBackupUnlockAuthority::CurrentDevice { challenge_id, .. } = &proof.authority else {
         return Err(denied("Device PoP"));
@@ -532,10 +627,25 @@ pub(crate) async fn delivery(
     if delivered.is_none() {
         return Err(denied("has no durable exact consumption"));
     }
+    let signer = if backup
+        .signature_proof
+        .agent_authorization_event_ref
+        .is_some()
+        && backup.custodian_actor_id.is_none()
+    {
+        let source=sql_query("SELECT writer_admission AS payload FROM key_backup_identities WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
+            .bind::<diesel::sql_types::Uuid,_>(crate::ids::typed_uuid_part_expect_internal(backup.backup_id.as_str())).get_result::<JsonPayloadRow>(held.connection()).await.map_err(PersistenceError::database)?;
+        let admission: crate::key_backup_authority::BackupWriterAdmission =
+            serde_json::from_value(source.payload).map_err(PersistenceError::database)?;
+        Some(admission.deposit_signer(&backup)?)
+    } else {
+        None
+    };
     held.probe().await?;
     Ok((
         backup,
         Box::new(HistoryDelivery {
+            signer,
             held,
             checked_at: chrono::Utc::now(),
             expires,

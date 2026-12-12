@@ -50,7 +50,7 @@ impl BackupWriterAdmission {
             envelope_digest: arkret_canonical::canonical_sha256(backup)
                 .map_err(PersistenceError::database)?,
             signer_actor: actor.clone(),
-            subject: None,
+            subject: (backup.actor_id != *actor).then(|| backup.actor_id.clone()),
             signer_device: None,
             agent_method: Some(endpoint.verification_method.clone()),
             custodian: backup.custodian_actor_id.clone(),
@@ -66,6 +66,14 @@ impl BackupWriterAdmission {
         };
         admission.verify_retained_envelope(backup)?;
         Ok(admission)
+    }
+
+    pub(crate) fn deposit_agent(&self) -> Option<&arkret_wire::AccountId> {
+        if self.subject.is_some() && self.agent_method.is_some() && self.custodian.is_none() {
+            self.signer_actor.as_account_id()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn bind_controller_subject(
@@ -90,9 +98,30 @@ impl BackupWriterAdmission {
         self.envelope_digest == digest
     }
 
-    pub(crate) fn agent_custodian(&self) -> Option<&arkret_wire::ActorId> {
-        self.agent_method.as_ref()?;
-        self.custodian.as_ref()
+    pub(crate) fn deposit_signer(
+        &self,
+        backup: &KeyBackup,
+    ) -> crate::PersistenceResult<arkret_models_integration::DepositSignerKey> {
+        let missing =
+            || PersistenceError::Conflict("private deposit original signer unavailable".into());
+        self.verify_retained_envelope(backup)?;
+        let bytes = arkret_canonical::multibase::decode_ed25519_multibase(
+            self.public_key_did
+                .strip_prefix("did:key:")
+                .ok_or_else(missing)?,
+        )
+        .map_err(|_| missing())?;
+        Ok(arkret_models_integration::DepositSignerKey {
+            backup_id: backup.backup_id.clone(),
+            agent_account_id: self.deposit_agent().ok_or_else(missing)?.clone(),
+            agent_authorization_event_ref: self.authorization_event_ref.clone(),
+            agent_authorization_commit_id: self.source_head.clone(),
+            verification_method: self.agent_method.clone().ok_or_else(missing)?,
+            public_key_base64url: arkret_wire::Base64UrlString::new(
+                arkret_canonical::base64url_encode(bytes),
+            )
+            .map_err(|_| missing())?,
+        })
     }
 
     pub(crate) fn profile_custody(&self) -> Option<(&arkret_wire::ActorId, &arkret_wire::EventId)> {
@@ -125,6 +154,11 @@ impl BackupWriterAdmission {
         {
             return Err(invalid());
         }
+        if let Some(agent) = self.deposit_agent() {
+            backup
+                .validate_deposit_author(agent)
+                .map_err(|_| invalid())?;
+        }
         let proof = &backup.signature_proof;
         match (&self.signer_device, &self.agent_method, self.generation) {
             (Some(device), None, Some(_))
@@ -133,7 +167,7 @@ impl BackupWriterAdmission {
                         == Some(&self.authorization_event_ref)
                     && proof.agent_authorization_event_ref.is_none() => {}
             (None, Some(method), None)
-                if self.custodian.is_some()
+                if (self.custodian.is_some() || self.deposit_agent().is_some())
                     && self.custodian == backup.custodian_actor_id
                     && &proof.verification_method == method
                     && proof.agent_authorization_event_ref.as_ref()

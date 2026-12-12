@@ -14,7 +14,7 @@ struct ValueRow {
     value: serde_json::Value,
 }
 
-async fn permission(
+pub(crate) async fn permission(
     conn: &mut AsyncPgConnection,
     cut: &SidecarParticipantAuthorityCut,
     actor: &arkret_wire::AccountId,
@@ -355,7 +355,7 @@ async fn require_owner_recipient(
     owner: &arkret_wire::AccountId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<()> {
-    use arkret_models_crypto::{RecoveryMethod, RecoveryPolicy};
+    use arkret_models_crypto::RecoveryPolicy;
     let unavailable = || conflict("failed_precondition: controller recovery recipient unavailable");
     let accepted = crate::pcr_recovery_policy_unit::current_policy(conn, owner)
         .await
@@ -363,15 +363,8 @@ async fn require_owner_recipient(
         .ok_or_else(unavailable)?;
     let policy: RecoveryPolicy =
         serde_json::from_value(accepted.raw_payload).map_err(PersistenceError::database)?;
-    policy.validate_shape().map_err(|_| unavailable())?;
     if policy.account_id != *owner
-        || policy.issued_at > at
-        || policy.not_before.is_some_and(|t| t > at)
-        || policy.expires_at.is_some_and(|t| t <= at)
-        || !policy
-            .methods
-            .iter()
-            .any(|m| matches!(m,RecoveryMethod::RecoveryUnlock{keys} if !keys.is_empty()))
+        || crate::agent_root_backup::active_recipient(&policy, at).is_none()
     {
         return Err(unavailable());
     }

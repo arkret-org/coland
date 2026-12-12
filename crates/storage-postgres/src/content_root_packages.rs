@@ -19,6 +19,23 @@ pub(crate) struct RootPacket {
 }
 
 impl RootPacket {
+    /// Human rewraps are discoverable only in the confirmed secret-storage
+    /// series. Realm actors have their own native recipient and series checks.
+    pub(crate) async fn replacement_series_is_current(
+        &self,
+        conn: &mut AsyncPgConnection,
+    ) -> crate::PersistenceResult<bool> {
+        let Some(account) = self.actor.as_account_id() else {
+            return Ok(self.actor.as_realm_actor_id().is_some());
+        };
+        let active = crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(
+            conn, account,
+        )
+        .await?;
+        Ok(active
+            .is_some_and(|state| state.secret_storage.series_id() == Some(&self.backup.series_id)))
+    }
+
     pub(crate) fn has_profile_custody(
         &self,
         custody: &crate::agent_control::ProfileRootCustody,
@@ -188,6 +205,7 @@ pub(crate) async fn original_index_in_connection(
 /// The caller has separately bound the original signed backup reference.
 pub(crate) async fn current_root_in_connection(
     conn: &mut AsyncPgConnection,
+    original_id: &BackupId,
     actor: &ActorId,
     root: &Hash,
     context: &ContentRootContext,
@@ -221,6 +239,9 @@ pub(crate) async fn current_root_in_connection(
                 .expires_at
                 .is_some_and(|expires| expires <= chrono::Utc::now())
             {
+                continue;
+            }
+            if &id != original_id && !packet.replacement_series_is_current(conn).await? {
                 continue;
             }
             match packet.current_recipient_valid_until(conn).await {

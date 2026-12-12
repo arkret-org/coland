@@ -484,6 +484,7 @@ async fn local_packages(
         {
             let (packet, until) = crate::content_root_packages::current_root_in_connection(
                 conn,
+                id,
                 &original.actor,
                 root_ref,
                 context,
@@ -1113,6 +1114,9 @@ pub(crate) async fn guard_delete_in_connection(
                     .iter()
                     .any(|(reference, basis)| reference == root && basis == context)
                 {
+                    continue;
+                }
+                if !replacement.replacement_series_is_current(conn).await? {
                     continue;
                 }
                 match replacement.require_current_recipient(conn).await {

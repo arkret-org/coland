@@ -180,53 +180,6 @@ pub(crate) async fn qualify(
     Ok(expiry)
 }
 
-pub(crate) async fn mls_material(
-    pool: &PgPool,
-    reader: &HumanPcrHistoryReader,
-    request: &arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody,
-    station: &arkret_wire::DidCoreId,
-) -> PersistenceResult<HumanPcrHistoryRead<coland_storage::MlsMemberGroupStateMaterialRead>> {
-    request.validate().map_err(unavailable)?;
-    if matches!(&request.effective_scope, ScopeRef::Sidecar { .. }) {
-        return Ok(HumanPcrHistoryRead::NotApplicable);
-    }
-    let mut held = DeliveryGuard::begin(pool).await?;
-    if !own_control_origin(
-        held.connection(),
-        reader,
-        request
-            .effective_scope
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?,
-    )
-    .await?
-    {
-        held.finish().await?;
-        return Ok(HumanPcrHistoryRead::NotApplicable);
-    }
-    if reader.account_status_observation.is_none() {
-        held.finish().await?;
-        return Ok(HumanPcrHistoryRead::CurrentStatusRequired);
-    }
-    let (value, expires_at) =
-        crate::mls_group_state_material_read::read_current_human_pcr_in_connection(
-            held.connection(),
-            request,
-            reader,
-            station,
-        )
-        .await?;
-    held.probe().await?;
-    Ok(HumanPcrHistoryRead::Ready {
-        value,
-        guard: Box::new(HistoryGuard {
-            held,
-            checked_at: chrono::Utc::now(),
-            expires_at,
-        }),
-    })
-}
-
 async fn archive_reader(
     conn: &mut AsyncPgConnection,
     reader: &HumanPcrHistoryReader,

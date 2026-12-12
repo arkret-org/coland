@@ -143,6 +143,7 @@ async fn roots(
             }
             let (_, until) = crate::content_root_packages::current_root_in_connection(
                 conn,
+                id,
                 &index.actor,
                 root,
                 context,

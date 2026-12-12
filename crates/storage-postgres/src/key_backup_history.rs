@@ -1,4 +1,4 @@
-//! History-only PCR root delivery, independent of old MLS private state and
+//! Business history root delivery, independent of old MLS private state and
 //! completed identity-recovery sessions. No decrypted root enters this module.
 
 use arkret_event_draft::EventContentEnvelopesExt as _;
@@ -19,7 +19,9 @@ use crate::account_content_delivery::DeliveryGuard;
 use crate::{AsyncPgConnection, JsonPayloadRow};
 
 fn denied(detail: impl std::fmt::Display) -> PersistenceError {
-    PersistenceError::Conflict(format!("failed_precondition: PCR history root {detail}"))
+    PersistenceError::Conflict(format!(
+        "failed_precondition: content history root {detail}"
+    ))
 }
 
 async fn current_reader(
@@ -141,70 +143,53 @@ pub(crate) async fn qualify(
     history: &ContentHistoryBackupAccess,
     backup_id: &arkret_wire::BackupId,
 ) -> PersistenceResult<(KeyBackup, chrono::DateTime<chrono::Utc>)> {
-    let realm = match &history.source.stream_ref {
-        StreamRef::Realm { realm_id } => realm_id.clone(),
-        StreamRef::Sidecar { sidecar_id } => {
-            crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
-        }
-        _ => return Err(denied("unsupported stream")),
-    };
-    let realm = &realm;
-    if !matches!(
-        &history.source.stream_ref,
-        StreamRef::Realm { .. } | StreamRef::Sidecar { .. }
-    ) || history.root_refs.is_empty()
-    {
-        return Err(denied("source or selection"));
+    if history.root_refs.is_empty() {
+        return Err(denied("empty history selection"));
     }
-    let (owned_realm, mut expires) = current_reader(conn, reader).await?;
+    let (control, expires) = current_reader(conn, reader).await?;
     let actor = ActorId::account(reader.account_id.clone());
-    let agent_custody = if realm == &owned_realm
-        || matches!(&history.source.stream_ref, StreamRef::Sidecar { .. })
-    {
-        None
-    } else {
-        if !matches!(history.source.stream_ref, StreamRef::Realm { .. }) {
-            return Err(denied("source is outside the original Account PCR"));
+    // A producer can sometimes fetch an individual original outside the
+    // current membership window. Root recovery requires the history window too.
+    let floor = match &history.source.stream_ref {
+        StreamRef::Realm { realm_id } if realm_id != &control => {
+            crate::account_stream_scan::snapshot_realm_floor_in_connection(conn, realm_id, &actor)
+                .await?
         }
-        let custody = crate::pcr_history_read::custody::resolve(conn, &reader.account_id, realm)
+        StreamRef::Sidecar { sidecar_id } => {
+            let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+            crate::sidecar_authority_cut::controller_floor_in_connection(
+                conn, &project, sidecar_id, &actor,
+            )
             .await?
-            .filter(|c| c.owner_pcr == owned_realm)
-            .ok_or_else(|| denied("Agent PCR history unavailable"))?;
-        expires = expires.min(custody.expires);
-        Some(custody)
-    };
-    let pcr_subject = agent_custody
-        .as_ref()
-        .map_or_else(|| actor.clone(), |c| ActorId::account(c.agent.clone()));
-    if let StreamRef::Sidecar { sidecar_id, .. } = &history.source.stream_ref {
-        let floor = crate::sidecar_authority_cut::controller_floor_in_connection(
-            conn,
-            realm,
-            sidecar_id,
-            &ActorId::account(reader.account_id.clone()),
-        )
-        .await?
-        .ok_or_else(|| denied("personal history unavailable"))?;
-        if history.source.stream_position < floor.oldest_position {
-            return Err(denied("outside personal history"));
         }
+        _ => None,
+    };
+    if floor.is_none_or(|cut| history.source.stream_position < cut.oldest_position) {
+        return Err(denied("outside current business history"));
     }
-    let original = crate::committed_disclosure::accepted_full_event_in_connection(
-        conn,
-        &history.source.event_id,
-    )
-    .await?
-    .ok_or_else(|| denied("original unavailable"))?;
+    let coland_storage::MemberCommittedEventRead::Read(view) =
+        crate::account_stream_scan::committed_event_for_member_in_connection(
+            conn,
+            &history.source.event_id,
+            &actor,
+            &reader.account_id.station_id,
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?
+    else {
+        return Err(denied("original unavailable"));
+    };
+    let arkret_wire::CommittedEventView::Full(original) = *view else {
+        return Err(denied("full original required"));
+    };
     if original.commit.commit_id != history.source.commit_id
         || original.commit.stream_ref != history.source.stream_ref
         || original.commit.stream_position != history.source.stream_position
         || original.event.scope_ref != history.source.stream_ref.scope_ref()
-        || (matches!(history.source.stream_ref, StreamRef::Realm { .. })
-            && original.event.actor_id != pcr_subject)
     {
-        return Err(denied("original coordinates or subject"));
+        return Err(denied("original coordinates"));
     }
-    let coverage = sql_query("SELECT coverage AS payload FROM content_originals WHERE event_id=$1 AND commit_id=$2 AND retain_full_history=true FOR SHARE")
+    let coverage = sql_query("SELECT coverage AS payload FROM content_originals WHERE event_id=$1 AND commit_id=$2 FOR SHARE")
         .bind::<Text,_>(history.source.event_id.as_str()).bind::<Text,_>(history.source.commit_id.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("retained coverage unavailable"))?;
@@ -230,7 +215,7 @@ pub(crate) async fn qualify(
         .map_err(crate::PgTransactionError::into_persistence)?;
     let (subject, custodian) =
         crate::content_root_packages::subjects_in_connection(conn, backup_id).await?;
-    if custodian != actor {
+    if subject != actor || custodian != actor {
         return Err(denied("wrong backup custodian"));
     }
     crate::key_backup::lock_backup_series_in_connection(conn, &subject).await?;
@@ -242,7 +227,7 @@ pub(crate) async fn qualify(
     let packet = crate::content_root_packages::read_in_connection(conn, backup_id, &wanted)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
-    if (matches!(history.source.stream_ref, StreamRef::Realm { .. }) && packet.actor != pcr_subject)
+    if packet.actor != actor
         || packet.recipient_subject != actor
         || history.root_refs.iter().any(|root| {
             !packet.roots.iter().any(|(r, context)| {
@@ -252,6 +237,7 @@ pub(crate) async fn qualify(
     {
         return Err(denied("package does not cover the original roots"));
     }
+    let mut replacement = false;
     for (root, context) in &packet.roots {
         let accepted = sql_query("SELECT root_context AS payload FROM content_original_roots WHERE event_id=$1 AND root_ref=$2 AND backup_actor_id=$3 FOR SHARE")
             .bind::<Text,_>(history.source.event_id.as_str()).bind::<Text,_>(root.as_str())
@@ -272,6 +258,7 @@ pub(crate) async fn qualify(
             })
             .flatten()
             .collect::<Vec<_>>();
+        replacement |= !original_ids.contains(backup_id);
         crate::content_root_packages::require_original_binding(
             conn,
             &original_ids,
@@ -285,64 +272,32 @@ pub(crate) async fn qualify(
     if backup.backup_id != *backup_id {
         return Err(denied("backup identity differs"));
     }
-    if let Some(custody) = agent_custody {
-        if backup.actor_id != pcr_subject
-            || backup.custodian_actor_id.as_ref() != Some(&actor)
-            || backup.custody_authorization_ref.as_ref() != Some(&custody.provision)
-            || backup.contents.iter().any(|item| {
-                item.root_context
-                    .as_ref()
-                    .is_none_or(|ctx| ctx.effective_scope != original.event.scope_ref)
-            })
-        {
-            return Err(denied(
-                "Agent root block differs from original custody or contains another scope",
-            ));
-        }
-    } else if let Some(controller) = &backup.custodian_actor_id {
-        let account = backup
-            .actor_id
-            .as_account_id()
-            .ok_or_else(|| denied("Agent Account"))?;
-        let pcr = crate::agent_control::accepted_agent_pcr(conn, account)
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?;
-        let (owner_pcr, provision, reference) =
-            crate::agent_provisioning::declared_agent_provision_in_connection(conn, &pcr)
-                .await
-                .map_err(crate::PgTransactionError::into_persistence)?
-                .ok_or_else(|| denied("Agent provision unavailable"))?;
-        if owner_pcr != owned_realm
-            || provision.agent_id != account.principal_id
-            || provision.controller_principal_id != reader.account_id.principal_id
-            || actor.as_account_id().map(|a| &a.principal_id)
-                != Some(&provision.controller_principal_id)
-            || backup.custody_authorization_ref.as_ref() != Some(&reference.event_id)
-            || !matches!(
-                crate::agent_control::accepted_lifecycle(conn, &pcr, &backup.actor_id)
-                    .await
-                    .map_err(crate::PgTransactionError::into_persistence)?
-                    .as_deref(),
-                Some("active" | "paused")
-            )
-        {
-            return Err(denied("Agent custody unavailable"));
-        }
-        let [item] = backup.contents.as_slice() else {
-            return Err(denied("custody requires a single root"));
-        };
-        if controller != &actor
-            || !matches!(history.source.stream_ref, StreamRef::Sidecar { .. })
-            || item
-                .root_context
-                .as_ref()
-                .is_none_or(|ctx| ctx.effective_scope != original.event.scope_ref)
-        {
-            return Err(denied("private root disclosure scope differs"));
+    if backup.actor_id != actor
+        || backup.custodian_actor_id.is_some()
+        || backup.custody_authorization_ref.is_some()
+    {
+        return Err(denied("backup must belong to the current Account"));
+    }
+    // A pointer change cannot invalidate an original signed reference. A
+    // rewrapped packet needs the confirmed series at this Device's current cut.
+    if replacement {
+        let active = crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(
+            conn, &reader.account_id, &reader.device_id, chrono::Utc::now(),
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?
+        .ok_or_else(|| denied("current series unavailable"))?;
+        if active.secret_storage.series_id() != Some(&backup.series_id) {
+            return Err(denied("replacement outside the active series"));
         }
     }
-    let recipient_expiry = recipient(conn, &backup).await?;
-    Ok((backup, expires.min(recipient_expiry)))
+    let until = expires
+        .min(recipient(conn, &backup).await?)
+        .min(backup.expires_at.flatten().unwrap_or(expires));
+    if until <= chrono::Utc::now() {
+        return Err(denied("history packet expired"));
+    }
+    Ok((backup, until))
 }
 
 pub(crate) async fn verify_proof(

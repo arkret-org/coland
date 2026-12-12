@@ -482,9 +482,6 @@ async fn resolve_self_mls_group_state_material(
         if request.caller_actor_id != caller || caller.as_account_id().map(|account| &account.station_id) != Some(&state.service_core_id()) {
             return Err(mls_group_state_material_not_found());
         }
-        if let Some(outcome) = crate::routing::events::pcr_history::mls_material(state, &session, &request).await {
-            return outcome;
-        }
         None
     };
     guarded_json_ok(

@@ -134,84 +134,11 @@ async fn founding_join(
     .present)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ScopeReadAuthority {
-    Member,
-    OwnHumanPcr,
-}
-
 pub(crate) async fn read_in_connection(
     conn: &mut AsyncPgConnection,
     request: &MemberMlsTargetSelector,
     issuer: &DidCoreId,
     source_peer: Option<&DidCoreId>,
-) -> PersistenceResult<Read> {
-    read_with_authority(
-        conn,
-        request,
-        issuer,
-        source_peer,
-        ScopeReadAuthority::Member,
-    )
-    .await
-}
-
-/// This entry cannot be selected by a wire field or a peer request.
-pub(crate) async fn read_current_human_pcr_in_connection(
-    conn: &mut AsyncPgConnection,
-    request: &MlsGroupStateMaterialRequestBody,
-    reader: &coland_storage::HumanPcrHistoryReader,
-    issuer: &DidCoreId,
-) -> PersistenceResult<(Read, chrono::DateTime<chrono::Utc>)> {
-    let request_realm_id = request
-        .effective_scope
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?
-        .clone();
-    if request.effective_scope
-        != (ScopeRef::Realm {
-            realm_id: request_realm_id.clone(),
-        })
-        || request.caller_actor_id.as_ref() != Some(&ActorId::account(reader.account_id.clone()))
-    {
-        return Err(PersistenceError::Conflict(
-            "own PCR material reader scope differs".into(),
-        ));
-    }
-    let expiry = crate::pcr_history_read::qualify(conn, reader, &request_realm_id, issuer).await?;
-    let (Some(caller_actor_id), Some(target_commit_event_ref), Some(target_epoch)) = (
-        request.caller_actor_id.clone(),
-        request.target_commit_event_ref.clone(),
-        request.target_epoch,
-    ) else {
-        return Ok((Read::NotFound, expiry));
-    };
-    let selector = MemberMlsTargetSelector {
-        effective_scope: request.effective_scope.clone(),
-        mls_group_id: request.mls_group_id.clone(),
-        group_state_event_id: Some(request.group_state_event_id.clone()),
-        group_state_epoch: Some(request.epoch),
-        caller_actor_id,
-        target_commit_event_ref,
-        target_epoch,
-    };
-    let value = read_with_authority(
-        conn,
-        &selector,
-        issuer,
-        None,
-        ScopeReadAuthority::OwnHumanPcr,
-    )
-    .await?;
-    Ok((value, expiry))
-}
-
-async fn read_with_authority(
-    conn: &mut AsyncPgConnection,
-    request: &MemberMlsTargetSelector,
-    issuer: &DidCoreId,
-    source_peer: Option<&DidCoreId>,
-    authority: ScopeReadAuthority,
 ) -> PersistenceResult<Read> {
     let caller = &request.caller_actor_id;
     let private = request.effective_scope.sidecar_id().is_some();
@@ -287,7 +214,7 @@ async fn read_with_authority(
             return Ok(Read::NotFound);
         }
     }
-    if authority == ScopeReadAuthority::Member {
+    {
         let (joined_at_target, floor) = if let ScopeRef::Sidecar { sidecar_id, .. } = parent_scope {
             let floor = crate::sidecar_authority_cut::public_material_floor_in_connection(
                 conn, realm_id, sidecar_id, caller,
@@ -399,7 +326,7 @@ async fn read_with_authority(
         commit: target.clone(),
         event: target_event,
     };
-    if authority == ScopeReadAuthority::Member {
+    {
         let visible = if !private && tenure.service_id != issuer.as_str()
             || (source_peer.is_some() && caller.as_account_id().is_some())
         {

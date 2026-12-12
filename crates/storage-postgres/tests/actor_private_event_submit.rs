@@ -126,6 +126,88 @@ fn push_route_named(
 }
 
 #[tokio::test]
+async fn participation_replays_the_signed_events_own_revision() {
+    use arkret_models_collaboration::events_payloads::agent::AgentParticipationSetPayload;
+    use arkret_models_identity::{ParticipationBits, ParticipationScope};
+    use arkret_wire::ActorPrivateEventSubmitRequestBody;
+
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    seed_owner(&pool, &holder()).await;
+    let store = PgActorPrivateEventStore::new(pool.clone());
+    use diesel::sql_types::Text;
+    use diesel_async::RunQueryDsl as _;
+    let agent_id = DidCoreId::new("ak:did_core:webvh:z6mkfixtureparticipation".to_owned()).unwrap();
+    let pcr = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        [0x5b; 32],
+    ));
+    diesel::sql_query(
+        "INSERT INTO agent_principals (id,controller_principal_id,principal_control_realm_id,
+        controller_authorization_ref,created_at,updated_at)
+        VALUES ($1,$2,$3,'did:webvh:z6mkfixtureparticipation:agent.example#managed-controller',NOW(),NOW())",
+    )
+    .bind::<Text,_>(agent_id.as_str())
+    .bind::<Text,_>(holder().principal_id.as_str())
+    .bind::<Text,_>(pcr.as_str())
+    .execute(&mut *pool.get().await.unwrap()).await.unwrap();
+    let change = |revision, selection| {
+        let payload = AgentParticipationSetPayload {
+            agent_id: agent_id.clone(),
+            target_scope: ParticipationScope::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+                    arkret_canonical::DigestSuite::Sha256,
+                    [0x5a; 32],
+                )),
+            },
+            selection,
+            expected_server_revision: revision,
+        };
+        let event = signed(
+            EventKind::AgentParticipationSet,
+            &holder(),
+            json!(payload),
+            revision as i64 + 1,
+        );
+        submission(
+            event,
+            holder(),
+            ActorPrivateEventEffect::AgentParticipationSet(payload),
+        )
+    };
+    let first = change(0, ParticipationBits::ALL);
+    let second = change(1, ParticipationBits::NONE);
+    for (input, expected, replay) in [(&first, 1, false), (&second, 2, false), (&first, 1, true)] {
+        let request = ActorPrivateEventSubmitRequestBody::new(input.event.clone());
+        request.validate().unwrap();
+        let receipt = match store.submit(input).await.unwrap() {
+            ActorPrivateEventSubmitResult::Accepted(receipt) if !replay => receipt,
+            ActorPrivateEventSubmitResult::Replayed(receipt) if replay => receipt,
+            other => panic!("unexpected participation result {other:?}"),
+        };
+        receipt.validate_for_request(&request).unwrap();
+        let ActorPrivateEventSubmitResponseBody::AgentParticipationSet {
+            accepted_event_id,
+            revision,
+        } = receipt
+        else {
+            panic!("expected participation receipt")
+        };
+        assert_eq!(accepted_event_id, input.event.event_id);
+        assert_eq!(revision, expected);
+    }
+    assert_eq!(
+        text(
+            &pool,
+            "SELECT version::text AS value FROM agent_participation"
+        )
+        .await,
+        "2"
+    );
+    assert_eq!(count(&pool, "actor_private_events").await, 2);
+}
+
+#[tokio::test]
 async fn push_route_budget_serializes_distinct_routes_and_exact_replay_costs_nothing() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();

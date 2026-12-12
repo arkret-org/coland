@@ -53,12 +53,9 @@ pub(super) async fn submit_actor_private_event(
                 crate::app_error!(JsonInvalid, "invalid request body: {error}")
             }
         })?;
-    if request.event.kind == EventKind::AgentParticipationSet {
-        request.event.validate_for_submit_structural()
-    } else {
-        request.validate()
-    }
-    .map_err(|error| AppError::schema_violation(format!("invalid event: {error}")))?;
+    request
+        .validate()
+        .map_err(|error| AppError::schema_violation(format!("invalid event: {error}")))?;
     let event = request.event;
     match event.kind {
         EventKind::AccountDataSet => {

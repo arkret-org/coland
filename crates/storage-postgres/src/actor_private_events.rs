@@ -277,7 +277,7 @@ async fn participation_set(
         return Ok(Err(ActorPrivateEventRefusal::CasConflict));
     }
     crate::realm_identity::ensure_realm_pk(conn, realm_id).await?;
-    sql_query(
+    let written = sql_query(
         "INSERT INTO agent_participation \
          (id, agent_id, scope_kind, scope_key, realm_id, scope, version, message_creation_allowed, \
           reaction_addition_allowed, reaction_removal_allowed, third_party_mention_delivery_allowed, acting_on_behalf_allowed, updated_at) \
@@ -291,7 +291,7 @@ async fn participation_set(
          reaction_removal_allowed = EXCLUDED.reaction_removal_allowed, \
          third_party_mention_delivery_allowed = EXCLUDED.third_party_mention_delivery_allowed, \
          acting_on_behalf_allowed = EXCLUDED.acting_on_behalf_allowed, updated_at = NOW() \
-         WHERE agent_participation.version = $13",
+         WHERE agent_participation.version = $13 RETURNING version",
     )
     .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
     .bind::<Text, _>(agent_id)
@@ -306,10 +306,14 @@ async fn participation_set(
     .bind::<diesel::sql_types::Bool, _>(payload.selection.third_party_mention_delivery_allowed)
     .bind::<diesel::sql_types::Bool, _>(payload.selection.acting_on_behalf_allowed)
     .bind::<BigInt, _>(expected_version)
-    .execute(&mut *conn)
-    .await?;
+    .get_result::<ParticipationVersionRow>(&mut *conn)
+    .await.optional()?;
+    let Some(written) = written else {
+        return Ok(Err(ActorPrivateEventRefusal::CasConflict));
+    };
     Ok(Ok(
         ActorPrivateEventSubmitResponseBody::AgentParticipationSet {
+            revision: u64::try_from(written.version).map_err(internal)?,
             accepted_event_id: submission.event.event_id.clone(),
         },
     ))

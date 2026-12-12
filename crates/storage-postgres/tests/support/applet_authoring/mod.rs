@@ -382,6 +382,45 @@ impl Fixture {
         self.sign_admin(event)
     }
 
+    async fn bridge_admin_grant(&self, realm: &RealmId) -> arkret_wire::GrantId {
+        let issuer = ActorId::account(self.pcr.history.account.clone());
+        let grant = CapabilityGrantCreateBody {
+            schema: arkret_wire::SchemaId::CAPABILITY_V1.to_owned(),
+            realm_id: Some(realm.clone()),
+            issuer_id: issuer.clone(),
+            subject: CapabilitySubject::Actor(issuer),
+            actions: vec![arkret_wire::CapabilityActionId::REALM_ADMIN.to_owned()],
+            resources: vec![arkret_wire::WireResourceSelector::realm(realm.clone())],
+            constraints: vec![GrantConstraint::authority_control(1, true)],
+            issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
+                realm_id: realm.clone(),
+                authority_event_ref: realm.event_id(),
+                authority_generation: 0,
+            }],
+            issued_at: chrono::Utc::now(),
+        };
+        let event = self.admin_event(
+            EventKind::CapabilityGrant,
+            ScopeRef::realm(realm.clone()),
+            json!(CapabilityGrantPayload { grant }),
+        );
+        let id = arkret_wire::GrantId::from_event_id(&event.event_id);
+        let request =
+            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                arkret_wire::EventAdmissionSubmission::new(event),
+            );
+        let (status, value) = self
+            .admin_post(
+                "/_arkret/self/events",
+                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
+                &json!(request),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "explicit Bridge admin: {value}");
+        id
+    }
+
     fn admin_post<'a>(
         &'a self,
         path: &'a str,
@@ -1588,9 +1627,38 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
         // Durable capabilities are the canonical set projection of the
         // accepted grants, as in the production install finalizer.
         actions.sort_unstable();
+        let bridge_admin = self.fixture.bridge_admin_grant(realm).await;
         let grants = actions
             .iter()
             .map(|action| {
+                let mut binding = GrantConstraint::applet_authority(
+                    package.applet_id.clone(),
+                    ActorId::service(package.service_id.clone()),
+                    package.registration_epoch.clone(),
+                );
+                let (source, constraints) = if *action == arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
+                    binding.ghost_external_namespace = Some(
+                        arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace {
+                            protocol: "fixture".into(),
+                            instance_id: "bridge-native".into(),
+                        },
+                    );
+                    (
+                        IssuerAuthorityRef::Grant {
+                            grant_id: bridge_admin.clone(),
+                        },
+                        vec![GrantConstraint::authority_control(0, false), binding],
+                    )
+                } else {
+                    (
+                        IssuerAuthorityRef::RealmRoot {
+                            realm_id: realm.clone(),
+                            authority_event_ref: realm.event_id(),
+                            authority_generation: 0,
+                        },
+                        vec![binding],
+                    )
+                };
                 let grant = CapabilityGrantCreateBody {
                     schema: arkret_wire::SchemaId::CAPABILITY_V1.to_owned(),
                     realm_id: Some(realm.clone()),
@@ -1598,24 +1666,8 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
                     subject: CapabilitySubject::Actor(ActorId::service(package.service_id.clone())),
                     actions: vec![(*action).to_owned()],
                     resources: vec![arkret_wire::WireResourceSelector::realm(realm.clone())],
-                    constraints: vec![{
-                        let mut binding=GrantConstraint::applet_authority(
-                            package.applet_id.clone(),
-                            ActorId::service(package.service_id.clone()),
-                            package.registration_epoch.clone(),
-                        );
-                        if *action==arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
-                            binding.ghost_external_namespace=Some(arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace{
-                                protocol:"fixture".into(), instance_id:"bridge-native".into(),
-                            });
-                        }
-                        binding
-                    }],
-                    issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
-                        realm_id: realm.clone(),
-                        authority_event_ref: realm.event_id(),
-                        authority_generation: 0,
-                    }],
+                    constraints,
+                    issuer_authority_refs: vec![source],
                     issued_at: chrono::Utc::now(),
                 };
                 self.fixture.admin_event(

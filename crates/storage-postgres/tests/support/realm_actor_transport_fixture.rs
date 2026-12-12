@@ -317,7 +317,7 @@ async fn realm_creation_quota_grant(fixture: &Fixture, source: &Event) -> arkret
     payload.grant.constraints.push(
         serde_json::from_value(json!({
             "constraint_kind":"quota","constraint_subkind":"rate","effect":"allow",
-            "max_operation_count":1,"period":"P1D","constraint_scope":"per_realm"
+            "max_operation_count":1,"period_ms":86400000,"constraint_scope":"per_realm"
         }))
         .unwrap(),
     );

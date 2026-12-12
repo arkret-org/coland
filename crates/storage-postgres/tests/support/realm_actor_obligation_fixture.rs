@@ -138,7 +138,7 @@ async fn realm_device_multi_parent_shared_ancestor_quota(
     strand = fixture.sign_admin(strand);
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.event_id);
     boxed_step(|| submit_human_event(fixture, strand)).await;
-    let quota: GrantConstraint = serde_json::from_value(json!({"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":2,"period":"P1D","constraint_scope":"per_actor"})).unwrap();
+    let quota: GrantConstraint = serde_json::from_value(json!({"constraint_kind":"quota","constraint_subkind":"rate","effect":"allow","max_operation_count":2,"period_ms":86400000,"constraint_scope":"per_actor"})).unwrap();
     let mut control = GrantConstraint::new(
         GrantConstraintKind::AuthorityControl,
         GrantConstraintEffect::Allow,

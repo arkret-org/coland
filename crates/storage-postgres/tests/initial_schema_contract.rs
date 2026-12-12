@@ -198,9 +198,9 @@ fn recovery_policy_uses_the_protocol_acceptance_basis_name_at_creation() {
 }
 
 #[test]
-fn actor_private_ledger_admits_only_the_five_actor_private_kinds() {
+fn actor_private_ledger_admits_only_registered_actor_private_kinds() {
     assert!(INITIAL_UP.replace('\r', "").contains(
-        "kind IN ('ak.account_data.set', 'ak.agent.action_reject', 'ak.agent.action_request',\n            'ak.device.push_route', 'ak.read_cursor.advance')"
+        "kind IN ('ak.account_data.set', 'ak.agent.action_reject', 'ak.agent.action_request',\n            'ak.agent.participation.set', 'ak.device.push_route', 'ak.read_cursor.advance')"
     ));
     assert!(!INITIAL_UP.contains("'ak.account.blocklist'"));
     assert!(INITIAL_UP.contains("WHERE e.kind='ak.account_data.set'"));

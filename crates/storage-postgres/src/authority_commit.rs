@@ -6725,6 +6725,17 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
+    async fn sidecar_admissions(
+        &self,
+        account: &arkret_wire::AccountId,
+        known: &std::collections::BTreeMap<String, u64>,
+    ) -> PersistenceResult<
+        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
+    > {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::sidecar_access::admissions(&mut conn, account, known).await
+    }
+
     async fn private_sidecar_stream_listing(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,

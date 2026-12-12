@@ -1759,6 +1759,8 @@ pub enum HumanPcrHistoryRead<T> {
 /// This is not a wire object or a reusable authorization assertion.
 #[derive(Clone, Debug, Default)]
 pub struct AccountContentDeliveryInput {
+    /// H-only admission hints to revalidate before dispatch.
+    pub sidecar_admissions: Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
     /// Exact minimal membership rows for an Agent account-stream handoff.
     pub agent_membership_list: Option<Vec<arkret_models_collaboration::sync_frames::demand_sync::AccountRealmView>>,
     /// New Blob bytes at an exact Realm upload boundary; never a read grant.
@@ -3602,6 +3604,16 @@ pub trait AuthorityCommitStore: Send + Sync {
         _reference: Option<&arkret_wire::BlobRef>,
     ) -> PersistenceResult<Option<bool>> {
         Ok(None)
+    }
+
+    async fn sidecar_admissions(
+        &self,
+        _account: &arkret_wire::AccountId,
+        _known: &std::collections::BTreeMap<String, u64>,
+    ) -> PersistenceResult<
+        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
+    > {
+        Ok(Vec::new())
     }
 
     async fn private_sidecar_stream_listing(

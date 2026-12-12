@@ -61,7 +61,8 @@ pub(super) async fn acquire(
     }
     let home =
         crate::human_account_identity::human_realm_in_connection(guard.connection(), owner).await?;
-    if input.realms.iter().any(|realm| realm != &home) {
+    let project = crate::sidecar_access::session_project(input)?;
+    if input.realms.iter().any(|realm| realm != project) {
         return Err(denied());
     }
     let actor = ActorId::account(account.clone());
@@ -91,10 +92,13 @@ pub(super) async fn acquire(
     crate::realm_authorization_cut::lock_realm_authorization_cut(guard.connection(), &home).await?;
     let mut ready = std::collections::BTreeSet::new();
     for id in scopes {
-        let project = crate::sidecar_authority_cut::source_project(guard.connection(), &id).await?;
+        if &crate::sidecar_authority_cut::source_project(guard.connection(), &id).await? != project
+        {
+            return Err(denied());
+        }
         let cut = crate::sidecar_authority_cut::locked_in_connection(
             guard.connection(),
-            &project,
+            project,
             &id,
             owner,
         )
@@ -124,7 +128,7 @@ pub(super) async fn acquire(
         station,
         input,
         PrivateDeliveryOperation {
-            target: arkret_wire::WireResourceSelector::realm(home),
+            target: arkret_wire::WireResourceSelector::realm(project.clone()),
             facts: Default::default(),
             action: CapabilityActionId::EventRead,
         },

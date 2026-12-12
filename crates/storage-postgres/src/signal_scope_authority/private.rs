@@ -15,14 +15,7 @@ pub(crate) async fn streams(pool: &PgPool, actor: &ActorId) -> PersistenceResult
         return Ok(Vec::new());
     };
     let mut conn = pg_conn(pool).await?;
-    let rows=sql_query("SELECT to_jsonb(s.sidecar_id) AS payload FROM sidecar_current_states s
-        WHERE s.value->>'state'='active' AND (s.controller_account_id=$1 OR EXISTS
-            (SELECT 1 FROM sidecar_admission_generations g WHERE g.sidecar_id=s.sidecar_id AND g.agent_account_id=$1))
-        ORDER BY s.sidecar_id")
-        .bind::<Jsonb,_>(json!(account)).get_results::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    rows.into_iter()
-        .map(|r| serde_json::from_value(r.payload).map_err(unavailable))
-        .collect()
+    crate::sidecar_access::candidates(&mut conn, account).await
 }
 
 async fn product(

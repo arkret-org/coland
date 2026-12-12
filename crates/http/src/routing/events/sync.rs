@@ -516,6 +516,7 @@ pub(super) fn account_frame_input(
                 "unexpected Agent subscription channel",
             ));
         }
+        input.sidecar_admissions = frame.sidecar_admissions.clone().unwrap_or_default();
         input.agent_membership_list = Some(
             frame
                 .realm_list

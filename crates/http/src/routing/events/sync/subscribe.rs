@@ -764,6 +764,7 @@ pub(crate) fn delta_is_empty(
 ) -> bool {
     if response.kind != arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::Delta
         || response.realm_list.is_some() || response.realm_list_changes.is_some()
+        || response.sidecar_admissions.is_some() || response.sidecar_windows.is_some()
         || response.realm_invalidations.as_ref().is_some_and(|items| !items.is_empty())
         || response.baseline.is_some() { return false; }
     response.account_data.as_ref().is_none_or(|data| {

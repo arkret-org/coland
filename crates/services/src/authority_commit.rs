@@ -3138,6 +3138,16 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn sidecar_admissions(
+        &self,
+        account: &arkret_wire::AccountId,
+        known: &std::collections::BTreeMap<String, u64>,
+    ) -> ServiceResult<
+        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
+    > {
+        Ok(self.store().sidecar_admissions(account, known).await?)
+    }
+
     pub async fn private_sidecar_stream_listing(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,

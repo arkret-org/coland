@@ -74,7 +74,9 @@ pub(crate) async fn qualify(
                 account,
                 issuer,
                 credentials,
-                arkret_wire::WireResourceSelector::realm(realm.clone()),
+                arkret_wire::WireResourceSelector::realm(
+                    crate::sidecar_access::session_project(credentials)?.clone(),
+                ),
                 Default::default(),
                 arkret_wire::CapabilityActionId::EventRead,
                 expiry,
@@ -118,6 +120,14 @@ pub(crate) async fn agent_effective(
         return Ok(false);
     };
     let realm_id = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+    if reader
+        .agent_credentials()
+        .map(crate::sidecar_access::session_project)
+        .transpose()?
+        != Some(realm_id)
+    {
+        return Ok(false);
+    }
     let Some(cut) = crate::sidecar_authority_cut::locked_in_connection(
         conn,
         realm_id,

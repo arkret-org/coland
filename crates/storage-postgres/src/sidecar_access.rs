@@ -268,3 +268,128 @@ pub(crate) async fn has_context(
         .get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
     Ok(row.present)
 }
+
+use arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission;
+
+/// The generation table stores transitions only: a first admission need not
+/// have a row. Candidates originate from the owner's latest accepted audience.
+pub(crate) async fn candidates(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+) -> PersistenceResult<Vec<SidecarId>> {
+    let rows=sql_query("SELECT to_jsonb(s.sidecar_id) AS payload FROM sidecar_current_states s
+        WHERE s.value->>'state'='active' AND (s.controller_account_id=$1 OR
+          (SELECT e.envelope->'payload'->'participant_authority'->'desired_agents'
+           FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+           WHERE c.stream_ref=s.source_stream_ref AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed'
+           ORDER BY c.stream_position DESC LIMIT 1)
+           @> jsonb_build_array(jsonb_build_object('agent_account_id',$1::jsonb)))
+        ORDER BY s.sidecar_id")
+        .bind::<Jsonb,_>(serde_json::json!(account)).get_results::<crate::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
+    rows.into_iter()
+        .map(|r| serde_json::from_value(r.payload).map_err(PersistenceError::database))
+        .collect()
+}
+
+/// Only the target Agent sees this hint. Authorization for history or MLS
+/// material is independent and is never returned here.
+pub(crate) async fn admission(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    id: &SidecarId,
+    locked: bool,
+) -> PersistenceResult<Option<SidecarAdmission>> {
+    let project = crate::sidecar_authority_cut::source_project(conn, id).await?;
+    let Some(owner) = controller_account_in_connection(conn, &project, id).await? else {
+        return Ok(None);
+    };
+    if owner.station_id != account.station_id || owner == *account {
+        return Ok(None);
+    }
+    let cut = if locked {
+        crate::sidecar_authority_cut::locked_in_connection(conn, &project, id, &owner).await?
+    } else {
+        crate::project_head::require_current(conn, &project, &owner.station_id).await?;
+        crate::sidecar_authority_cut::in_connection(conn, &project, id, &owner).await?
+    };
+    let Some(cut) = cut else { return Ok(None) };
+    let Some(agent) = cut
+        .desired_agents
+        .iter()
+        .find(|a| a.agent_account_id == *account)
+    else {
+        return Ok(None);
+    };
+    let stream = arkret_wire::StreamRef::Sidecar {
+        sidecar_id: id.clone(),
+    };
+    let row=sql_query("SELECT e.envelope->'payload' AS payload FROM stream_commits c
+        JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_ref=$1
+        AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed' AND e.envelope->'actor_id'=$2
+        ORDER BY c.stream_position DESC LIMIT 1")
+        .bind::<Jsonb,_>(serde_json::json!(stream)).bind::<Jsonb,_>(serde_json::json!(ActorId::account(owner)))
+        .get_result::<crate::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(row) = row else { return Ok(None) };
+    let confirmed:arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload=
+        serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+    let prior = &confirmed.participant_authority;
+    Ok((prior.sidecar_id == *id
+        && prior.source_realm_id == project
+        && prior.controller_account_id == cut.controller_account_id
+        && prior.controller_join_event_ref == cut.controller_join_event_ref
+        && cut
+            .desired_agents
+            .iter()
+            .all(|a| prior.desired_agents.contains(a)))
+    .then(|| SidecarAdmission {
+        sidecar_id: id.clone(),
+        admission_generation: agent.admission_generation,
+    }))
+}
+
+pub(crate) async fn admissions(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    known: &std::collections::BTreeMap<String, u64>,
+) -> PersistenceResult<Vec<SidecarAdmission>> {
+    let mut rows = Vec::new();
+    for id in candidates(conn, account).await? {
+        match admission(conn, account, &id, false).await {
+            Ok(Some(entry)) if known.get(id.as_str()) != Some(&entry.admission_generation) => {
+                rows.push(entry)
+            }
+            Ok(_) => {}
+            Err(error)
+                if error.conflict_code()
+                    == Some(coland_storage::ConflictCode::TemporarilyUnavailable) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        if rows.len() == 64 {
+            break;
+        }
+    }
+    Ok(rows)
+}
+
+/// The controller PCR locates H's ownership binding. The content ceiling
+/// instead names the source project bound to this one private stream.
+pub(crate) fn session_project(
+    credentials: &coland_storage::AccountContentDeliveryInput,
+) -> PersistenceResult<&RealmId> {
+    let denied =
+        || PersistenceError::Conflict("capability_denied: missing private project binding".into());
+    let (_, details) = credentials
+        .agent_session_scope
+        .as_ref()
+        .ok_or_else(denied)?;
+    let [realm] = details.realm_ids.as_slice() else {
+        return Err(denied());
+    };
+    if !details.strand_ids.is_empty() || details.constraints.allowed_strand_ids.is_some() {
+        return Err(denied());
+    }
+    Ok(realm)
+}

@@ -92,7 +92,16 @@ pub(super) async fn acquire(
             item.realm_id.clone(),
         ));
     }
-    if targets.is_empty() {
+    for hint in &input.sidecar_admissions {
+        if crate::sidecar_access::admission(held.connection(), account, &hint.sidecar_id, true)
+            .await?
+            .as_ref()
+            != Some(hint)
+        {
+            return Err(denied());
+        }
+    }
+    if targets.is_empty() || !input.sidecar_admissions.is_empty() {
         targets.push(
             serde_json::from_value(serde_json::json!({"kind":"actor","actor_id":actor}))
                 .map_err(PersistenceError::database)?,

@@ -465,6 +465,30 @@ pub(crate) async fn qualify_request(
     let [item] = backup.contents.as_slice() else {
         return Err(denied("single private deposit required"));
     };
+    Box::pin(require_private_item_access(
+        conn,
+        &reader.account_id,
+        &reader.device_id,
+        item,
+    ))
+    .await?;
+    let expires = recipient(conn, &backup)
+        .await?
+        .min(until)
+        .min(backup.expires_at.flatten().unwrap_or(until));
+    if expires <= chrono::Utc::now() {
+        return Err(denied("private deposit expired"));
+    }
+    Ok((backup, expires))
+}
+
+pub(crate) async fn require_private_item_access(
+    conn: &mut AsyncPgConnection,
+    owner: &arkret_wire::AccountId,
+    device: &arkret_wire::DeviceId,
+    item: &arkret_models_crypto::SecretStorageContentIndex,
+) -> PersistenceResult<()> {
+    let actor = ActorId::account(owner.clone());
     let sidecar = if let Some(segment) = &item.capture_segment {
         &segment.sidecar_id
     } else {
@@ -508,7 +532,7 @@ pub(crate) async fn qualify_request(
             .bind::<Text,_>(segment.recording_id.as_str()).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||denied("ready artifact unavailable"))?;
         let reference = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
         let endpoint = arkret_wire::EndpointId::Device {
-            device_id: reader.device_id.clone(),
+            device_id: device.clone(),
         };
         if Box::pin(crate::call_state_current_states::capture_blob_access(
             conn, &scope, &actor, &endpoint, &reference,
@@ -519,14 +543,7 @@ pub(crate) async fn qualify_request(
             return Err(denied("capture read unavailable"));
         }
     }
-    let expires = recipient(conn, &backup)
-        .await?
-        .min(until)
-        .min(backup.expires_at.flatten().unwrap_or(until));
-    if expires <= chrono::Utc::now() {
-        return Err(denied("private deposit expired"));
-    }
-    Ok((backup, expires))
+    Ok(())
 }
 
 struct HistoryDelivery {

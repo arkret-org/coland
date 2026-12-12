@@ -232,13 +232,50 @@ pub(crate) async fn admit(
                 .map(|t| (&t.recording_id, t.to == CallTranscriptState::Stopped))
         });
     if let Some((segment, stop)) = transition {
-        let (_, opening) = capture::original_start(conn, call, segment, &commit.stream_ref).await?;
+        let (start, opening) =
+            capture::original_start(conn, call, segment, &commit.stream_ref).await?;
         if (stop && actor != owner && !produced(&opening.capture_producer))
             || (!stop && (!produced(&opening.capture_producer) || !allowed(opening.capture_kind)))
         {
             return Err(conflict(
                 "capture producer or current authorization changed",
             ));
+        }
+        if !stop {
+            let original = crate::committed_disclosure::accepted_full_event_in_connection(
+                conn,
+                &start.event_id,
+            )
+            .await?
+            .ok_or_else(|| conflict("original capture unavailable"))?;
+            let floor = crate::sidecar_authority_cut::caller_floor_in_connection(
+                conn,
+                &sidecar.source_realm_id,
+                &sidecar.id,
+                &event.actor_id,
+            )
+            .await?
+            .ok_or_else(|| conflict("capture admission unavailable"))?;
+            if original.commit.stream_position < floor.oldest_position {
+                return Err(conflict("capture predates current admission"));
+            }
+            if let SelfProducerCommitGuard::Agent {
+                authorization_ref, ..
+            } = &position.guard
+            {
+                use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact as Fact;
+                let source =
+                    crate::agent_producer_signer_keys::producer_source_for_commit_in_connection(
+                        conn,
+                        &start,
+                        &original.commit,
+                    )
+                    .await?;
+                if !matches!(source,Some(Fact::AgentRuntime(fact)) if fact.authorization_event_ref==authorization_ref.event_id)
+                {
+                    return Err(conflict("original capture authorization changed"));
+                }
+            }
         }
         return Box::pin(capture::scoped_transitions(
             conn, event, commit, &payload, None,
@@ -350,11 +387,11 @@ pub(crate) async fn admit(
     write_axes(conn, event, commit, &payload, None).await
 }
 
-async fn require_owner_recipient(
+pub(super) async fn require_owner_recipient(
     conn: &mut AsyncPgConnection,
     owner: &arkret_wire::AccountId,
     at: chrono::DateTime<chrono::Utc>,
-) -> PersistenceResult<()> {
+) -> PersistenceResult<arkret_models_crypto::RecoveryKeyEntry> {
     use arkret_models_crypto::RecoveryPolicy;
     let unavailable = || conflict("failed_precondition: controller recovery recipient unavailable");
     let accepted = crate::pcr_recovery_policy_unit::current_policy(conn, owner)
@@ -363,10 +400,10 @@ async fn require_owner_recipient(
         .ok_or_else(unavailable)?;
     let policy: RecoveryPolicy =
         serde_json::from_value(accepted.raw_payload).map_err(PersistenceError::database)?;
-    if policy.account_id != *owner
-        || crate::agent_root_backup::active_recipient(&policy, at).is_none()
-    {
+    if policy.account_id != *owner {
         return Err(unavailable());
     }
-    Ok(())
+    crate::agent_root_backup::active_recipient(&policy, at)
+        .cloned()
+        .ok_or_else(unavailable)
 }

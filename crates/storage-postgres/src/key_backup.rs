@@ -105,7 +105,7 @@ struct BackupIdentityRow {
 
 const IDENTITY_COLUMNS: &str = "'ak:backup:' || id::text AS backup_id, actor_id, envelope_digest, signing_payload_digest, series_sequence, deleted_at";
 
-/// Retain only the original public root descriptors needed after body deletion.
+/// Retain the signed public root and capture coordinates needed after body deletion.
 /// Other secret names remain solely inside the signed live envelope.
 pub(crate) fn content_root_index(
     backup: &arkret_models_crypto::KeyBackup,
@@ -130,6 +130,46 @@ async fn require_personal_root_writer(
     let denied =
         || PersistenceError::Conflict("capability_denied: private root writer unavailable".into());
     for item in &backup.contents {
+        if let Some(segment) = &item.capture_segment {
+            if admission.deposit_agent().is_some() {
+                let original = crate::committed_disclosure::accepted_full_event_in_connection(
+                    conn,
+                    &segment.start_event_ref,
+                )
+                .await?
+                .ok_or_else(denied)?;
+                let opening = serde_json::from_value(serde_json::json!(original.event.payload))
+                    .map_err(PersistenceError::database)?;
+                Box::pin(crate::call_state_current_states::capture::require_pending(
+                    conn,
+                    &original.commit,
+                    &opening,
+                ))
+                .await?;
+                continue;
+            }
+            let owner = backup.actor_id.as_account_id().ok_or_else(denied)?;
+            let device = backup
+                .signature_proof
+                .device_id
+                .as_ref()
+                .ok_or_else(denied)?;
+            if backup.custodian_actor_id.is_some() {
+                return Err(denied());
+            }
+            // A device can reseal an accepted segment, never introduce a new one.
+            let known = sql_query("SELECT EXISTS(SELECT 1 FROM key_backup_identities WHERE actor_id=$1 AND content_index=$2 AND writer_admission ? 'agent_method' AND writer_admission ? 'subject') AS present")
+                .bind::<Text,_>(backup.actor_id.to_string()).bind::<Jsonb,_>(serde_json::json!([item]))
+                .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+            if !known {
+                return Err(denied());
+            }
+            Box::pin(crate::key_backup_history::require_private_item_access(
+                conn, owner, device, item,
+            ))
+            .await?;
+            continue;
+        }
         let Some(context) = &item.root_context else {
             continue;
         };
@@ -373,6 +413,8 @@ pub(crate) async fn put_key_backup_in_connection(
         .await?;
     Ok(())
 }
+
+mod private_page;
 
 pub struct PgKeyBackupStore {
     pub pool: PgPool,
@@ -700,7 +742,7 @@ impl KeyBackupStore for PgKeyBackupStore {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<coland_storage::ConfirmedKeyBackupListPage, crate::PgTransactionError, _>(
             async |conn| {
-                sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                     .execute(&mut *conn)
                     .await?;
                 let active_series = crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(
@@ -710,7 +752,8 @@ impl KeyBackupStore for PgKeyBackupStore {
                 .ok_or_else(|| PersistenceError::SchemaViolation(
                     "KeyBackup list has no confirmed PCR cut".to_owned(),
                 ))?;
-                let page = list_page_in_connection(conn, query).await?;
+                let mut page = list_page_in_connection(conn, query).await?;
+                Box::pin(private_page::project(conn,account_id,device_id,&active_series,&mut page)).await?;
                 Ok(coland_storage::ConfirmedKeyBackupListPage { active_series, page })
             },
         )

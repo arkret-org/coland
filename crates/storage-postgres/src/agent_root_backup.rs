@@ -80,7 +80,10 @@ async fn current(
     conn: &mut AsyncPgConnection,
     input: &AccountContentDeliveryInput,
     sidecar: Option<&SidecarId>,
-    capture: Option<&SidecarCapturePrepareQuery>,
+    capture: Option<(
+        &SidecarCapturePrepareQuery,
+        Option<&arkret_models_crypto::SecretStorageContentIndex>,
+    )>,
 ) -> PersistenceResult<WriterCut> {
     let now = Utc::now();
     let endpoint = input.agent_endpoint.as_ref().ok_or_else(denied)?;
@@ -158,14 +161,14 @@ async fn current(
     .await?
     .ok_or_else(denied)?;
     let key = AgentKeyAuthorizePayload::try_from(&original_key.event).map_err(|_| denied())?;
-    let provision_scope = crate::account_content_delivery::authorizing_key_scope_in_connection(
+    let authorizing_scope = crate::account_content_delivery::authorizing_key_scope_in_connection(
         conn,
         endpoint,
         evidence,
         &owner.station_id,
     )
     .await?;
-    let ceilings = [&key.agent_key_scope, &provision_scope];
+    let ceilings = [&key.agent_key_scope, &authorizing_scope];
     let put = ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1;
     let permits = |op: &str| {
         actions.iter().any(|a| a == op)
@@ -177,15 +180,22 @@ async fn current(
         return Err(denied());
     }
     if let (Some(sidecar), Some(project)) = (sidecar, project.as_ref()) {
-        if !permits(ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1) {
+        if !permits(ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1)
+            || details.realm_ids.as_slice() != std::slice::from_ref(project)
+            || !details.strand_ids.is_empty()
+            || !details.resources.strand_ids.is_empty()
+            || details.constraints.allowed_strand_ids.is_some()
+            || (!details.resources.realm_ids.is_empty()
+                && !details.resources.realm_ids.contains(project))
+        {
             return Err(denied());
         }
-        if let Some(query) = capture {
+        if let Some((query, item)) = capture {
             if query.sidecar_id != *sidecar {
                 return Err(denied());
             }
             let action = Box::pin(segment::require_source(
-                conn, input, project, owner, query, None,
+                conn, input, project, owner, query, item,
             ))
             .await?;
             let target = arkret_wire::WireResourceSelector::realm(project.clone());
@@ -453,6 +463,26 @@ async fn next_sequence(
     Ok((series_sequence, supersedes_id, supersedes_digest))
 }
 
+pub(crate) async fn active_owner_replacement(
+    conn: &mut AsyncPgConnection,
+    owner: &arkret_wire::AccountId,
+    backup: &KeyBackup,
+) -> PersistenceResult<bool> {
+    if backup.signature_proof.device_id.is_none()
+        || backup.custodian_actor_id.is_some()
+        || backup.actor_id != ActorId::account(owner.clone())
+    {
+        return Ok(false);
+    }
+    let active =
+        crate::key_backup_current_states::confirmed_key_backup_pointer_in_connection(conn, owner)
+            .await?;
+    Ok(active
+        .as_ref()
+        .and_then(|pointer| pointer.secret_storage.series_id())
+        == Some(&backup.series_id))
+}
+
 async fn covered_root(
     conn: &mut AsyncPgConnection,
     cut: &WriterCut,
@@ -490,6 +520,19 @@ async fn covered_root(
             continue;
         }
         admission.verify_retained_envelope(&backup)?;
+        if admission.deposit_agent().is_some() {
+            if backup.series_id != cut.series_id {
+                continue;
+            }
+        } else if !active_owner_replacement(
+            conn,
+            cut.custodian.as_account_id().ok_or_else(denied)?,
+            &backup,
+        )
+        .await?
+        {
+            continue;
+        }
         crate::key_backup_authority::verify_current_backup_recipient(conn, &backup, Utc::now())
             .await
             .map_err(PgTransactionError::into_persistence)?;
@@ -527,8 +570,8 @@ async fn current_prepare(
     Ok((prepare, cut.valid_until))
 }
 
-/// The prepare request names only the Sidecar. Any narrower target must be
-/// backed by both the issuer's authenticated ceiling and an accepted attach.
+/// A private write is scoped by its complete owner and one source project.
+/// Neither public message grants nor a Strand ceiling confer private access.
 #[allow(clippy::too_many_arguments)]
 async fn require_current_reply(
     conn: &mut AsyncPgConnection,
@@ -541,105 +584,26 @@ async fn require_current_reply(
     ceilings: [&arkret_models_collaboration::events_payloads::agent::AgentKeyScope; 2],
     now: DateTime<Utc>,
 ) -> PersistenceResult<()> {
+    if !crate::sidecar_access::has_context(conn, controller, realm, sidecar).await? {
+        return Err(denied());
+    }
     let actor = ActorId::account(agent.clone());
-    let mut gates = Vec::new();
-    for principal in [&actor, &ActorId::account(controller.clone())] {
-        let cut =
-            crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, realm, principal)
-                .await?;
-        gates.push(
-            cut.enforcing_actor_authorization_in_connection(conn, now)
-                .await?,
-        );
-    }
-    let policies =
-        crate::policy_current_states::read_scoped_agent_management_policies_in_connection(
-            conn, realm,
-        )
-        .await?;
-    let mut targets = Vec::new();
-    if details.strand_ids.is_empty() {
-        targets.push(arkret_wire::WireResourceSelector::realm(realm.clone()));
-    } else {
-        for strand in &details.strand_ids {
-            let attached = sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states s
-                JOIN sidecar_current_states owner ON owner.sidecar_id=s.sidecar_id AND owner.source_stream_ref=s.source_stream_ref
-                JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position
-                JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.context.attach'
-                WHERE owner.source_realm_id=$1 AND s.sidecar_id=$2 AND e.envelope->'scope_ref'=s.source_stream_ref
-                AND e.envelope->'actor_id'=$4 AND e.envelope->'payload'=s.value
-                AND s.value->'source_context_ref'=jsonb_build_object('kind','strand','strand_id',$3::text)) AS present")
-                .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str()).bind::<Text,_>(strand.as_str())
-                .bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(ActorId::account(controller.clone())))
-                .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
-            if attached {
-                targets.push(arkret_wire::WireResourceSelector::strand(
-                    realm.clone(),
-                    strand.clone(),
-                ));
-            }
-        }
-    }
-    let tracks: Vec<_> = if details.constraints.allowed_tracks.is_empty() {
-        vec![None]
-    } else {
-        details
-            .constraints
-            .allowed_tracks
-            .iter()
-            .map(|v| Some(v.clone()))
-            .collect()
+    let target = arkret_wire::WireResourceSelector::realm(realm.clone());
+    let facts = coland_storage::OperationFacts {
+        object_kind: Some("message".into()),
+        ..Default::default()
     };
-    for target in targets {
-        if crate::agent_management_admission::require_native_message_reply_policy(
-            &policies, realm, controller, agent, &target, now,
-        )
-        .is_err()
-        {
-            continue;
-        }
-        for track in &tracks {
-            let facts = coland_storage::OperationFacts {
-                strand_id: target.strand_id.as_ref().map(ToString::to_string),
-                track: track.clone(),
-                object_kind: Some("message".into()),
-                ..Default::default()
-            };
-            let operation = coland_storage::AuthorizationOperation {
-                actor: &actor,
-                target: &target,
-                facts: &facts,
-                at: now,
-                actions: &["ak.message.create"],
-            };
-            if ceilings.iter().any(|scope| {
-                crate::agent_management_admission::require_key_scope_content_ceiling(
-                    scope, &operation,
-                )
-                .is_err()
-            }) || crate::agent_management_admission::require_session_content_ceiling(
-                actions, details, &operation,
-            )
-            .is_err()
-            {
-                continue;
-            }
-            let mut allowed = true;
-            for gate in &gates {
-                if gate
-                    .evaluate_with_approvals_checked(operation.actions, &target, &facts, &[])?
-                    .is_refusal()
-                {
-                    allowed = false;
-                    break;
-                }
-            }
-            if allowed {
-                return Ok(());
-            }
-        }
+    let operation = coland_storage::AuthorizationOperation {
+        actor: &actor,
+        target: &target,
+        facts: &facts,
+        at: now,
+        actions: &[arkret_wire::CapabilityActionId::SIDECAR_WRITE],
+    };
+    for scope in ceilings {
+        crate::agent_management_admission::require_key_scope_content_ceiling(scope, &operation)?;
     }
-    Err(denied())
+    crate::agent_management_admission::require_session_content_ceiling(actions, details, &operation)
 }
 
 struct PreparedDelivery {
@@ -709,26 +673,13 @@ pub(crate) async fn put(
             sidecar_id: coords.sidecar_id.clone(),
             start_event_ref: coords.start_event_ref.clone(),
         };
-        let cut = Box::pin(current(
+        Box::pin(current(
             held.connection(),
             input,
             Some(&query.sidecar_id),
-            Some(&query),
+            Some((&query, Some(item))),
         ))
-        .await?;
-        let project =
-            crate::sidecar_authority_cut::source_project(held.connection(), &query.sidecar_id)
-                .await?;
-        Box::pin(segment::require_source(
-            held.connection(),
-            input,
-            &project,
-            cut.custodian.as_account_id().ok_or_else(denied)?,
-            &query,
-            Some(item),
-        ))
-        .await?;
-        cut
+        .await?
     } else {
         let first = backup
             .contents

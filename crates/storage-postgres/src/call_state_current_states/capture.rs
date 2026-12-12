@@ -1379,6 +1379,8 @@ async fn require_deposit(
     let owner = crate::sidecar_access::controller_account_in_connection(conn, &project, sidecar_id)
         .await?
         .ok_or_else(|| conflict("private owner unavailable"))?;
+    let recipient =
+        super::private::require_owner_recipient(conn, &owner, commit.committed_at).await?;
     let index = index_for(start, opening)?;
     let rows=sql_query("SELECT jsonb_build_array(b.payload,i.writer_admission) AS payload FROM key_backup_identities i
         JOIN key_backups b ON b.id=i.id WHERE i.actor_id=$1 AND i.deleted_at IS NULL
@@ -1392,17 +1394,27 @@ async fn require_deposit(
         ) = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
         if backup.actor_id != arkret_wire::ActorId::account(owner.clone())
             || backup.custodian_actor_id.is_some()
-            || admission.deposit_agent() != start.actor_id.as_account_id()
+            || backup.encryption.recipient_key_ref.as_deref()
+                != Some(recipient.backup_hpke.key_agreement_ref.as_str())
             || json!(backup.contents) != json!([index])
             || backup
                 .expires_at
                 .flatten()
                 .is_some_and(|t| t <= commit.committed_at)
-            || &backup.signature_proof.verification_method != verification_method
         {
             continue;
         }
         admission.verify_retained_envelope(&backup)?;
+        if let Some(agent) = admission.deposit_agent() {
+            if Some(agent) != start.actor_id.as_account_id()
+                || &backup.signature_proof.verification_method != verification_method
+            {
+                continue;
+            }
+        } else if !crate::agent_root_backup::active_owner_replacement(conn, &owner, &backup).await?
+        {
+            continue;
+        }
         if crate::key_backup_authority::verify_current_backup_recipient(
             conn,
             &backup,

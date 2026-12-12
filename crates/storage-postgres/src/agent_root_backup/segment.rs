@@ -15,7 +15,13 @@ async fn prepare_view(
     input: &AccountContentDeliveryInput,
     query: &SidecarCapturePrepareQuery,
 ) -> PersistenceResult<(SidecarCaptureSeriesContextResponseBody, DateTime<Utc>)> {
-    let cut = Box::pin(current(conn, input, Some(&query.sidecar_id), Some(query))).await?;
+    let cut = Box::pin(current(
+        conn,
+        input,
+        Some(&query.sidecar_id),
+        Some((query, None)),
+    ))
+    .await?;
     let (series_sequence, supersedes_id, supersedes_digest) = next_sequence(conn, &cut).await?;
     let result = SidecarCaptureSeriesContextResponseBody {
         sidecar_id: query.sidecar_id.clone(),
@@ -132,8 +138,16 @@ pub(super) async fn require_source(
     {
         return Err(denied());
     }
-    crate::call_state_current_states::capture::require_pending(conn, &original.commit, &opening)
+    // Preparation needs an open window. PUT checks it at first admission,
+    // after distinguishing an exact retry of a retained signed packet.
+    if item.is_none() {
+        crate::call_state_current_states::capture::require_pending(
+            conn,
+            &original.commit,
+            &opening,
+        )
         .await?;
+    }
     Ok(action)
 }
 

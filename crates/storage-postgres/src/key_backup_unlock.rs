@@ -559,6 +559,35 @@ pub(crate) async fn recheck_pointer_basis(
     };
     let envelope: arkret_models_crypto::KeyBackup = serde_json::from_value(released.clone())
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if let [item] = envelope.contents.as_slice()
+        && (item.capture_segment.is_some()
+            || item
+                .root_context
+                .as_ref()
+                .is_some_and(|c| c.effective_scope.sidecar_id().is_some()))
+    {
+        let [device] = devices else {
+            return Err(refused(
+                ConflictCode::DeviceUnauthorized,
+                "private backup requires the requesting device",
+            ));
+        };
+        if envelope.actor_id != arkret_wire::ActorId::account(basis.account_id.clone())
+            || envelope.signature_proof.device_id.is_none()
+        {
+            return Err(refused(
+                ConflictCode::DeviceUnauthorized,
+                "private backup requires a human envelope",
+            ));
+        }
+        Box::pin(crate::key_backup_history::require_private_item_access(
+            conn,
+            &basis.account_id,
+            device,
+            item,
+        ))
+        .await?;
+    }
     if &envelope.series_id != active_series_id {
         return Err(refused(
             ConflictCode::BackupRevisionStale,

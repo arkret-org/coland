@@ -53,7 +53,7 @@ async fn obligation_terminal_child(
     child.constraints.push(
         serde_json::from_value(json!({
             "constraint_kind":"temporal", "effect":"allow",
-            "max_session_duration":"PT0S", "evaluation_class":"external"
+            "max_session_duration_ms":0, "evaluation_class":"external"
         }))
         .unwrap(),
     );
@@ -446,6 +446,11 @@ where
         nonce: String,
         #[diesel(sql_type = diesel::sql_types::Timestamptz)]
         consumed_at: chrono::DateTime<chrono::Utc>,
+    }
+    // Start the real writer wait inside the pool's five-second lock budget.
+    // The monitor below must still observe the blocked writer before expiry.
+    if let Ok(delay) = (deadline - chrono::Utc::now() - chrono::Duration::seconds(3)).to_std() {
+        tokio::time::sleep(delay).await;
     }
     let initial = boxed_step(|| obligation_mls_footprint(fixture)).await;
     let other_initial = boxed_step(|| obligation_mls_footprint(other)).await;

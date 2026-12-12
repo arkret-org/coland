@@ -35,6 +35,12 @@ async fn public_read_contracts_preserve_fourteen_native_authority_closures() {
     Box::pin(applet_authoring::native_read_evidence::run(database.pool())).await;
 }
 #[tokio::test]
+async fn bridge_ghost_external_tuple_is_unique_and_exact_creation_replays() {
+    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    Box::pin(applet_authoring::ghost_external_uniqueness(database.pool())).await;
+}
+
+#[tokio::test]
 async fn realm_device_claims_remote_ordinary_device_and_commits_mls_add() {
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)

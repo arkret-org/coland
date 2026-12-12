@@ -2980,7 +2980,7 @@ mod realm_native_fixture {
         let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
         let inception = prepare_realm_actor_inception(&RealmActorInceptionInput {
             principal_endpoint: &endpoint,
-            local_id: "ghost-1",
+            local_id: "bot-1",
             version_created_at: at,
             root_seed: &root,
             next_root_public_key_multibase: &next_key,
@@ -3027,14 +3027,13 @@ mod realm_native_fixture {
             "schema": RealmActorCreatePayload::SCHEMA,
             "actor_id": {"kind":"realm", "realm_actor_id": {"realm_id":realm,"principal_id":project_did_to_core_id(&document.id).unwrap()}},
             "applet_id":package.applet_id, "service_id":service,
-            "actor_role":"ghost", "request_id":"ak:request:01904100-0000-7000-8000-aaaaaaaaaaaa",
+            "actor_role":"bot", "request_id":"ak:request:01904100-0000-7000-8000-aaaaaaaaaaaa",
             "creation_scope":{"kind":"realm","realm_id":realm},
             "registration_ref":registration,
             "creation_authorization_ref":grant,
             "initial_resolution":{"did":document.id,"method_history_head":head,"version_id":inception.version_id},
             "method_history_evidence":evidence,"control_method_kid":method,
             "expires_at":arkret_canonical::format_timestamp_canonical(at + chrono::Duration::minutes(5)),
-            "external_ref":{"protocol":"matrix","instance_id":"chat.example","external_id":"external-user"},
             "recovery":{"kind":"manager_native","enabled":true,"content_backup_recipient":{
                 "key_agreement_ref":format!("{}#content-backup",document.id),
                 "hpke_suite":"ak.hpke_x25519_aead_chacha20poly1305.v1",
@@ -9148,6 +9147,7 @@ mod realm_native_fixture {
 
     pub(super) enum NativeSuite {
         Lifecycle,
+        GhostIdentity,
         Mls,
         MlsAdmission,
         MlsBoundary(realm_actor_mls_fixture::BoundaryCase),
@@ -9166,7 +9166,7 @@ mod realm_native_fixture {
         use arkret_models_collaboration::authority_commit::{
             SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
         };
-        let mls = !matches!(suite, NativeSuite::Lifecycle);
+        let mls = !matches!(suite, NativeSuite::Lifecycle | NativeSuite::GhostIdentity);
         let (fixture, _governor_server) = Box::pin(network_fixture(pool.clone())).await;
         boxed_step(|| super::native_read_evidence::account_reads(&fixture)).await;
         let factory = AppletAuthoringFactory {
@@ -9235,6 +9235,20 @@ mod realm_native_fixture {
         let package: AppletPackage = serde_json::from_value(record["package"].clone()).unwrap();
         let registration: Event =
             serde_json::from_value(record["registration_event"].clone()).unwrap();
+        if matches!(suite, NativeSuite::GhostIdentity) {
+            let grant = record["capability_grant_events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| {
+                    event["payload"]["grant"]["actions"] == json!(["ak.realm.ghost.create"])
+                })
+                .unwrap();
+            let grant: Event = serde_json::from_value(grant.clone()).unwrap();
+            let grant_id = arkret_wire::GrantId::from_event_id(&grant.event_id);
+            boxed_step(|| ghost_external_uniqueness(&factory.fixture, &package, &grant_id)).await;
+            return;
+        }
         let grant_event: Event = serde_json::from_value(
             record["capability_grant_events"]
                 .as_array()
@@ -9245,7 +9259,7 @@ mod realm_native_fixture {
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|action| action == "ak.realm.ghost.create")
+                        .any(|action| action == "ak.applet.bot.provision")
                 })
                 .unwrap()
                 .clone(),
@@ -9260,6 +9274,7 @@ mod realm_native_fixture {
             &creation_grant,
             &native.archive,
         );
+        retain_candidate_preview(&factory.fixture, &package, &candidate).await;
         let event = arkret::author_realm_actor_create(
             candidate.clone(),
             arkret_canonical::DigestSuite::Sha256,
@@ -9431,7 +9446,7 @@ mod realm_native_fixture {
                     })
                     .await
                 }
-                NativeSuite::Lifecycle => unreachable!(),
+                NativeSuite::Lifecycle | NativeSuite::GhostIdentity => unreachable!(),
             }
             return;
         }
@@ -9479,6 +9494,10 @@ mod realm_native_fixture {
                 .is_none()
         );
     }
+}
+
+pub async fn ghost_external_uniqueness(pool: PgPool) {
+    realm_native_fixture::run_suite(pool, realm_native_fixture::NativeSuite::GhostIdentity).await;
 }
 
 pub async fn realm_native_creation(pool: PgPool) {

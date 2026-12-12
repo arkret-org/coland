@@ -15,6 +15,7 @@ pub(super) async fn native_business_footprint(fixture: &Fixture) -> Value {
         "canonical_events",
         "stream_commits",
         "realm_actor_creations",
+        "realm_ghost_current_states",
         "realm_actor_current_states",
         "realm_actor_private_signer_facts",
         "realm_actor_operation_outcomes",
@@ -373,94 +374,68 @@ async fn realm_creation_uniqueness_refuses_new_originals(
             .is_none_or(|constraints| constraints.iter().all(|c| c["constraint_kind"] != "quota"))
     );
     let before = boxed_step(|| native_business_footprint(fixture)).await;
-    for conflict in ["external", "request"] {
-        let (candidate, signer) = realm_candidate(
+    let (mut candidate, signer) = realm_candidate(
+        package,
+        &fixture.realm,
+        registration,
+        &grant,
+        manager_archive,
+    );
+    assert_ne!(candidate.actor_id, winner.actor_id);
+    candidate.request_id = winner.request_id.clone();
+    candidate.control_signature = sign_detached_object(
+        &candidate.creation_transcript(),
+        DetachedSignatureContext::RealmActorCreation,
+        candidate.control_method_kid.clone(),
+        candidate.control_signature.created_at,
+        &SigningKey::from_bytes(&[33; 32]),
+    )
+    .unwrap();
+    arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now()).unwrap();
+    let event = arkret::author_realm_actor_create(
+        candidate.clone(),
+        arkret_canonical::DigestSuite::Sha256,
+        candidate.control_signature.created_at,
+        &signer,
+    )
+    .unwrap();
+    let request = SelfAuthoritySubmitRequestBody::Event(
+        arkret_wire::EventAdmissionSubmission::new(event.clone()),
+    );
+    request.validate().unwrap();
+    let (status, problem) = fixture
+        .service_post(
             package,
-            &fixture.realm,
-            registration,
-            &grant,
-            manager_archive,
-        );
-        assert_ne!(candidate.actor_id, winner.actor_id);
-        let mut value = json!(candidate);
-        value.as_object_mut().unwrap().remove("control_signature");
-        value["request_id"] = json!(arkret_wire::new_prefixed_uuid7("ak:request:"));
-        value["external_ref"]["external_id"] = json!(format!("unique-{}", uuid::Uuid::now_v7()));
-        if conflict == "external" {
-            value["external_ref"] = json!(winner.external_ref);
-            assert_ne!(value["request_id"], json!(winner.request_id));
-        } else {
-            value["request_id"] = json!(winner.request_id);
-            assert_ne!(value["external_ref"], json!(winner.external_ref));
-        }
-        let transcript: RealmActorCreationTranscript =
-            serde_json::from_value(value.clone()).unwrap();
-        value["control_signature"] = json!(
-            sign_detached_object(
-                &transcript,
-                DetachedSignatureContext::RealmActorCreation,
-                candidate.control_method_kid.clone(),
-                candidate.control_signature.created_at,
-                &SigningKey::from_bytes(&[33; 32]),
-            )
-            .unwrap()
-        );
-        let candidate: RealmActorCreatePayload = serde_json::from_value(value).unwrap();
-        arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now())
-            .unwrap();
-        let event = arkret::author_realm_actor_create(
-            candidate.clone(),
-            arkret_canonical::DigestSuite::Sha256,
-            candidate.control_signature.created_at,
-            &signer,
+            "/_arkret/self/events",
+            arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
+            &json!(request),
+            "occupied-request",
         )
-        .unwrap();
-        let request = SelfAuthoritySubmitRequestBody::Event(
-            arkret_wire::EventAdmissionSubmission::new(event.clone()),
-        );
-        request.validate().unwrap();
-        let (status, problem) = fixture
-            .service_post(
-                package,
-                "/_arkret/self/events",
-                arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
-                &json!(request),
-                if conflict == "external" {
-                    "occupied-external"
-                } else {
-                    "occupied-request"
-                },
-            )
-            .await;
-        assert_eq!(
-            status,
-            StatusCode::CONFLICT,
-            "{conflict} uniqueness: {problem}"
-        );
-        assert_eq!(
-            problem["type"],
-            if conflict == "request" {
-                "https://arkret.org/problems/duplicate_conflict"
-            } else {
-                "https://arkret.org/problems/failed_precondition"
-            }
-        );
-        assert!(
-            fixture
-                .state
-                .test_persistence()
-                .authority_commits()
-                .committed_event(&event.event_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            boxed_step(|| native_business_footprint(fixture)).await,
-            before,
-            "a different signed {conflict} original leaves no identity/current/fact/Commit/quota/completion"
-        );
-    }
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "request uniqueness: {problem}"
+    );
+    assert_eq!(
+        problem["type"],
+        "https://arkret.org/problems/duplicate_conflict"
+    );
+    assert!(
+        fixture
+            .state
+            .test_persistence()
+            .authority_commits()
+            .committed_event(&event.event_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        boxed_step(|| native_business_footprint(fixture)).await,
+        before,
+        "a different signed request original leaves no identity/current/fact/Commit/quota/completion"
+    );
     let request = SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission::new(original.event.clone()),
     );
@@ -717,7 +692,6 @@ async fn realm_creation_quota_exhaustion(
     let mut value = json!(candidate);
     value.as_object_mut().unwrap().remove("control_signature");
     value["request_id"] = json!(arkret_wire::new_prefixed_uuid7("ak:request:"));
-    value["external_ref"]["external_id"] = json!(format!("quota-second-{}", uuid::Uuid::now_v7()));
     let transcript: RealmActorCreationTranscript = serde_json::from_value(value.clone()).unwrap();
     value["control_signature"] = json!(
         sign_detached_object(
@@ -731,6 +705,7 @@ async fn realm_creation_quota_exhaustion(
     );
     let candidate: RealmActorCreatePayload = serde_json::from_value(value).unwrap();
     arkret_identity::verify_realm_actor_initial_resolution(&candidate, chrono::Utc::now()).unwrap();
+    retain_candidate_preview(fixture, package, &candidate).await;
     let event = arkret::author_realm_actor_create(
         candidate.clone(),
         arkret_canonical::DigestSuite::Sha256,
@@ -1043,4 +1018,128 @@ async fn realm_profile_post(
         &json!(request),
     )
     .await
+}
+
+async fn ghost_external_uniqueness(
+    fixture: &Fixture,
+    package: &AppletPackage,
+    grant: &arkret_wire::GrantId,
+) {
+    use arkret_models_collaboration::events_payloads::realm::{
+        GhostExternalRef, RealmGhostCreatePayload,
+    };
+
+    let signer = Ed25519PayloadSigner::new(
+        applet_service_signing_key(&package.webhook_signature_policy.key_ref),
+        applet_service_did(package),
+        package.webhook_signature_policy.key_ref.clone(),
+    );
+    let external = GhostExternalRef {
+        protocol: "fixture".into(),
+        instance_id: "bridge-native".into(),
+        external_user_id: format!("external-{}", uuid::Uuid::now_v7()),
+    };
+    let create = |name: &str| {
+        realm_actor_mls_fixture::signed_event(
+            package,
+            ActorId::service(package.service_id.clone()),
+            ScopeRef::RealmControl {
+                realm_id: fixture.realm.clone(),
+            },
+            EventKind::RealmGhostCreate,
+            json!(RealmGhostCreatePayload {
+                applet_id: package.applet_id.clone(),
+                authorization_ref: grant.clone(),
+                external_ref: external.clone(),
+                display_name: name.into(),
+                avatar_blob_ref: None,
+            }),
+            Some(grant),
+            &signer,
+        )
+    };
+    let send = |event: Event, key: &'static str| async move {
+        let (status, value) = fixture
+            .service_post(
+                package,
+                "/_arkret/edge/applet/transactions",
+                arkret_wire::ServiceOperationId::EDGE_APPLET_COMMAND_TRANSACTION_V1,
+                &json!(AppletEventTransactionRequestBody {
+                    applet_id: package.applet_id.clone(),
+                    source_id: package.service_id.clone(),
+                    events: vec![event],
+                    signals: vec![],
+                }),
+                key,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "Ghost transaction: {value}");
+        serde_json::from_value::<AppletTransactionResponseBody>(value).unwrap()
+    };
+
+    let original = create("Accepted external user");
+    let accepted = boxed_step(|| send(original.clone(), "ghost-winner")).await;
+    assert_eq!(
+        accepted.status(),
+        AppletTransactionStatus::Accepted,
+        "{accepted:?}"
+    );
+    let [winner] = accepted.committed_event_refs() else {
+        panic!("one committed Ghost creation required");
+    };
+    assert_eq!(winner.event_id, original.event_id);
+    assert_eq!(
+        winner.stream_ref,
+        StreamRef::RealmControl {
+            realm_id: fixture.realm.clone()
+        }
+    );
+    let before = boxed_step(|| native_business_footprint(fixture)).await;
+    let competing = create("Another mapping of the same user");
+    assert_ne!(competing.event_id, original.event_id);
+    assert_eq!(
+        competing.payload.get("external_ref"),
+        original.payload.get("external_ref")
+    );
+    let refused = boxed_step(|| send(competing.clone(), "occupied-external")).await;
+    assert_eq!(
+        refused.status(),
+        AppletTransactionStatus::Rejected,
+        "{refused:?}"
+    );
+    let [failure] = refused.rejections() else {
+        panic!("one rejected external tuple required");
+    };
+    assert_eq!(failure.event_id.as_ref(), Some(&competing.event_id));
+    assert_eq!(json!(failure.reason_code), json!("duplicate_conflict"));
+    assert!(
+        fixture
+            .state
+            .test_persistence()
+            .authority_commits()
+            .committed_event(&competing.event_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        boxed_step(|| native_business_footprint(fixture)).await,
+        before
+    );
+    let replay = boxed_step(|| send(original.clone(), "ghost-winner-replay")).await;
+    assert_eq!(replay, accepted);
+    let stored = fixture
+        .state
+        .test_persistence()
+        .authority_commits()
+        .committed_event(&original.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.event, original);
+    assert_eq!(stored.commit.commit_id, winner.commit_id);
+    assert_eq!(
+        boxed_step(|| native_business_footprint(fixture)).await,
+        before
+    );
 }

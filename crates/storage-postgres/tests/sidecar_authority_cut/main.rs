@@ -2760,6 +2760,10 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         );
         return;
     }
+    let source_project = project_parent
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     fixture_future(|| {
         sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self_update(
             &pool,
@@ -2770,10 +2774,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             &key_event,
             &key_commit,
             &request.authority_commit,
-            &project_parent
-                .event
-                .require_realm_id()
-                .expect("Realm fixture"),
+            &source_project,
             &sidecar,
             &mut group,
             &mut recipient_group,

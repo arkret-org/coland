@@ -190,14 +190,14 @@ async fn covers_policy_history(
     }
     let originals=sql_query(
         "SELECT c.governance_generation AS generation,c.stream_position AS pos,c.commit_id AS id,c.previous_commit_ref AS prev,e.kind,
-         COALESCE(c.commit_json->>'realm_id'=$1 AND c.commit_json->'stream_ref'=$2
+         COALESCE(c.commit_json->'stream_ref'=$2
          AND c.commit_json->>'governance_generation'=c.governance_generation::text
          AND c.commit_json->>'stream_position'=c.stream_position::text
          AND c.commit_json->>'commit_id'=c.commit_id AND c.commit_json->>'previous_commit_ref' IS NOT DISTINCT FROM c.previous_commit_ref
          AND e.state='committed' AND e.realm_id=$1 AND e.envelope->>'event_id'=c.commit_json->>'event_ref'
          AND e.envelope->>'kind'=e.kind AND ((c.stream_position=0 AND c.previous_commit_ref IS NULL
-         AND e.kind='ak.realm.create' AND NOT(e.envelope ? 'realm_id') AND e.envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis'))
-         OR (c.stream_position>0 AND c.previous_commit_ref IS NOT NULL AND e.envelope->>'realm_id'=$1 AND e.envelope->'scope_ref'=$2)),false) AS valid
+         AND e.kind='ak.realm.create' AND e.envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis'))
+         OR (c.stream_position>0 AND c.previous_commit_ref IS NOT NULL AND e.envelope->'scope_ref'=$2)),false) AS valid
          FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          WHERE c.realm_id=$1 AND c.stream_ref=$2 ORDER BY c.stream_position DESC",
     ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(&source_json)

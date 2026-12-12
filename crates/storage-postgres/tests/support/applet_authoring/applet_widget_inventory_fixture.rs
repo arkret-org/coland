@@ -61,7 +61,7 @@ impl Fixture {
             vec![
                 "ak.message.create",
                 "ak.applet.bot.provision",
-                "ak.applet.ghost.provision",
+                "ak.realm.ghost.create",
             ]
         } else {
             vec!["ak.message.create", "ak.applet.bot.provision"]
@@ -79,11 +79,19 @@ impl Fixture {
                         serde_json::from_value(json!({"kind":"realm","realm_id":self.realm}))
                             .unwrap(),
                     ],
-                    constraints: vec![GrantConstraint::applet_authority(
-                        package.applet_id.clone(),
-                        ActorId::service(package.service_id.clone()),
-                        package.registration_epoch.clone(),
-                    )],
+                    constraints: vec![{
+                        let mut binding=GrantConstraint::applet_authority(
+                            package.applet_id.clone(),
+                            ActorId::service(package.service_id.clone()),
+                            package.registration_epoch.clone(),
+                        );
+                        if *action==arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
+                            binding.ghost_external_namespace=Some(arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace{
+                                protocol:"fixture".into(), instance_id:"bridge-native".into(),
+                            });
+                        }
+                        binding
+                    }],
                     issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
                         realm_id: self.realm.clone(),
                         authority_event_ref: self

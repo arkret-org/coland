@@ -460,7 +460,7 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|action| action == "ak.applet.ghost.provision")
+                .any(|action| action == "ak.realm.ghost.create")
         })
         .unwrap();
     let (candidate, signer) = authority_admission_candidate(
@@ -615,12 +615,12 @@ async fn install_admission_reproof_and_missing_creation(factory: &AppletAuthorin
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|action| action == "ak.applet.ghost.provision")
+                .any(|action| action == "ak.realm.ghost.create")
         });
     body.authoring_request_basis
         .approval_request
         .approve_actions
-        .retain(|action| action != "ak.applet.ghost.provision");
+        .retain(|action| action != "ak.realm.ghost.create");
     install_admission_repreview(&factory.fixture, &mut body).await;
     let (status, installed) = boxed_step(|| async {
         factory
@@ -730,7 +730,7 @@ pub(super) async fn policy_blocks_fresh_native_join(
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a == "ak.applet.ghost.provision")
+                .any(|a| a == "ak.realm.ghost.create")
         })
         .unwrap();
     let join = grants
@@ -936,7 +936,7 @@ pub(super) async fn admission_native_endpoint(
         package,
         fixture,
         &registration.event_id,
-        &arkret_wire::GrantId::from_event_id(&source("ak.applet.ghost.provision").event_id),
+        &arkret_wire::GrantId::from_event_id(&source("ak.realm.ghost.create").event_id),
         false,
         manager_archive,
     )
@@ -1046,7 +1046,7 @@ pub(super) async fn admission_native_endpoint(
                 .unwrap()
                 .iter()
                 .any(|action| {
-                    action == "ak.applet.bot.provision" || action == "ak.applet.ghost.provision"
+                    action == "ak.applet.bot.provision" || action == "ak.realm.ghost.create"
                 })
         }) {
             let grant = arkret_wire::GrantId::from_event_id(&original.event_id);

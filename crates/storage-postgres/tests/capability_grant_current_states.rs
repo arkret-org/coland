@@ -511,10 +511,9 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     let service_subject =
         serde_json::to_value(arkret_wire::ActorId::service(station_id.clone())).unwrap();
     let registry_expiry = grant_body(service_subject.clone(), "ak.message.mention.broadcast");
-    // `ak.applet.ghost.provision` is a profile non-event action: the Realm
+    // `ak.realm.ghost.create` is a profile non-event action: the Realm
     // root cannot grant it without an accepted Applet registration binding.
-    let mut unbound_ghost_provision =
-        grant_body(service_subject.clone(), "ak.applet.ghost.provision");
+    let mut unbound_ghost_provision = grant_body(service_subject.clone(), "ak.realm.ghost.create");
     unbound_ghost_provision["constraints"] = serde_json::json!([{
         "constraint_kind":"authority_control",
         "effect":"allow",

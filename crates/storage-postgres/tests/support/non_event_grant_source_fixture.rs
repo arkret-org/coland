@@ -259,7 +259,7 @@ pub(super) async fn run_non_event_grant_sources(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
-    let actions = ["ak.applet.bot.provision", "ak.applet.ghost.provision"];
+    let actions = ["ak.applet.bot.provision", "ak.realm.ghost.create"];
 
     for action in actions {
         let event = non_event_grant_original(

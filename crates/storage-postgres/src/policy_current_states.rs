@@ -263,15 +263,15 @@ async fn require_complete_policy_stream(
          SELECT COALESCE(BOOL_AND(COALESCE(stream_position=expected_position \
          AND previous_commit_ref IS NOT DISTINCT FROM predecessor AND state='committed' \
          AND event_realm=$1 AND envelope->>'kind'=event_kind \
-         AND commit_json->>'commit_id'=commit_id AND commit_json->>'realm_id'=$1 \
+         AND commit_json->>'commit_id'=commit_id \
          AND commit_json->'stream_ref'=stream_ref \
          AND commit_json->>'stream_position'=stream_position::text \
          AND commit_json->>'previous_commit_ref' IS NOT DISTINCT FROM previous_commit_ref \
          AND commit_json->>'event_ref'=envelope->>'event_id' \
          AND ((stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position=0 \
-               AND event_kind='ak.realm.create' AND NOT (envelope ? 'realm_id') \
+               AND event_kind='ak.realm.create' \
                AND envelope->'scope_ref'=jsonb_build_object('kind','realm_genesis')) \
-              OR (envelope->>'realm_id'=$1 AND envelope->'scope_ref'=stream_ref AND NOT \
+              OR (envelope->'scope_ref'=stream_ref AND NOT \
                   (stream_ref=jsonb_build_object('kind','realm','realm_id',$1) AND stream_position=0))),false)) \
          AND MIN(stream_position)=0 AND ($3 IS NULL OR \
              (MAX(stream_position)=$3 AND BOOL_OR(stream_position=$3 AND commit_id=$4))),false) \

@@ -196,7 +196,7 @@ pub(super) async fn run_authority_admission(pool: PgPool) {
         arkret_wire::GrantId::from_event_id(&event.event_id)
     };
     let bot_grant = grant_for("ak.applet.bot.provision");
-    let ghost_grant = grant_for("ak.applet.ghost.provision");
+    let ghost_grant = grant_for("ak.realm.ghost.create");
     let mut actors = Vec::new();
     let mut originals = Vec::new();
     for _ in 0..2 {

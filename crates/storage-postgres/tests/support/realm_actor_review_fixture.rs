@@ -925,8 +925,7 @@ async fn realm_review_current_actor(
     DeviceId,
 ) {
     let grant =
-        boxed_step(|| realm_review_creation_grant(context, "ak.applet.ghost.provision", false))
-            .await;
+        boxed_step(|| realm_review_creation_grant(context, "ak.realm.ghost.create", false)).await;
     let (candidate, signer) = realm_review_candidate(context, &grant, false).await;
     let event = realm_review_create_event(&candidate, &signer);
     let (status, outcome) = boxed_step(|| realm_review_service_submit(context, &event, &[])).await;

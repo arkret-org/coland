@@ -709,7 +709,7 @@ fn signed_applet_package(
         "ak.message.create".to_owned(),
         "ak.applet.join".to_owned(),
         "ak.applet.bot.provision".to_owned(),
-        "ak.applet.ghost.provision".to_owned(),
+        "ak.realm.ghost.create".to_owned(),
     ];
 
     if namespace.starts_with("call-capture-") {
@@ -1569,7 +1569,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
             "ak.message.create",
             "ak.applet.join",
             "ak.applet.bot.provision",
-            "ak.applet.ghost.provision",
+            "ak.realm.ghost.create",
         ];
         if package.e2ee_policy.enabled {
             actions.extend(["ak.event.read", "ak.mls.commit", "ak.mls.genesis"]);
@@ -1598,11 +1598,19 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
                     subject: CapabilitySubject::Actor(ActorId::service(package.service_id.clone())),
                     actions: vec![(*action).to_owned()],
                     resources: vec![arkret_wire::WireResourceSelector::realm(realm.clone())],
-                    constraints: vec![GrantConstraint::applet_authority(
-                        package.applet_id.clone(),
-                        ActorId::service(package.service_id.clone()),
-                        package.registration_epoch.clone(),
-                    )],
+                    constraints: vec![{
+                        let mut binding=GrantConstraint::applet_authority(
+                            package.applet_id.clone(),
+                            ActorId::service(package.service_id.clone()),
+                            package.registration_epoch.clone(),
+                        );
+                        if *action==arkret_wire::CapabilityActionId::REALM_GHOST_CREATE {
+                            binding.ghost_external_namespace=Some(arkret_models_collaboration::events_payloads::realm::GhostExternalNamespace{
+                                protocol:"fixture".into(), instance_id:"bridge-native".into(),
+                            });
+                        }
+                        binding
+                    }],
                     issuer_authority_refs: vec![IssuerAuthorityRef::RealmRoot {
                         realm_id: realm.clone(),
                         authority_event_ref: realm.event_id(),
@@ -9010,7 +9018,7 @@ mod realm_native_fixture {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|action| action == "ak.applet.ghost.provision")
+                    .any(|action| action == "ak.realm.ghost.create")
             })
             .unwrap();
         let grant = arkret_wire::GrantId::from_event_id(&source.event_id);
@@ -9185,7 +9193,7 @@ mod realm_native_fixture {
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|action| action == "ak.applet.ghost.provision")
+                        .any(|action| action == "ak.realm.ghost.create")
                 })
                 .unwrap()
                 .clone(),

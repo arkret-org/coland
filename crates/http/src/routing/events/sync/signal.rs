@@ -1106,16 +1106,22 @@ pub(super) fn signal_response(
     max_duration_ms: Option<u64>,
     heartbeat_ms: u64,
 ) {
-    let body_stream = signal_candidates(state.clone(), session.clone(), grant, max_duration_ms, heartbeat_ms)
+    let body_stream = signal_candidates(state.clone(), session.clone(), grant.clone(), max_duration_ms, heartbeat_ms)
         .filter_map(move |candidate| {
             let state = state.clone();
             let session = session.clone();
+            let grant = grant.clone();
             async move {
                 let frame = match candidate {
-                    SignalCandidate::Control(frame) => {
-                        if matches!(&frame,SignalStreamFrame::CallMediaLease{..}) && !coland_storage::call_lease::handoff(&frame){return None;}
+                    SignalCandidate::Control(mut frame) => {
+                        if matches!(&frame, SignalStreamFrame::CallMediaLease { .. })
+                            && (!super::subscribe::stream_session_current(&state, &session, grant.as_deref()).await
+                                || !Box::pin(handoff_control(&state, &session, &mut frame)).await)
+                        {
+                            return None;
+                        }
                         frame
-                    },
+                    }
                     SignalCandidate::Envelope(envelope) => {
                         match admitted_signal_frame(&state, &session, envelope).await {
                             Ok(frame) => frame,
@@ -1143,7 +1149,43 @@ pub(super) enum SignalCandidate {
     Envelope(SignalEnvelope),
 }
 
-pub(super) async fn live_call_leases(
+/// A subscription can be backpressured between two legs from one poll.
+/// Only the original leg can be renewed, with its current media and deadline.
+pub(super) async fn handoff_control(
+    state: &AppState,
+    session: &SessionIdentityState,
+    frame: &mut SignalStreamFrame,
+) -> bool {
+    let SignalStreamFrame::CallMediaLease {
+        scope_ref,
+        call_id,
+        actor_id,
+        endpoint,
+        roster_join_commit_id,
+        authorization_event_ref,
+        ..
+    } = &*frame
+    else {
+        return true;
+    };
+    let current = live_call_leases(state, session).await;
+    let Some(fresh) = current.into_iter().find(|candidate| {
+        matches!(candidate, SignalStreamFrame::CallMediaLease {
+            scope_ref: scope, call_id: call, actor_id: actor, endpoint: recipient,
+            roster_join_commit_id: join, authorization_event_ref: authorization, ..
+        } if scope == scope_ref && call == call_id && actor == actor_id && recipient == endpoint
+            && join == roster_join_commit_id && authorization == authorization_event_ref)
+    }) else {
+        return false;
+    };
+    if !coland_storage::call_lease::handoff(&fresh) {
+        return false;
+    }
+    *frame = fresh;
+    true
+}
+
+async fn live_call_leases(
     state: &AppState,
     session: &SessionIdentityState,
 ) -> Vec<SignalStreamFrame> {

@@ -673,6 +673,9 @@ async fn foreign_original_dependencies_in_connection(
             protection,
             ..
         } = carrier.envelope.encryption_context;
+        protection
+            .validate_for_producer(endpoint, &event.scope_ref)
+            .map_err(|error| invalid(error.to_string()))?;
         if epoch != group.epoch || group_state_ref != group.current_mls_commit_event_ref {
             return Err(
                 invalid("foreign original differs from current accepted MLS result").into(),

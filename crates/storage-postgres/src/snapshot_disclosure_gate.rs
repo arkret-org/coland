@@ -116,6 +116,11 @@ const AUDITED_FAMILIES: &[&str] = &[
     // Private control currents are excluded from ordinary snapshot SQL.
     "realm_actor_current_states",
     "realm_ghost_current_states",
+    // Only private_current_rows reads these families for an authorized Sidecar
+    // stream. A source Realm has no disclosure rights over its controllers' rows.
+    "sidecar_current_states",
+    "sidecar_context_current_states",
+    "sidecar_exchange_controls_current_states",
     "relation_current_states",
     // A reaction set is state disclosed with its target Message's exact scope.
     "message_reactions_current_states",

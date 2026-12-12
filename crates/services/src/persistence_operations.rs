@@ -602,6 +602,30 @@ impl crate::sync::CursorStorePort for PersistenceCursorStore {
         Ok(self.0.sync_cursors().get(handle).await?)
     }
 
+    async fn save_frozen_list(
+        &self,
+        record: &crate::sync::CursorState,
+        snapshot: &str,
+        rows: &serde_json::Value,
+    ) -> crate::ServiceResult<()> {
+        Ok(self
+            .0
+            .sync_cursors()
+            .save_frozen_list(record, snapshot, rows)
+            .await?)
+    }
+    async fn frozen_rows(
+        &self,
+        snapshot: &str,
+        expiry: i64,
+        range: std::ops::Range<i64>,
+    ) -> crate::ServiceResult<Vec<serde_json::Value>> {
+        Ok(self
+            .0
+            .sync_cursors()
+            .frozen_rows(snapshot, expiry, range)
+            .await?)
+    }
     async fn upsert(&self, record: &crate::sync::CursorState) -> crate::ServiceResult<()> {
         self.0.sync_cursors().upsert(record).await?;
         Ok(())

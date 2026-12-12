@@ -215,6 +215,8 @@ async fn prune_batch(pool: &PgPool, now_ms: i64) -> PersistenceResult<(usize, bo
         let pruned = sql_query("DELETE FROM sync_cursor_handles WHERE id IN (SELECT id FROM sync_cursor_handles WHERE expires_at_ms<=$1 AND (target#>>'{endpoint,0,realm_actor_id,realm_id}' IS NULL OR target#>>'{endpoint,0,realm_actor_id,realm_id}'=ANY($3)) ORDER BY expires_at_ms LIMIT $2)")
             .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(batch).bind::<diesel::sql_types::Array<Text>,_>(&mutable).execute(&mut *conn).await?;
         saturated |= pruned == PRUNE_BATCH_ROWS;
+        saturated |= sql_query("DELETE FROM sync_frozen_list_rows WHERE ctid IN (SELECT ctid FROM sync_frozen_list_rows WHERE expires_at_ms<=$1 ORDER BY expires_at_ms LIMIT $2)")
+            .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(batch).execute(&mut *conn).await? == PRUNE_BATCH_ROWS;
         saturated |= sql_query("DELETE FROM account_sync_snapshot_reservations WHERE bucket IN (SELECT bucket FROM account_sync_snapshot_reservations WHERE expires_at_ms<=$1 ORDER BY bucket LIMIT $2)")
             .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(batch).execute(&mut *conn).await? == PRUNE_BATCH_ROWS;
         // Indexed minima avoid scanning every active handle. Expired handles

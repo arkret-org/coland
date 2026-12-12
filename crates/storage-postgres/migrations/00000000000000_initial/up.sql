@@ -3605,6 +3605,16 @@ ALTER TABLE ONLY public.sessions
     ADD CONSTRAINT sessions_account_pk_fkey
     FOREIGN KEY (account_pk) REFERENCES public.accounts(pk);
 
+CREATE TABLE public.sync_frozen_list_rows (
+    snapshot_id text NOT NULL,
+    ordinal bigint NOT NULL CHECK (ordinal >= 0),
+    payload jsonb NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    PRIMARY KEY (snapshot_id, ordinal)
+);
+
+CREATE INDEX sync_frozen_list_expiry_idx ON public.sync_frozen_list_rows (expires_at_ms);
+
 CREATE TABLE public.sync_cursor_handles (
     id text PRIMARY KEY,
     binding_subject text,

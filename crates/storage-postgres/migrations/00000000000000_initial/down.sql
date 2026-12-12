@@ -322,6 +322,7 @@ DROP TABLE IF EXISTS security_transaction_backup_erase_progress CASCADE;
 DROP TABLE IF EXISTS security_transactions CASCADE;
 DROP TABLE IF EXISTS recovery_sessions CASCADE;
 DROP TABLE IF EXISTS sessions CASCADE;
+DROP TABLE IF EXISTS sync_frozen_list_rows CASCADE;
 DROP TABLE IF EXISTS sync_cursor_handles CASCADE;
 DROP TABLE IF EXISTS sync_cursor_revocations CASCADE;
 DROP TABLE IF EXISTS websocket_auth_challenges CASCADE;

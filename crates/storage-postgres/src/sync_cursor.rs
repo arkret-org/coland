@@ -300,6 +300,42 @@ impl SyncCursorStore for PgSyncCursorStore {
         get_in_connection(&mut conn, handle).await
     }
 
+    async fn save_frozen_list(
+        &self,
+        record: &SyncCursorRecord,
+        snapshot: &str,
+        rows: &serde_json::Value,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
+            upsert_in_connection(conn, record, &[]).await?;
+            sql_query("INSERT INTO sync_frozen_list_rows(snapshot_id,ordinal,payload,expires_at_ms)
+                       SELECT $1,n-1,entry,$3 FROM jsonb_array_elements($2) WITH ORDINALITY AS items(entry,n)")
+                .bind::<Text,_>(snapshot).bind::<Jsonb,_>(rows).bind::<BigInt,_>(record.expires_at_ms)
+                .execute(&mut *conn).await?;
+            Ok(())
+        }).await.map_err(crate::PgTransactionError::into_persistence)
+    }
+
+    async fn frozen_rows(
+        &self,
+        snapshot: &str,
+        expiry: i64,
+        range: std::ops::Range<i64>,
+    ) -> PersistenceResult<Vec<serde_json::Value>> {
+        let mut conn = crate::pg_db(&self.pool);
+        sql_query("SELECT payload FROM sync_frozen_list_rows
+                   WHERE snapshot_id=$1 AND expires_at_ms=$2 AND expires_at_ms>extract(epoch FROM statement_timestamp())*1000
+                     AND ordinal >= $3 AND ordinal < $4 ORDER BY ordinal")
+            .bind::<Text,_>(snapshot).bind::<BigInt,_>(expiry)
+            .bind::<BigInt,_>(range.start).bind::<BigInt,_>(range.end)
+            .load::<crate::JsonPayloadRow>(&mut conn).await
+            .map(|rows| rows.into_iter().map(|row| row.payload).collect())
+            .map_err(PersistenceError::database)
+    }
+
     async fn upsert(&self, record: &SyncCursorRecord) -> PersistenceResult<()> {
         self.upsert_with_inputs(record, &[]).await
     }
@@ -630,6 +666,102 @@ mod account_summary_query_tests {
     use diesel_async::SimpleAsyncConnection;
 
     use super::*;
+
+    #[tokio::test]
+    async fn frozen_self_list_stores_one_cut_across_pages_and_prunes_it() {
+        let database = crate::test_database::TestDatabase::lease().await;
+        let store = PgSyncCursorStore {
+            pool: database.pool(),
+        };
+        let station_id = "ak:did_core:web:origin.example".parse().unwrap();
+        let observed_at = Utc::now();
+        let restarted = PgSyncCursorStore {
+            pool: database.pool(),
+        };
+        let mut cursor = SyncCursorRecord {
+            handle: "immutable-cursor-test".into(),
+            binding_subject: None,
+            device_id: None,
+            session_id: None,
+            service_id: station_id,
+            filter_digest: None,
+            purpose: "stream".into(),
+            positions: Some(serde_json::json!({"page": 0})),
+            target: None,
+            issued_at_ms: observed_at.timestamp_millis(),
+            expires_at_ms: (observed_at + chrono::Duration::seconds(300)).timestamp_millis(),
+        };
+        let snapshot = "12345678-1234-1234-1234-123456789012";
+        let expiry = cursor.expires_at_ms;
+        let mut source: Vec<_> = (0..10000)
+            .map(|id| serde_json::json!({"id":id,"value":format!("row-{id}")}))
+            .collect();
+        let rows = serde_json::json!(source);
+        let mut compact = serde_json::to_vec(&rows).unwrap().len();
+        let mut legacy = 0;
+        let mut seen = source[..100].to_vec();
+        for offset in (100..10000).step_by(100) {
+            cursor.handle = format!("frozen-{offset}");
+            cursor.positions =
+                Some(serde_json::json!({"snapshot_id":snapshot,"offset":offset,"total":10000}));
+            compact += serde_json::to_vec(&cursor.positions).unwrap().len();
+            legacy += serde_json::to_vec(&serde_json::json!({"rows":rows,"offset":offset}))
+                .unwrap()
+                .len();
+            if offset == 100 {
+                store
+                    .save_frozen_list(&cursor, snapshot, &rows)
+                    .await
+                    .unwrap();
+                source.remove(103);
+                source.insert(100, serde_json::json!({"id":-1}));
+                let mut duplicate = cursor.clone();
+                duplicate.handle = "rolled-back".into();
+                assert!(
+                    store
+                        .save_frozen_list(&duplicate, snapshot, &rows)
+                        .await
+                        .is_err()
+                );
+                assert!(restarted.get(&duplicate.handle).await.unwrap().is_none());
+            } else {
+                restarted.upsert(&cursor).await.unwrap();
+            }
+            assert_eq!(
+                restarted
+                    .get(&cursor.handle)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .positions,
+                cursor.positions
+            );
+            seen.extend(
+                restarted
+                    .frozen_rows(snapshot, expiry, offset..offset + 100)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(rows, Value::Array(seen));
+        eprintln!("frozen_self_list JSON bytes: full={legacy} shared={compact}");
+        assert!(compact * 90 < legacy);
+        assert!(
+            store
+                .frozen_rows(snapshot, expiry + 1, 0..1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.prune_expired(expiry).await.unwrap(), 99);
+        assert!(
+            restarted
+                .frozen_rows(snapshot, expiry, 0..10000)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     /// An immutable cursor cannot be rewritten through another store instance.
     #[tokio::test]

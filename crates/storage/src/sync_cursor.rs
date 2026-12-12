@@ -92,6 +92,18 @@ pub trait SyncCursorStore: Send + Sync {
         limit: usize,
     ) -> PersistenceResult<Vec<AccountSummaryVersion>>;
     async fn get(&self, handle: &str) -> PersistenceResult<Option<SyncCursorRecord>>;
+    async fn save_frozen_list(
+        &self,
+        record: &SyncCursorRecord,
+        snapshot: &str,
+        rows: &serde_json::Value,
+    ) -> PersistenceResult<()>;
+    async fn frozen_rows(
+        &self,
+        snapshot: &str,
+        expiry: i64,
+        range: std::ops::Range<i64>,
+    ) -> PersistenceResult<Vec<serde_json::Value>>;
     async fn upsert(&self, record: &SyncCursorRecord) -> PersistenceResult<()>;
     /// Atomically install an issuance only while all previously validated
     /// immutable input instances remain current and unrevoked.

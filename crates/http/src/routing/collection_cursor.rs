@@ -36,25 +36,55 @@ pub(super) async fn resolve<T: DeserializeOwned>(
     let Some(token) = token else {
         return Ok(None);
     };
+    resolve_once(
+        token,
+        context,
+        async |handle| {
+            state
+                .sync()
+                .cursor(handle)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))
+        },
+        async |cursor, stored| check_revocation(state, cursor, stored).await,
+    )
+    .await
+    .map(Some)
+}
+
+async fn resolve_once<T: DeserializeOwned>(
+    token: &str,
+    context: &CursorBindingContext,
+    read: impl AsyncFnOnce(&str) -> Result<Option<coland_services::sync::CursorState>, AppError>,
+    check: impl AsyncFnOnce(
+        &arkret_hlc::Cursor,
+        &coland_services::sync::CursorState,
+    ) -> Result<(), AppError>,
+) -> Result<(T, i64), AppError> {
     let cursor = CursorAuthority::decode_stream(token).map_err(cursor_error)?;
-    let stored = state
-        .sync()
-        .cursor(&cursor.h)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let record = stored
-        .clone()
-        .map(crate::util::cursor_binding_record_from_state)
-        .transpose()
+    let mut stored = read(&cursor.h)
+        .await?
+        .ok_or_else(|| cursor_error(CursorAuthorityError::IntegrityInvalid))?;
+    // The revocation ledger only needs ownership metadata. Move the payload once.
+    let record =
+        crate::util::cursor_binding_record_from_state(coland_services::sync::CursorState {
+            positions: stored.positions.take(),
+            ..stored.clone()
+        })
         .map_err(cursor_error)?;
-    let position =
-        CursorAuthority::resolve_stream(&cursor, context, record.as_ref()).map_err(cursor_error)?;
-    if let Some(stored) = &stored {
-        check_revocation(state, &cursor, stored).await?;
-    }
+    CursorAuthority::validate_binding(
+        &cursor,
+        &arkret_hlc::CursorPurpose::Stream,
+        context,
+        Some(&record),
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .map_err(cursor_error)?;
+    check(&cursor, &stored).await?;
+    let position = record.positions;
     let position = serde_json::from_value(position)
         .map_err(|_| crate::app_error!(CursorIntegrityInvalid, "invalid collection position"))?;
-    Ok(Some((position, cursor.expires_at.timestamp_millis())))
+    Ok((position, cursor.expires_at.timestamp_millis()))
 }
 
 pub(super) async fn issue(
@@ -103,14 +133,22 @@ pub(super) async fn persist(
     token: &str,
     stored: &coland_services::sync::CursorState,
 ) -> Result<(), AppError> {
-    let cursor = CursorAuthority::decode_stream(token).map_err(cursor_error)?;
-    check_revocation(state, &cursor, stored).await?;
+    check_staged(state, token, stored).await?;
     state
         .sync()
         .upsert_cursor(stored)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     Ok(())
+}
+
+pub(super) async fn check_staged(
+    state: &AppState,
+    token: &str,
+    stored: &coland_services::sync::CursorState,
+) -> Result<(), AppError> {
+    let cursor = CursorAuthority::decode_stream(token).map_err(cursor_error)?;
+    check_revocation(state, &cursor, stored).await
 }
 
 async fn check_revocation(
@@ -143,5 +181,83 @@ pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {
         CursorAuthorityError::IntegrityInvalid => {
             crate::app_error!(CursorIntegrityInvalid, "cursor does not bind this query")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn frozen_self_list_reads_handle_once_and_checks_revocation_after_binding() {
+        let context = |subject: &str, session: &str| {
+            CursorBindingContext::new(
+                subject,
+                None,
+                "ak:did_core:web:origin.example".parse().unwrap(),
+                arkret_server::cursor_filter_digest(&("list", 100, session)).unwrap(),
+            )
+        };
+        let original = context("alice", "session");
+        let (token, record) = stage(original.clone(), 42, None, Some("session".into())).unwrap();
+        for (binding, missing, revoked, expected) in [
+            (original.clone(), true, false, "cursor_integrity_invalid"),
+            (
+                context("bob", "session"),
+                false,
+                false,
+                "cursor_integrity_invalid",
+            ),
+            (
+                context("alice", "new"),
+                false,
+                false,
+                "cursor_integrity_invalid",
+            ),
+            (original.clone(), false, true, "cursor_revoked"),
+            (original.clone(), false, false, "ok"),
+        ] {
+            let mut reads = 0;
+            let mut checks = 0;
+            let result = resolve_once::<u32>(
+                &token,
+                &binding,
+                async |handle| {
+                    reads += 1;
+                    assert_eq!(handle, record.handle.as_str());
+                    Ok((!missing).then(|| record.clone()))
+                },
+                async |_, owner| {
+                    checks += 1;
+                    assert_eq!(owner.session_id.as_deref(), Some("session"));
+                    if revoked {
+                        return Err(crate::app_error!(CursorRevoked, "revoked"));
+                    }
+                    Ok(())
+                },
+            )
+            .await;
+            assert_eq!(reads, 1);
+            assert_eq!(checks, usize::from(expected != "cursor_integrity_invalid"));
+            match result {
+                Ok((value, expiry)) => {
+                    assert_eq!(expected, "ok");
+                    assert_eq!(value, 42);
+                    assert_eq!(expiry, record.expires_at_ms);
+                }
+                Err(err) => assert_eq!(err.wire_code(), expected),
+            }
+        }
+        let (expired, _) =
+            CursorAuthority::mint_stream(original.clone(), serde_json::json!(42), 10).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let result = resolve_once::<u32>(
+            &expired,
+            &original,
+            async |_| panic!("read expired token"),
+            async |_, _| panic!("checked expired token"),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().wire_code(), "cursor_expired");
     }
 }

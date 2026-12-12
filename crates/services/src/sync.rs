@@ -44,6 +44,18 @@ pub trait CursorStorePort: Send + Sync {
         limit: usize,
     ) -> ServiceResult<Vec<coland_storage::AccountSummaryVersion>>;
     async fn get(&self, handle: &str) -> ServiceResult<Option<CursorState>>;
+    async fn save_frozen_list(
+        &self,
+        record: &CursorState,
+        snapshot: &str,
+        rows: &serde_json::Value,
+    ) -> ServiceResult<()>;
+    async fn frozen_rows(
+        &self,
+        snapshot: &str,
+        expiry: i64,
+        range: std::ops::Range<i64>,
+    ) -> ServiceResult<Vec<serde_json::Value>>;
     async fn upsert(&self, record: &CursorState) -> ServiceResult<()>;
     async fn upsert_with_inputs(
         &self,
@@ -245,6 +257,22 @@ impl SyncService {
         self.cursors.get(handle).await
     }
 
+    pub async fn save_frozen_list(
+        &self,
+        record: &CursorState,
+        snapshot: &str,
+        rows: &serde_json::Value,
+    ) -> ServiceResult<()> {
+        self.cursors.save_frozen_list(record, snapshot, rows).await
+    }
+    pub async fn frozen_rows(
+        &self,
+        snapshot: &str,
+        expiry: i64,
+        range: std::ops::Range<i64>,
+    ) -> ServiceResult<Vec<serde_json::Value>> {
+        self.cursors.frozen_rows(snapshot, expiry, range).await
+    }
     pub async fn upsert_cursor(&self, record: &CursorState) -> ServiceResult<()> {
         self.cursors.upsert(record).await
     }
@@ -342,6 +370,22 @@ mod tests {
                 .cloned())
         }
 
+        async fn save_frozen_list(
+            &self,
+            _record: &CursorState,
+            _snapshot: &str,
+            _rows: &serde_json::Value,
+        ) -> ServiceResult<()> {
+            unreachable!()
+        }
+        async fn frozen_rows(
+            &self,
+            _snapshot: &str,
+            _expiry: i64,
+            _range: std::ops::Range<i64>,
+        ) -> ServiceResult<Vec<serde_json::Value>> {
+            unreachable!()
+        }
         async fn upsert(&self, record: &CursorState) -> ServiceResult<()> {
             self.0.lock().expect("cursor lock").push(record.clone());
             Ok(())

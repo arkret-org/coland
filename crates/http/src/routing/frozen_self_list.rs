@@ -1,5 +1,5 @@
 //! Typed list values frozen once in the durable opaque cursor's private state.
-use arkret_server::{CursorAuthority, CursorBindingContext};
+use arkret_server::CursorBindingContext;
 use arkret_wire::AccountId;
 use coland_services::identity::SessionIdentityState;
 use salvo::Request;
@@ -11,8 +11,9 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 #[derive(Serialize, Deserialize)]
-struct FrozenRows<T> {
-    rows: Vec<T>,
+struct Position {
+    snapshot_id: String,
+    total: usize,
     offset: usize,
 }
 
@@ -83,7 +84,7 @@ where
         operation,
         filter,
         limit,
-        session.agent_session().map(|_| session.token_hash.as_str()),
+        session.token_hash.as_str(),
     ))
     .map_err(collection_cursor::cursor_error)?;
     let context = CursorBindingContext::new(
@@ -93,53 +94,68 @@ where
         account.station_id.clone(),
         query_digest,
     );
-    let token = query.cursor;
-    if let Some(token) = &token {
-        let cursor =
-            CursorAuthority::decode_stream(token).map_err(collection_cursor::cursor_error)?;
-        if state
-            .sync()
-            .cursor(&cursor.h)
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?
-            .is_none()
-        {
-            return Err(crate::app_error!(
-                CursorExpired,
-                "the frozen list cut is unavailable; restart from the first page"
-            ));
-        }
-    }
     let prior =
-        collection_cursor::resolve::<FrozenRows<T>>(state, token.as_deref(), &context).await?;
-    let (snapshot, expiry) = match prior {
-        Some((snapshot, expiry)) => (snapshot, expiry),
-        None => (
-            FrozenRows {
-                rows: load().await?,
-                offset: 0,
-            },
-            std::cmp::min(
-                chrono::Utc::now().timestamp_millis() + 3_600_000,
-                session.expires_at.timestamp_millis(),
-            ),
-        ),
+        collection_cursor::resolve::<Position>(state, query.cursor.as_deref(), &context).await?;
+    let (position, expiry, rows) = match prior {
+        Some((position, expiry)) => {
+            if position.offset >= position.total || position.total > i64::MAX as usize {
+                return Err(crate::app_error!(
+                    CursorIntegrityInvalid,
+                    "invalid frozen list position"
+                ));
+            }
+            let end = position
+                .offset
+                .saturating_add(limit as usize)
+                .min(position.total);
+            let values = state
+                .sync()
+                .frozen_rows(
+                    &position.snapshot_id,
+                    expiry,
+                    position.offset as i64..end as i64,
+                )
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            if values.len() != end - position.offset {
+                return Err(crate::app_error!(
+                    CursorExpired,
+                    "the frozen list cut is unavailable; restart from the first page"
+                ));
+            }
+            let rows = values
+                .into_iter()
+                .map(serde_json::from_value)
+                .collect::<Result<Vec<T>, _>>()
+                .map_err(|_| {
+                    crate::app_error!(CursorIntegrityInvalid, "invalid frozen list item")
+                })?;
+            (position, expiry, rows)
+        }
+        None => {
+            let rows = load().await?;
+            let expiry = (chrono::Utc::now().timestamp_millis() + 3_600_000)
+                .min(session.expires_at.timestamp_millis());
+            (
+                Position {
+                    snapshot_id: uuid::Uuid::new_v4().to_string(),
+                    offset: 0,
+                    total: rows.len(),
+                },
+                expiry,
+                rows,
+            )
+        }
     };
-    if snapshot.offset > snapshot.rows.len() {
-        return Err(crate::app_error!(
-            CursorIntegrityInvalid,
-            "invalid frozen list position"
-        ));
-    }
-    let mut count = (snapshot.rows.len() - snapshot.offset).min(limit as usize);
-    loop {
-        let next = snapshot.offset + count;
-        let more = next < snapshot.rows.len();
+    let (page, staged) = fit_page(&rows, limit as usize, |items| {
+        let next = position.offset + items.len();
+        let more = next < position.total;
         let staged = if more {
             Some(collection_cursor::stage(
                 context.clone(),
-                FrozenRows {
-                    rows: snapshot.rows.iter().collect::<Vec<_>>(),
+                Position {
+                    snapshot_id: position.snapshot_id.clone(),
+                    total: position.total,
                     offset: next,
                 },
                 Some(expiry),
@@ -148,25 +164,45 @@ where
         } else {
             None
         };
-        let page = render(
-            snapshot.rows[snapshot.offset..next].to_vec(),
-            staged.as_ref().map(|(token, _)| token.clone()),
-            more,
-        );
+        let page = render(items, staged.as_ref().map(|(token, _)| token.clone()), more);
+        Ok((page, staged))
+    })?;
+    if let Some((token, stored)) = staged {
+        if query.cursor.is_none() {
+            collection_cursor::check_staged(state, &token, &stored).await?;
+            let payload =
+                serde_json::to_value(rows).map_err(|e| AppError::internal(e.to_string()))?;
+            state
+                .sync()
+                .save_frozen_list(&stored, &position.snapshot_id, &payload)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+        } else {
+            collection_cursor::persist(state, &token, &stored).await?;
+        }
+    }
+    super::identity::auth::revalidate_current_read_session(
+        state,
+        session,
+        coland_http::util::dpop_token(request),
+    )
+    .await
+    .map_err(|(_, code, detail)| AppError::internal(detail).with_wire_code(code))?;
+    Ok(page)
+}
+
+fn fit_page<T: Clone, P: Serialize, S>(
+    rows: &[T],
+    limit: usize,
+    render: impl Fn(Vec<T>) -> Result<(P, S), AppError>,
+) -> Result<(P, S), AppError> {
+    let mut count = rows.len().min(limit);
+    loop {
+        let (page, staged) = render(rows[..count].to_vec())?;
         let bytes = arkret_canonical::canonical_json_bytes(&page)
             .map_err(|error| AppError::internal(error.to_string()))?;
         if bytes.len() <= arkret_wire::cursor::MAX_SELF_READ_PAGE_BYTES {
-            if let Some((token, stored)) = staged {
-                collection_cursor::persist(state, &token, &stored).await?;
-            }
-            super::identity::auth::revalidate_current_read_session(
-                state,
-                session,
-                coland_http::util::dpop_token(request),
-            )
-            .await
-            .map_err(|(_, code, detail)| AppError::internal(detail).with_wire_code(code))?;
-            return Ok(page);
+            return Ok((page, staged));
         }
         if count <= 1 {
             return Err(crate::app_error!(
@@ -175,5 +211,22 @@ where
             ));
         }
         count /= 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn frozen_self_list_counts_complete_envelope_before_persisting() {
+        let limit = arkret_wire::cursor::MAX_SELF_READ_PAGE_BYTES;
+        let rows = vec!["x".repeat(limit / 2); 2];
+        let render = |items: Vec<String>| {
+            let offset = items.len();
+            Ok((serde_json::json!({"items":items,"cursor":"token"}), offset))
+        };
+        assert_eq!(fit_page(&rows, 2, render).unwrap().1, 1);
+        assert!(fit_page(&["y".repeat(limit)], 1, render).is_err());
+        assert_eq!(fit_page(&[], 2, render).unwrap().1, 0);
     }
 }

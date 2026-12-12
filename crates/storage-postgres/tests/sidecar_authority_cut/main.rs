@@ -485,6 +485,16 @@ async fn pending_agent_handshake_reads(
                 .public_blobs = vec![public_blob(&info), public_blob(&tree)];
             source_candidate(pool, &mut genesis).await;
             let genesis = ordinary_realm::source_request(pool, genesis).await;
+            // Sharing the owner's RealmId never admits a handshake on the PCR
+            // stream, even if the Event itself names the private Sidecar.
+            let mut wrong_stream = genesis.authority_commit.clone();
+            wrong_stream.commit.stream_ref = CommitStreamRef::Realm { realm_id: realm.clone() };
+            let store = PgAuthorityCommitStore { pool: pool.clone() };
+            assert!(matches!(
+                store.commit_transaction(&wrong_stream).await,
+                Err(coland_storage::PersistenceError::SchemaViolation(reason))
+                    if reason == "PCR does not admit MLS content or history events"
+            ));
             uow.commit_event(genesis.clone()).await.unwrap();
             let accepted_bindings = group.verified_leaf_bindings().unwrap();
             let update_binding = binding(Some(genesis.authority_commit.event.event_id.clone()), 0, 1);
@@ -3305,8 +3315,13 @@ async fn provision_owned_agent_binding_phase_at_head(
     let inception_created_at = accepted_controller_head
         .unwrap_or(&principal.unit.transactions[1].commit)
         .committed_at;
-    let (controller_head, history_custody) =
-        Box::pin(sidecar_agent::history_custody(pool, principal)).await;
+    let controller_head = PgAuthorityCommitStore { pool: pool.clone() }
+        .held_stream_head_commit(&arkret_wire::CommitStreamRef::Realm {
+            realm_id: controller_realm.clone(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
     let controller_authority = principal.unit.transactions[1].expected_authority.clone();
     let controller_method = principal.history.device_verification_method.clone();
     let controller_seed = principal.history.founding_device_signing_seed;
@@ -3391,14 +3406,6 @@ async fn provision_owned_agent_binding_phase_at_head(
     );
     let provision = if let Some(scope) = requested_scope {
         let mut provision = provision;
-        provision.payload.insert(
-            "history_custody".into(),
-            serde_json::json!({
-                "custodian_actor_id": history_custody.custodian_actor_id,
-                "recovery_policy_ref": history_custody.recovery_policy_ref,
-                "recipient_key_ref": history_custody.recipient_key_ref,
-            }),
-        );
         provision.payload.insert(
             "requested_scope_digest".into(),
             serde_json::json!(
@@ -4390,7 +4397,12 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         &agent,
         &genesis.event.realm_id,
         &delegation,
-        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, key_at),
+        sidecar_agent::runtime_key_authorization(
+            &agent_did,
+            controller,
+            &genesis.commit.commit_id,
+            key_at,
+        ),
         key_at,
     );
     let key_commit = sidecar_agent::station_successor(
@@ -4415,7 +4427,12 @@ async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                &agent,
+                controller,
+                &genesis.event.realm_id,
+                key_at,
+            )),
         },
     )
     .await
@@ -5019,7 +5036,7 @@ async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_paused_self
     assert_eq!(baseline.1, vec![agent.principal_id.clone()]);
     let now = key_commit.committed_at + chrono::TimeDelta::seconds(10);
     let mut authorization =
-        sidecar_agent::agent_key_authorization(agent_did, &controller.principal_id, now);
+        sidecar_agent::runtime_key_authorization(agent_did, controller, &key_commit.commit_id, now);
     authorization["supersedes"] = serde_json::json!([{"key_id":key_event.payload["key_id"],"authorized_event_ref":key_event.event_id}]);
     let renewal = sidecar_agent::agent_control_event(
         &principal.history,
@@ -6768,10 +6785,10 @@ async fn management_review_atomic_join_scenario(
             foreign_station.core,
         )));
     }
-    let max_age_seconds = if aa_case == Some(ManagementAaCase::RealExpiry) {
-        3
+    let max_age_ms = if aa_case == Some(ManagementAaCase::RealExpiry) {
+        3_000
     } else {
-        3600
+        3_600_000
     };
     let policy=Box::pin(ordinary_realm::source_request(&pool,ordinary_realm::next_request_for_actor(
         &join.authority_commit,EventKind::PolicySet,administrator.clone(),
@@ -6781,7 +6798,7 @@ async fn management_review_atomic_join_scenario(
                 "created_by":administrator,"created_at":arkret_canonical::format_timestamp_canonical(join.authority_commit.commit.committed_at),
                 "rules":[{"rule_id":"review_original_controller_join","kind":"agent","effect":"require_review",
                     "agent_target":{"kind":"all"},"agent_operations":["join","publish"],
-                    "review_requirement":{"approver_actor_ids":designated_administrators,"min_approver_count":1,"max_age_seconds":max_age_seconds}}]}}),
+                    "review_requirement":{"approver_actor_ids":designated_administrators,"min_approver_count":1,"max_age_ms":max_age_ms}}]}}),
         genesis.commit.committed_at.max(join.authority_commit.commit.committed_at)+chrono::TimeDelta::milliseconds(1),
     ))).await;
     fixture_commit_step(&pool, policy.clone()).await.unwrap();

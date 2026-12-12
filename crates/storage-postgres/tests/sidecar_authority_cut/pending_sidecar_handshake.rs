@@ -64,7 +64,12 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         &agent,
         &genesis.event.realm_id,
         &delegation,
-        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, key_at),
+        sidecar_agent::runtime_key_authorization(
+            &agent_did,
+            controller,
+            &genesis.commit.commit_id,
+            key_at,
+        ),
         key_at,
     );
     let key_commit = sidecar_agent::station_successor(
@@ -89,7 +94,12 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                &agent,
+                controller,
+                &genesis.event.realm_id,
+                key_at,
+            )),
         },
     )
     .await
@@ -145,8 +155,12 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         return;
     }
     let renewed_at = key_commit.committed_at + chrono::TimeDelta::seconds(2);
-    let mut renewed_authorization =
-        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, renewed_at);
+    let mut renewed_authorization = sidecar_agent::runtime_key_authorization(
+        &agent_did,
+        controller,
+        &key_commit.commit_id,
+        renewed_at,
+    );
     renewed_authorization["supersedes"] = serde_json::json!([{
         "key_id":key_event.payload["key_id"],
         "authorized_event_ref":key_event.event_id,

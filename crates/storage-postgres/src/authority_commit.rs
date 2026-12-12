@@ -2254,15 +2254,28 @@ async fn commit_transaction_with_device_guard_inner(
             #[diesel(sql_type = diesel::sql_types::Bool)]
             present: bool,
         }
-        let is_pcr = sql_query(
-            "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_genesis' AND value->>'purpose' IN ('principal_control','agent_control','organization_control')) AS present",
+        // A personal Sidecar shares its owner's Human PCR coordinate, but
+        // its MLS group is on a separate stream (sidecar.md sections 1, 6).
+        let stream = &transaction.commit.stream_ref;
+        let sidecar_handshake = matches!(
+            transaction.event.kind,
+            arkret_wire::EventKind::MlsGenesis | arkret_wire::EventKind::MlsCommit
+        ) && matches!(stream, arkret_wire::CommitStreamRef::Sidecar { .. })
+            && stream.realm_id() == &transaction.event.realm_id
+            && stream.scope_ref() == transaction.event.scope_ref;
+        let forbidden_pcr = sql_query(
+            "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states
+             WHERE realm_id=$1 AND state_family='realm_genesis'
+             AND (value->>'purpose' IN ('agent_control','organization_control')
+               OR (value->>'purpose'='principal_control' AND NOT $2))) AS present",
         )
         .bind::<Text, _>(transaction.event.realm_id.as_str())
+        .bind::<Bool, _>(sidecar_handshake)
         .get_result::<PresentRow>(&mut *conn)
         .await
         .map_err(PersistenceError::database)?
         .present;
-        if is_pcr {
+        if forbidden_pcr {
             return Err(invalid("PCR does not admit MLS content or history events").into());
         }
     }

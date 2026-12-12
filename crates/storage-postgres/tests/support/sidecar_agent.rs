@@ -289,3 +289,44 @@ pub(super) fn agent_key_authorization(
         }
     })
 }
+
+// Actual current-basis fixture; the caller supplies the already accepted Agent
+// PCR control commit and the test uses the minimum registered runtime scope.
+const AUTHORIZED_RUNTIME_SEED: [u8; 32] = [0x61; 32];
+
+pub(super) fn runtime_key_authorization(
+    agent_did: &arkret_wire::Did,
+    controller: &AccountId,
+    expected_control_commit_id: &arkret_wire::RealmCommitId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> serde_json::Value {
+    let mut payload = coland_test_support::agent_origin::agent_key_authorization(
+        agent_did,
+        &controller.principal_id,
+        "runtime-1",
+        AUTHORIZED_RUNTIME_SEED,
+        Vec::new(),
+        at,
+    );
+    payload["audience"] = serde_json::json!([controller.station_id]);
+    payload["expected_control_commit_id"] = serde_json::json!(expected_control_commit_id);
+    payload
+}
+
+pub(super) fn first_runtime_key_claim(
+    agent: &AccountId,
+    controller: &AccountId,
+    agent_pcr_id: &RealmId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim {
+    arkret_signatures::agent::build_agent_runtime_key_claim(
+        &ed25519_dalek::SigningKey::from_bytes(&AUTHORIZED_RUNTIME_SEED),
+        agent.clone(),
+        controller.clone(),
+        agent_pcr_id.clone(),
+        None,
+        at,
+        at + chrono::TimeDelta::minutes(5),
+    )
+    .unwrap()
+}

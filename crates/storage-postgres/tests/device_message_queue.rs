@@ -8,6 +8,9 @@
 #[path = "../../test-support/src/device_authorization_history.rs"]
 #[allow(dead_code)]
 mod device_authorization_history;
+#[path = "support/mls_public_fixture.rs"]
+#[allow(dead_code)]
+mod mls_public_fixture;
 #[path = "support/ordinary_realm.rs"]
 #[allow(dead_code)]
 mod ordinary_realm;
@@ -52,6 +55,20 @@ async fn two_device_authorities(
     (devices.founding, devices.second)
 }
 
+// Keep the active Account barrier distinct from the PCR device gate under test.
+async fn active_account(pool: &PgPool, account: &arkret_wire::AccountId) {
+    let mut conn = pool.get().await.unwrap();
+    sql_query(
+        "INSERT INTO accounts(principal_id,station_id) VALUES ($1,$2) \
+         ON CONFLICT(principal_id,station_id) DO NOTHING",
+    )
+    .bind::<Text, _>(account.principal_id.as_str())
+    .bind::<Text, _>(account.station_id.as_str())
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+}
+
 /// The accepted history behind [`two_device_authorities`], with its founding
 /// device key still available to author further Events.
 struct TwoDeviceHistory {
@@ -83,6 +100,7 @@ async fn two_device_history_for_station(
         .await
         .expect("accepted second device")
         .authorization;
+    active_account(pool, &fixture.history.account).await;
     TwoDeviceHistory {
         history: fixture.history,
         founding,
@@ -329,6 +347,12 @@ async fn queue_refuses_device_authorizations_the_station_did_not_accept() {
         ..founding.clone()
     };
 
+    active_account(&pool, &fixture.history.account).await;
+    active_account(
+        &pool,
+        &arkret_wire::AccountId::new(foreign.principal_id.clone(), foreign.station_id.clone()),
+    )
+    .await;
     // The Station's PCR status admits the founding device only.
     let status = coland_storage_postgres::PgDeviceRevocationStore { pool: pool.clone() };
     let account = fixture.history.account.clone();
@@ -612,8 +636,6 @@ struct CommittedAgent {
     key_id: arkret_wire::NonEmptyString,
     authorization_ref: arkret_wire::CommittedEventRef,
     requested_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
-    initial_resolution: arkret_models_identity::ResolutionCommitment,
-    provision_event_id: arkret_wire::EventId,
 }
 
 impl CommittedAgent {
@@ -786,6 +808,7 @@ impl CommittedAgent {
             .await
             .unwrap()
             .unwrap();
+        active_account(pool, &agent_account).await;
         // WebVH versionTime has whole-second precision and must follow acceptance.
         let binding_at = chrono::DateTime::from_timestamp(
             accepted_genesis.commit.committed_at.timestamp() + 1,
@@ -849,11 +872,60 @@ impl CommittedAgent {
             tokio::time::sleep(delay).await;
         }
 
+        // Install the projection from the accepted provision and PCR before
+        // the first authorization binds key material to this principal.
+        use coland_storage::AgentStore as _;
+        #[derive(diesel::QueryableByName)]
+        struct AcceptedParticipationOwner {
+            #[diesel(sql_type = Jsonb)]
+            provision: serde_json::Value,
+            #[diesel(sql_type = Jsonb)]
+            status: serde_json::Value,
+            #[diesel(sql_type = diesel::sql_types::Timestamptz)]
+            created_at: chrono::DateTime<Utc>,
+        }
+        let mut conn = pool.get().await.unwrap();
+        let owner = sql_query("SELECT p.value AS provision,s.value AS status,c.committed_at AS created_at FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position JOIN agent_status_current_states s ON s.agent_id=p.agent_id AND s.realm_id=p.value->>'principal_control_realm_id' JOIN realm_commits sc ON sc.commit_id=s.current_commit_id AND sc.realm_id=s.realm_id AND sc.stream_position=s.current_stream_position WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id")
+        .bind::<Text, _>(agent_account.principal_id.as_str())
+        .bind::<Text, _>(agent_account.station_id.as_str())
+        .get_result::<AcceptedParticipationOwner>(&mut *conn).await.unwrap();
+        drop(conn);
+        let accepted_provision: arkret_models_collaboration::events_payloads::agent::AgentProvisioningValue =
+            serde_json::from_value(owner.provision).unwrap();
+        let lifecycle: arkret_models_collaboration::agent_operations::AgentLifecycleState =
+            serde_json::from_value(owner.status).unwrap();
+        assert_eq!(
+            accepted_provision.controller_principal_id,
+            controller.account.principal_id
+        );
+        assert_eq!(accepted_provision.principal_control_realm_id, pcr_realm_id);
+        assert_eq!(
+            lifecycle,
+            arkret_models_collaboration::agent_operations::AgentLifecycleState::Active
+        );
+        let mut agent_record = coland_storage::AgentPrincipalRecord::new(
+            agent_account.principal_id.to_string(),
+            accepted_provision.controller_principal_id.to_string(),
+            accepted_provision.principal_control_realm_id.to_string(),
+            accepted_provision.controller_authorization_ref,
+            lifecycle,
+            owner.created_at,
+        );
+        agent_record.requested_scope = Some(serde_json::to_value(&requested_scope).unwrap());
+        agent_record.provision_event_refs = Some(serde_json::json!({
+            "provision_event_id": provision.event_id,
+            "initial_resolution": create.object.initial_resolution,
+            "controller_authority": controller.account,
+        }));
+        coland_storage_postgres::PgAgentStore { pool: pool.clone() }
+            .put(agent_record)
+            .await
+            .unwrap();
+
         let runtime = ed25519_dalek::SigningKey::from_bytes(&AGENT_RUNTIME_SEED);
         let verification_method =
             arkret_wire::DidUrl::new(format!("{agent_did}#agent-runtime")).unwrap();
         let key_id = arkret_wire::NonEmptyString::new(verification_method.as_str()).unwrap();
-        let send = arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_SEND_V1;
         let payload = AgentKeyAuthorizePayload {
             agent_id,
             key_id: key_id.clone(),
@@ -869,18 +941,14 @@ impl CommittedAgent {
                 key_digest: None,
             },
             accountable_principal_id: controller.account.principal_id.clone(),
-            agent_key_scope: serde_json::from_value(serde_json::json!({
-                "actions": [send],
-                "resources": [{"kind": "operation", "operation": send}],
-            }))
-            .unwrap(),
+            agent_key_scope: requested_scope.clone(),
             audience: vec![station.to_string()],
             issued_at: at,
             expires_at: None,
             supersedes: Vec::new(),
             revocation_check_ref: None,
             runtime_attestation: None,
-            expected_control_commit_id: arkret_wire::RealmCommitId::from_digest([42; 32]),
+            expected_control_commit_id: accepted_genesis.commit.commit_id,
         };
         let mut payload = serde_json::to_value(payload).unwrap();
         agent_scope_custody::bind_native_pairing_approval(&mut payload, &station);
@@ -895,7 +963,17 @@ impl CommittedAgent {
             payload,
             at,
         );
-        let commit = admit(&authority, &store, &station, &authorize).await;
+        let claim = arkret_signatures::agent::build_agent_runtime_key_claim(
+            &runtime,
+            agent_account.clone(),
+            controller.account.clone(),
+            pcr_realm_id.clone(),
+            None,
+            at,
+            at + Duration::minutes(5),
+        )
+        .unwrap();
+        let commit = admit(&authority, &store, &station, &authorize, Some(claim)).await;
         let authorization_ref = arkret_wire::CommittedEventRef {
             event_id: authorize.event_id.clone(),
             commit_id: commit.commit_id,
@@ -914,8 +992,6 @@ impl CommittedAgent {
             key_id,
             authorization_ref,
             requested_scope,
-            initial_resolution: create.object.initial_resolution.clone().unwrap(),
-            provision_event_id: provision.event_id,
         };
         (agent, recipient)
     }
@@ -951,7 +1027,7 @@ impl CommittedAgent {
             payload,
             at,
         );
-        admit(&self.authority, &self.store, &self.station, &event).await;
+        admit(&self.authority, &self.store, &self.station, &event, None).await;
     }
 
     async fn revoke_key(&self) {
@@ -1052,6 +1128,7 @@ async fn admit(
     store: &coland_storage_postgres::PgAuthorityCommitStore,
     station: &arkret_wire::DidCoreId,
     event: &arkret_wire::Event,
+    agent_runtime_key_claim: Option<arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim>,
 ) -> arkret_wire::RealmCommit {
     use coland_storage::ActorProfileStore as _;
 
@@ -1073,7 +1150,7 @@ async fn admit(
     .admit_agent_control_event(coland_storage::AgentControlAdmissionWrite {
         commit: transaction,
         queued_at: committed_at,
-        agent_runtime_key_claim: None,
+        agent_runtime_key_claim,
     })
     .await
     .unwrap();
@@ -1451,59 +1528,11 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             realm_id: realm_id.clone(),
         };
         let at = discussion.committed_at();
-        // Selection is an independent controller-owned prerequisite, not a
-        // capability. Reconstruct only the read-side Agent record from its exact
-        // accepted provision/PCR/status before using the real CAS selection store.
+        // Selection is an independent controller-owned prerequisite.
         use arkret_models_collaboration::governance::agent_participation::{
             ParticipationBits, ParticipationScope,
         };
-        use coland_storage::{AgentParticipationStore as _, AgentStore as _};
-        #[derive(diesel::QueryableByName)]
-        struct AcceptedParticipationOwner {
-            #[diesel(sql_type = Jsonb)]
-            provision: serde_json::Value,
-            #[diesel(sql_type = Jsonb)]
-            status: serde_json::Value,
-            #[diesel(sql_type = diesel::sql_types::Timestamptz)]
-            created_at: chrono::DateTime<Utc>,
-        }
-        let mut conn = pool.get().await.unwrap();
-        let owner = sql_query("SELECT p.value AS provision,s.value AS status,c.committed_at AS created_at FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position JOIN agent_status_current_states s ON s.agent_id=p.agent_id AND s.realm_id=p.value->>'principal_control_realm_id' JOIN realm_commits sc ON sc.commit_id=s.current_commit_id AND sc.realm_id=s.realm_id AND sc.stream_position=s.current_stream_position WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id")
-        .bind::<Text, _>(agent.agent_account.principal_id.as_str())
-        .bind::<Text, _>(agent.agent_account.station_id.as_str())
-        .get_result::<AcceptedParticipationOwner>(&mut *conn).await.unwrap();
-        drop(conn);
-        let provision: arkret_models_collaboration::events_payloads::agent::AgentProvisioningValue =
-            serde_json::from_value(owner.provision).unwrap();
-        let lifecycle: arkret_models_collaboration::agent_operations::AgentLifecycleState =
-            serde_json::from_value(owner.status).unwrap();
-        assert_eq!(
-            provision.controller_principal_id,
-            agent.controller.account.principal_id
-        );
-        assert_eq!(provision.principal_control_realm_id, agent.pcr_realm_id);
-        assert_eq!(
-            lifecycle,
-            arkret_models_collaboration::agent_operations::AgentLifecycleState::Active
-        );
-        let mut agent_record = coland_storage::AgentPrincipalRecord::new(
-            agent.agent_account.principal_id.to_string(),
-            provision.controller_principal_id.to_string(),
-            provision.principal_control_realm_id.to_string(),
-            provision.controller_authorization_ref,
-            lifecycle,
-            owner.created_at,
-        );
-        agent_record.requested_scope = Some(serde_json::to_value(&agent.requested_scope).unwrap());
-        agent_record.provision_event_refs = Some(serde_json::json!({
-            "provision_event_id": agent.provision_event_id,
-            "initial_resolution": agent.initial_resolution,
-            "controller_authority": agent.controller.account,
-        }));
-        coland_storage_postgres::PgAgentStore { pool: pool.clone() }
-            .put(agent_record)
-            .await
-            .unwrap();
+        use coland_storage::AgentParticipationStore as _;
         let participation =
             coland_storage_postgres::PgAgentParticipationStore { pool: pool.clone() };
         let selection_scope = ParticipationScope::Realm {
@@ -1731,23 +1760,54 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
         discussion.head = head;
         let at = Utc::now().max(discussion.head.authority_commit.commit.committed_at)
             + chrono::TimeDelta::milliseconds(1);
-        let creator_leaf_authority =
-            arkret_models_collaboration::events_payloads::MlsGenesisCreatorLeafAuthority {
-                leaf_signature_key_base64url: arkret_wire::Base64UrlString::new(
-                    arkret_canonical::base64url_encode(
-                        ed25519_dalek::SigningKey::from_bytes(
-                            &agent.controller.founding_device_signing_seed,
-                        )
-                        .verifying_key()
-                        .as_bytes(),
-                    ),
-                )
-                .unwrap(),
-                endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
-                    device_id: agent.controller.founding_device_id.clone(),
-                },
-                authorization_event_ref: agent.controller.events[1].event_id.clone(),
-            };
+        let agent_message = |previous: &coland_storage::AuthorityCommitTransaction,
+                             content: serde_json::Value| {
+            let mut request = ordinary_realm::next_request_for_actor(
+                previous,
+                arkret_wire::EventKind::MessageCreate,
+                arkret_wire::ActorId::account(agent.agent_account.clone()),
+                content,
+                at,
+            );
+            let event = &mut request.authority_commit.event;
+            event.producer_proof.as_mut().unwrap().verification_method =
+                agent.verification_method.clone();
+            request.event.envelope = serde_json::to_value(&*event).unwrap();
+            request.self_producer_guard = Some(coland_storage::SelfProducerCommitGuard::Agent {
+                pcr_realm_id: agent.pcr_realm_id.clone(),
+                agent_id: agent.agent_account.principal_id.clone(),
+                authorization_ref: agent.authorization_ref.clone(),
+                verification_method: agent.verification_method.clone(),
+            });
+            request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
+                request.authority_commit.event.clone(),
+            ));
+            request
+        };
+        // Before MLS activation the same current Agent and grant can write.
+        let accepted = agent_message(
+            &discussion.head.authority_commit,
+            serde_json::json!({
+                "strand_id": discussion.strand_id,
+                "track_name": "discussion",
+                "content": {"kind":"ak.content.text", "body":"before MLS"},
+            }),
+        );
+        uow.commit_event(accepted.clone()).await.unwrap();
+        assert!(
+            agent
+                .store
+                .committed_event(&accepted.authority_commit.event.event_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let mls =
+            mls_public_fixture::MlsFixture::new(pool.clone(), &discussion.head.authority_commit);
+        let genesis_payload: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
+            serde_json::from_value(mls.genesis_payload(&realm_id, at)).unwrap();
+        let creator_leaf_authority = &genesis_payload.creator_leaf_authority;
         creator_leaf_authority.validate().unwrap();
         let creator_authorization = agent
             .store
@@ -1776,49 +1836,17 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
                 device_id: founder_fact.device_id.clone()
             }
         );
-        let genesis_payload = arkret_models_collaboration::events_payloads::MlsGenesisPayload {
-            cipher_suite: arkret_wire::NonEmptyString::new(
-                "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-            )
-            .unwrap(),
-            group_info_ref: arkret_wire::BlobRef::from_bytes(b"group-info"),
-            ratchet_tree_ref: arkret_wire::BlobRef::from_bytes(b"ratchet-tree"),
-            creator_leaf_authority,
-            governance_binding: arkret_models_crypto::MlsGovernanceBindingPayload::realm(
-                realm_id.clone(),
-                None,
-                0,
-                0,
-                0,
-            )
-            .unwrap(),
-            created_at: at,
-        };
         genesis_payload.validate().unwrap();
         assert_eq!(genesis_payload.effective_scope(), &scope);
-        let mut genesis = ordinary_realm::next_human_request_for_actor(
-            &discussion.head.authority_commit,
+        let genesis = ordinary_realm::next_human_request_for_actor(
+            &accepted.authority_commit,
             arkret_wire::EventKind::MlsGenesis,
             discussion.head.authority_commit.event.actor_id.clone(),
             serde_json::to_value(genesis_payload).unwrap(),
             at,
         );
-        genesis.authority_commit.mls_state = Some(coland_storage::MlsStateInstallation {
-            recovery_source: None,
-            effective_scope: scope.clone(),
-            base: None,
-            epoch: 0,
-            public_state: b"public-state-0".to_vec(),
-            member_principals: Default::default(),
-            consumed_proposals: Vec::new(),
-            public_blobs: [b"group-info".as_slice(), b"ratchet-tree".as_slice()]
-                .into_iter()
-                .map(|bytes| coland_storage::MlsPublicBlob {
-                    blob_ref: arkret_wire::BlobRef::from_bytes(bytes),
-                    bytes: bytes.to_vec(),
-                })
-                .collect(),
-        });
+        let genesis = Box::pin(ordinary_realm::source_request(&pool, genesis)).await;
+        let mut genesis = mls.with_installation(genesis, None, 0);
         genesis.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
             genesis.authority_commit.event.clone(),
         ));
@@ -1827,31 +1855,19 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
         let before = groups.current(&scope).await.unwrap().unwrap();
 
         // The Agent's ciphertext is frozen at an epoch the scope never had.
-        let mut request = ordinary_realm::next_request_for_actor(
-            &genesis.authority_commit,
-            arkret_wire::EventKind::MessageCreate,
-            arkret_wire::ActorId::account(agent.agent_account.clone()),
-            serde_json::json!({
-                "strand_id": discussion.strand_id,
-                "track_name": "discussion",
-                "encrypted_content": coland_test_support::mls_content::envelope_shape(7,&(genesis.authority_commit.event.event_id.clone())),
-            }),
-            at,
-        );
-        let event = &mut request.authority_commit.event;
-        event.producer_proof.as_mut().unwrap().verification_method =
-            agent.verification_method.clone();
-        request.event.envelope = serde_json::to_value(&*event).unwrap();
-        request.self_producer_guard = Some(coland_storage::SelfProducerCommitGuard::Agent {
-            pcr_realm_id: agent.pcr_realm_id.clone(),
-            agent_id: agent.agent_account.principal_id.clone(),
-            authorization_ref: agent.authorization_ref.clone(),
-            verification_method: agent.verification_method.clone(),
-        });
-        request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
-            request.authority_commit.event.clone(),
-        ));
-
+        let encrypted = |epoch| {
+            agent_message(
+                &genesis.authority_commit,
+                serde_json::json!({
+                    "strand_id": discussion.strand_id,
+                    "track_name": "discussion",
+                    "encrypted_content": coland_test_support::mls_content::envelope_shape(
+                        epoch, &genesis.authority_commit.event.event_id
+                    ),
+                }),
+            )
+        };
+        let request = encrypted(7);
         let current = uow.commit_event(request.clone()).await.unwrap_err();
         assert_eq!(
             current.conflict_code(),
@@ -1870,36 +1886,28 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
         );
         assert_eq!(groups.current(&scope).await.unwrap().unwrap(), before);
 
-        let mut accepted = ordinary_realm::next_request_for_actor(
-            &genesis.authority_commit,
-            arkret_wire::EventKind::MessageCreate,
-            arkret_wire::ActorId::account(agent.agent_account.clone()),
-            serde_json::json!({
-                "strand_id": discussion.strand_id,
-                "track_name": "discussion",
-                "encrypted_content": coland_test_support::mls_content::envelope_shape(0,&(genesis.authority_commit.event.event_id.clone())),
-            }),
-            at,
+        // Encryption and audit §2.10: epoch zero contains only the Human
+        // creator. The current Agent key alone cannot supply an MLS leaf.
+        let missing_leaf = encrypted(0);
+        let denied = uow.commit_event(missing_leaf.clone()).await.unwrap_err();
+        assert_eq!(
+            denied.conflict_code(),
+            Some(coland_storage::ConflictCode::FailedPrecondition),
+            "{denied}"
         );
-        let accepted_event = &mut accepted.authority_commit.event;
-        accepted_event
-            .producer_proof
-            .as_mut()
-            .unwrap()
-            .verification_method = agent.verification_method.clone();
-        accepted.event.envelope = serde_json::to_value(&*accepted_event).unwrap();
-        accepted.self_producer_guard = request.self_producer_guard.clone();
-        accepted.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(
-            accepted.authority_commit.event.clone(),
-        ));
-        uow.commit_event(accepted.clone()).await.unwrap();
         assert!(
-            coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() }
-                .committed_event(&accepted.authority_commit.event.event_id)
+            denied.to_string().contains("current runtime leaf"),
+            "{denied}"
+        );
+        assert!(
+            agent
+                .store
+                .committed_event(&missing_leaf.authority_commit.event.event_id)
                 .await
                 .unwrap()
-                .is_some()
+                .is_none()
         );
+        assert_eq!(groups.current(&scope).await.unwrap().unwrap(), before);
 
         agent.revoke_key().await;
         let revoked = uow.commit_event(request.clone()).await.unwrap_err();

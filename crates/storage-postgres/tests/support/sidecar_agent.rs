@@ -257,41 +257,6 @@ pub(super) fn agent_control_event(
     )
 }
 
-pub(super) fn agent_key_authorization(
-    agent_did: &arkret_wire::Did,
-    controller: &DidCoreId,
-    at: chrono::DateTime<chrono::Utc>,
-) -> serde_json::Value {
-    let method = format!("{agent_did}#runtime-1");
-    let submit = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
-    serde_json::json!({
-        "agent_id": arkret_wire::project_did_to_core_id(agent_did).unwrap(),
-        "key_id": method,
-        "verification_method": method,
-        "public_key": {
-            "kty": "OKP",
-            "kid": method,
-            "algorithm": "Ed25519",
-            "key": arkret_canonical::base64url_encode(
-                ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]).verifying_key().as_bytes()
-            )
-        },
-        "accountable_principal_id": controller,
-        "agent_key_scope": {
-            "actions": [submit],
-            "resources": [{"kind": "operation", "operation": submit}]
-        },
-        "audience": ["ak:did_core:web:direct-conversation.example"],
-        "issued_at": arkret_canonical::format_timestamp_canonical(at),
-        "approval_evidence": {
-            "kind": "pairing_request",
-            "request_canonical_digest": format!("sha256:{}", "d".repeat(64)),
-            "pairing_request_id": format!("agent_pairing_request:{}", uuid::Uuid::now_v7()),
-            "approved_by": controller
-        }
-    })
-}
-
 // Actual current-basis fixture; the caller supplies the already accepted Agent
 // PCR control commit and the test uses the minimum registered runtime scope.
 const AUTHORIZED_RUNTIME_SEED: [u8; 32] = [0x61; 32];

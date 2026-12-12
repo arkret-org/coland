@@ -16,7 +16,7 @@ use terminal_rows::terminal_persistent_rows;
 #[path = "support/sidecar_agent.rs"]
 #[allow(dead_code)]
 mod sidecar_agent;
-use sidecar_agent::{agent_key_authorization, station_genesis_commit, station_successor};
+use sidecar_agent::{runtime_key_authorization, station_genesis_commit, station_successor};
 
 #[path = "../../test-support/src/device_authorization_history.rs"]
 #[allow(dead_code)]
@@ -2244,6 +2244,21 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
 
     // Native accepted-history supply retains the private scope separately
     // from the shared Provision's digest, as the normal provider does.
+    use coland_storage::IdentityStoreRegistry as _;
+    coland_storage_postgres::PgPersistenceStore::new(pool.clone())
+        .accounts()
+        .put(&coland_storage::AccountRecord {
+            pk: coland_storage::AccountPk(0),
+            principal_id: controller.principal_id.clone(),
+            station_id: controller.station_id.clone(),
+            localpart: String::new(),
+            display_name: None,
+            biography: None,
+            avatar_blob_ref: None,
+            created_at: genesis_commit.committed_at,
+        })
+        .await
+        .unwrap();
     let mut record = coland_storage::AgentPrincipalRecord::new(
         agent_id.to_string(),
         controller.principal_id.to_string(),
@@ -2312,9 +2327,10 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         &agent_pcr,
         &delegation,
         {
-            let mut payload = agent_key_authorization(
+            let mut payload = runtime_key_authorization(
                 &agent_did,
-                &controller.principal_id,
+                &controller,
+                &genesis_commit.commit_id,
                 genesis_commit.committed_at,
             );
             payload["agent_key_scope"] = serde_json::to_value(&content_scope).unwrap();
@@ -2340,7 +2356,12 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
                     key_commit.clone(),
                 ),
                 queued_at: key_commit.committed_at,
-                agent_runtime_key_claim: None,
+                agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                    &agent,
+                    &controller,
+                    &agent_pcr,
+                    genesis_commit.committed_at,
+                )),
             }
         )
         .await

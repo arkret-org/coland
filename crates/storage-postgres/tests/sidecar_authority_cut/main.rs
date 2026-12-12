@@ -34,8 +34,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use agent_scope_custody::{
-    DeliveryScopeVault, bind_native_pairing_approval, protect_owned_test_path,
-    retain_delivery_scope, retain_delivery_scope_for_runtime,
+    DeliveryScopeVault, protect_owned_test_path, retain_delivery_scope,
+    retain_delivery_scope_for_runtime,
 };
 use arkret_wire::{AccountId, EventKind, SidecarId};
 use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork};
@@ -854,7 +854,12 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
         &agent,
         &genesis.event.require_realm_id().expect("Realm fixture"),
         &delegation,
-        sidecar_agent::agent_key_authorization(&agent_did, &controller.principal_id, key_at),
+        sidecar_agent::runtime_key_authorization(
+            &agent_did,
+            controller,
+            &genesis.commit.commit_id,
+            key_at,
+        ),
         key_at,
     );
     let key_commit = sidecar_agent::station_successor(
@@ -879,7 +884,12 @@ async fn case_sidecar_eligibility_tracks_project_membership_generation() {
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                &agent,
+                controller,
+                &genesis.event.require_realm_id().unwrap(),
+                key_at,
+            )),
         },
     )
     .await
@@ -1732,13 +1742,12 @@ async fn consumed_sidecar_agent_scenario(
         assert!(PgAuthorityCommitStore { pool: pool.clone() }
             .committed_event(&provision_ref).await.unwrap().is_some());
         let delegation = format!("{agent_did}#managed-controller");
-        let mut authorization = sidecar_agent::agent_key_authorization(
-            &agent_did, &controller.principal_id, genesis.commit.committed_at,
+        let mut authorization = sidecar_agent::runtime_key_authorization(
+            &agent_did, controller, &genesis.commit.commit_id, genesis.commit.committed_at,
         );
         if let Some(scope) = &content_scope {
             authorization["agent_key_scope"] = serde_json::to_value(scope).unwrap();
             authorization["audience"] = serde_json::json!([historical_station.core]);
-            bind_native_pairing_approval(&mut authorization, &historical_station.core);
         }
         let key_event = sidecar_agent::agent_control_event(
             &principal.history, &agent, &genesis.event.require_realm_id().expect("Realm fixture"), &delegation,
@@ -1761,7 +1770,12 @@ async fn consumed_sidecar_agent_scenario(
                     recipient_queue_capacity: 0,
                 },
                 queued_at: key_commit.committed_at,
-                agent_runtime_key_claim: None,
+                agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                    &agent,
+                    controller,
+                    &genesis.event.require_realm_id().expect("Agent PCR"),
+                    genesis.commit.committed_at,
+                )),
             },
         )
         .await
@@ -3995,9 +4009,10 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
         &agent,
         &genesis.event.require_realm_id().expect("Realm fixture"),
         &delegation,
-        sidecar_agent::agent_key_authorization(
+        sidecar_agent::runtime_key_authorization(
             &agent_did,
-            &controller.principal_id,
+            controller,
+            &genesis.commit.commit_id,
             genesis.commit.committed_at,
         ),
         genesis.commit.committed_at,
@@ -4019,7 +4034,12 @@ async fn case_encrypted_agent_join_rechecks_claimability_and_writes_nothing_on_r
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                &agent,
+                controller,
+                &genesis.event.require_realm_id().unwrap(),
+                genesis.commit.committed_at,
+            )),
         },
     )
     .await
@@ -5745,14 +5765,14 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
         serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
     let agent_did = payload.object.initial_resolution.unwrap().did;
     let expiry = chrono::Utc::now() + chrono::TimeDelta::seconds(10);
-    let mut authorization = sidecar_agent::agent_key_authorization(
+    let mut authorization = sidecar_agent::runtime_key_authorization(
         &agent_did,
-        &controller.principal_id,
+        controller,
+        &genesis.commit.commit_id,
         genesis.commit.committed_at,
     );
     authorization["agent_key_scope"] = serde_json::to_value(&content_scope).unwrap();
     authorization["audience"] = serde_json::json!([station.core]);
-    bind_native_pairing_approval(&mut authorization, &station.core);
     if !matches!(expiry_case, DeliveryExpiryCase::NoExpiry) {
         authorization["expires_at"] =
             serde_json::json!(arkret_canonical::format_timestamp_canonical(expiry));
@@ -5782,7 +5802,12 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
                 recipient_queue_capacity: 0,
             },
             queued_at: key_commit.committed_at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                &agent,
+                controller,
+                &genesis.event.require_realm_id().unwrap(),
+                genesis.commit.committed_at,
+            )),
         },
     )
     .await
@@ -9049,14 +9074,14 @@ async fn owned_consumer_fixture_with_prepared_scope(
             Some(&controller_head),
         ))
         .await;
-        let mut authorization = sidecar_agent::agent_key_authorization(
+        let mut authorization = sidecar_agent::runtime_key_authorization(
             &did,
-            &controller.history.account.principal_id,
+            &controller.history.account,
+            &genesis.commit.commit_id,
             genesis.commit.committed_at,
         );
         authorization["agent_key_scope"] = serde_json::to_value(&scope).unwrap();
         authorization["audience"] = serde_json::json!([station.core]);
-        bind_native_pairing_approval(&mut authorization, &station.core);
         let key = sidecar_agent::agent_control_event(
             &controller.history,
             &account,
@@ -9078,7 +9103,12 @@ async fn owned_consumer_fixture_with_prepared_scope(
                 recipient_queue_capacity: 0,
             },
             queued_at: committed.committed_at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                &account,
+                &controller.history.account,
+                &genesis.event.require_realm_id().unwrap(),
+                genesis.commit.committed_at,
+            )),
         };
         fixture_agent_control_step(pool.clone(), key_write)
             .await

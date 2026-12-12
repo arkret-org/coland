@@ -4354,7 +4354,7 @@ fn recovery_policy_event(
             "schema": "ak.schema.recovery_policy.v1",
             "policy_id": policy_id,
             "account_id": account,
-            "version": version,
+            "policy_revision": version,
             "supersedes_id": supersedes,
             "trust_domain": "ak:trust_domain:station.example",
             "issued_at": "2026-09-25T00:00:00.000Z",
@@ -6168,51 +6168,24 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
 
 fn agent_key_authorization(
     agent_did: &arkret_wire::Did,
-    controller: &DidCoreId,
+    controller: &arkret_wire::AccountId,
     fragment: &str,
     runtime_seed: [u8; 32],
     supersedes: Vec<(String, arkret_wire::EventId)>,
     at: chrono::DateTime<chrono::Utc>,
+    expected_control: &arkret_wire::StreamCommit,
 ) -> serde_json::Value {
-    let method = format!("{agent_did}#{fragment}");
-    let submit = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
-    let mut value = serde_json::json!({
-        "agent_id": arkret_wire::project_did_to_core_id(agent_did).unwrap(),
-        "key_id": method,
-        "verification_method": method,
-        "public_key": {
-            "kty": "OKP",
-            "kid": method,
-            "algorithm": "Ed25519",
-            "key": arkret_canonical::base64url_encode(
-                SigningKey::from_bytes(&runtime_seed).verifying_key().as_bytes()
-            )
-        },
-        "accountable_principal_id": controller,
-        "agent_key_scope": {
-            "actions": [submit],
-            "resources": [{"kind": "operation", "operation": submit}]
-        },
-        "audience": ["ak:did_core:web:pcr-contract.example"],
-        "issued_at": arkret_canonical::format_timestamp_canonical(at),
-        "approval_evidence": {
-            "kind": "pairing_request",
-            "request_canonical_digest": format!("sha256:{}", "d".repeat(64)),
-            "pairing_request_id": format!("agent_pairing_request:{}", uuid::Uuid::now_v7()),
-            "approved_by": controller
-        }
-    });
-    if !supersedes.is_empty() {
-        value["supersedes"] = serde_json::Value::Array(
-            supersedes
-                .into_iter()
-                .map(|(key_id, event_id)| {
-                    serde_json::json!({"key_id": key_id, "authorized_event_ref": event_id})
-                })
-                .collect(),
-        );
-    }
-    value
+    let mut payload = coland_test_support::agent_origin::agent_key_authorization(
+        agent_did,
+        &controller.principal_id,
+        fragment,
+        runtime_seed,
+        supersedes,
+        at,
+    );
+    payload["audience"] = serde_json::json!([controller.station_id]);
+    payload["expected_control_commit_id"] = serde_json::json!(expected_control.commit_id);
+    payload
 }
 
 #[derive(Debug, PartialEq, Eq, diesel::QueryableByName)]
@@ -6333,11 +6306,11 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     };
 
     // Provision and found the Agent.
-    let agent_did = arkret_wire::Did::new(format!(
-        "did:web:agent-{}.example",
-        uuid::Uuid::now_v7().simple()
-    ))
-    .unwrap();
+    let agent_did = historical_control_source::managed_agent_did(
+        &controller.principal_id,
+        "pcr-native-control-agent",
+        head.committed_at,
+    );
     let agent_id = arkret_wire::project_did_to_core_id(&agent_did).unwrap();
     let agent = arkret_wire::AccountId::new(agent_id.clone(), station.clone());
     let delegation = format!("{agent_did}#managed-controller");
@@ -6388,6 +6361,29 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         "controller_authorization_ref".to_owned(),
         serde_json::json!(delegation),
     );
+    // The producer retains the exact private scope committed by the public provision.
+    let submit = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
+    let actions =
+        arkret_schema::agent_runtime_scope::complete_agent_runtime_scope([submit]).unwrap();
+    let resources: Vec<_> = actions
+        .iter()
+        .map(|operation| serde_json::json!({"kind":"operation","operation":operation}))
+        .collect();
+    let requested_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
+        serde_json::from_value(serde_json::json!({"actions":actions,"resources":resources}))
+            .unwrap();
+    provision.payload.insert(
+        "requested_scope_digest".to_owned(),
+        serde_json::to_value(
+            arkret_models_collaboration::agent_scope::agent_requested_scope_digest(
+                &agent_id,
+                &controller.principal_id,
+                &requested_scope,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    );
     let provision = device_history_fixture::sign_event(provision, method.clone(), seed);
     let provision_commit = station_successor(&head, &provision, &station_did, 1);
     profiles
@@ -6410,6 +6406,41 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             commit: tx(genesis.clone(), genesis_commit.clone()),
             queued_at: genesis_commit.committed_at,
         },
+    )
+    .await
+    .unwrap();
+
+    use coland_storage::IdentityStoreRegistry as _;
+    coland_storage_postgres::PgPersistenceStore::new(pool.clone())
+        .accounts()
+        .put(&coland_storage::AccountRecord {
+            pk: coland_storage::AccountPk(0),
+            principal_id: controller.principal_id.clone(),
+            station_id: controller.station_id.clone(),
+            localpart: String::new(),
+            display_name: None,
+            biography: None,
+            avatar_blob_ref: None,
+            created_at: genesis_commit.committed_at,
+        })
+        .await
+        .unwrap();
+    let mut record = coland_storage::AgentPrincipalRecord::new(
+        agent_id.to_string(),
+        controller.principal_id.to_string(),
+        agent_pcr.to_string(),
+        DidUrl::new(delegation.clone()).unwrap(),
+        arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
+        genesis_commit.committed_at,
+    );
+    record.requested_scope = Some(serde_json::to_value(&requested_scope).unwrap());
+    record.provision_event_refs = Some(serde_json::json!({
+        "provision_event_id": provision.event_id,
+        "initial_resolution": genesis.payload["object"]["initial_resolution"]
+    }));
+    coland_storage::AgentStore::put(
+        &coland_storage_postgres::PgAgentStore { pool: pool.clone() },
+        record,
     )
     .await
     .unwrap();
@@ -6571,17 +6602,37 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             Some(arkret_wire::AuthorizationRef::new(delegation.clone()).unwrap());
         device_history_fixture::sign_event(event, signer_method.clone(), signing_seed)
     };
-    let admit = async |event: &arkret_wire::Event, previous: &arkret_wire::StreamCommit| {
+    let admit = async |event: &arkret_wire::Event,
+                       previous: &arkret_wire::StreamCommit,
+                       runtime_seed: Option<[u8; 32]>| {
         let transaction = tx(
             event.clone(),
             station_successor(previous, event, &station_did, 1),
         );
         historical_control_source::stage_registered_signed_candidate(&pool, &transaction).await;
+        let agent_runtime_key_claim = runtime_seed.map(|seed| {
+            arkret_signatures::agent::build_agent_runtime_key_claim(
+                &SigningKey::from_bytes(&seed),
+                agent.clone(),
+                event
+                    .executed_by
+                    .as_ref()
+                    .unwrap()
+                    .as_account_id()
+                    .unwrap()
+                    .clone(),
+                agent_pcr.clone(),
+                None,
+                t0,
+                t0 + chrono::TimeDelta::minutes(5),
+            )
+            .unwrap()
+        });
         profiles
             .admit_agent_control_event(AgentControlAdmissionWrite {
                 commit: transaction,
                 queued_at: previous.committed_at,
-                agent_runtime_key_claim: None,
+                agent_runtime_key_claim,
             })
             .await
     };
@@ -6602,14 +6653,15 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         EventKind::AgentKeyAuthorize,
         agent_key_authorization(
             &agent_did,
-            &controller.principal_id,
+            &controller,
             "runtime-1",
             [0x61; 32],
             Vec::new(),
             t0,
+            &genesis_commit,
         ),
     );
-    let first_commit = committed(admit(&first, &genesis_commit).await);
+    let first_commit = committed(admit(&first, &genesis_commit, Some([0x61; 32])).await);
     assert!(
         coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
             &historical_store,
@@ -6623,7 +6675,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         "controller Agent PCR Event keeps its original accepted provision/delegation fact"
     );
     assert!(matches!(
-        admit(&first, &first_commit).await.unwrap(),
+        admit(&first, &first_commit, Some([0x61; 32])).await.unwrap(),
         AgentControlAdmissionOutcome::Duplicate(stored) if stored == first_commit
     ));
     let keyed = agent_control_footprint(&pool, &agent_pcr).await;
@@ -6639,19 +6691,20 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         EventKind::AgentKeyAuthorize,
         agent_key_authorization(
             &agent_did,
-            &controller.principal_id,
+            &controller,
             "runtime-2",
             [0x62; 32],
             Vec::new(),
             t0,
+            &first_commit,
         ),
     );
     assert_eq!(
-        admit(&stale, &first_commit)
+        admit(&stale, &first_commit, Some([0x62; 32]))
             .await
             .unwrap_err()
             .conflict_code(),
-        Some(ConflictCode::ReducerProjectionFailed)
+        Some(ConflictCode::CasConflict)
     );
     let forged = control(
         &controller,
@@ -6660,15 +6713,16 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         EventKind::AgentKeyAuthorize,
         agent_key_authorization(
             &agent_did,
-            &controller.principal_id,
+            &controller,
             "runtime-2",
             [0x62; 32],
             vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
             t0,
+            &first_commit,
         ),
     );
     assert_eq!(
-        admit(&forged, &first_commit)
+        admit(&forged, &first_commit, Some([0x62; 32]))
             .await
             .unwrap_err()
             .conflict_code(),
@@ -6681,15 +6735,16 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         EventKind::AgentKeyAuthorize,
         agent_key_authorization(
             &agent_did,
-            &stranger.principal_id,
+            &stranger,
             "runtime-2",
             [0x62; 32],
             vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
             t0,
+            &first_commit,
         ),
     );
     assert_eq!(
-        admit(&hijacked, &first_commit)
+        admit(&hijacked, &first_commit, Some([0x62; 32]))
             .await
             .unwrap_err()
             .conflict_code(),
@@ -6705,14 +6760,15 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         EventKind::AgentKeyAuthorize,
         agent_key_authorization(
             &agent_did,
-            &controller.principal_id,
+            &controller,
             "runtime-2",
             [0x62; 32],
             vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
             t0,
+            &first_commit,
         ),
     );
-    let second_commit = committed(admit(&second, &first_commit).await);
+    let second_commit = committed(admit(&second, &first_commit, Some([0x62; 32])).await);
     assert_eq!(
         agent_control_footprint(&pool, &agent_pcr).await.active_keys,
         1
@@ -6735,13 +6791,13 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         )
     };
     assert_eq!(
-        admit(&revoke("runtime-1"), &second_commit)
+        admit(&revoke("runtime-1"), &second_commit, None)
             .await
             .unwrap_err()
             .conflict_code(),
         Some(ConflictCode::ReducerProjectionFailed)
     );
-    let revoked_commit = committed(admit(&revoke("runtime-2"), &second_commit).await);
+    let revoked_commit = committed(admit(&revoke("runtime-2"), &second_commit, None).await);
     assert_eq!(
         agent_control_footprint(&pool, &agent_pcr).await.active_keys,
         0
@@ -6765,6 +6821,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         admit(
             &status(EventKind::SelfAgentPause, "pause", "active"),
             &revoked_commit,
+            None,
         )
         .await,
     );
@@ -6776,6 +6833,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         admit(
             &status(EventKind::SelfAgentResume, "resume", "active"),
             &paused_commit,
+            None,
         )
         .await
         .unwrap_err()
@@ -6786,6 +6844,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         admit(
             &status(EventKind::SelfAgentDeactivate, "deactivate", "paused"),
             &paused_commit,
+            None,
         )
         .await,
     );
@@ -6800,15 +6859,16 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         EventKind::AgentKeyAuthorize,
         agent_key_authorization(
             &agent_did,
-            &controller.principal_id,
+            &controller,
             "runtime-3",
             [0x63; 32],
             Vec::new(),
             t0,
+            &deactivated_commit,
         ),
     );
     assert_eq!(
-        admit(&after, &deactivated_commit)
+        admit(&after, &deactivated_commit, Some([0x63; 32]))
             .await
             .unwrap_err()
             .conflict_code(),

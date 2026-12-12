@@ -276,13 +276,14 @@ impl PrincipalResolutionStore for PgPrincipalResolutionStore {
     ) -> PersistenceResult<Vec<Event>> {
         let mut conn = crate::pg_db(&self.pool);
         let rows=sql_query("WITH RECURSIVE chain AS ( \
-            SELECT c.commit_json,e.envelope AS event_json,0::bigint AS depth \
+            SELECT c.stream_ref,c.stream_position,e.envelope AS event_json,0::bigint AS depth \
             FROM principal_resolution_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id AND c.stream_position=r.current_stream_position AND c.realm_id=r.pcr_realm_id \
+              AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',r.pcr_realm_id) \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE r.principal_id=$1 AND r.station_id=$2 \
             UNION ALL \
-            SELECT c.commit_json,e.envelope,chain.depth+1 FROM chain \
+            SELECT c.stream_ref,c.stream_position,e.envelope,chain.depth+1 FROM chain \
             JOIN stream_commits c ON c.commit_id=chain.event_json #>> '{payload,expected_commit_id}' \
-              AND c.realm_id=chain.event_json->>'realm_id' \
+              AND c.stream_ref=chain.stream_ref AND c.stream_position<chain.stream_position \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.envelope->'actor_id'=chain.event_json->'actor_id' \
               AND e.kind IN ('ak.realm.create','ak.identity.resolution.update') \
             WHERE chain.event_json->>'kind'='ak.identity.resolution.update' \

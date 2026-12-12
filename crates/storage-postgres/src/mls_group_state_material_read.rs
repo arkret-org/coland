@@ -6,7 +6,7 @@ use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
 use arkret_models_collaboration::mls_group_state_material::MlsGroupStateMaterialRequestBody;
 use arkret_wire::{
     ActorId, CommittedEventFullView, CommittedEventView, DidCoreId, EventId, EventKind, MlsGroupId,
-    MlsGroupValue, RealmId, ScopeRef, StreamRef,
+    MlsGroupValue, ScopeRef, StreamRef,
 };
 use coland_storage::MlsMemberGroupStateMaterialRead as Read;
 use diesel::sql_types::{Binary, Jsonb, Nullable};
@@ -214,7 +214,8 @@ async fn read_with_authority(
     authority: ScopeReadAuthority,
 ) -> PersistenceResult<Read> {
     let caller = &request.caller_actor_id;
-    if matches!(request.effective_scope, ScopeRef::Sidecar { .. })
+    let private = request.effective_scope.sidecar_id().is_some();
+    if private
         && (source_peer.is_some()
             || !caller
                 .as_account_id()
@@ -224,7 +225,11 @@ async fn read_with_authority(
     }
     let target_ref = &request.target_commit_event_ref;
     let target_epoch = request.target_epoch;
-    let realm_id = match &request.effective_scope {
+    let parent_scope = match &request.effective_scope {
+        ScopeRef::Call { parent_scope, .. } => parent_scope.as_ref(),
+        scope => scope,
+    };
+    let realm_id = match parent_scope {
         ScopeRef::Realm { realm_id } => realm_id,
         ScopeRef::Sidecar { sidecar_id } => {
             &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
@@ -238,6 +243,13 @@ async fn read_with_authority(
     };
     let target = decode_commit(&target_row)?;
     if target.stream_ref != expected_stream || target.event_ref != *target_ref {
+        return Ok(Read::NotFound);
+    }
+    if matches!(request.effective_scope, ScopeRef::Call { .. })
+        && !crate::mls_group_current_states::call::roster(conn, &request.effective_scope)
+            .await?
+            .is_some_and(|roster| roster.active_at(caller, target.stream_position))
+    {
         return Ok(Read::NotFound);
     }
     let Some(tenure) = sql_query("SELECT service_id FROM realm_authorities WHERE realm_id=$1")
@@ -255,9 +267,7 @@ async fn read_with_authority(
     {
         return Ok(Read::NotFound);
     }
-    if tenure.service_id != issuer.as_str()
-        && !matches!(request.effective_scope, ScopeRef::Sidecar { .. })
-    {
+    if tenure.service_id != issuer.as_str() && !private {
         // The Account Station may hold a verified anchored replica. A
         // governing peer read must run on the exact current authority.
         if source_peer.is_some() {
@@ -278,9 +288,7 @@ async fn read_with_authority(
         }
     }
     if authority == ScopeReadAuthority::Member {
-        let (joined_at_target, floor) = if let ScopeRef::Sidecar { sidecar_id, .. } =
-            &request.effective_scope
-        {
+        let (joined_at_target, floor) = if let ScopeRef::Sidecar { sidecar_id, .. } = parent_scope {
             let floor = crate::sidecar_authority_cut::public_material_floor_in_connection(
                 conn, realm_id, sidecar_id, caller,
             )
@@ -294,7 +302,7 @@ async fn read_with_authority(
         } else {
             let Some(join) = sql_query(
                 "SELECT membership,current_stream_position,current_commit_id \
-             FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2",
+             FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2 AND member_join_eligible(realm_id,member_id,current_commit_id)",
             )
             .bind::<Text, _>(realm_id.as_str())
             .bind::<Text, _>(caller.to_string())
@@ -392,7 +400,7 @@ async fn read_with_authority(
         event: target_event,
     };
     if authority == ScopeReadAuthority::Member {
-        let visible = if tenure.service_id != issuer.as_str()
+        let visible = if !private && tenure.service_id != issuer.as_str()
             || (source_peer.is_some() && caller.as_account_id().is_some())
         {
             crate::committed_disclosure::mls_target_visible(conn, &target_full, caller, source_peer)
@@ -413,7 +421,7 @@ async fn read_with_authority(
             return Ok(Read::NotFound);
         }
     }
-    if source_peer.is_none() && tenure.service_id != issuer.as_str() {
+    if !private && source_peer.is_none() && tenure.service_id != issuer.as_str() {
         // A since-join Account replica has no prejoin Genesis or governance
         // mls_group current. The governing peer validates the exact Genesis
         // before returning signed public material.

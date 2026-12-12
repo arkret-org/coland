@@ -628,13 +628,23 @@ pub struct BlobRecord {
     pub storage_key: String,
     pub media_type: String,
     pub filename: Option<String>,
-    pub realm_id: Option<String>,
+    pub scope_ref: Option<arkret_wire::ScopeRef>,
     pub encryption: Option<BlobStorageEncryption>,
     pub legal_hold: bool,
     pub redacted: bool,
     pub visibility: BlobVisibility,
     pub uploaded_by: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl BlobRecord {
+    /// Project the indexed Realm column from the same native scope.
+    pub fn realm_id(&self) -> Option<&str> {
+        self.scope_ref
+            .as_ref()
+            .and_then(arkret_wire::ScopeRef::as_realm_scope)
+            .map(|id| id.as_str())
+    }
 }
 
 /// Explicit outbound-delivery lifecycle for one `federation_outbox` row.

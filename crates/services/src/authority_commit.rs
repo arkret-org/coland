@@ -3118,6 +3118,19 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn protected_blob_access(
+        &self,
+        scope: &arkret_wire::ScopeRef,
+        actor: &arkret_wire::ActorId,
+        endpoint: &arkret_wire::EndpointId,
+        reference: Option<&arkret_wire::BlobRef>,
+    ) -> ServiceResult<Option<bool>> {
+        Ok(self
+            .store()
+            .protected_blob_access(scope, actor, endpoint, reference)
+            .await?)
+    }
+
     pub async fn private_sidecar_stream_listing(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,

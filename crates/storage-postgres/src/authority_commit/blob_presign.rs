@@ -82,8 +82,7 @@ async fn check_at_snapshot(
         return Ok(Some(Denial::NonceRevoked));
     }
     let realm = blob
-        .realm_id
-        .as_deref()
+        .realm_id()
         .map(RealmId::new)
         .transpose()
         .map_err(PersistenceError::database)?;

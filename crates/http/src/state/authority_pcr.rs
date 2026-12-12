@@ -288,7 +288,7 @@ async fn submit_account_profile(
             .blob(avatar.as_str())
             .await?
             .is_some_and(|blob| {
-                blob.realm_id.is_none()
+                blob.scope_ref.is_none()
                     && blob.encryption.is_none()
                     && !blob.redacted
                     && blob.visibility

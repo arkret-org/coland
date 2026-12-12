@@ -239,14 +239,16 @@ pub(crate) async fn install_verified(
             binding
                 .validate()
                 .map_err(|error| invalid(error.to_string()))?;
-            crate::content_endpoint_history::record(
-                conn,
-                &event.scope_ref,
-                &group.value.genesis_event_ref,
-                binding,
-                &event.event_id,
-            )
-            .await?;
+            if !matches!(event.scope_ref, arkret_wire::ScopeRef::Call { .. }) {
+                crate::content_endpoint_history::record(
+                    conn,
+                    &event.scope_ref,
+                    &group.value.genesis_event_ref,
+                    binding,
+                    &event.event_id,
+                )
+                .await?;
+            }
         }
         sql_query("INSERT INTO mls_endpoint_current_bindings(scope_key,leaf_index,actor_id,leaf_signature_key,binding,origin_event_ref,origin_signature_key,current_event_ref,epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind::<Text,_>(&key).bind::<BigInt,_>(index).bind::<Jsonb,_>(actor).bind::<Text,_>(leaf.signature_key.as_str())

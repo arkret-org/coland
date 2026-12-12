@@ -25,6 +25,12 @@ pub(crate) struct Roster {
     legs: Vec<(CallParticipant, StreamCommit)>,
 }
 impl Roster {
+    pub(crate) fn active_at(&self, actor: &ActorId, position: u64) -> bool {
+        self.legs
+            .iter()
+            .any(|(p, join)| &p.actor_id == actor && join.stream_position <= position)
+    }
+
     pub(crate) fn joined(&self, actor: &ActorId, endpoint: &EndpointId) -> Option<&StreamCommitId> {
         self.legs
             .iter()
@@ -354,6 +360,12 @@ async fn install(
     write_group(conn, &key, &next, &installation.public_state, commit).await?;
     store_public_blobs(conn, event, &installation.public_blobs, commit).await?;
     crate::content_endpoint_bindings::install_verified(conn, event, installation, welcomes).await?;
+    let retained=sql_query("SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings b JOIN call_mls_leg_revocations r
+        ON r.scope_key=b.scope_key AND r.actor_id=b.actor_id AND r.origin_event_ref=b.origin_event_ref WHERE b.scope_key=$1) AS present")
+        .bind::<Text,_>(&key).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
+    if retained {
+        return Err(stale());
+    }
     let bindings=sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND current_event_ref=$2")
         .bind::<Text,_>(&key).bind::<Text,_>(event.event_id.as_str()).load::<crate::query_rows::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
     let mut served = std::collections::BTreeSet::new();
@@ -423,4 +435,63 @@ async fn install(
         }
     }
     require_live_claim_deadlines(conn, &deadlines).await
+}
+
+/// Serialize the loss of an admitted leg with its roster or moderation winner.
+/// A later join never makes an existing leaf valid again.
+pub(crate) async fn axis_changed(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &StreamCommit,
+    payload: &arkret_models_collaboration::events_payloads::call::CallStatePayload,
+    kind: &str,
+) -> PersistenceResult<()> {
+    use arkret_models_collaboration::events_payloads::call::{
+        CallModerationDelta, CallRosterDelta,
+    };
+    let (actor, endpoint) = match (
+        kind,
+        payload.roster_delta.as_ref(),
+        payload.moderation_delta.as_ref(),
+    ) {
+        (
+            "call_roster",
+            Some(CallRosterDelta::Leave {
+                actor_id, endpoint, ..
+            }),
+            _,
+        ) => (actor_id, Some(endpoint)),
+        ("call_moderation", _, Some(CallModerationDelta::RemoveParticipant { removal })) => {
+            (&removal.actor_id, removal.endpoint.as_ref())
+        }
+        _ => return Ok(()),
+    };
+    let scope = ScopeRef::call(event.scope_ref.clone(), payload.call_id.clone())
+        .map_err(PersistenceError::wire_validation)?;
+    let key = scope_key(&scope)?;
+    let Some(group) = locked_group(conn, &key).await? else {
+        return Ok(());
+    };
+    let count = sql_query(
+        "INSERT INTO call_mls_leg_revocations(scope_key,actor_id,origin_event_ref,withdrawn_by)
+         SELECT scope_key,actor_id,origin_event_ref,$4 FROM mls_endpoint_current_bindings
+         WHERE scope_key=$1 AND actor_id=$2 AND ($3 IS NULL OR binding->'endpoint'=$3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind::<Text, _>(&key)
+    .bind::<Jsonb, _>(json!(actor))
+    .bind::<Nullable<Jsonb>, _>(endpoint.map(|e| json!(e)))
+    .bind::<Text, _>(commit.commit_id.as_str())
+    .execute(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if count != 0 {
+        let mut value = group.value;
+        value.current_key_access_revision = value
+            .current_key_access_revision
+            .checked_add(1)
+            .ok_or_else(stale)?;
+        write_group(conn, &key, &value, &group.public_state, commit).await?;
+    }
+    Ok(())
 }

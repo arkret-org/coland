@@ -9,11 +9,27 @@ pub struct PgBlobStore {
     pub pool: PgPool,
 }
 
+fn metadata(record: &BlobRecord) -> PersistenceResult<Value> {
+    let mut value = serde_json::json!({"encryption":record.encryption});
+    if let Some(scope) = &record.scope_ref {
+        if !matches!(
+            scope,
+            arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Sidecar { .. }
+        ) {
+            return Err(PersistenceError::SchemaViolation(
+                "Blob scope requires the parent stream".into(),
+            ));
+        }
+        value["scope_ref"] = serde_json::json!(scope);
+    }
+    Ok(value)
+}
+
 pub(crate) async fn blob_for_delivery_in_connection(
     conn: &mut diesel_async::AsyncPgConnection,
     blob_ref: &arkret_wire::BlobRef,
 ) -> PersistenceResult<Option<BlobRecord>> {
-    sql_query("SELECT sha256,size_bytes,storage_backend,storage_key,media_type,filename,realm_id,NULLIF(payload->'encryption','null'::jsonb) AS encryption,legal_hold,redacted,visibility,uploaded_by,created_at FROM blobs WHERE id=$1 FOR SHARE")
+    sql_query("SELECT sha256,size_bytes,storage_backend,storage_key,media_type,filename,NULLIF(payload->'scope_ref','null'::jsonb) AS scope_ref,NULLIF(payload->'encryption','null'::jsonb) AS encryption,legal_hold,redacted,visibility,uploaded_by,created_at FROM blobs WHERE id=$1 FOR SHARE")
         .bind::<Text,_>(blob_ref.as_str()).get_result::<BlobRow>(&mut *conn).await.optional()
         .map_err(PersistenceError::database).and_then(|row| row.map(BlobRecord::try_from).transpose())
 }
@@ -22,7 +38,7 @@ pub(crate) async fn blob_at_snapshot(
     conn: &mut diesel_async::AsyncPgConnection,
     reference: &arkret_wire::BlobRef,
 ) -> PersistenceResult<Option<BlobRecord>> {
-    let sql = "SELECT sha256,size_bytes,storage_backend,storage_key,media_type,filename,realm_id,\
+    let sql = "SELECT sha256,size_bytes,storage_backend,storage_key,media_type,filename,NULLIF(payload->'scope_ref','null'::jsonb) AS scope_ref,\
                NULLIF(payload->'encryption','null'::jsonb) AS encryption,legal_hold,redacted,visibility,uploaded_by,created_at \
                FROM blobs WHERE id=$1";
     sql_query(sql)
@@ -40,8 +56,8 @@ pub(crate) async fn put_blob_if_absent_in_connection(
     blob_ref: &str,
     record: &BlobRecord,
 ) -> PersistenceResult<bool> {
-    crate::realm_identity::ensure_optional_realm_pk(conn, record.realm_id.as_deref()).await?;
-    let payload = serde_json::json!({"encryption": record.encryption.clone()});
+    crate::realm_identity::ensure_optional_realm_pk(conn, record.realm_id()).await?;
+    let payload = metadata(record)?;
     let written = sql_query(
         "INSERT INTO blobs \
              (id,sha256,media_type,filename,uploaded_by,realm_id,size_bytes, \
@@ -54,7 +70,7 @@ pub(crate) async fn put_blob_if_absent_in_connection(
     .bind::<Text, _>(&record.media_type)
     .bind::<Nullable<Text>, _>(&record.filename)
     .bind::<Text, _>(&record.uploaded_by)
-    .bind::<Nullable<Text>, _>(record.realm_id.as_deref())
+    .bind::<Nullable<Text>, _>(record.realm_id())
     .bind::<BigInt, _>(record.size_bytes)
     .bind::<Text, _>(&record.storage_backend)
     .bind::<Text, _>(&record.storage_key)
@@ -94,7 +110,7 @@ impl BlobStore for PgBlobStore {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
             "SELECT sha256, size_bytes, storage_backend, storage_key, media_type, filename, \
-             realm_id, NULLIF(payload->'encryption', 'null'::jsonb) AS encryption, \
+             NULLIF(payload->'scope_ref','null'::jsonb) AS scope_ref, NULLIF(payload->'encryption', 'null'::jsonb) AS encryption, \
              legal_hold, redacted, visibility, \
              uploaded_by AS uploaded_by, created_at \
              FROM blobs WHERE id = $1",
@@ -111,11 +127,8 @@ impl BlobStore for PgBlobStore {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
-        crate::realm_identity::ensure_optional_realm_pk(&mut conn, record.realm_id.as_deref())
-            .await?;
-        let payload = serde_json::json!({
-            "encryption": record.encryption.clone(),
-        });
+        crate::realm_identity::ensure_optional_realm_pk(&mut conn, record.realm_id()).await?;
+        let payload = metadata(record)?;
         sql_query(
             "INSERT INTO blobs \
              (id, sha256, media_type, filename, uploaded_by, realm_id, size_bytes, \
@@ -135,14 +148,14 @@ impl BlobStore for PgBlobStore {
              redacted = blobs.redacted OR EXCLUDED.redacted, \
              visibility = EXCLUDED.visibility, \
              created_at = EXCLUDED.created_at \
-             WHERE blobs.payload->'encryption' = EXCLUDED.payload->'encryption'",
+             WHERE blobs.payload = EXCLUDED.payload AND blobs.storage_backend <> 'recovery_inventory'",
         )
         .bind::<Text, _>(blob_ref)
         .bind::<Text, _>(&record.sha256)
         .bind::<Text, _>(&record.media_type)
         .bind::<Nullable<Text>, _>(&record.filename)
         .bind::<Text, _>(&record.uploaded_by)
-        .bind::<Nullable<Text>, _>(record.realm_id.as_deref())
+        .bind::<Nullable<Text>, _>(record.realm_id())
         .bind::<BigInt, _>(record.size_bytes)
         .bind::<Text, _>(&record.storage_backend)
         .bind::<Text, _>(&record.storage_key)
@@ -195,7 +208,7 @@ impl BlobStore for PgBlobStore {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
             "SELECT sha256, size_bytes, storage_backend, storage_key, media_type, filename, \
-             realm_id, NULLIF(payload->'encryption', 'null'::jsonb) AS encryption, \
+             NULLIF(payload->'scope_ref','null'::jsonb) AS scope_ref, NULLIF(payload->'encryption', 'null'::jsonb) AS encryption, \
              legal_hold, redacted, visibility, \
              uploaded_by AS uploaded_by, created_at \
              FROM blobs ORDER BY created_at ASC, id ASC",
@@ -220,8 +233,8 @@ struct BlobRow {
     media_type: String,
     #[diesel(sql_type = Nullable<Text>)]
     filename: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
-    realm_id: Option<String>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    scope_ref: Option<Value>,
     #[diesel(sql_type = Nullable<Jsonb>)]
     encryption: Option<Value>,
     #[diesel(sql_type = Bool)]
@@ -255,7 +268,11 @@ impl TryFrom<BlobRow> for BlobRecord {
             storage_key: row.storage_key,
             media_type: row.media_type,
             filename: row.filename,
-            realm_id: row.realm_id,
+            scope_ref: row
+                .scope_ref
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(PersistenceError::database)?,
             encryption,
             legal_hold: row.legal_hold,
             redacted: row.redacted,
@@ -265,6 +282,172 @@ impl TryFrom<BlobRow> for BlobRecord {
             created_at: row.created_at,
         })
     }
+}
+
+/// Revalidate a native private upload or select a disclosed signed attachment
+/// at the caller's own interval. A content address never widens that interval.
+pub(crate) async fn protected_access(
+    conn: &mut diesel_async::AsyncPgConnection,
+    scope: &arkret_wire::ScopeRef,
+    actor: &arkret_wire::ActorId,
+    endpoint: &arkret_wire::EndpointId,
+    reference: Option<&arkret_wire::BlobRef>,
+) -> PersistenceResult<Option<bool>> {
+    let capture = if let Some(reference) = reference {
+        Box::pin(crate::call_state_current_states::capture_blob_access(
+            conn, scope, actor, endpoint, reference,
+        ))
+        .await?
+    } else {
+        None
+    };
+    match scope {
+        arkret_wire::ScopeRef::Realm { .. } => Ok(capture),
+        arkret_wire::ScopeRef::Sidecar { sidecar_id } => {
+            if capture == Some(false) {
+                return Ok(Some(false));
+            }
+            Ok(Some(
+                private_access(
+                    conn,
+                    sidecar_id,
+                    actor,
+                    endpoint,
+                    reference,
+                    capture.is_some(),
+                )
+                .await?,
+            ))
+        }
+        _ => Ok(Some(false)),
+    }
+}
+
+async fn private_access(
+    conn: &mut diesel_async::AsyncPgConnection,
+    sidecar: &arkret_wire::SidecarId,
+    actor: &arkret_wire::ActorId,
+    endpoint: &arkret_wire::EndpointId,
+    reference: Option<&arkret_wire::BlobRef>,
+    capture: bool,
+) -> PersistenceResult<bool> {
+    use arkret_wire::{EndpointId, StreamRef};
+    let Some(account) = actor.as_account_id() else {
+        return Ok(false);
+    };
+    let project = crate::sidecar_authority_cut::source_project(conn, sidecar).await?;
+    let Some(floor) =
+        crate::sidecar_authority_cut::caller_floor_in_connection(conn, &project, sidecar, actor)
+            .await?
+    else {
+        return Ok(false);
+    };
+    let Some(cut) = crate::sidecar_access::cut_in_connection(conn, &project, sidecar).await? else {
+        return Ok(false);
+    };
+    if account.station_id != cut.controller_account_id.station_id {
+        return Ok(false);
+    }
+    let stream = StreamRef::Sidecar {
+        sidecar_id: sidecar.clone(),
+    };
+    let key = crate::mls_group_current_states::scope_key(&stream.scope_ref())?;
+    let group =
+        sql_query("SELECT value AS payload FROM mls_group_current_states WHERE scope_key=$1")
+            .bind::<Text, _>(&key)
+            .get_result::<crate::JsonPayloadRow>(conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+    let Some(row) = group else { return Ok(false) };
+    let group: arkret_wire::MlsGroupValue =
+        serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+    if group.effective_scope != stream.scope_ref() {
+        return Ok(false);
+    }
+    if reference.is_none() {
+        crate::project_head::require_current(conn, &project, &account.station_id).await?;
+        if group.current_key_access_revision != group.covered_key_access_revision
+            || !crate::sidecar_current_states::confirmed_audience(
+                conn,
+                &cut,
+                &group.genesis_event_ref,
+            )
+            .await?
+        {
+            return Ok(false);
+        }
+    }
+    let live = match endpoint {
+        EndpointId::Device { device_id } if account == &cut.controller_account_id => {
+            crate::sidecar_mls_readiness::controller_device_ready_in_connection(
+                conn, &cut, &group, device_id,
+            )
+            .await?
+        }
+        EndpointId::AgentRuntime {
+            verification_method,
+        } if account != &cut.controller_account_id => {
+            crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
+                conn,
+                &cut,
+                Some((&account.principal_id, verification_method, None)),
+            )
+            .await?
+            .contains(&account.principal_id)
+        }
+        _ => false,
+    };
+    if !live {
+        return Ok(false);
+    }
+    let Some(reference) = reference else {
+        return Ok(true);
+    };
+    let Some(blob) = blob_at_snapshot(conn, reference).await? else {
+        return Ok(false);
+    };
+    if blob.scope_ref.as_ref() != Some(&stream.scope_ref())
+        || blob.redacted
+        || blob.legal_hold
+        || blob.encryption.is_none()
+    {
+        return Ok(false);
+    }
+    if capture {
+        return Ok(true);
+    }
+    let rows=sql_query("SELECT e.envelope->'event_id' AS payload FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        WHERE c.stream_ref=$1 AND c.stream_position>=$2 AND e.state='committed' AND e.kind='ak.message.create'
+           AND e.envelope->'scope_ref'=$3 AND e.envelope->'payload'->'blob_refs' ? $4")
+        .bind::<Jsonb,_>(serde_json::json!(stream)).bind::<BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
+        .bind::<Jsonb,_>(serde_json::json!(stream.scope_ref())).bind::<Text,_>(reference.as_str())
+        .load::<crate::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
+    for row in rows {
+        let id = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        let Some(full) =
+            crate::committed_disclosure::accepted_full_event_in_connection(conn, &id).await?
+        else {
+            continue;
+        };
+        if crate::committed_disclosure::withheld_commit_ids_in_connection(
+            conn,
+            &[full.commit.commit_id.to_string()],
+        )
+        .await?
+        .is_empty()
+            && crate::committed_disclosure::full_event_for_member_in_connection(
+                conn,
+                &full,
+                actor,
+                chrono::Utc::now(),
+            )
+            .await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -289,7 +472,7 @@ mod tests {
             storage_key: "existing-public-material".into(),
             media_type: "application/octet-stream".into(),
             filename: Some("original".into()),
-            realm_id: None,
+            scope_ref: None,
             encryption: None,
             legal_hold: true,
             redacted: true,

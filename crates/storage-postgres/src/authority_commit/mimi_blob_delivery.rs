@@ -161,7 +161,7 @@ pub(super) async fn acquire(
         .await?
         .ok_or_else(unavailable)?;
     if blob.visibility != BlobVisibility::Public
-        || blob.realm_id.is_some()
+        || blob.scope_ref.is_some()
         || blob.encryption.is_some()
         || blob.legal_hold
         || blob.redacted

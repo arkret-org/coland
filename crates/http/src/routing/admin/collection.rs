@@ -496,7 +496,7 @@ pub(super) async fn admin_media_items(state: &AppState) -> Vec<Value> {
                 sha256: blob.sha256.clone(),
                 media_type: blob.media_type.clone(),
                 filename: blob.filename.clone(),
-                realm_id: blob.realm_id.clone(),
+                realm_id: blob.realm_id().map(str::to_owned),
                 encrypted: blob.encryption.is_some(),
                 uploaded_by: DidCoreId::new(blob.uploaded_by.clone())
                     .expect("BlobRecord uploaded_by must be a validated DID core id"),

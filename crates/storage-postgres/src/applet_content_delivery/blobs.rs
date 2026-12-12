@@ -13,7 +13,7 @@ pub(super) async fn commit_upload(
     };
     if proof.operations.len() != 1
         || proof.operations[0].action != CapabilityActionId::SelfBlobUploadCreateV1
-        || record.realm_id.as_deref()
+        || record.realm_id()
             != Some(
                 proof
                     .context
@@ -62,7 +62,7 @@ pub(super) async fn commit_upload(
                 "native Blob replay has another or missing immutable upload binding",
             ));
         }
-        if existing.realm_id != record.realm_id
+        if existing.scope_ref != record.scope_ref
             || existing.uploaded_by != record.uploaded_by
             || existing.encryption != record.encryption
             || existing.sha256 != record.sha256
@@ -86,7 +86,7 @@ pub(super) async fn commit_upload(
         }
         let usage = sql_query("SELECT COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1),0)::bigint AS actor_bytes, COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE realm_id=$2),0)::bigint AS realm_bytes FROM blobs")
             .bind::<Text,_>(&record.uploaded_by)
-            .bind::<Text,_>(record.realm_id.as_deref().expect("held Realm upload"))
+            .bind::<Text,_>(record.realm_id().expect("held Realm upload"))
             .get_result::<Usage>(guard.held.connection()).await.map_err(PersistenceError::database)?;
         let size = record.size_bytes as u64;
         if (usage.actor_bytes as u64).saturating_add(size) > max_actor_bytes
@@ -166,7 +166,7 @@ pub(super) async fn prepare(
         CapabilityActionId::SelfBlobResourceGetV1
             | CapabilityActionId::SelfBlobResourceHeadV1
             | CapabilityActionId::SelfBlobCommandPresignV1
-    ) || original.realm_id.as_deref()
+    ) || original.realm_id()
         != Some(
             endpoint
                 .effective_scope

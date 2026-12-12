@@ -327,9 +327,9 @@ fn allowed_publication(
             BlobVisibility::Public | BlobVisibility::RealmBound
         )
         || blob
-            .realm_id
-            .as_deref()
-            .is_some_and(|id| id != realm.as_str())
+            .scope_ref
+            .as_ref()
+            .is_some_and(|scope| scope.as_realm_scope() != Some(realm))
         || reference.as_str().strip_prefix("ak:blob:sha256:") != Some(blob.sha256.as_str())
         || usize::try_from(blob.size_bytes).map_or(true, |size| size > limit))
 }

@@ -158,7 +158,9 @@ async fn admin_media_statistics_and_by_actor_are_derived_from_blobs_body() {
                 storage_key: "test-1".to_owned(),
                 media_type: "image/png".to_owned(),
                 filename: Some("one.png".to_owned()),
-                realm_id: Some(demo_realm_id().to_owned()),
+                scope_ref: Some(arkret_wire::ScopeRef::Realm {
+                    realm_id: demo_realm_id().parse().unwrap(),
+                }),
                 encryption: None,
                 legal_hold: false,
                 redacted: false,
@@ -181,7 +183,7 @@ async fn admin_media_statistics_and_by_actor_are_derived_from_blobs_body() {
                 storage_key: "test-2".to_owned(),
                 media_type: "application/octet-stream".to_owned(),
                 filename: Some("two.txt".to_owned()),
-                realm_id: Some(demo_realm_id().to_owned()),
+                scope_ref: Some(arkret_wire::ScopeRef::Realm{realm_id:demo_realm_id().parse().unwrap()}),
                 encryption: Some(arkret_models_collaboration::objects::blob::BlobStorageEncryption {
                     scheme: arkret_models_collaboration::objects::blob::BlobStorageEncryptionScheme::WholeFileV1,
                 }),

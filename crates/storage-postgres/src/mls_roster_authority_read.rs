@@ -149,10 +149,7 @@ pub(crate) async fn member_selector_in_connection(
     if peer.validate().is_err() {
         return Ok(Selected::RevisionUnavailable);
     }
-    if matches!(
-        request.effective_scope,
-        arkret_wire::ScopeRef::Sidecar { .. }
-    ) {
+    if request.effective_scope.sidecar_id().is_some() {
         return Ok(Selected::Authorized {
             request: Box::new(peer),
             governance_station_id: issuer.clone(),
@@ -329,15 +326,8 @@ pub(crate) async fn original_facts(
     else {
         return Ok(unavailable());
     };
-    let expected_stream = match &request.effective_scope {
-        arkret_wire::ScopeRef::Realm { realm_id } => StreamRef::Realm {
-            realm_id: realm_id.clone(),
-        },
-        arkret_wire::ScopeRef::Sidecar { sidecar_id } => StreamRef::Sidecar {
-            sidecar_id: sidecar_id.clone(),
-        },
-        _ => return Ok(MlsRosterAuthorityRead::NotFound),
-    };
+    let expected_stream = StreamRef::from_scope(&request.effective_scope, None)
+        .map_err(PersistenceError::wire_validation)?;
     if target_commit.stream_ref != expected_stream
         || head_commit.stream_ref != expected_stream
         || target_commit.event_ref != target_event.event_id

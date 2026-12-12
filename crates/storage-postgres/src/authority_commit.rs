@@ -6678,6 +6678,27 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
     ) -> PersistenceResult<Option<coland_storage::AccountRealmWindow>> {
         crate::issued_realm_snapshots::freeze_window(&self.pool, request, sign, Some(reader)).await
     }
+    async fn protected_blob_access(
+        &self,
+        scope: &arkret_wire::ScopeRef,
+        actor: &arkret_wire::ActorId,
+        endpoint: &arkret_wire::EndpointId,
+        reference: Option<&arkret_wire::BlobRef>,
+    ) -> PersistenceResult<Option<bool>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(conn)
+                .await?;
+            Ok(Box::pin(crate::blobs::protected_access(
+                conn, scope, actor, endpoint, reference,
+            ))
+            .await?)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
     async fn private_sidecar_stream_listing(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,

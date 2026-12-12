@@ -432,6 +432,29 @@ async fn member_page(
         Preflight::RevisionUnavailable => return Err(unavailable()),
         Preflight::Authorized { .. } | Preflight::ForwardRequired => {}
     }
+    if request.effective_scope.sidecar_id().is_some() {
+        if selected_governance != local || !matches!(authorized, Preflight::Authorized { .. }) {
+            return Err(not_found());
+        }
+        let page = governance_page(state, &request, None).await?;
+        let resolution =
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        let current = state
+            .authority_commits()
+            .mls_member_roster_selector(member_request, &local)
+            .await
+            .map_err(internal_read_error)?;
+        if !matches!(current,coland_storage::MlsMemberRosterSelectorRead::Authorized{request:ref selected,governance_station_id:ref station}
+            if selected==&request && station==&local)
+        {
+            return Err(unavailable());
+        }
+        return project_member_page(page, &request, &local, &resolution, &[]);
+    }
     let authority = state
         .authority_commits()
         .current_authority(request.effective_scope.realm_id().ok_or_else(not_found)?)

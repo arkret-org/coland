@@ -128,7 +128,7 @@ async fn get_media_statistics(
             encrypted_count += 1;
         }
         add_bucket(&mut by_media_type, &blob.media_type, size);
-        if let Some(realm_id) = blob.realm_id.as_deref() {
+        if let Some(realm_id) = blob.realm_id() {
             add_bucket(&mut by_realm, realm_id, size);
         }
     }

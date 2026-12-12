@@ -137,7 +137,7 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
         storage_key: "retained-profile-fixture".into(),
         media_type: "application/octet-stream".into(),
         filename: None,
-        realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
+        scope_ref: Some(event.scope_ref.clone()),
         encryption: None,
         legal_hold: false,
         redacted: false,

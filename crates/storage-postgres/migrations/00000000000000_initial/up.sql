@@ -5062,6 +5062,14 @@ CREATE TABLE mls_group_current_states (
 CREATE INDEX mls_group_current_states_realm ON mls_group_current_states(realm_id,scope_key);
 
 -- A remote Add remains unbound until its native original proof is installed.
+CREATE TABLE call_mls_leg_revocations (
+ scope_key TEXT COLLATE "C" NOT NULL,
+ actor_id JSONB NOT NULL,
+ origin_event_ref TEXT NOT NULL,
+ withdrawn_by TEXT NOT NULL,
+ PRIMARY KEY(scope_key,actor_id,origin_event_ref)
+);
+
 CREATE TABLE mls_endpoint_current_bindings (
  scope_key TEXT COLLATE "C" NOT NULL,
  leaf_index BIGINT NOT NULL CHECK(leaf_index>=0),

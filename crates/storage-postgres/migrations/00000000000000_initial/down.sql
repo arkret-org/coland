@@ -258,6 +258,7 @@ DROP TABLE IF EXISTS content_original_blobs CASCADE;
 DROP TRIGGER IF EXISTS retained_content_blob ON public.blobs;
 DROP FUNCTION IF EXISTS enforce_retained_content_blob();
 DROP TABLE IF EXISTS content_originals CASCADE;
+DROP TABLE IF EXISTS call_mls_leg_revocations CASCADE;
 DROP TABLE IF EXISTS mls_endpoint_current_bindings CASCADE;
 DROP TABLE IF EXISTS key_backups CASCADE;
 DROP FUNCTION IF EXISTS retain_deleted_key_backup_identity();

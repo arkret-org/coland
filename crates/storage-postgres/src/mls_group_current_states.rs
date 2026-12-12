@@ -1495,10 +1495,10 @@ async fn store_public_blobs(
              (id,sha256,media_type,filename,uploaded_by,realm_id,size_bytes, \
               storage_backend,storage_key,mls_public_bytes,payload,legal_hold,redacted,visibility,created_at) \
              VALUES ($1,$2,'application/octet-stream',NULL,$3,$4,$5,$6,$7,$9, \
-                     '{\"encryption\":null}'::jsonb,FALSE,FALSE,'realm_bound',$8) \
+                     jsonb_build_object('encryption',null,'scope_ref',$10::jsonb),FALSE,FALSE,'realm_bound',$8) \
              ON CONFLICT (id) DO UPDATE SET mls_public_bytes = EXCLUDED.mls_public_bytes \
              WHERE NOT blobs.redacted AND blobs.storage_backend <> 'recovery_inventory' \
-                 AND NULLIF(blobs.payload->'encryption','null'::jsonb) IS NULL \
+                 AND blobs.payload->'scope_ref'=EXCLUDED.payload->'scope_ref' AND NULLIF(blobs.payload->'encryption','null'::jsonb) IS NULL \
                  AND blobs.sha256 = EXCLUDED.sha256 AND blobs.size_bytes = EXCLUDED.size_bytes \
                  AND (blobs.mls_public_bytes IS NULL OR blobs.mls_public_bytes = EXCLUDED.mls_public_bytes)",
         )
@@ -1511,6 +1511,7 @@ async fn store_public_blobs(
         .bind::<Text, _>(blob.storage_key())
         .bind::<Timestamptz, _>(commit.committed_at)
         .bind::<Binary, _>(&blob.bytes)
+        .bind::<Jsonb,_>(serde_json::json!(commit.stream_ref.scope_ref()))
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;

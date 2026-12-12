@@ -9,7 +9,7 @@
 //! - `GET  /_arkret/self/blob/get`            — content (supports `Range` and the `?purpose=`
 //!   discriminator)
 //!
-//! Blob metadata carries the spec `realm_id` association. Storing bytes on the
+//! Blob metadata carries the parent scope. Storing bytes on the
 //! uploader's own Station forwards nothing to a third-party service, so the
 //! upload is not a `plaintext_visible_services` decision (`sync/service-surface.md`
 //! §5.4, `conformance/conformance-profiles.md`).
@@ -104,6 +104,74 @@ pub(super) async fn blob_session_has_realm_membership(
         .map_err(|error| AppError::internal(format!("Realm membership lookup failed: {error}")))
 }
 
+pub(super) fn parse_blob_scope(
+    value: &str,
+    canonical: bool,
+) -> Result<arkret_wire::ScopeRef, &'static str> {
+    let scope: arkret_wire::ScopeRef =
+        serde_json::from_str(value).map_err(|_| "invalid Blob scope")?;
+    if !matches!(
+        scope,
+        arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Sidecar { .. }
+    ) || canonical
+        && arkret_canonical::canonical_json_bytes(&scope).map_err(|_| "invalid Blob scope")?
+            != value.as_bytes()
+    {
+        return Err("Blob scope requires a canonical Realm or Sidecar");
+    }
+    Ok(scope)
+}
+
+pub(super) async fn blob_scope_allowed(
+    state: &AppState,
+    session: &SessionRecord,
+    scope: &arkret_wire::ScopeRef,
+    reference: Option<&BlobRef>,
+) -> Result<bool, AppError> {
+    match scope {
+        arkret_wire::ScopeRef::Realm { realm_id } => {
+            blob_session_has_realm_membership(state, realm_id.as_str(), session).await
+        }
+        arkret_wire::ScopeRef::Sidecar { .. } => {
+            Ok(protected_access(state, session, scope, reference).await? == Some(true))
+        }
+        _ => Ok(false),
+    }
+}
+
+async fn protected_access(
+    state: &AppState,
+    session: &SessionRecord,
+    scope: &arkret_wire::ScopeRef,
+    reference: Option<&BlobRef>,
+) -> Result<Option<bool>, AppError> {
+    let actor =
+        crate::routing::identity::session_actor::validated_session_actor(state, session).await?;
+    let endpoint = if let Some(device) = session.human_device_id() {
+        arkret_wire::EndpointId::Device {
+            device_id: device
+                .parse()
+                .map_err(|_| AppError::not_found("blob not found"))?,
+        }
+    } else if let Some(agent) = session.agent_session()
+        && let arkret_models_identity::session_credential::SessionGrantHolderBinding::AgentRuntime {
+            verification_method,
+            ..
+        } = &agent.metadata.holder_binding
+    {
+        arkret_wire::EndpointId::AgentRuntime {
+            verification_method: verification_method.clone(),
+        }
+    } else {
+        return Ok(Some(false));
+    };
+    state
+        .authority_commits()
+        .protected_blob_access(scope, &actor, &endpoint, reference)
+        .await
+        .map_err(|_| AppError::not_found("blob not found"))
+}
+
 pub(super) fn blob_upload_response_body(
     state: &AppState,
     blob_ref: String,
@@ -188,33 +256,37 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         );
         return;
     }
-    let realm_id = match upload.realm_id {
-        Some(realm_id) => {
-            let realm_id = realm_id.as_str().to_owned();
-            let is_member = if let Some(session) = session.as_ref() {
-                match blob_session_has_realm_membership(state, &realm_id, session).await {
-                    Ok(is_member) => is_member,
-                    Err(error) => {
-                        render_error(res, error.http_status(), error.wire_code(), &error.message);
-                        return;
-                    }
-                }
-            } else {
-                true
-            };
-            if !is_member {
-                render_error(
-                    res,
-                    StatusCode::FORBIDDEN,
-                    "capability_denied",
-                    "uploader is not a joined member of the blob Realm",
-                );
-                return;
-            }
-            Some(realm_id)
+    let scope_ref = upload.scope_ref;
+    if let Some(scope) = scope_ref.as_ref() {
+        if matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
+            && (upload.encryption.is_none() || native.is_some())
+        {
+            render_error(
+                res,
+                StatusCode::FORBIDDEN,
+                "capability_denied",
+                "private attachments require encrypted native upload",
+            );
+            return;
         }
-        None => None,
-    };
+        if let Some(session) = session.as_ref()
+            && !blob_scope_allowed(state, session, scope, None)
+                .await
+                .unwrap_or(false)
+        {
+            render_error(
+                res,
+                StatusCode::FORBIDDEN,
+                "capability_denied",
+                "uploader is not authorized for this scope",
+            );
+            return;
+        }
+    }
+    let realm_id = scope_ref
+        .as_ref()
+        .and_then(arkret_wire::ScopeRef::as_realm_scope)
+        .map(|id| id.as_str());
     let mut native_guard = if let Some(native) = native {
         let Some(realm) = realm_id
             .as_deref()
@@ -252,7 +324,7 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .or_else(|| session.as_ref().map(|session| session.actor.clone()))
         .expect("authenticated uploader");
     if native.is_none()
-        && let Err(message) = enforce_blob_quota(state, &actor, realm_id.as_deref(), size).await
+        && let Err(message) = enforce_blob_quota(state, &actor, scope_ref.as_ref(), size).await
     {
         render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", message);
         return;
@@ -281,7 +353,15 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .and_then(|filename| sanitize_blob_filename_value(filename).ok());
     let sha256 = sha256_hex(&bytes);
     let blob_ref = format!("ak:blob:sha256:{sha256}");
-    if !validate_existing_blob_classification(state, &blob_ref, upload.encryption, res).await {
+    if !validate_existing_blob_classification(
+        state,
+        &blob_ref,
+        scope_ref.as_ref(),
+        upload.encryption,
+        res,
+    )
+    .await
+    {
         return;
     }
     let storage_key = state.deliveries().object_key_for_sha256(&sha256);
@@ -313,11 +393,11 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         storage_key: storage_key.clone(),
         media_type: media_type.clone(),
         filename: filename.clone(),
-        realm_id: realm_id.clone(),
+        scope_ref: scope_ref.clone(),
         encryption: upload.encryption,
         legal_hold: false,
         redacted: false,
-        visibility: if realm_id.is_some() {
+        visibility: if scope_ref.is_some() {
             BlobVisibility::RealmBound
         } else {
             BlobVisibility::Public
@@ -385,7 +465,15 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         tracing::error!(%error, "failed to persist blob");
         // A concurrent admission may own this shared content-addressed key.
         // A failed metadata write cannot authorize deletion of its object.
-        if !validate_existing_blob_classification(state, &blob_ref, upload.encryption, res).await {
+        if !validate_existing_blob_classification(
+            state,
+            &blob_ref,
+            scope_ref.as_ref(),
+            upload.encryption,
+            res,
+        )
+        .await
+        {
             return;
         }
         render_error(
@@ -619,8 +707,30 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             }
             if let Some(payload) = presign_payload.as_ref()
                 && (!presign_payload_matches_blob(blob, payload)
-                    || (blob.realm_id.is_none()
+                    || (blob.scope_ref.is_none()
                         && !public_global_blob_allowed(state, &blob_ref, blob)))
+            {
+                render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+                return;
+            }
+            let protected = if let (Some(scope), Some(session), Ok(reference)) = (
+                blob.scope_ref.as_ref(),
+                session.as_ref(),
+                BlobRef::new(blob_ref.clone()),
+            ) {
+                protected_access(state, session, scope, Some(&reference))
+                    .await
+                    .unwrap_or(Some(false))
+            } else {
+                None
+            };
+            let private = protected.is_some()
+                || matches!(blob.scope_ref, Some(arkret_wire::ScopeRef::Sidecar { .. }));
+            if private
+                && (session.is_none()
+                    || native.is_some()
+                    || presign_payload.is_some()
+                    || blob.encryption.is_none())
             {
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
@@ -634,14 +744,15 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 })
                 && native.is_none()
                 && presign_payload.is_none()
-                && blob.realm_id.as_deref().is_none_or(|realm| {
+                && !private
+                && blob.realm_id().is_none_or(|realm| {
                     query_param(req, "realm_id")
                         .as_deref()
                         .is_none_or(|requested| requested == realm)
                 })
             {
                 let requested = query_param(req, "realm_id");
-                let realm = blob.realm_id.as_deref().or(requested.as_deref());
+                let realm = blob.realm_id().or(requested.as_deref());
                 match agent_custody_blob_guard(state, session, realm, &blob_ref).await {
                     Ok(guard) => custody_guard = guard,
                     Err(_) => {
@@ -651,7 +762,16 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 }
             }
             let custody_read = custody_guard.is_some();
-            let denied = if custody_read {
+            let denied = if private {
+                protected != Some(true)
+                    || (blob.realm_id().is_some()
+                        && match session.as_ref() {
+                            Some(session) => {
+                                !blob_visible_to_session(state, blob, session, None).await
+                            }
+                            None => true,
+                        })
+            } else if custody_read {
                 false
             } else if let Some(session) = session.as_ref() {
                 !blob_visible_to_session(
@@ -668,7 +788,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                 return;
             }
-            let delivery_guard = if custody_read {
+            let delivery_guard = if custody_read || private && blob.realm_id().is_none() {
                 custody_guard
             } else if let Some(native) = native {
                 let input = coland_storage::AccountContentDeliveryInput {
@@ -709,8 +829,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     Err(_) => { render_error(res, StatusCode::NOT_FOUND, "not_found", "not found"); return; }
                 }
             } else if let Some(session) = session.as_ref() {
-                let Some(realm) = blob.realm_id.as_deref().map(RealmId::new).transpose().ok()
-                else {
+                let Some(realm) = blob.realm_id().map(RealmId::new).transpose().ok() else {
                     render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
                     return;
                 };
@@ -839,6 +958,21 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             }
             let status = headers.status;
             let range = headers.range;
+            if private
+                && let (Some(scope), Some(session), Ok(reference)) = (
+                    blob.scope_ref.as_ref(),
+                    session.as_ref(),
+                    BlobRef::new(blob_ref.clone()),
+                )
+                && protected_access(state, session, scope, Some(&reference))
+                    .await
+                    .ok()
+                    .flatten()
+                    != Some(true)
+            {
+                render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
+                return;
+            }
             // Response headers per T11.
             apply_prepared_blob_headers(res, headers, true);
             append_audit_log(
@@ -850,7 +984,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     "device_id": native.map(|native| native.metadata.device_id.to_string())
                         .or_else(|| session.as_ref().and_then(|session| session.human_device_id().cloned())),
                     "purpose": purpose,
-                    "realm_id": blob.realm_id.clone(),
+                    "scope_ref": blob.scope_ref.clone(),
                     "presigned": presign_payload.is_some(),
                     "status": status.as_u16()
                 }),
@@ -1253,7 +1387,7 @@ async fn try_recover_profile_avatar_blob(
         storage_key,
         media_type,
         filename: None,
-        realm_id: None,
+        scope_ref: None,
         encryption: None,
         legal_hold: false,
         redacted: false,
@@ -1306,7 +1440,9 @@ async fn blob_presign(
         .ok()
         .flatten()
         .ok_or_else(|| AppError::not_found("blob not found"))?;
-    if blob.realm_id.is_none() && !public_global_blob_allowed(state, blob_ref, &blob) {
+    if body.scope_ref != blob.scope_ref
+        || blob.scope_ref.is_none() && !public_global_blob_allowed(state, blob_ref, &blob)
+    {
         return Err(AppError::not_found("blob not found"));
     }
     if let Some(session) = session.as_ref()
@@ -1361,8 +1497,7 @@ async fn blob_presign(
         .filter(|session| session.agent_session().is_some())
     {
         let realm = blob
-            .realm_id
-            .as_deref()
+            .realm_id()
             .map(RealmId::new)
             .transpose()
             .map_err(|_| AppError::not_found("blob not found"))?;
@@ -1403,7 +1538,7 @@ async fn blob_presign(
     let presign = issue_presign_envelope(
         state,
         blob_ref,
-        blob.realm_id.as_deref(),
+        blob.scope_ref.as_ref(),
         purpose,
         actor,
         issued_at,
@@ -1441,7 +1576,7 @@ const BLOB_PRESIGN_CLOCK_SKEW_SECONDS: i64 = 30;
 pub(super) fn issue_presign_envelope(
     state: &AppState,
     blob_ref: &str,
-    realm_id: Option<&str>,
+    scope_ref: Option<&arkret_wire::ScopeRef>,
     purpose: &str,
     actor: &str,
     issued_at: chrono::DateTime<chrono::Utc>,
@@ -1451,12 +1586,6 @@ pub(super) fn issue_presign_envelope(
         .map_err(|error| AppError::internal(format!("blob_ref is invalid: {error}")))?;
     let issuer_id = arkret_identifiers::DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("service DID is invalid: {error}")))?;
-    let realm_id = realm_id
-        .map(|value| {
-            RealmId::new(value.to_owned())
-                .map_err(|error| AppError::internal(format!("blob realm_id is invalid: {error}")))
-        })
-        .transpose()?;
     let audience_hint = DidCoreId::new(actor.to_owned()).ok();
     let mut nonce_bytes = [0u8; 16];
     {
@@ -1467,7 +1596,7 @@ pub(super) fn issue_presign_envelope(
     let payload = BlobPresignPayload {
         scheme: BLOB_PRESIGN_SCHEME.to_owned(),
         blob_ref,
-        realm_id,
+        scope_ref: scope_ref.cloned(),
         issuer_id: issuer_id.clone(),
         issued_at,
         expires_at,
@@ -1582,17 +1711,15 @@ pub(super) fn public_global_blob_allowed(
     reference: &str,
     blob: &BlobRecord,
 ) -> bool {
-    blob.realm_id.is_none()
+    blob.scope_ref.is_none()
         && blob.visibility == BlobVisibility::Public
         && BlobRef::new(reference)
             .is_ok_and(|reference| state.config().public_blob_refs.contains(&reference))
 }
 
 fn presign_payload_matches_blob(blob: &BlobRecord, payload: &BlobPresignPayload) -> bool {
-    match blob.realm_id.as_deref() {
-        Some(realm_id) => payload.realm_id.as_ref().map(|value| value.as_str()) == Some(realm_id),
-        None => payload.realm_id.is_none() && blob.visibility == BlobVisibility::Public,
-    }
+    blob.scope_ref == payload.scope_ref
+        && (blob.scope_ref.is_some() || blob.visibility == BlobVisibility::Public)
 }
 
 fn presign_blob_policy_value(blob: &BlobRecord) -> Value {
@@ -1648,7 +1775,7 @@ struct BlobUploadRequest {
     /// `media_type` (`media-and-blob.md` §2).
     content_part_media_type: Option<String>,
     size_bytes: u64,
-    realm_id: Option<RealmId>,
+    scope_ref: Option<arkret_wire::ScopeRef>,
     content_digest: Option<String>,
     media_type: Option<String>,
     filename: Option<String>,
@@ -1685,7 +1812,7 @@ impl BlobUploadBodyError {
 /// binary part.
 const BLOB_UPLOAD_TEXT_FIELDS: [&str; 6] = [
     "size_bytes",
-    "realm_id",
+    "scope_ref",
     "content_digest",
     "media_type",
     "filename",
@@ -1783,12 +1910,9 @@ async fn read_blob_upload_request(
     .ok_or_else(|| {
         BlobUploadBodyError::schema_violation("size_bytes must be a non-negative integer")
     })?;
-    let realm_id = text
-        .remove("realm_id")
-        .map(|value| {
-            RealmId::new(value)
-                .map_err(|_| BlobUploadBodyError::schema_violation("realm_id is not a Realm id"))
-        })
+    let scope_ref = text
+        .remove("scope_ref")
+        .map(|v| parse_blob_scope(&v, false).map_err(BlobUploadBodyError::schema_violation))
         .transpose()?;
     let content_digest = text
         .remove("content_digest")
@@ -1853,7 +1977,7 @@ async fn read_blob_upload_request(
         content,
         content_part_media_type,
         size_bytes,
-        realm_id,
+        scope_ref,
         content_digest,
         media_type,
         filename,
@@ -1871,12 +1995,14 @@ pub(super) fn parse_blob_storage_encryption(
 pub(super) async fn validate_existing_blob_classification(
     state: &AppState,
     blob_ref: &str,
+    scope: Option<&arkret_wire::ScopeRef>,
     encryption: Option<BlobStorageEncryption>,
     res: &mut Response,
 ) -> bool {
     match state.deliveries().blob(blob_ref).await {
         Ok(Some(existing))
-            if existing.encryption != encryption
+            if existing.scope_ref.as_ref() != scope
+                || existing.encryption != encryption
                 || existing.storage_backend == "recovery_inventory" =>
         {
             render_error(
@@ -2029,7 +2155,7 @@ fn sanitize_blob_filename_value(value: &str) -> Result<String, &'static str> {
 pub(super) async fn enforce_blob_quota(
     state: &AppState,
     actor: &str,
-    realm_id: Option<&str>,
+    scope_ref: Option<&arkret_wire::ScopeRef>,
     size: usize,
 ) -> Result<(), &'static str> {
     let blobs = state
@@ -2045,10 +2171,10 @@ pub(super) async fn enforce_blob_quota(
     if actor_bytes.saturating_add(size) > MAX_BLOB_ACCOUNT_BYTES {
         return Err("account blob quota exceeded");
     }
-    if let Some(realm_id) = realm_id {
+    if let Some(scope_ref) = scope_ref {
         let realm_bytes: usize = blobs
             .iter()
-            .filter(|blob| blob.realm_id.as_deref() == Some(realm_id))
+            .filter(|blob| blob.scope_ref.as_ref() == Some(scope_ref))
             .map(|blob| blob.size_bytes.max(0) as usize)
             .sum();
         if realm_bytes.saturating_add(size) > MAX_BLOB_REALM_BYTES {
@@ -2087,15 +2213,10 @@ async fn blob_visible_to_session(
     // Upload ownership does not exempt an Agent's Realm content from its
     // current controller and management ceiling. Unscoped private uploads
     // retain the uploader's ordinary access contract.
-    if blob.uploaded_by == session.actor
-        && (session.agent_session().is_none() || blob.realm_id.is_none())
-    {
-        return blob.realm_id.as_deref().is_none_or(|realm_id| {
-            requested_realm_id.is_none_or(|requested| requested == realm_id)
-        });
+    if blob.uploaded_by == session.actor && blob.scope_ref.is_none() {
+        return requested_realm_id.is_none();
     }
-
-    let Some(realm_id) = blob.realm_id.as_deref() else {
+    let Some(realm_id) = blob.realm_id() else {
         return false;
     };
     if requested_realm_id.is_some_and(|requested| requested != realm_id) {
@@ -2155,7 +2276,7 @@ async fn audit_presign_denial(
         reason,
         json!({
             "blob_ref": reference,
-            "realm_id": blob.realm_id,
+            "scope_ref": blob.scope_ref,
         }),
         "rejected",
     )
@@ -2427,9 +2548,9 @@ mod tests {
         };
         let mut blob = blob_record("application/octet-stream", None);
         blob.uploaded_by = session.actor.clone();
-        assert!(!blob_visible_to_session(&state, &blob, &session, blob.realm_id.as_deref()).await);
+        assert!(!blob_visible_to_session(&state, &blob, &session, blob.realm_id()).await);
         // A private upload is not a substitute for Realm or group content.
-        blob.realm_id = None;
+        blob.scope_ref = None;
         assert!(blob_visible_to_session(&state, &blob, &session, None).await);
     }
 
@@ -2568,7 +2689,11 @@ mod tests {
             storage_key: "sha256/test".to_owned(),
             media_type: media_type.to_owned(),
             filename: filename.map(ToOwned::to_owned),
-            realm_id: Some("ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1".to_owned()),
+            scope_ref: Some(arkret_wire::ScopeRef::Realm {
+                realm_id: "ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1"
+                    .parse()
+                    .unwrap(),
+            }),
             encryption: None,
             legal_hold: false,
             redacted: false,

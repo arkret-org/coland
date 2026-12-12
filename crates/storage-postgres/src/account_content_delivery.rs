@@ -2364,8 +2364,7 @@ async fn revalidate_content_inputs_in_connection(
             ));
         }
         let realm = original
-            .realm_id
-            .as_deref()
+            .realm_id()
             .map(arkret_wire::RealmId::new)
             .transpose()
             .map_err(PersistenceError::database)?;

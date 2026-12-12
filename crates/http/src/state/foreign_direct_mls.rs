@@ -199,7 +199,9 @@ async fn cache_public_genesis_material(
                         storage_key: key,
                         media_type: "application/octet-stream".into(),
                         filename: None,
-                        realm_id: Some(realm.to_string()),
+                        scope_ref: Some(arkret_wire::ScopeRef::Realm {
+                            realm_id: realm.clone(),
+                        }),
                         encryption: None,
                         legal_hold: false,
                         redacted: false,

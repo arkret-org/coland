@@ -445,7 +445,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
     let record = coland_storage::BlobRecord {
         sha256: artifact.blob_ref.as_str().strip_prefix("ak:blob:sha256:").unwrap().to_owned(),
         size_bytes: artifact.size_bytes as i64, storage_backend: "test-private".into(), storage_key: "ciphertext".into(),
-        media_type: "application/octet-stream".into(), filename: None, realm_id: Some(start.require_realm_id().unwrap().to_string()),
+        media_type: "application/octet-stream".into(), filename: None, scope_ref: Some(start.scope_ref.clone()),
         encryption: Some(arkret_models_collaboration::objects::blob::BlobStorageEncryption { scheme: arkret_models_collaboration::objects::blob::BlobStorageEncryptionScheme::StreamV1 }),
         legal_hold: false, redacted: false,
         visibility: arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound,

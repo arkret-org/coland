@@ -3550,6 +3550,16 @@ pub trait AuthorityCommitStore: Send + Sync {
         ))
     }
 
+    async fn protected_blob_access(
+        &self,
+        _scope: &arkret_wire::ScopeRef,
+        _actor: &arkret_wire::ActorId,
+        _endpoint: &arkret_wire::EndpointId,
+        _reference: Option<&arkret_wire::BlobRef>,
+    ) -> PersistenceResult<Option<bool>> {
+        Ok(None)
+    }
+
     async fn private_sidecar_stream_listing(
         &self,
         _reader: &OwnerSidecarHistoryReader,

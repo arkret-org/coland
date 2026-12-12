@@ -24,7 +24,7 @@
 //! - `DELETE  /{id}`          — terminate an in-progress upload
 //!
 //! Upload-Metadata keys understood at completion time are the
-//! `blob_upload_request_body` members `encryption`, `realm_id` and
+//! `blob_upload_request_body` members `encryption`, `scope_ref` and
 //! `content_digest`, validated exactly as on the canonical upload. Per spec
 //! §2.1 privacy rules, plaintext filenames and MIME types of private/E2EE
 //! blobs MUST NOT appear in `Upload-Metadata`, so the completion path stores
@@ -43,9 +43,9 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 use super::blob::{
-    MAX_BLOB_UPLOAD_BYTES, blob_content_digest_matches, blob_session_has_realm_membership,
+    MAX_BLOB_UPLOAD_BYTES, blob_content_digest_matches, blob_scope_allowed,
     blob_upload_response_body, enforce_blob_quota, is_valid_blob_upload_content_digest,
-    parse_blob_storage_encryption, validate_existing_blob_classification,
+    parse_blob_scope, parse_blob_storage_encryption, validate_existing_blob_classification,
 };
 use super::{auth_or_render, now, render_error};
 use crate::state::AppState;
@@ -428,7 +428,7 @@ fn validate_upload_metadata(
     if metadata.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "encryption" | "realm_id" | "content_digest" | "size_bytes"
+            "encryption" | "scope_ref" | "content_digest" | "size_bytes"
         )
     }) {
         return Err("unknown or private Upload-Metadata member");
@@ -448,8 +448,13 @@ fn validate_upload_metadata(
             .as_deref()
             .ok_or("Upload-Metadata fields require a value")?;
         match key.as_str() {
-            "realm_id" if arkret_identifiers::RealmId::new(value.to_owned()).is_err() => {
-                return Err("invalid Upload-Metadata realm_id");
+            "scope_ref" => {
+                let scope = parse_blob_scope(value, true)?;
+                if classification.is_none()
+                    && matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
+                {
+                    return Err("private attachment must be encrypted");
+                }
             }
             "content_digest" if !is_valid_blob_upload_content_digest(value) => {
                 return Err("invalid Upload-Metadata content_digest");
@@ -542,6 +547,15 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             StatusCode::UNPROCESSABLE_ENTITY,
             "schema_violation",
             message,
+        );
+        return;
+    }
+    if !metadata_allowed(state, &session, &upload_metadata).await {
+        render_error(
+            res,
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "upload scope unavailable",
         );
         return;
     }
@@ -649,7 +663,28 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
 /// Load + gate one staged upload for the authenticated session. Expired
 /// and foreign-actor resources answer `404` exactly like missing ones so
 /// upload ids cannot be probed across accounts.
+async fn metadata_allowed(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    metadata: &HashMap<String, Option<String>>,
+) -> bool {
+    if validate_upload_metadata(metadata).is_err() {
+        return false;
+    }
+    let Some(value) = metadata.get("scope_ref").and_then(Option::as_deref) else {
+        return true;
+    };
+    let Ok(scope) = parse_blob_scope(value, true) else {
+        return false;
+    };
+    blob_scope_allowed(state, session, &scope, None)
+        .await
+        .unwrap_or(false)
+}
+
 async fn load_gated(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
     res: &mut Response,
     id: &str,
     actor: &arkret_wire::ActorId,
@@ -679,7 +714,10 @@ async fn load_gated(
             return None;
         }
     };
-    if &meta.created_by != actor || meta.upload_id != id {
+    if &meta.created_by != actor
+        || meta.upload_id != id
+        || !metadata_allowed(state, session, &meta.upload_metadata).await
+    {
         not_found(res);
         return None;
     }
@@ -710,7 +748,7 @@ async fn tus_head(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
         return;
     };
-    let Some(meta) = load_gated(res, &id, &creator, &mut owner).await else {
+    let Some(meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
         return;
     };
     let headers = res.headers_mut();
@@ -797,7 +835,7 @@ async fn tus_patch(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
         return;
     };
-    let Some(mut meta) = load_gated(res, &id, &creator, &mut owner).await else {
+    let Some(mut meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
         return;
     };
     if request_offset != meta.offset_bytes {
@@ -863,7 +901,7 @@ async fn tus_finalize(depot: &mut Depot, req: &mut Request, res: &mut Response) 
     let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
         return;
     };
-    let Some(meta) = load_gated(res, &id, &creator, &mut owner).await else {
+    let Some(meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
         return;
     };
     complete_resumable_upload(state, &session, &id, &meta, &mut owner, res).await;
@@ -884,7 +922,7 @@ async fn tus_delete(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
         return;
     };
-    let Some(_meta) = load_gated(res, &id, &creator, &mut owner).await else {
+    let Some(_meta) = load_gated(state, &session, res, &id, &creator, &mut owner).await else {
         return;
     };
     let selected = id.clone();
@@ -935,38 +973,21 @@ async fn complete_resumable_upload(
         &meta_value("encryption").expect("validated encryption metadata"),
     )
     .expect("validated encryption classification");
-    let realm_id = match meta_value("realm_id") {
-        Some(realm_id) => {
-            if arkret_identifiers::RealmId::new(realm_id.clone()).is_err() {
-                render_error(
-                    res,
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "schema_violation",
-                    "realm_id is not a Realm id",
-                );
-                return;
-            }
-            let is_member = match blob_session_has_realm_membership(state, &realm_id, session).await
-            {
-                Ok(is_member) => is_member,
-                Err(error) => {
-                    render_error(res, error.http_status(), error.wire_code(), &error.message);
-                    return;
-                }
-            };
-            if !is_member {
-                render_error(
-                    res,
-                    StatusCode::FORBIDDEN,
-                    "capability_denied",
-                    "uploader is not a joined member of the blob Realm",
-                );
-                return;
-            }
-            Some(realm_id)
-        }
-        None => None,
-    };
+    let scope_ref = meta_value("scope_ref")
+        .map(|value| parse_blob_scope(&value, true).expect("validated Upload-Metadata"));
+    if let Some(scope) = &scope_ref
+        && !blob_scope_allowed(state, session, scope, None)
+            .await
+            .unwrap_or(false)
+    {
+        render_error(
+            res,
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "upload authority expired",
+        );
+        return;
+    }
     let expected_digest = match meta_value("content_digest") {
         Some(digest) => {
             if !is_valid_blob_upload_content_digest(&digest) {
@@ -1036,7 +1057,7 @@ async fn complete_resumable_upload(
         );
         return;
     }
-    if let Err(message) = enforce_blob_quota(state, actor, realm_id.as_deref(), size_bytes).await {
+    if let Err(message) = enforce_blob_quota(state, actor, scope_ref.as_ref(), size_bytes).await {
         render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", message);
         return;
     }
@@ -1088,7 +1109,9 @@ async fn complete_resumable_upload(
     // invariant).
     let media_type = "application/octet-stream".to_owned();
     let blob_ref = format!("ak:blob:sha256:{sha256}");
-    if !validate_existing_blob_classification(state, &blob_ref, encryption, res).await {
+    if !validate_existing_blob_classification(state, &blob_ref, scope_ref.as_ref(), encryption, res)
+        .await
+    {
         return;
     }
     let storage_key = state.deliveries().object_key_for_sha256(&sha256);
@@ -1113,11 +1136,11 @@ async fn complete_resumable_upload(
         storage_key: storage_key.clone(),
         media_type: media_type.clone(),
         filename: None,
-        realm_id: realm_id.clone(),
+        scope_ref: scope_ref.clone(),
         encryption,
         legal_hold: false,
         redacted: false,
-        visibility: if realm_id.is_some() {
+        visibility: if scope_ref.is_some() {
             arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound
         } else {
             arkret_models_collaboration::objects::blob::BlobVisibility::Public
@@ -1129,7 +1152,15 @@ async fn complete_resumable_upload(
         tracing::error!(%error, "failed to persist blob");
         // A concurrent admission may own this shared content-addressed key.
         // A failed metadata write cannot authorize deletion of its object.
-        if !validate_existing_blob_classification(state, &blob_ref, encryption, res).await {
+        if !validate_existing_blob_classification(
+            state,
+            &blob_ref,
+            scope_ref.as_ref(),
+            encryption,
+            res,
+        )
+        .await
+        {
             return;
         }
         render_error(

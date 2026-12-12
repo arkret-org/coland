@@ -116,7 +116,7 @@ pub(crate) async fn in_connection(
     controller: &AccountId,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
     crate::project_head::require_current(conn, realm, &controller.station_id).await?;
-    in_connection_for_state(conn, realm, sidecar, controller, true).await
+    in_connection_for_state(conn, realm, sidecar, controller, true, chrono::Utc::now()).await
 }
 
 /// This gate governs membership of the project-wide audience. It grants no
@@ -154,12 +154,78 @@ pub(crate) fn project_management_allows(
     Ok(true)
 }
 
+/// A restrictive project Policy ends the current admission even when it
+/// expired or was replaced while H was offline. Read and deliver both have
+/// to allow. Merge overlapping restrictions before counting losses.
+fn policy_interruptions(
+    history: &[crate::policy_current_states::ProjectPolicyRevision],
+    realm: &RealmId,
+    controller: &AccountId,
+    agent: &AccountId,
+    confirmed_position: i64,
+    confirmed_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<u64> {
+    if now < confirmed_at {
+        return Err(invalid("project policy clock precedes confirmation"));
+    }
+    // Use project order to distinguish writes accepted at the same instant.
+    // A scheduled boundary precedes writes at that instant.
+    let mut writes = Vec::new();
+    let mut previous = confirmed_at;
+    for entry in history {
+        if entry.position > confirmed_position {
+            previous = previous.max(entry.committed_at.min(now));
+        }
+        writes.push((previous, entry.position));
+    }
+    let mut next = std::collections::BTreeMap::new();
+    let mut denied = Vec::new();
+    for (entry, start) in history.iter().zip(writes).rev() {
+        let policy = &entry.policy;
+        let end = next
+            .insert(policy.id.as_str(), start)
+            .unwrap_or((now, i64::MAX));
+        if end <= (confirmed_at, confirmed_position) {
+            continue;
+        }
+        let start = start
+            .max((confirmed_at, confirmed_position))
+            .max((policy.not_before.unwrap_or(confirmed_at), i64::MIN));
+        let end = policy
+            .expires_at
+            .map_or(end, |expiry| end.min((expiry, i64::MIN)));
+        if start < end
+            && !project_management_allows(
+                std::slice::from_ref(policy),
+                realm,
+                controller,
+                agent,
+                start.0,
+            )?
+        {
+            denied.push((start, end));
+        }
+    }
+    denied.sort_unstable();
+    let mut until = None;
+    let mut losses = 0;
+    for (start, end) in denied {
+        if until.is_none_or(|prior| prior < start) {
+            losses += 1;
+        }
+        until = Some(until.map_or(end, |prior| end.max(prior)));
+    }
+    Ok(losses)
+}
+
 async fn in_connection_for_state(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     sidecar: &SidecarId,
     controller: &AccountId,
     require_active: bool,
+    at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
     let owner = sql_query("SELECT s.controller_account_id,s.create_event_id FROM sidecar_current_states s \
         JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id \
@@ -225,12 +291,9 @@ async fn in_connection_for_state(
         .bind::<Text,_>(controller.principal_id.as_str()).bind::<Text,_>(controller.station_id.as_str())
         .bind::<Text,_>(&controller_pcr.realm_id)
         .load::<AgentRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let policies = crate::policy_current_states::read_replicated_mls_management_policies(
-        conn, realm, controller,
-    )
-    .await?;
+    let (policies, history) =
+        crate::policy_current_states::sidecar_policy_history(conn, realm, controller).await?;
     let mut desired = Vec::new();
-    let at = chrono::Utc::now();
     for agent in agents {
         let agent_id = DidCoreId::new(&agent.agent_id).map_err(PersistenceError::database)?;
         let actor = ActorId::account(AccountId::new(
@@ -348,11 +411,35 @@ async fn in_connection_for_state(
             struct Generation {
                 #[diesel(sql_type=BigInt)]
                 generation: i64,
+                #[diesel(sql_type=diesel::sql_types::Nullable<BigInt>)]
+                confirmed_project_position: Option<i64>,
+                #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::Timestamptz>)]
+                confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
             }
-            let admission_generation=sql_query("SELECT generation FROM sidecar_admission_generations WHERE sidecar_id=$1 AND agent_account_id=$2")
+            let held=sql_query("SELECT generation,confirmed_project_position,confirmed_at FROM sidecar_admission_generations WHERE sidecar_id=$1 AND agent_account_id=$2")
                 .bind::<Text,_>(sidecar.as_str()).bind::<Jsonb,_>(serde_json::json!(agent_account_id))
-                .get_result::<Generation>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-                .map(|g|u64::try_from(g.generation).map_err(PersistenceError::database)).transpose()?.unwrap_or(1);
+                .get_result::<Generation>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+            let mut admission_generation = 1;
+            if let Some(held) = held {
+                admission_generation =
+                    u64::try_from(held.generation).map_err(PersistenceError::database)?;
+                if let Some((position, time)) =
+                    held.confirmed_project_position.zip(held.confirmed_at)
+                {
+                    let losses = policy_interruptions(
+                        &history,
+                        realm,
+                        controller,
+                        &agent_account_id,
+                        position,
+                        time,
+                        at,
+                    )?;
+                    admission_generation = admission_generation
+                        .checked_add(losses)
+                        .ok_or_else(|| invalid("admission generation exhausted"))?;
+                }
+            }
             desired.push(
                 arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent {
                     agent_account_id,
@@ -593,6 +680,20 @@ pub(crate) async fn locked_in_connection(
     sidecar: &SidecarId,
     controller: &AccountId,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
+    Ok(locked_cut_with_time(conn, realm, sidecar, controller)
+        .await?
+        .0)
+}
+
+pub(crate) async fn locked_cut_with_time(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    sidecar: &SidecarId,
+    controller: &AccountId,
+) -> PersistenceResult<(
+    Option<SidecarParticipantAuthorityCut>,
+    chrono::DateTime<chrono::Utc>,
+)> {
     #[derive(QueryableByName)]
     struct RealmRow {
         #[diesel(sql_type = Text)]
@@ -623,7 +724,10 @@ pub(crate) async fn locked_in_connection(
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(controller.station_id.as_str())
         .load::<RealmRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    in_connection(conn, realm, sidecar, controller).await
+    crate::project_head::require_current(conn, realm, &controller.station_id).await?;
+    let at = chrono::Utc::now();
+    let cut = in_connection_for_state(conn, realm, sidecar, controller, true, at).await?;
+    Ok((cut, at))
 }
 
 /// H rechecks the signed desired/join digest after locking its relevant native
@@ -810,7 +914,7 @@ pub(crate) async fn list_views(
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
             let mut sidecar: Sidecar = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-            let Some(cut) = in_connection_for_state(conn, &sidecar.source_realm_id, &sidecar.id, controller, false).await? else {
+            let Some(cut) = in_connection_for_state(conn, &sidecar.source_realm_id, &sidecar.id, controller, false, chrono::Utc::now()).await? else {
                 // The private history directory is independent. Do not invent a
                 // current owner join or hide another project's active view.
                 continue;

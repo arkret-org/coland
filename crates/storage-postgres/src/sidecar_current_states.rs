@@ -750,14 +750,14 @@ pub(crate) async fn control(
         EventKind::SidecarPermissionSet
         | EventKind::SidecarAudienceConfirm
         | EventKind::SidecarEndpointConfirm => {
-            let cut = crate::sidecar_authority_cut::locked_in_connection(
+            let (cut, checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
                 conn,
                 &sidecar.source_realm_id,
                 sidecar_id,
                 owner,
             )
-            .await?
-            .ok_or_else(|| denied("current project participants unavailable"))?;
+            .await?;
+            let cut = cut.ok_or_else(|| denied("current project participants unavailable"))?;
             // The snapshot definition always reproduces the signed creation.
             // Derive the effective protection from the installed chat group.
             let mut active = sidecar.clone();
@@ -768,7 +768,28 @@ pub(crate) async fn control(
             {
                 active.encryption_mode = SidecarEncryptionMode::MlsRequired;
             }
-            validate_control(conn, event, position, &active, &cut).await?;
+            let admissions = validate_control(conn, event, position, &active, &cut).await?;
+            if !admissions.is_empty() {
+                // Anchor the signed generation to H's verified project cut, not
+                // the producer's clock. Replays return before this transaction.
+                let project = cut.visible_stream_heads.iter().find(|head|
+                    matches!(&head.stream_ref, StreamRef::Realm { realm_id } if realm_id == &cut.source_realm_id)
+                ).ok_or_else(|| denied("confirmed audience lacks the project cut"))?;
+                for participant in admissions {
+                    sql_query("INSERT INTO sidecar_admission_generations
+                        (sidecar_id,agent_account_id,generation,confirmed_project_position,confirmed_at)
+                        VALUES ($1,$2,$3,$4,$5) ON CONFLICT(sidecar_id,agent_account_id)
+                        DO UPDATE SET generation=EXCLUDED.generation,
+                            confirmed_project_position=EXCLUDED.confirmed_project_position,
+                            confirmed_at=EXCLUDED.confirmed_at")
+                        .bind::<Text,_>(sidecar_id.as_str())
+                        .bind::<Jsonb,_>(json!(participant.agent_account_id))
+                        .bind::<BigInt,_>(i64::try_from(participant.admission_generation).map_err(PersistenceError::database)?)
+                        .bind::<BigInt,_>(i64::try_from(project.stream_position).map_err(PersistenceError::database)?)
+                        .bind::<Timestamptz,_>(checked_at)
+                        .execute(&mut *conn).await?;
+                }
+            }
         }
         EventKind::MessageCreate => {
             let actor = event
@@ -1032,13 +1053,16 @@ async fn audience_at(
     )
 }
 
-async fn validate_control(
+/// A permission may precede audience confirmation. Preserve the project
+/// position for exactly the admissions covered by this signed control.
+async fn validate_control<'a>(
     conn: &mut AsyncPgConnection,
     event: &Event,
     position: &PrivatePosition,
     sidecar: &arkret_models_collaboration::sidecar::Sidecar,
-    cut: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
-) -> PersistenceResult<()> {
+    cut: &'a arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
+) -> PersistenceResult<&'a [arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent]>
+{
     use arkret_models_collaboration::events_payloads::sidecar::{
         SidecarAudienceConfirmPayload, SidecarEndpointConfirmPayload, SidecarPermissionSetPayload,
     };
@@ -1051,15 +1075,16 @@ async fn validate_control(
             permission
                 .validate()
                 .map_err(PersistenceError::wire_validation)?;
-            if permission.controller_join_event_id != cut.controller_join_event_ref
-                || !cut.desired_agents.iter().any(|a| {
-                    a.agent_account_id == permission.agent_account_id
+            let admission = cut
+                .desired_agents
+                .iter()
+                .find(|a| {
+                    permission.controller_join_event_id == cut.controller_join_event_ref
+                        && a.agent_account_id == permission.agent_account_id
                         && a.agent_join_event_ref == permission.agent_join_event_id
                         && a.admission_generation == permission.admission_generation
                 })
-            {
-                return Err(denied("permission does not cover current admission"));
-            }
+                .ok_or_else(|| denied("permission does not cover current admission"))?;
             let previous=sql_query("SELECT to_jsonb(c.commit_id) AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
                 WHERE c.stream_ref=$1 AND e.kind='ak.sidecar.permission.set' AND e.state='committed'
                  AND e.envelope->'payload'->'agent_account_id'=$2 AND e.envelope->'payload'->>'controller_join_event_id'=$3
@@ -1074,6 +1099,7 @@ async fn validate_control(
                     "private permission changed",
                 ));
             }
+            Ok(std::slice::from_ref(admission))
         }
         EventKind::SidecarAudienceConfirm => {
             let audience: SidecarAudienceConfirmPayload =
@@ -1101,6 +1127,7 @@ async fn validate_control(
             if genesis.map(|r| r.value) != audience.genesis_event_ref.map(|id| json!(id)) {
                 return Err(denied("private protection changed"));
             }
+            Ok(&cut.desired_agents)
         }
         EventKind::SidecarEndpointConfirm => {
             let endpoint: SidecarEndpointConfirmPayload =
@@ -1147,10 +1174,10 @@ async fn validate_control(
             {
                 return Err(denied("current audience confirmation required"));
             }
+            Ok(&[])
         }
-        _ => return Err(invalid("unregistered private control")),
+        _ => Err(invalid("unregistered private control")),
     }
-    Ok(())
 }
 
 /// A complete installed project cut proves absence. Replica bootstrap Current

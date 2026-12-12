@@ -1310,7 +1310,56 @@ async fn owned_welcome_footprint(
     arkret_canonical::canonical_sha256(&serde_json::json!([ordinary, control, deliveries])).unwrap()
 }
 
+async fn confirm_welcome_audience(
+    pool: &coland_storage_postgres::PgPool,
+    head: &coland_storage::AuthorityCommitTransaction,
+    cut: &coland_storage_postgres::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    genesis: &arkret_wire::EventId,
+) -> coland_storage::AuthorityCommitTransaction {
+    use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
+    use arkret_models_collaboration::sidecar::{
+        SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarEncryptionMode,
+        SidecarParticipantAuthorityPreimage,
+    };
+    let payload = SidecarAudienceConfirmPayload {
+        participant_authority: SidecarParticipantAuthorityPreimage {
+            domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
+            sidecar_id: cut.sidecar_id.clone(),
+            source_realm_id: cut.source_realm_id.clone(),
+            controller_account_id: cut.controller_account_id.clone(),
+            controller_join_event_ref: cut.controller_join_event_ref.clone(),
+            desired_agents: cut.desired_agents.clone(),
+        },
+        participant_authority_digest: cut.participant_authority_digest.clone(),
+        encryption_mode: SidecarEncryptionMode::MlsRequired,
+        genesis_event_ref: Some(genesis.clone()),
+    };
+    payload.validate().unwrap();
+    let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now())
+        .max(head.commit.committed_at);
+    let event = ordinary_realm::event_for_actor(
+        EventKind::SidecarAudienceConfirm,
+        arkret_wire::ScopeRef::Sidecar {
+            sidecar_id: cut.sidecar_id.clone(),
+        },
+        arkret_wire::ActorId::account(cut.controller_account_id.clone()),
+        serde_json::to_value(payload).unwrap(),
+        at,
+    );
+    let mut request = ordinary_realm::request_for_event(head, event, at);
+    request.authority_commit.commit.stream_ref = head.commit.stream_ref.clone();
+    request.authority_commit.commit.stream_position = head.commit.stream_position + 1;
+    request.authority_commit.commit.previous_commit_ref = Some(head.commit.commit_id.clone());
+    let confirmation = ordinary_realm::source_pcr_request(pool, request).await;
+    Box::pin(ordinary_realm::submit_private(pool, &confirmation))
+        .await
+        .unwrap();
+    confirmation.authority_commit
+}
+
 struct HeldWelcomeDelivery<'a> {
+    sidecar_head: &'a coland_storage::AuthorityCommitTransaction,
+    mls_genesis: &'a arkret_wire::EventId,
     pool: &'a coland_storage_postgres::PgPool,
     principal: &'a pcr_genesis::PcrGenesisFixture,
     agent: &'a AccountId,
@@ -1329,6 +1378,8 @@ async fn owned_welcome_held_delivery_scenario(
     case: OwnedWelcomeCase,
 ) {
     let HeldWelcomeDelivery {
+        sidecar_head,
+        mls_genesis,
         pool,
         principal,
         agent,
@@ -1671,6 +1722,19 @@ async fn owned_welcome_held_delivery_scenario(
         before
     );
 
+    let sidecar = welcome.effective_scope.sidecar_id().unwrap();
+    let prior = read(pool, realm, sidecar, controller)
+        .await
+        .unwrap()
+        .unwrap();
+    let generation =
+        |cut: &coland_storage_postgres::sidecar_authority_cut::SidecarParticipantAuthorityCut| {
+            cut.desired_agents
+                .iter()
+                .find(|entry| &entry.agent_account_id == agent)
+                .unwrap()
+                .admission_generation
+        };
     let mut previous = realm_parent.clone();
     let mut revision = None;
     for operation in ["read", "deliver"] {
@@ -1708,6 +1772,28 @@ async fn owned_welcome_held_delivery_scenario(
             denied
         );
     }
+    // Consecutive read and delivery restrictions constitute one interruption.
+    Box::pin(import_agent_management_policy(
+        pool, &previous, controller, revision, "allow", "deliver",
+    ))
+    .await;
+    let resumed = read(pool, realm, sidecar, controller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(generation(&resumed), generation(&prior) + 1);
+    Box::pin(confirm_welcome_audience(
+        pool,
+        sidecar_head,
+        &resumed,
+        mls_genesis,
+    ))
+    .await;
+    let confirmed = read(pool, realm, sidecar, controller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(confirmed.desired_agents, resumed.desired_agents);
 }
 
 #[tokio::test]
@@ -1897,38 +1983,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             .unwrap();
         let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
         let base = groups.current(&scope).await.unwrap().unwrap().value;
-        let head = fixture_future(|| async {
-            use arkret_models_collaboration::{
-                events_payloads::sidecar::SidecarAudienceConfirmPayload,
-                sidecar::{SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarParticipantAuthorityPreimage, SidecarEncryptionMode},
-            };
-            let payload = SidecarAudienceConfirmPayload {
-                participant_authority: SidecarParticipantAuthorityPreimage {
-                    domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
-                    sidecar_id: sidecar.clone(),
-                    source_realm_id: realm_id.clone(),
-                    controller_account_id: controller.clone(),
-                    controller_join_event_ref: cut.controller_join_event_ref.clone(),
-                    desired_agents: cut.desired_agents.clone(),
-                },
-                participant_authority_digest: cut.participant_authority_digest.clone(),
-                encryption_mode: SidecarEncryptionMode::MlsRequired,
-                genesis_event_ref: Some(base.genesis_event_ref.clone()),
-            };
-            payload.validate().unwrap();
-            let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now()).max(head.commit.committed_at);
-            let event = ordinary_realm::event_for_actor(
-                EventKind::SidecarAudienceConfirm, scope.clone(), ActorId::account(controller.clone()),
-                serde_json::to_value(payload).unwrap(), at,
-            );
-            let mut request = ordinary_realm::request_for_event(&head, event, at);
-            request.authority_commit.commit.stream_ref = head.commit.stream_ref.clone();
-            request.authority_commit.commit.stream_position = head.commit.stream_position + 1;
-            request.authority_commit.commit.previous_commit_ref = Some(head.commit.commit_id.clone());
-            let confirmation = ordinary_realm::source_pcr_request(&pool, request).await;
-            Box::pin(ordinary_realm::submit_private(&pool, &confirmation)).await.unwrap();
-            confirmation.authority_commit
-        }).await;
+        let head = fixture_future(|| confirm_welcome_audience(&pool, &head, &cut, &base.genesis_event_ref)).await;
         let actor = ActorId::account(agent.clone());
         let method = arkret_wire::DidUrl::new(format!("{agent_did}#runtime-1")).unwrap();
         let identity = arkret_mls::ArkretMlsIdentity::new_agent(
@@ -2405,12 +2460,14 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             let future_key_event = key_event.clone();
             let future_key_commit = key_commit.clone();
             let future_parent = join.authority_commit.clone();
+            let future_head = request.authority_commit.clone();
+            let future_mls_genesis = base.genesis_event_ref.clone();
             let future_delivery = delivery.clone();
             let future_scope = scope.clone();
             // Poll the delivery cut on its own ordinary Tokio task rather
             // than nesting it beneath the large real MLS preparation frame.
             tokio::spawn(async move {
-                fixture_future(|| owned_welcome_held_delivery_scenario(HeldWelcomeDelivery { pool: &future_pool, principal: &future_principal, agent: &future_agent, genesis: &future_genesis, key_event: &future_key_event, key_commit: &future_key_commit, realm_parent: &future_parent, welcome: &future_delivery, endpoint, evidence, scope: &future_scope }, case)).await;
+                fixture_future(|| owned_welcome_held_delivery_scenario(HeldWelcomeDelivery { sidecar_head: &future_head, mls_genesis: &future_mls_genesis, pool: &future_pool, principal: &future_principal, agent: &future_agent, genesis: &future_genesis, key_event: &future_key_event, key_commit: &future_key_commit, realm_parent: &future_parent, welcome: &future_delivery, endpoint, evidence, scope: &future_scope }, case)).await;
             }).await.unwrap();
             // The real recipient joined these exact producer-signed Welcome
             // bytes above. No consume/ACK is synthesized by this delivery test.

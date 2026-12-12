@@ -5479,6 +5479,9 @@ CREATE TABLE sidecar_admission_generations (
  sidecar_id text NOT NULL REFERENCES sidecar_current_states(sidecar_id),
  agent_account_id jsonb NOT NULL,
  generation bigint NOT NULL CHECK(generation >= 1),
+ confirmed_project_position bigint CHECK(confirmed_project_position >= 0),
+ confirmed_at timestamptz,
+ CHECK ((confirmed_project_position IS NULL) = (confirmed_at IS NULL)),
  PRIMARY KEY(sidecar_id,agent_account_id)
 );
 CREATE FUNCTION public.end_sidecar_admission() RETURNS trigger

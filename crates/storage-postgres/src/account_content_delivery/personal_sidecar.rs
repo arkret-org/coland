@@ -91,7 +91,8 @@ pub(super) async fn acquire(
     }
     crate::realm_authorization_cut::lock_realm_authorization_cut(guard.connection(), &home).await?;
     let mut ready = std::collections::BTreeSet::new();
-    let mut policies = None;
+    let started = chrono::Utc::now();
+    let mut policy_deadline = None;
     for id in scopes {
         if &crate::sidecar_authority_cut::source_project(guard.connection(), &id).await? != project
         {
@@ -105,7 +106,7 @@ pub(super) async fn acquire(
         )
         .await?
         .ok_or_else(denied)?;
-        if policies.is_none() {
+        if policy_deadline.is_none() {
             let current = crate::policy_current_states::read_replicated_mls_management_policies(
                 guard.connection(),
                 project,
@@ -123,7 +124,16 @@ pub(super) async fn acquire(
                     "capability_denied: Agent management refuses content disclosure".into(),
                 ));
             }
-            policies = Some(current);
+            // Crossing even a complete deny window invalidates the admission
+            // used to acquire this guard. Reacquire at the next policy edge.
+            policy_deadline = Some(
+                current
+                    .iter()
+                    .flat_map(|policy| [policy.not_before, policy.expires_at])
+                    .flatten()
+                    .filter(|edge| *edge > started)
+                    .fold(expiry, std::cmp::min),
+            );
         }
         if !crate::sidecar_access::desired_participant(&cut, &actor) {
             return Err(denied());
@@ -143,6 +153,7 @@ pub(super) async fn acquire(
             ready.insert(id);
         }
     }
+    let deadline = policy_deadline.ok_or_else(denied)?;
     validate_private_delivery_credentials(
         &mut guard,
         account,
@@ -153,21 +164,13 @@ pub(super) async fn acquire(
             facts: Default::default(),
             action: CapabilityActionId::EventRead,
         },
-        expiry,
+        deadline,
     )
     .await?;
-    let clock = guard.clock.as_mut().ok_or_else(denied)?;
-    let policies = policies.ok_or_else(denied)?;
-    if !crate::sidecar_authority_cut::project_management_allows(
-        &policies,
-        project,
-        owner,
-        account,
-        clock.checked_at,
-    )? {
+    let checked_at = guard.clock.as_ref().ok_or_else(denied)?.checked_at;
+    if checked_at < started || checked_at >= deadline {
         return Err(denied());
     }
-    clock.policies = policies;
     let physical = EndpointId::AgentRuntime {
         verification_method: endpoint.verification_method.clone(),
     };

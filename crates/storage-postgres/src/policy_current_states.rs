@@ -60,6 +60,8 @@ pub(crate) struct ManagementPolicyRow {
 
 #[derive(QueryableByName)]
 struct ManagementPolicyHistory {
+    #[diesel(sql_type=Timestamptz)]
+    committed_at: chrono::DateTime<chrono::Utc>,
     #[diesel(sql_type=Text)]
     policy_id: String,
     #[diesel(sql_type=Text)]
@@ -294,7 +296,7 @@ async fn require_complete_policy_stream(
 }
 
 const MANAGEMENT_HISTORY_SELECT: &str = "SELECT e.envelope->'payload'->>'policy_id' AS policy_id,c.realm_id, \
-    c.commit_id AS current_commit_id,c.stream_position AS current_stream_position, \
+    c.committed_at,c.commit_id AS current_commit_id,c.stream_position AS current_stream_position, \
     e.envelope->>'event_id' AS current_event_id,c.stream_ref AS source_stream, \
     e.envelope->'scope_ref' AS event_scope,e.envelope->'payload'->'expected_commit_id' AS expected_commit_id, \
     e.envelope->'payload'->'value' AS value FROM stream_commits c \
@@ -306,7 +308,7 @@ async fn read_scoped_agent_management_policies_at_cut(
     lock: bool,
 ) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
     Ok(
-        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Agent, None)
+        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Agent, None, None)
             .await?
             .into_iter()
             .map(|(policy, _)| policy)
@@ -326,7 +328,7 @@ pub(crate) async fn read_agent_management_authorization_domains_in_connection(
         StreamRef,
     )>,
 > {
-    read_management_policy_domains_at_cut(conn, realm, true, &PolicyKind::Agent, None).await
+    read_management_policy_domains_at_cut(conn, realm, true, &PolicyKind::Agent, None, None).await
 }
 
 pub(crate) async fn read_scoped_applet_management_policies_in_connection(
@@ -358,7 +360,7 @@ async fn read_scoped_applet_management_policies_at_cut(
     lock: bool,
 ) -> PersistenceResult<Vec<arkret_models_collaboration::governance::operation_wire::Policy>> {
     Ok(
-        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Applet, None)
+        read_management_policy_domains_at_cut(conn, realm, lock, &PolicyKind::Applet, None, None)
             .await
             .map_err(|error| match error {
                 PersistenceError::Conflict(detail) => {
@@ -434,11 +436,44 @@ pub(crate) async fn read_replicated_mls_management_policies(
         false,
         &PolicyKind::Agent,
         Some(controller),
+        None,
     )
     .await?
     .into_iter()
     .map(|(policy, _)| policy)
     .collect())
+}
+
+pub(crate) struct ProjectPolicyRevision {
+    pub position: i64,
+    pub committed_at: chrono::DateTime<chrono::Utc>,
+    pub policy: arkret_models_collaboration::governance::operation_wire::Policy,
+}
+
+/// Current decisions and their verified predecessors must come from one cut.
+pub(crate) async fn sidecar_policy_history(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    controller: &arkret_wire::AccountId,
+) -> PersistenceResult<(
+    Vec<arkret_models_collaboration::governance::operation_wire::Policy>,
+    Vec<ProjectPolicyRevision>,
+)> {
+    let mut history = Vec::new();
+    let domains = read_management_policy_domains_at_cut(
+        conn,
+        realm,
+        false,
+        &PolicyKind::Agent,
+        Some(controller),
+        Some(&mut history),
+    )
+    .await?;
+    history.sort_unstable_by_key(|entry| entry.position);
+    Ok((
+        domains.into_iter().map(|(policy, _)| policy).collect(),
+        history,
+    ))
 }
 
 async fn read_management_policy_domains_at_cut(
@@ -447,6 +482,7 @@ async fn read_management_policy_domains_at_cut(
     lock: bool,
     kind: &PolicyKind,
     replica_policy_reader: Option<&arkret_wire::AccountId>,
+    mut history_out: Option<&mut Vec<ProjectPolicyRevision>>,
 ) -> PersistenceResult<
     Vec<(
         arkret_models_collaboration::governance::operation_wire::Policy,
@@ -538,6 +574,20 @@ async fn read_management_policy_domains_at_cut(
         else {
             return Err(refused("Agent Policy binding or family changed"));
         };
+        if let Some(out) = history_out.as_deref_mut() {
+            for revision in chain {
+                let PolicySetValue::Governance(value) =
+                    serde_json::from_value(revision.value.clone()).map_err(schema)?
+                else {
+                    return Err(refused("project Policy changed family"));
+                };
+                out.push(ProjectPolicyRevision {
+                    position: revision.current_stream_position,
+                    committed_at: revision.committed_at,
+                    policy: *value,
+                });
+            }
+        }
         policies.push((*policy, source));
     }
     Ok(policies)
@@ -1724,6 +1774,7 @@ mod scoped_current_tests {
         let event = fixture(EventKind::PolicySet, scope, json!(payload), salt.into());
         let commit = basis(&event, position, None, salt);
         ManagementPolicyHistory {
+            committed_at: commit.committed_at,
             policy_id: payload.policy_id.to_string(),
             realm_id: realm().to_string(),
             current_commit_id: commit.commit_id.to_string(),

@@ -208,34 +208,15 @@ async fn contract_station(pool: &PgPool) -> DidCoreId {
     DidCoreId::new(station.station_id).unwrap()
 }
 
-fn page_fixture(
-    id: &str,
-    actor: &arkret_wire::ActorId,
-    series: &str,
-    sequence: u64,
-    previous: Option<&str>,
-) -> serde_json::Value {
-    let mut page = serde_json::json!({
-        "backup_id":id, "actor_id":actor, "backup_kind":"secret_storage", "backup_version":"kb_1",
-        "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "domain_separation":{"subdomain":"secret_storage"},
-        "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
-        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
-        "signature_proof":{
-            "device_id":"ak:device:01904100-0000-7000-8000-000000000001",
-            "verification_method":"did:web:backup.example#device-signer",
-            "signature_algorithm":"Ed25519", "signature":"AAAA",
-            "device_authorize_event_id":"ak:event:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD"
-        }
-    });
-    if let Some(previous) = previous {
-        page["supersedes_id"] = serde_json::json!(previous);
-        page["supersedes_digest"] = serde_json::json!(
-            "sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c"
-        );
-    }
-    page
+// Device-list projections require an active account before the first PCR write.
+async fn register_rotation_account(pool: &PgPool, account: &arkret_wire::AccountId) {
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query("INSERT INTO accounts(principal_id,station_id) VALUES ($1,$2)")
+        .bind::<Text, _>(account.principal_id.as_str())
+        .bind::<Text, _>(account.station_id.as_str())
+        .execute(&mut conn)
+        .await
+        .unwrap();
 }
 
 fn hash(value: &str) -> Hash {
@@ -1039,6 +1020,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     let station = contract_station(&pool).await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
+    register_rotation_account(&pool, &account).await;
     let authorizer = fixture.founding_device_id.clone();
     let device_method = fixture.device_verification_method.clone();
     let device_seed = fixture.founding_device_signing_seed;
@@ -1118,24 +1100,45 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
             .is_err()
     );
 
-    let actor = arkret_wire::ActorId::account(account.clone());
-    let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
-    let first_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let second_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    backups
-        .put(
-            first_id.clone(),
-            page_fixture(&first_id, &actor, &series, 0, None),
-        )
-        .await
-        .unwrap();
-    backups
-        .put(
-            second_id.clone(),
-            page_fixture(&second_id, &actor, &series, 1, Some(&first_id)),
-        )
-        .await
-        .unwrap();
+    let author = PointerAuthor {
+        account: account.clone(),
+        realm_id: realm_id.clone(),
+        method: device_method.clone(),
+        seed: device_seed,
+    };
+    let series = BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
+    let auth = &genesis.transactions[1].event.event_id;
+    let first = signed_backup(
+        &author,
+        &authorizer,
+        auth,
+        at,
+        &series,
+        0,
+        None,
+        device_seed,
+    );
+    let second = signed_backup(
+        &author,
+        &authorizer,
+        auth,
+        at,
+        &series,
+        1,
+        Some(&first),
+        device_seed,
+    );
+    let first_id = first.backup_id.to_string();
+    let second_id = second.backup_id.to_string();
+    for envelope in [&first, &second] {
+        backups
+            .put(
+                envelope.backup_id.to_string(),
+                serde_json::to_value(envelope).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
     let mut first_query = list_query.clone();
     first_query.limit = 1;
     let first_page = backups
@@ -1148,7 +1151,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     assert_eq!(first_page.page.payloads[0]["backup_id"], first_id);
     first_query.after = Some(KeyBackupListPosition {
         backup_kind: "secret_storage".to_owned(),
-        series_id: series,
+        series_id: series.to_string(),
         series_sequence: 0,
         backup_id: first_id,
     });
@@ -1245,18 +1248,13 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         },
     )
     .unwrap();
-    let author = PointerAuthor {
-        account: account.clone(),
-        realm_id: realm_id.clone(),
-        method: device_method.clone(),
-        seed: device_seed,
-    };
     let new_series_id =
         BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
     let envelope = signed_backup(
         &author,
         &authorizer,
         &genesis.transactions[1].event.event_id,
+        at,
         &new_series_id,
         0,
         None,
@@ -2733,6 +2731,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
+    register_rotation_account(&pool, &account).await;
     let realm_id = RealmId::new(
         fixture.events[0]
             .require_realm_id()
@@ -2905,6 +2904,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         &author_a,
         &device_a,
         &authorize_a,
+        at,
         &rotation_series,
         0,
         None,
@@ -3281,29 +3281,40 @@ fn signed_backup(
     author: &PointerAuthor,
     device_id: &DeviceId,
     authorize_event_id: &arkret_wire::EventId,
+    created_at: chrono::DateTime<chrono::Utc>,
     series: &BackupSeriesId,
     sequence: u64,
     predecessor: Option<&arkret_models_crypto::KeyBackup>,
     signing_seed: [u8; 32],
 ) -> arkret_models_crypto::KeyBackup {
     let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let mut value = page_fixture(
-        &backup_id,
-        &arkret_wire::ActorId::account(author.account.clone()),
-        series.as_str(),
-        sequence,
-        None,
-    );
-    value["signature_proof"]["device_id"] = serde_json::json!(device_id);
-    value["signature_proof"]["verification_method"] = serde_json::json!(author.method);
-    value["signature_proof"]["device_authorize_event_id"] = serde_json::json!(authorize_event_id);
+    let mut value = serde_json::json!({
+        "backup_id":backup_id, "actor_id":arkret_wire::ActorId::account(author.account.clone()),
+        "backup_kind":"secret_storage", "backup_version":"kb_1",
+        "created_at":arkret_canonical::format_timestamp_canonical(created_at), "series_id":series, "series_sequence":sequence,
+        "encryption":{"recipient_method":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":arkret_canonical::base64url_encode(rand::random::<[u8;24]>())}},
+        "domain_separation":{"subdomain":"secret_storage"},
+        "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
+        "ciphertext":"AAAA", "ciphertext_digest":"sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c",
+        "signature_proof":{
+            "device_id":device_id, "verification_method":author.method,
+            "signature_algorithm":"Ed25519", "signature":"AAAA",
+            "device_authorize_event_id":authorize_event_id
+        }
+    });
     if let Some(previous) = predecessor {
         value["supersedes_id"] = serde_json::json!(previous.backup_id);
         value["supersedes_digest"] = serde_json::json!(arkret_canonical::sha256_digest(
             previous.signing_payload_bytes().unwrap()
         ));
     }
-    let mut backup: arkret_models_crypto::KeyBackup = serde_json::from_value(value).unwrap();
+    sign_envelope(serde_json::from_value(value).unwrap(), signing_seed)
+}
+
+fn sign_envelope(
+    mut backup: arkret_models_crypto::KeyBackup,
+    signing_seed: [u8; 32],
+) -> arkret_models_crypto::KeyBackup {
     let signature = SigningKey::from_bytes(&signing_seed)
         .sign(&backup.signing_payload_bytes().unwrap())
         .to_bytes();
@@ -3395,6 +3406,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
+    register_rotation_account(&pool, &account).await;
     let realm_id = RealmId::new(
         fixture.events[0]
             .require_realm_id()
@@ -3433,7 +3445,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             recipient_queue_capacity: 0,
         };
 
-    // Two further devices B and C, both approved by A under generation 1.
+    // B, C and D are independently approved by A under generation 1.
     let mut head = genesis.transactions[1].commit.clone();
     let mut install = async |seed: [u8; 32], hpke: [u8; 32]| {
         let device = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
@@ -3478,6 +3490,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
     };
     let device_b = install([97; 32], [7; 32]).await;
     let device_c = install([98; 32], [8; 32]).await;
+    let device_d = install([99; 32], [9; 32]).await;
     let now = head.committed_at;
 
     // A selects the first series; it holds one old envelope.
@@ -3511,6 +3524,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
         &author_a,
         &device_a,
         &authorize_a,
+        at,
         &series_one,
         0,
         None,
@@ -3555,6 +3569,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             &author_a,
             &device_a,
             &authorize_a,
+            at,
             &series,
             0,
             None,
@@ -3564,6 +3579,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             &author_a,
             &device_a,
             &authorize_a,
+            at,
             &series,
             1,
             Some(&first),
@@ -3744,6 +3760,69 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
         });
     transactions.update(aborted).await.unwrap();
 
+    // Deleting the stored payload leaves its original backup identity occupied.
+    // Exercise the conflicting upload in a separate, fully authorized rotation.
+    {
+        let (mut conflict, series, _, covering) = rotation(&device_d, author_a.seed).await;
+        let transaction_id = conflict.rotation().unwrap().transaction_id.clone();
+        let plan = &conflict.rotation().unwrap().prepared_plan;
+        let (upload_next, upload_outcome) = with_rotation_step(
+            &conflict,
+            &station,
+            covering.committed_at,
+            SecurityTransactionStep::UploadNewMaterial,
+        );
+        // A reserved id that already holds other bytes refuses the whole upload.
+        let reserved_id = &plan.backup_rotations[0].binding.new_backups[0].backup_id;
+        let squatter = {
+            let mut envelope = signed_backup(
+                &author_a,
+                &device_a,
+                &authorize_a,
+                at,
+                &BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap(),
+                0,
+                None,
+                author_a.seed,
+            );
+            envelope.backup_id = reserved_id.clone();
+            serde_json::to_value(sign_envelope(envelope, author_a.seed)).unwrap()
+        };
+        backups
+            .put(reserved_id.to_string(), squatter.clone())
+            .await
+            .unwrap();
+        let before = rotation_footprint(&pool, &series, &transaction_id).await;
+        let squatted = transactions
+            .commit_rotation_upload(RotationUploadCommitWrite {
+                transaction: upload_next,
+                step_outcome: upload_outcome,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            squatted.conflict_code(),
+            Some(coland_storage::ConflictCode::DuplicateConflict),
+            "{squatted}"
+        );
+        assert_eq!(
+            rotation_footprint(&pool, &series, &transaction_id).await,
+            before
+        );
+        assert_eq!(
+            backups.get(reserved_id.as_str()).await.unwrap(),
+            Some(squatter)
+        );
+        assert!(backups.delete(reserved_id.as_str()).await.unwrap());
+
+        conflict.rotation_mut().unwrap().terminal_outcome =
+            Some(SecurityTransactionTerminalOutcome::Aborted {
+                completed_at: covering.committed_at,
+                reason_code: Some("duplicate_conflict".to_owned()),
+            });
+        transactions.update(conflict).await.unwrap();
+    }
+
     // The genuine rotation revokes B.
     let (decided, series, pointer, covering) = rotation(&device_b, author_a.seed).await;
     let transaction_id = decided.rotation().unwrap().transaction_id.clone();
@@ -3788,49 +3867,6 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
             .await
             .is_err()
     );
-    // A reserved id that already holds other bytes refuses the whole upload.
-    let reserved_id = &plan.backup_rotations[0].binding.new_backups[0].backup_id;
-    let squatter = {
-        let mut value = serde_json::to_value(signed_backup(
-            &author_a,
-            &device_a,
-            &authorize_a,
-            &BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap(),
-            0,
-            None,
-            author_a.seed,
-        ))
-        .unwrap();
-        value["backup_id"] = serde_json::json!(reserved_id);
-        value
-    };
-    backups
-        .put(reserved_id.to_string(), squatter.clone())
-        .await
-        .unwrap();
-    let before = rotation_footprint(&pool, &series, &transaction_id).await;
-    let squatted = transactions
-        .commit_rotation_upload(RotationUploadCommitWrite {
-            transaction: upload_next.clone(),
-            step_outcome: upload_outcome.clone(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        squatted.conflict_code(),
-        Some(coland_storage::ConflictCode::DuplicateConflict),
-        "{squatted}"
-    );
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        before
-    );
-    assert_eq!(
-        backups.get(reserved_id.as_str()).await.unwrap(),
-        Some(squatter)
-    );
-    assert!(backups.delete(reserved_id.as_str()).await.unwrap());
-
     // Upload: both envelopes and accepted_steps[1] in one write.
     let uploaded = transactions
         .commit_rotation_upload(RotationUploadCommitWrite {

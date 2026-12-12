@@ -48,7 +48,7 @@ async fn signed_project_heads(
 }
 
 pub(super) async fn project_head_recovery(pool: PgPool) {
-    let (g, _governance) = boxed_step(|| network_fixture(pool)).await;
+    let (g, mut governance) = boxed_step(|| network_fixture(pool)).await;
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let (h, _home) = boxed_step(|| network_fixture(database.pool())).await;
 
@@ -169,18 +169,34 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
+    let started = std::time::Instant::now();
     let last = boxed_step(|| signed_project_heads(&g, &h)).await;
     assert_eq!(proof.heads, last.heads);
     assert_ne!(proof.request_nonce, last.request_nonce);
     let governor = &g.state.service_core_id();
     let home = &h.state.service_core_id();
-    // Deduct a conservative transport budget and let H reach the resulting
-    // local deadline without another response from G.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+    // Use the signed lifetime and charge the whole round trip, just like H.
+    let deadline = started + (last.expires_at - chrono::Utc::now()).to_std().unwrap();
     store
         .observe_project_heads(governor, &last, deadline)
         .await
         .unwrap();
+    // Stop G's actual HTTPS listener. Keep both station identities and
+    // databases, H's client and the original project head unchanged.
+    governance.0.abort();
+    let _ = (&mut governance.0).await;
+    let origin = g.state.config().public_base_url.trim_end_matches('/');
+    let address = origin
+        .strip_prefix("https://")
+        .unwrap()
+        .parse::<std::net::SocketAddr>()
+        .unwrap();
+    let outage = native_http_client(std::time::Duration::from_secs(3))
+        .post(format!("{origin}/_arkret/peer/streams/scan"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(outage.is_connect(), "{outage}");
     tokio::time::sleep_until(deadline.into()).await;
     let frozen = store
         .sidecar_views_for_controller(owner, Some(project), device)
@@ -210,7 +226,24 @@ pub(super) async fn project_head_recovery(pool: PgPool) {
     assert!(
         matches!(page.committed_events.last(), Some(arkret_wire::CommittedEventView::Full(row)) if row.event.event_id==event.event_id)
     );
+    let _restored_governor = {
+        use salvo::conn::rustls::{Keycert, RustlsConfig};
+        use salvo::conn::{Listener, TcpListener};
+        let material = native_tls_material();
+        let acceptor = TcpListener::new(address)
+            .rustls(RustlsConfig::new(
+                Keycert::new().cert(material.chain).key(material.key),
+            ))
+            .bind()
+            .await;
+        let state = g.state.clone();
+        NetworkStation(tokio::spawn(async move {
+            salvo::Server::new(acceptor).serve(service(state)).await;
+        }))
+    };
     let resumed = boxed_step(|| signed_project_heads(&g, &h)).await;
+    assert_eq!(resumed.heads, last.heads);
+    assert_ne!(resumed.request_nonce, last.request_nonce);
     store
         .observe_project_heads(
             governor,

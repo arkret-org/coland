@@ -156,7 +156,10 @@ impl Fixture {
                 schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
                 account_authority_id: state.service_core_id(),
                 account_id: pcr.history.account.clone(),
-                principal_control_realm_id: pcr.unit.transactions[0].event.realm_id.clone(),
+                principal_control_realm_id: pcr.unit.transactions[0]
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
                 binding_version: 1,
                 status_sequence: 1,
                 previous_account_status_record_id: None,
@@ -270,7 +273,10 @@ impl Fixture {
         .validate()
         .expect("valid serialized introspection metadata");
         *slot.lock().unwrap() = wire;
-        let realm = pcr.unit.transactions[0].event.realm_id.clone();
+        let realm = pcr.unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let mut fixture = Box::new(Self {
             state,
             pool,
@@ -280,7 +286,7 @@ impl Fixture {
             token,
             holder_key,
         });
-        let profile = fixture.admin_event(EventKind::ProfileCreate,ScopeRef::Realm {realm_id:fixture.pcr.unit.transactions[0].event.realm_id.clone()},
+        let profile = fixture.admin_event(EventKind::ProfileCreate,ScopeRef::Realm {realm_id:fixture.pcr.unit.transactions[0].event.require_realm_id().expect("Realm fixture")},
             json!({"object":{"principal_id":fixture.pcr.history.account.principal_id,"actor_kind":"user","display_name":"Applet admin"}}));
         let (status, body) = fixture
             .admin_post(
@@ -324,7 +330,7 @@ impl Fixture {
             ordinary_realm::seal_final_commit(&mut tx.commit);
             tx.commit.signature = arkret_signatures::detached_object::sign_detached_object(
                 &arkret_canonical::unsigned_value(&tx.commit, &["signature"]).unwrap(),
-                arkret_wire::DetachedSignatureContext::RealmCommit,
+                arkret_wire::DetachedSignatureContext::StreamCommit,
                 self.state
                     .service_verification_method("notary-key")
                     .unwrap(),
@@ -345,7 +351,10 @@ impl Fixture {
         .await
         .unwrap();
         self.state.hydrate().await.unwrap();
-        unit.transactions[0].event.realm_id.clone()
+        unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
     }
 
     fn sign_admin(&self, mut event: Event) -> Event {
@@ -1084,9 +1093,7 @@ async fn admin_domain_request(
     let store = PgAuthorityCommitStore {
         pool: fixture.pool.clone(),
     };
-    let stream =
-        arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, Some(event.realm_id.clone()))
-            .unwrap();
+    let stream = event.stream_ref().unwrap();
     let scope_head = store.stream_head(&stream).await.unwrap();
     let template_head = match &scope_head {
         Some(head) => head.clone(),
@@ -1094,8 +1101,8 @@ async fn admin_domain_request(
         // Realm head supplies only the builder's real current-authority input;
         // it is never represented as this scope's head or historical source.
         None => store
-            .stream_head(&arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+            .stream_head(&arkret_wire::StreamRef::Realm {
+                realm_id: event.require_realm_id().expect("Realm fixture"),
             })
             .await
             .unwrap()
@@ -1108,7 +1115,7 @@ async fn admin_domain_request(
         .unwrap();
     let previous = coland_storage::AuthorityCommitTransaction {
         expected_authority: store
-            .current_authority(&event.realm_id)
+            .current_authority(&event.require_realm_id().expect("Realm fixture"))
             .await
             .unwrap()
             .unwrap(),
@@ -1134,7 +1141,7 @@ async fn admin_domain_request(
         arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::unsigned_value(&request.authority_commit.commit, &["signature"])
                 .unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             fixture
                 .state
                 .service_verification_method("notary-key")
@@ -1340,8 +1347,8 @@ impl AppletAuthoringFactory {
             .unwrap();
         let mut payload: CapabilityGrantPayload =
             serde_json::from_value(serde_json::to_value(&original.payload).unwrap()).unwrap();
-        let realm = original.realm_id.clone();
-        assert_ne!(extra_scope.realm_id(), &realm);
+        let realm = original.require_realm_id().expect("Realm event").clone();
+        assert_ne!(extra_scope.require_realm_id().unwrap(), &realm);
         let strand = self.fixture.admin_event(EventKind::StrandCreate, ScopeRef::realm(realm.clone()), json!({"object":{
             "schema":"ak.schema.strand.v1","realm_id":realm,"tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
             "metadata":{"title":"Generic grant resource"},"state":"active","created_by":original.actor_id,
@@ -1502,7 +1509,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
         scope_label: &str,
     ) -> AppletFormalCommitUnit {
         let scope = self.scope(scope_label).await;
-        let realm = scope.realm_id();
+        let realm = scope.require_realm_id().expect("Realm fixture");
         let mut packages = self.packages.lock().await;
         let package = packages
             .entry(applet_id.to_string())
@@ -1789,7 +1796,7 @@ mod realm_native_fixture {
     use arkret_signatures::detached_object::sign_detached_object;
     use arkret_signatures::webvh::{RealmActorInceptionInput, prepare_realm_actor_inception};
     use arkret_wire::{
-        CommitStreamRef, CommittedEventRef, CurrentRevision, DetachedSignatureContext, DidUrl,
+        CommittedEventRef, CurrentRevision, DetachedSignatureContext, DidUrl, StreamRef,
         project_did_to_core_id,
     };
 
@@ -2456,7 +2463,7 @@ mod realm_native_fixture {
     async fn private_material(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
     ) {
         let actor = &candidate.actor_id;
         let request: RealmActorMaterialRequestBody = serde_json::from_value(json!({
@@ -2558,7 +2565,7 @@ mod realm_native_fixture {
     pub(super) async fn authorize_obligation_device(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation_commit: &arkret_wire::RealmCommit,
+        creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
         expires_at: chrono::DateTime<chrono::Utc>,
     ) -> arkret_wire::DeviceId {
@@ -2584,7 +2591,7 @@ mod realm_native_fixture {
     async fn first_device(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation_commit: &arkret_wire::RealmCommit,
+        creation_commit: &arkret_wire::StreamCommit,
     ) -> arkret_wire::DeviceId {
         authorize_device(fixture, candidate, creation_commit, 79).await
     }
@@ -2592,7 +2599,7 @@ mod realm_native_fixture {
     async fn authorize_device(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation_commit: &arkret_wire::RealmCommit,
+        creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
     ) -> arkret_wire::DeviceId {
         Box::pin(authorize_device_with_actions(
@@ -2608,7 +2615,7 @@ mod realm_native_fixture {
     async fn authorize_device_with_actions(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation_commit: &arkret_wire::RealmCommit,
+        creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
         actions: &[&str],
     ) -> arkret_wire::DeviceId {
@@ -2621,7 +2628,7 @@ mod realm_native_fixture {
     async fn authorize_device_until(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation_commit: &arkret_wire::RealmCommit,
+        creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
         actions: &[&str],
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -2647,7 +2654,7 @@ mod realm_native_fixture {
     pub(super) async fn authorize_native_device_with_scopes(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation_commit: &arkret_wire::RealmCommit,
+        creation_commit: &arkret_wire::StreamCommit,
         key_seed: u8,
         scopes: &arkret_models_collaboration::events_payloads::AppletManagedDeviceScopes,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -3015,7 +3022,7 @@ mod realm_native_fixture {
     async fn recovery_plan(
         fixture: &Fixture,
         creation: &RealmActorCreatePayload,
-        commit: &arkret_wire::RealmCommit,
+        commit: &arkret_wire::StreamCommit,
     ) -> (
         RealmActorRecoveryBeginPayload,
         AppletManagedActorMethodHistoryEvidence,
@@ -3067,7 +3074,7 @@ mod realm_native_fixture {
         let source = CommittedEventRef {
             event_id: commit.event_ref.clone(),
             commit_id: commit.commit_id.clone(),
-            stream_ref: CommitStreamRef::RealmControl { realm_id: realm },
+            stream_ref: StreamRef::RealmControl { realm_id: realm },
             stream_position: commit.stream_position,
         };
         let control_commit_id =
@@ -3175,7 +3182,7 @@ mod realm_native_fixture {
 
     async fn control_successor(
         candidate: &RealmActorCreatePayload,
-        current: &arkret_wire::RealmCommit,
+        current: &arkret_wire::StreamCommit,
         published: &AppletManagedActorMethodHistoryEvidence,
         keep_old: bool,
     ) -> RealmActorControlUpdatePayload {
@@ -3273,7 +3280,7 @@ mod realm_native_fixture {
         fixture: &Fixture,
         native: &NativeService,
         candidate: &RealmActorCreatePayload,
-        current: &arkret_wire::RealmCommit,
+        current: &arkret_wire::StreamCommit,
         published: &AppletManagedActorMethodHistoryEvidence,
     ) {
         use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
@@ -3447,7 +3454,7 @@ mod realm_native_fixture {
     async fn revoke_material(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation: &arkret_wire::RealmCommit,
+        creation: &arkret_wire::StreamCommit,
         digest: &Hash,
     ) -> (StatusCode, Value) {
         let metadata = RealmActorControlHttpMetadata {
@@ -3515,7 +3522,7 @@ mod realm_native_fixture {
     async fn device_revoke(
         fixture: &Fixture,
         candidate: &RealmActorCreatePayload,
-        creation: &arkret_wire::RealmCommit,
+        creation: &arkret_wire::StreamCommit,
     ) {
         use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
         use arkret_models_collaboration::events_payloads::DeviceRevokePayload;
@@ -4095,7 +4102,7 @@ mod realm_native_fixture {
         native: &NativeService,
         candidate: &RealmActorCreatePayload,
         signer: &Ed25519PayloadSigner,
-        creation: &arkret_wire::RealmCommit,
+        creation: &arkret_wire::StreamCommit,
         device: &arkret_wire::DeviceId,
     ) {
         use arkret_models_collaboration::authority_commit::{
@@ -4155,7 +4162,7 @@ mod realm_native_fixture {
         };
         let original = snapshot(fixture, &candidate.actor_id).await;
         let mut bad_plan = plan.clone();
-        bad_plan.expected_control_commit_id = arkret_wire::RealmCommitId::from_digest([191; 32]);
+        bad_plan.expected_control_commit_id = arkret_wire::StreamCommitId::from_digest([191; 32]);
         let bad = make_begin(bad_plan);
         let request = SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(bad.clone()),
@@ -4547,7 +4554,7 @@ mod realm_native_fixture {
             value: Value,
         }
         let mut conn = fixture.pool.get().await.unwrap();
-        let row = sql_query("SELECT jsonb_build_object('event_id',c.commit_json->'event_ref','commit_id',r.current_commit_id,'stream_ref',r.source_stream_ref,'stream_position',r.current_stream_position) AS value FROM realm_actor_current_states r JOIN realm_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.actor_id=$2 AND r.selector=$3")
+        let row = sql_query("SELECT jsonb_build_object('event_id',c.commit_json->'event_ref','commit_id',r.current_commit_id,'stream_ref',r.source_stream_ref,'stream_position',r.current_stream_position) AS value FROM realm_actor_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.actor_id=$2 AND r.selector=$3")
             .bind::<Text,_>(fixture.realm.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(selector)
             .get_result::<Row>(&mut conn).await.unwrap();
         serde_json::from_value(row.value).unwrap()
@@ -4994,7 +5001,7 @@ mod realm_native_fixture {
         };
         let before = snapshot(fixture, actor).await;
         let mut wrong = payload.clone();
-        wrong.expected_manager_commit_id = arkret_wire::RealmCommitId::from_digest([192; 32]);
+        wrong.expected_manager_commit_id = arkret_wire::StreamCommitId::from_digest([192; 32]);
         let rejected = author(wrong);
         let request = SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(rejected.clone()),
@@ -5190,7 +5197,7 @@ mod realm_native_fixture {
         fixture: &Fixture,
         actor: &ActorId,
         kind: &str,
-    ) -> arkret_wire::RealmCommitId {
+    ) -> arkret_wire::StreamCommitId {
         use diesel::sql_query;
         use diesel::sql_types::{Jsonb, Text};
         use diesel_async::RunQueryDsl as _;
@@ -5202,14 +5209,14 @@ mod realm_native_fixture {
         let mut conn = fixture.pool.get().await.unwrap();
         let row = sql_query("SELECT current_commit_id AS value FROM realm_actor_current_states WHERE realm_id=$1 AND actor_id=$2 AND selector->>'kind'||COALESCE(selector->>'gate','')=$3")
             .bind::<Text,_>(fixture.realm.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(kind).get_result::<Row>(&mut conn).await.unwrap();
-        arkret_wire::RealmCommitId::new(row.value).unwrap()
+        arkret_wire::StreamCommitId::new(row.value).unwrap()
     }
 
     async fn governance(
         fixture: &Fixture,
         native: &NativeService,
         candidate: &arkret_models_integration::RealmActorCreatePayload,
-        creation: &arkret_wire::RealmCommit,
+        creation: &arkret_wire::StreamCommit,
     ) -> arkret_wire::GrantId {
         use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
         let admin = ActorId::account(fixture.pcr.history.account.clone());
@@ -5418,7 +5425,7 @@ mod realm_native_fixture {
                 value: Value,
             }
             let mut conn = fixture.pool.get().await.unwrap();
-            let facts = diesel::sql_query("SELECT jsonb_build_object('private',EXISTS(SELECT 1 FROM realm_actor_private_signer_facts f JOIN canonical_events e ON e.envelope->>'event_id'=f.event_id WHERE f.realm_id=$1 AND e.envelope#>>'{actor_id,kind}'='account'),'ordinary',EXISTS(SELECT 1 FROM agent_producer_signer_keys k JOIN realm_commits c ON c.commit_id=k.commit_id WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control')) AS value")
+            let facts = diesel::sql_query("SELECT jsonb_build_object('private',EXISTS(SELECT 1 FROM realm_actor_private_signer_facts f JOIN canonical_events e ON e.envelope->>'event_id'=f.event_id WHERE f.realm_id=$1 AND e.envelope#>>'{actor_id,kind}'='account'),'ordinary',EXISTS(SELECT 1 FROM agent_producer_signer_keys k JOIN stream_commits c ON c.commit_id=k.commit_id WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control')) AS value")
                 .bind::<Text,_>(fixture.realm.as_str()).get_result::<Disclosure>(&mut *conn).await.unwrap();
             assert_eq!(
                 facts.value,
@@ -5433,7 +5440,7 @@ mod realm_native_fixture {
         fixture: &Fixture,
         native: &NativeService,
         candidate: &RealmActorCreatePayload,
-        creation: &arkret_wire::RealmCommit,
+        creation: &arkret_wire::StreamCommit,
         enable: &Event,
     ) {
         // The Applet did not author the administrator's replacement. Obtain
@@ -6004,7 +6011,7 @@ mod realm_native_fixture {
                         .as_mut()
                         .unwrap()
                         .authorization_ref
-                        .commit_id = arkret_wire::RealmCommitId::from_digest([91; 32])
+                        .commit_id = arkret_wire::StreamCommitId::from_digest([91; 32])
                 }
                 "expired" => {
                     rejected.credential_expires_at =
@@ -6084,7 +6091,7 @@ mod realm_native_fixture {
         let mut next = authority.clone();
         let handoff = arkret_wire::RealmAuthorityHandoffId::from_digest([92; 32]);
         next.generation += 1;
-        next.authority_ref = arkret_wire::RealmCommitAuthorityRef::Handoff(handoff.clone());
+        next.authority_ref = arkret_wire::StreamCommitAuthorityRef::Handoff(handoff.clone());
         next.last_handoff_ref = Some(handoff);
         source.record_remote_authority(&next, &local).await.unwrap();
         let refused = source
@@ -6326,7 +6333,7 @@ mod realm_native_fixture {
                 .is_err(),
             "a live governor must not export a supposedly frozen archive"
         );
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: fixture.realm.clone(),
         };
         let head = store.stream_head(&stream).await.unwrap().unwrap();
@@ -7127,7 +7134,7 @@ mod realm_native_fixture {
             async fn policy(
                 fixture: &Fixture,
                 actor: &ActorId,
-                creation: &arkret_wire::RealmCommit,
+                creation: &arkret_wire::StreamCommit,
                 grant: &arkret_wire::GrantId,
                 enabled: bool,
             ) {
@@ -7714,10 +7721,7 @@ mod realm_native_fixture {
                 panic!("creation must be accepted");
             };
             assert_eq!(commit.stream_position, 0);
-            assert!(matches!(
-                commit.stream_ref,
-                CommitStreamRef::RealmControl { .. }
-            ));
+            assert!(matches!(commit.stream_ref, StreamRef::RealmControl { .. }));
             let second = boxed_step(|| edge.submit_managed_creation(&command))
                 .await
                 .unwrap();
@@ -7964,9 +7968,16 @@ mod realm_native_fixture {
             .await
             .unwrap();
         let reader = boxed_step(|| devices.open_reader(&device)).await.unwrap();
-        let snapshot = boxed_step(|| reader.client().snapshot_head(&factory.fixture.realm))
-            .await
-            .unwrap();
+        let snapshot = boxed_step(|| async {
+            reader
+                .client()
+                .snapshot_head(&arkret_wire::StreamRef::Realm {
+                    realm_id: (factory.fixture.realm).clone(),
+                })
+                .await
+        })
+        .await
+        .unwrap();
         snapshot.value().unwrap();
         if manager_transfer {
             boxed_step(|| {
@@ -8552,7 +8563,7 @@ mod realm_native_fixture {
             .blob_presign(
                 &arkret_models_collaboration::objects::blob::BlobPresignRequestBody {
                     blob_ref: descriptor.blob_ref().clone(),
-                    realm_id: Some(factory.fixture.realm.clone()),
+                    scope_ref: Some(arkret_wire::ScopeRef::realm(factory.fixture.realm.clone())),
                     max_age_ms: Some(30_000),
                     purpose: Some("media_inline".into()),
                 },
@@ -8682,7 +8693,7 @@ mod realm_native_fixture {
                 &factory.fixture,
                 &mut human_group,
                 &content_scope,
-                &plaintext.strand_id,
+                plaintext.strand_id.as_ref().expect("Realm strand"),
             )
         })
         .await;
@@ -9227,7 +9238,7 @@ mod realm_native_fixture {
         assert_eq!(committed.event, event);
         assert!(matches!(
             committed.commit.stream_ref,
-            arkret_wire::CommitStreamRef::RealmControl { .. }
+            arkret_wire::StreamRef::RealmControl { .. }
         ));
         let digest =
             arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();

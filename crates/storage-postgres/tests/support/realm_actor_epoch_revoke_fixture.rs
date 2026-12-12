@@ -21,7 +21,6 @@ async fn epoch_transaction(
         authority: parsed[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.into(),
         headers: vec![
-
             ("content-type".into(), "application/json".into()),
             ("content-digest".into(), digest.clone()),
             ("source-service-id".into(), package.service_id.to_string()),
@@ -410,7 +409,11 @@ pub(super) async fn service_epoch_revoke_and_original_recovery(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
-    let suite = event_a.realm_id.digest_suite_code().digest_suite();
+    let suite = event_a
+        .require_realm_id()
+        .expect("Realm event")
+        .digest_suite_code()
+        .digest_suite();
     a_fact.validate_commit_binding(&a_full, suite).unwrap();
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         &event_a, &a_fact, suite,

@@ -80,7 +80,7 @@ async fn cut_counts(pool: &PgPool, realm_id: &arkret_wire::RealmId) -> [i64; 4] 
     let mut counts = [0; 4];
     for (index, table) in [
         "canonical_events",
-        "realm_commits",
+        "stream_commits",
         "space_current_states",
         "space_parent_current_states",
     ]
@@ -134,7 +134,7 @@ async fn space_lifecycle_narrow_allow_and_space_deny_override_realm_allow_at_the
             .await
             .unwrap();
         let mut head = unit.transactions.last().unwrap().clone();
-        let realm = head.event.realm_id.clone();
+        let realm = head.event.require_realm_id().expect("Realm fixture");
         let owner = head.event.actor_id.clone();
         let at = head.commit.committed_at;
         let account = ordinary_realm::human_profile::admit(
@@ -289,7 +289,7 @@ async fn space_write_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> V
         value: Value,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events WHERE realm_id=$1),'commits',(SELECT count(*) FROM realm_commits WHERE realm_id=$1),'space',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id),'[]'::jsonb) FROM space_current_states s WHERE realm_id=$1),'parent',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id),'[]'::jsonb) FROM space_parent_current_states s WHERE realm_id=$1),'outbox',(SELECT count(*) FROM event_federation_outbox o JOIN canonical_events e ON e.pk=o.event_pk WHERE e.realm_id=$1)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events WHERE realm_id=$1),'commits',(SELECT count(*) FROM stream_commits WHERE realm_id=$1),'space',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id),'[]'::jsonb) FROM space_current_states s WHERE realm_id=$1),'parent',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id),'[]'::jsonb) FROM space_parent_current_states s WHERE realm_id=$1),'outbox',(SELECT count(*) FROM event_federation_outbox o JOIN canonical_events e ON e.pk=o.event_pk WHERE e.realm_id=$1)) AS value")
         .bind::<Text,_>(realm.as_str()).get_result::<Row>(&mut conn).await.unwrap().value
 }
 
@@ -308,7 +308,7 @@ async fn space_parent_narrow_resource_cases() {
     .await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mut head = opened.head.authority_commit;
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let owner = head.event.actor_id.clone();
     let at = head.commit.committed_at;
     let account = Box::pin(ordinary_realm::human_profile::admit(
@@ -483,7 +483,7 @@ async fn space_parent_attach_detach_cases() {
         .unwrap();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let last = unit.transactions.last().unwrap();
-    let realm = last.event.realm_id.clone();
+    let realm = last.event.require_realm_id().expect("Realm fixture");
     let at = last.commit.committed_at;
     let root = next_request(
         last,
@@ -563,7 +563,10 @@ async fn space_parent_attach_detach_cases() {
         arkret_wire::EventKind::SpaceCreate,
         &founder(),
         payload(
-            &foreign_last.event.realm_id,
+            &foreign_last
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
             &foreign_last.event.actor_id,
             foreign_last.commit.committed_at,
             "board",
@@ -579,7 +582,10 @@ async fn space_parent_attach_detach_cases() {
     let foreign_current = current(&pool, "space_current_states", &foreign_id).await;
     let visible_foreign = coland_storage_postgres::account_snapshot_material(
         &pool,
-        &foreign_last.event.realm_id,
+        &foreign_last
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
         &arkret_wire::AccountId::new(founder(), ordinary_realm::station()),
     )
     .await
@@ -615,7 +621,7 @@ async fn space_parent_attach_detach_cases() {
         arkret_wire::EventKind::SpaceCreate,
         &hidden_owner.principal_id,
         payload(
-            &hidden_last.event.realm_id,
+            &hidden_last.event.require_realm_id().expect("Realm fixture"),
             &hidden_last.event.actor_id,
             hidden_last.commit.committed_at,
             "board",
@@ -630,7 +636,7 @@ async fn space_parent_attach_detach_cases() {
     uow.commit_event(hidden).await.unwrap();
     let hidden_read = coland_storage_postgres::account_snapshot_material(
         &pool,
-        &hidden_last.event.realm_id,
+        &hidden_last.event.require_realm_id().expect("Realm fixture"),
         &arkret_wire::AccountId::new(founder(), ordinary_realm::station()),
     )
     .await
@@ -752,7 +758,7 @@ async fn space_create_root_and_child_have_metadata_and_parent_and_exact_replay()
         .unwrap();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let last = unit.transactions.last().unwrap();
-    let realm_id = last.event.realm_id.clone();
+    let realm_id = last.event.require_realm_id().expect("Realm fixture");
     let at = last.commit.committed_at;
     let baseline = cut_counts(&pool, &realm_id).await;
 
@@ -932,7 +938,7 @@ async fn assert_space_create_capability_denied(
         arkret_wire::EventKind::SpaceCreate,
         &account.principal_id,
         payload(
-            &previous.event.realm_id,
+            &previous.event.require_realm_id().expect("Realm fixture"),
             &actor,
             previous.commit.committed_at,
             "board",
@@ -943,7 +949,11 @@ async fn assert_space_create_capability_denied(
     );
     let request = Box::pin(ordinary_realm::source_request(pool, request)).await;
     arkret_schema::validate_event_for_submit(&request.authority_commit.event).unwrap();
-    let before = space_write_footprint(pool, &previous.event.realm_id).await;
+    let before = space_write_footprint(
+        pool,
+        &previous.event.require_realm_id().expect("Realm fixture"),
+    )
+    .await;
     assert_eq!(
         Box::pin(PgEventCommitUnitOfWork::new(pool.clone()).commit_event(request))
             .await
@@ -952,7 +962,11 @@ async fn assert_space_create_capability_denied(
         Some(coland_storage::ConflictCode::CapabilityDenied)
     );
     assert_eq!(
-        space_write_footprint(pool, &previous.event.realm_id).await,
+        space_write_footprint(
+            pool,
+            &previous.event.require_realm_id().expect("Realm fixture")
+        )
+        .await,
         before
     );
 }
@@ -968,7 +982,7 @@ async fn space_create_unknown_parent_and_stale_stream_leave_no_pg_writes() {
         .unwrap();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let last = unit.transactions.last().unwrap();
-    let realm_id = last.event.realm_id.clone();
+    let realm_id = last.event.require_realm_id().expect("Realm fixture");
     let at = last.commit.committed_at;
     let missing_id = arkret_wire::SpaceId::from_event_id(&last.event.event_id);
     let intruder =

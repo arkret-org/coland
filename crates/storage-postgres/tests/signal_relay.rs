@@ -20,11 +20,10 @@ fn record() -> SignalRelayRecord {
     let device = DeviceId::new("ak:device:01904100-0000-7000-8000-000000002801").unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut envelope = SignalEnvelope {
-        realm_id: realm.clone(),
         scope_ref: ScopeRef::Realm { realm_id: realm },
         sender_actor_id: actor,
         sender_device_id: Some(device.clone()),
-        authority_commit_id: RealmCommitId::from_digest([32; 32]),
+        authority_commit_id: StreamCommitId::from_digest([32; 32]),
         signal_class: SignalClass::Session,
         sent_at: at,
         expires_at: at + chrono::Duration::seconds(30),
@@ -55,7 +54,12 @@ fn record() -> SignalRelayRecord {
     envelope.proof.envelope_digest = envelope.envelope_digest().unwrap();
     envelope.validate_structural().unwrap();
     SignalRelayRecord {
-        realm_id: envelope.realm_id.to_string(),
+        realm_id: envelope
+            .scope_ref
+            .require_realm_id()
+            .expect("Realm signal")
+            .clone()
+            .to_string(),
         scope_ref: envelope.scope_ref.clone(),
         sender_actor_id: envelope.sender_actor_id.to_string(),
         sender_device_id: Some(device.to_string()),

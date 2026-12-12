@@ -204,7 +204,7 @@ async fn prepare_delivery_scope_custody(
         payload: serde_json::Value,
     }
     let mut connection = pool.get().await.unwrap();
-    let genesis = diesel::sql_query("SELECT e.envelope->'payload' AS payload FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.realm.create' AND c.realm_id=$1 AND c.stream_position=0")
+    let genesis = diesel::sql_query("SELECT e.envelope->'payload' AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.state='committed' AND e.kind='ak.realm.create' AND c.realm_id=$1 AND c.stream_position=0")
         .bind::<Text, _>(endpoint.pcr_realm_id.as_str())
         .get_result::<Genesis>(&mut connection).await.unwrap();
     drop(connection);

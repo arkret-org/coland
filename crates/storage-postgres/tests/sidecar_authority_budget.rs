@@ -18,9 +18,7 @@ mod pcr_genesis;
 )]
 mod sidecar_agent;
 
-use coland_storage::{
-    ActorProfileStore, AgentProvisionAdmissionWrite, AuthorityCommitStore, EventCommitUnitOfWork,
-};
+use coland_storage::{ActorProfileStore, AgentProvisionAdmissionWrite, AuthorityCommitStore};
 use diesel::sql_types::BigInt;
 use diesel_async::RunQueryDsl;
 
@@ -46,7 +44,7 @@ async fn counts(pool: &coland_storage_postgres::PgPool) -> Counts {
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM canonical_events) AS events, \
-        (SELECT COUNT(*) FROM realm_commits) AS commits, \
+        (SELECT COUNT(*) FROM stream_commits) AS commits, \
         (SELECT COUNT(*) FROM agent_provisioning_current_states) AS provisions, \
         (SELECT COUNT(*) FROM agent_pcr_genesis_declaration_current_states) AS declarations, \
         (SELECT COUNT(*) FROM identity_accountability_current_states) AS accountability, \
@@ -93,19 +91,27 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         .await
         .unwrap();
     let parent = unit.transactions.last().unwrap();
-    let create = ordinary_realm::next_request(
+    let project_strand = Box::pin(ordinary_realm::sidecar_project_strand(
+        &pool,
         parent,
-        arkret_wire::EventKind::SidecarCreate,
-        &controller.principal_id,
-        serde_json::json!({}),
-        parent.commit.committed_at,
-    );
-    let create = ordinary_realm::source_request(&pool, create).await;
-    coland_storage_postgres::PgEventCommitUnitOfWork::new(pool.clone())
-        .commit_event(create.clone())
-        .await
-        .unwrap();
-    let realm = &create.authority_commit.event.realm_id;
+        &controller,
+    ))
+    .await;
+    let source_strand =
+        arkret_wire::StrandId::from_event_id(&project_strand.authority_commit.event.event_id);
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool,
+        &project_strand.authority_commit,
+        &controller,
+    ))
+    .await;
+    Box::pin(ordinary_realm::ensure_private(
+        &pool,
+        &create,
+        &source_strand,
+    ))
+    .await;
+    let realm = &ordinary_realm::source_realm(&create);
     let sidecar = arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id);
     let (mut head, history_custody) = sidecar_agent::history_custody(&pool, &principal).await;
     let authority = principal.unit.transactions[1].expected_authority.clone();
@@ -134,7 +140,7 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         let at = head.committed_at + chrono::TimeDelta::seconds(1);
         let mut event = sidecar_agent::agent_provision_event(
             controller,
-            &head.realm_id,
+            &head.require_realm_id().expect("Realm commit").clone(),
             &principal.history.device_verification_method,
             principal.history.founding_device_signing_seed,
             &agent,
@@ -177,7 +183,7 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         .await
         .unwrap()
         .unwrap();
-        assert!(cut.desired_agent_ids.is_empty());
+        assert!(cut.desired_agents.is_empty());
         assert_eq!(
             cut.participant_authority_digest,
             initial_cut.participant_authority_digest

@@ -87,7 +87,11 @@ impl coland_services::hydration::HydrationProjectionAdapter for CanonicalHydrati
         let event = serde_json::from_value::<arkret_wire::Event>(record.envelope.clone()).ok()?;
         let operation_id =
             arkret_wire::OperationId::new(format!("ak:operation:{}", uuid::Uuid::now_v7())).ok()?;
-        let suite = event.realm_id.digest_suite_code().digest_suite();
+        let suite = event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .digest_suite_code()
+            .digest_suite();
         arkret_event_draft::ProjectedEventOperation::from_accepted_event(
             operation_id,
             arkret_wire::OperationKind::Create,
@@ -672,7 +676,7 @@ async fn founding_unit(
         realm_id: realm_id.clone(),
         generation: 0,
         service_id: pair.station.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             events[0].event_id.clone(),
         ),
         last_handoff_ref: None,
@@ -690,11 +694,11 @@ async fn founding_unit(
         } else {
             None
         };
-        let mut commit = arkret_wire::RealmCommit {
+        let mut commit = arkret_wire::StreamCommit {
             producer_signer_fact_digest: fact.as_ref().map(|fact| fact.digest().unwrap()),
-            commit_id: arkret_wire::RealmCommitId::from_digest([0; 32]),
-            realm_id: realm_id.clone(),
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            commit_id: arkret_wire::StreamCommitId::from_digest([0; 32]),
+
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             },
             stream_position: index as u64,
@@ -708,12 +712,13 @@ async fn founding_unit(
         let identity =
             arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"])
                 .unwrap();
-        commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
-            arkret_canonical::canonical_json_bytes(&identity).unwrap(),
-        ));
+        commit.commit_id =
+            arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
+                arkret_canonical::canonical_json_bytes(&identity).unwrap(),
+            ));
         commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             DidUrl::new(format!("{}#authority", pair.station_did.clone())).unwrap(),
             at,
             &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -777,7 +782,7 @@ async fn footprint(pool: &PgPool, realm_id: &RealmId) -> [i64; 5] {
         .await,
         count(
             pool,
-            "SELECT COUNT(*) AS count FROM realm_commits WHERE realm_id=$1",
+            "SELECT COUNT(*) AS count FROM stream_commits WHERE realm_id=$1",
             realm_id,
         )
         .await,
@@ -805,7 +810,10 @@ fn refusal_code<T: std::fmt::Debug>(outcome: Result<T, PersistenceError>) -> Con
 }
 
 fn realm_of(unit: &DirectConversationFoundingCommitUnit) -> RealmId {
-    unit.transactions[0].event.realm_id.clone()
+    unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture")
 }
 
 async fn exact_genesis_scan(
@@ -818,8 +826,7 @@ async fn exact_genesis_scan(
     let scan = store
         .scan_stream_for_account(
             &arkret_wire::StreamScanRequestBody {
-                realm_id: realm.clone(),
-                stream_ref: arkret_wire::CommitStreamRef::Realm {
+                stream_ref: arkret_wire::StreamRef::Realm {
                     realm_id: realm.clone(),
                 },
                 direction: arkret_wire::StreamScanDirection::Before(Some(1)),
@@ -851,7 +858,7 @@ async fn direct_founding_members_read_exact_genesis_and_unmatched_slot_keeps_joi
         panic!("actual founding must commit");
     };
     let realm = realm_of(&unit);
-    let stream = arkret_wire::CommitStreamRef::Realm {
+    let stream = arkret_wire::StreamRef::Realm {
         realm_id: realm.clone(),
     };
     let readers = store
@@ -980,7 +987,7 @@ async fn direct_founding_members_read_exact_genesis_and_unmatched_slot_keeps_joi
     // Matching genesis/join coordinates are still insufficient when any one
     // of the four slot Commits is not the actual held atomic prefix.
     let mut incomplete = commits.clone();
-    incomplete[3].commit_id = arkret_wire::RealmCommitId::from_digest([99; 32]);
+    incomplete[3].commit_id = arkret_wire::StreamCommitId::from_digest([99; 32]);
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "UPDATE direct_conversation_founding_slots SET commits_json=$2 WHERE realm_id=$1",
@@ -1117,7 +1124,8 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
                 .unwrap()
                 .authorization_ref
                 .stream_ref
-                .realm_id(),
+                .require_realm_id()
+                .unwrap(),
             &realm_id
         );
         let authorization = store
@@ -1151,8 +1159,7 @@ async fn founding_unit_commits_four_consecutive_commits_and_exact_retry_replays_
     // Both joins belong to the same accepted unit as position zero. The
     // caller scan and snapshot must agree on that original stream-start floor.
     let request = arkret_wire::StreamScanRequestBody {
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         direction: arkret_wire::StreamScanDirection::After(None),
@@ -1364,7 +1371,7 @@ async fn committed_direct_conversation_founding_rebuilds_resolver_projection_aft
     let mut conn = pool.get().await.unwrap();
     assert_eq!(
         diesel::sql_query(
-            "UPDATE realm_commits SET stream_key=stream_key || '-detached' WHERE commit_id=$1"
+            "UPDATE stream_commits SET stream_key=stream_key || '-detached' WHERE commit_id=$1"
         )
         .bind::<Text, _>(unit.transactions[1].commit.commit_id.as_str())
         .execute(&mut *conn)
@@ -1600,8 +1607,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
     assert_eq!(profile_spy.hits(), 1);
     assert_eq!(footprint(&peer_pool, &realm_id).await, [1, 4, 4, 1, 2]);
     let request = arkret_wire::StreamScanRequestBody {
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         direction: arkret_wire::StreamScanDirection::After(None),
@@ -1711,7 +1717,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
     assert_eq!(
         peer_store
             .replica_bootstrap_readers(
-                &arkret_wire::CommitStreamRef::Realm {
+                &arkret_wire::StreamRef::Realm {
                     realm_id: realm_id.clone(),
                 },
                 &peer_station,
@@ -1908,7 +1914,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
         .await
         .unwrap();
     assert_eq!(
-        diesel::sql_query("DELETE FROM realm_commits WHERE realm_id=$1 AND stream_position=0")
+        diesel::sql_query("DELETE FROM stream_commits WHERE realm_id=$1 AND stream_position=0")
             .bind::<Text, _>(realm_id.as_str())
             .execute(&mut *conn)
             .await
@@ -2093,7 +2099,8 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     );
     let controller_realm = controller_fixture.unit.transactions[0]
         .commit
-        .realm_id
+        .require_realm_id()
+        .expect("Realm fixture")
         .clone();
     let controller_head = controller_fixture.unit.transactions[1].commit.clone();
     let controller_authority = controller_fixture.unit.transactions[1]
@@ -2187,7 +2194,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     let transaction =
         |authority: CurrentRealmAuthority,
          event: arkret_wire::Event,
-         commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+         commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority,
             event,
             commit,
@@ -2707,7 +2714,7 @@ async fn assert_direct_handoff_refused(
         from_service_id: arkret_wire::project_did_to_core_id(station_did).unwrap(),
         to_service_id: "ak:did_core:web:other-station.example".parse().unwrap(),
         change_event_ref: unique_event_id("forbidden-direct-handoff"),
-        change_commit_id: arkret_wire::RealmCommitId::from_digest([0x44; 32]),
+        change_commit_id: arkret_wire::StreamCommitId::from_digest([0x44; 32]),
         final_stream_heads_digest: management.final_stream_heads_digest.clone(),
         snapshot_ref: snapshot.snapshot_id.clone(),
         historical_signer_facts_digest: None,
@@ -2932,19 +2939,13 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
             .unwrap()
     };
     // Neither terminal action may destroy the canonical participant pair.
-    for (kind, payload) in [
-        (
-            EventKind::RealmDestroy,
-            serde_json::json!({"reason":"terminal"}),
-        ),
-        (
-            EventKind::RealmTombstone,
-            serde_json::json!({
-                "successor_realm_id": "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW",
-                "reason":"terminal"
-            }),
-        ),
-    ] {
+    for (kind, payload) in [(
+        EventKind::RealmTombstone,
+        serde_json::json!({
+            "successor_realm_id": "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW",
+            "reason":"terminal"
+        }),
+    )] {
         assert_eq!(
             Box::pin(evaluate(kind.clone(), &pair.founder, payload.clone())).await,
             DirectConversationAdmissionCut::Refused(
@@ -3060,7 +3061,7 @@ fn cited(
     let mut event = ordinary_realm::event_for_actor(
         kind,
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.event.realm_id.clone(),
+            realm_id: previous.event.require_realm_id().expect("Realm fixture"),
         },
         actor,
         payload,
@@ -3185,12 +3186,12 @@ async fn sourced_cited_at(
     let commit = &mut request.authority_commit.commit;
     let identity =
         arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         commit.signature.verification_method.clone(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -3253,7 +3254,7 @@ fn founder_leaf_authority(
             ),
         )
         .unwrap(),
-        endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        endpoint: arkret_wire::EndpointId::Device {
             device_id: fixture.history.founding_device_id.clone(),
         },
         authorization_event_ref: selector.authorization_ref.event_id.clone(),
@@ -3390,7 +3391,7 @@ async fn record_peer_welcome(
          FROM canonical_events WHERE envelope->>'event_id'=$7",
     )
     .bind::<Text, _>(&welcome_id)
-    .bind::<Text, _>(commit.authority_commit.event.realm_id.as_str())
+    .bind::<Text, _>(commit.authority_commit.event.require_realm_id().expect("Realm fixture").as_str())
     .bind::<Text, _>(peer.signing_principal_id().as_str())
     .bind::<Text, _>(unique_event_id("peer-device").as_str())
     .bind::<Text, _>(&claim_id)
@@ -3427,7 +3428,7 @@ async fn record_peer_welcome(
           proposal_type,proposal_wire,proposal_ref,sender_actor_id,sender_leaf_index,sender_signature_key, \
           target_after_actor_id,target_after_leaf_index,target_after_signature_key,created_at) \
          VALUES ($1,$2,$3,$4,$5,$6,1,decode('01','hex'),decode('01','hex'),$7,0,repeat('a',43),$8,1,repeat('b',43),now())",
-    ).bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&scope_key)
+    ).bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Text,_>(&scope_key)
      .bind::<Text,_>(event.event_id.as_str())
      .bind::<BigInt,_>(commit.authority_commit.commit.stream_position as i64)
      .bind::<BigInt,_>(epoch as i64).bind::<BigInt,_>(ordinal)
@@ -3441,7 +3442,7 @@ async fn record_peer_welcome(
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())",
     )
     .bind::<Text, _>(&welcome_id)
-    .bind::<Text, _>(event.realm_id.as_str())
+    .bind::<Text, _>(event.require_realm_id().expect("Realm fixture").as_str())
     .bind::<Text, _>(&scope_key)
     .bind::<Text, _>(event.event_id.as_str())
     .bind::<Text, _>(
@@ -3566,7 +3567,7 @@ async fn assert_direct_replica_governance_fixed(
     genesis: &arkret_wire::EventId,
 ) {
     let source = pair.store();
-    let realm = &head.event.realm_id;
+    let realm = &head.event.require_realm_id().expect("Realm fixture");
     let origin = source.committed_event(genesis).await.unwrap().unwrap();
     let authority = source.current_authority(realm).await.unwrap().unwrap();
     assert_eq!(authority.generation, 0);
@@ -3604,7 +3605,7 @@ async fn assert_direct_replica_governance_fixed(
         arkret_signatures::detached_object::verify_detached_object_signature(
             &commit.signature,
             &arkret_canonical::unsigned_value(commit, &["signature"]).unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             &public,
         )
         .unwrap();
@@ -3714,7 +3715,7 @@ async fn assert_direct_governance_fixed(
     use arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest;
     use arkret_wire::DetachedSignatureContext as Context;
     let store = pair.store();
-    let realm = &head.event.realm_id;
+    let realm = &head.event.require_realm_id().expect("Realm fixture");
     let authority = store.current_authority(realm).await.unwrap().unwrap();
     assert_eq!(authority.generation, 0);
     assert_eq!(authority.service_id, pair.station);
@@ -3770,7 +3771,7 @@ async fn assert_direct_governance_fixed(
         let mut tables = serde_json::Map::new();
         for table in [
             "canonical_events",
-            "realm_commits",
+            "stream_commits",
             "agent_producer_signer_keys",
             "realm_account_device_evidence",
             "forwarded_producer_device_evidence",
@@ -3949,7 +3950,7 @@ async fn assert_direct_governance_fixed(
             // accepted handoff or history. The domain guard must reject it.
             let projected_handoff = (generation > 0).then_some(handoff.handoff_id.as_str());
             let projected_ref = if generation > 0 {
-                arkret_wire::RealmCommitAuthorityRef::Handoff(handoff.handoff_id.clone())
+                arkret_wire::StreamCommitAuthorityRef::Handoff(handoff.handoff_id.clone())
             } else {
                 authority.authority_ref.clone()
             };
@@ -4715,7 +4716,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             .expect("participant Snapshot retains the exact binding current");
         assert_eq!(
             binding.0,
-            &arkret_wire::CommitStreamRef::Realm {
+            &arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone()
             }
         );
@@ -5031,7 +5032,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
         let head = rejoin.authority_commit.clone();
         let readers = store
             .replica_bootstrap_readers(
-                &arkret_wire::CommitStreamRef::Realm {
+                &arkret_wire::StreamRef::Realm {
                     realm_id: realm_id.clone(),
                 },
                 &pair.station,
@@ -5233,17 +5234,17 @@ async fn exercise_bound_direct_call(
     binding: &arkret_wire::EventId,
 ) {
     use arkret_models_collaboration::events_payloads::call::CallLifecycleState;
-    use arkret_wire::{CallId, CommitStreamRef, ScopeRef};
+    use arkret_wire::{CallId, ScopeRef, StreamRef};
     use serde_json::json;
 
-    let realm = &head.event.realm_id;
+    let realm = &head.event.require_realm_id().expect("Realm fixture");
     let store = pair.store();
     let founder = pair.founder_actor();
     let peer = pair.peer_actor();
     let scope = ScopeRef::Realm {
         realm_id: realm.clone(),
     };
-    let stream = CommitStreamRef::Realm {
+    let stream = StreamRef::Realm {
         realm_id: realm.clone(),
     };
 
@@ -5368,7 +5369,7 @@ async fn exercise_bound_direct_deadline(
     use arkret_wire::{CallId, ScopeRef};
     use serde_json::json;
 
-    let realm = &head.event.realm_id;
+    let realm = &head.event.require_realm_id().expect("Realm fixture");
     let peer = pair.peer_actor();
     let store = pair.store();
     let ringing = boxed_source(|| {
@@ -5907,7 +5908,7 @@ async fn seed_peer_remove(
          proposal_wire,proposal_ref,sender_actor_id,sender_leaf_index,sender_signature_key, \
          target_before_actor_id,target_before_leaf_index,target_before_signature_key,created_at) \
         VALUES ($1,$2,$3,$4,$5,2,3,decode('01','hex'),decode('01','hex'),$6,0,repeat('a',43),$7,1,repeat('b',43),now())")
-        .bind::<Text,_>(event.realm_id.as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(event.event_id.as_str())
+        .bind::<Text,_>(event.require_realm_id().expect("Realm fixture").as_str()).bind::<Text,_>(&scope_key).bind::<Text,_>(event.event_id.as_str())
         .bind::<BigInt,_>(commit.authority_commit.commit.stream_position as i64)
         .bind::<BigInt,_>(commit.authority_commit.mls_state.as_ref().unwrap().epoch as i64)
         .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&event.actor_id).unwrap())
@@ -5965,7 +5966,7 @@ async fn exercise_flat_topics(
     }
     let founder = &pair.founder_actor();
     let peer = &pair.peer_actor();
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let before_group = count(
         pool,
         "SELECT COUNT(*) AS count FROM mls_group_current_states WHERE realm_id=$1",
@@ -6372,7 +6373,7 @@ async fn claim_human_peer_package(
     };
     let mut request: KeyPackagesClaimRequestBody = serde_json::from_value(serde_json::json!({
         "claim_request_id":request_id, "target_account_id":pair.peer, "requester_account_id":pair.founder,
-        "intended_realm_id":scope.realm_id(),"effective_scope":scope, "mls_group_id":scope.canonical_mls_group_id().unwrap(),
+        "intended_scope":scope, "mls_group_id":scope.canonical_mls_group_id().unwrap(),
         "claim_purpose":"direct_conversation", "required_capabilities":package.capabilities,
         "expires_at":arkret_canonical::format_timestamp_canonical(expires), "target_device_ids":[device],
         "pair_key":pair_key, "strand_id":strand_id, "service_binding":{"source_id":pair.station,"destination_id":pair.station},
@@ -6408,10 +6409,10 @@ async fn claim_human_peer_package(
     .unwrap();
     let record = KeyPackageClaimRecord {
         claim_attestation: signed_claim::issue(
-            &request.effective_scope,
+            &request.intended_scope,
             &ActorId::account(pair.founder.clone()),
             &pair.peer_actor(),
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            arkret_wire::EndpointId::Device {
                 device_id: device.clone(),
             },
             &guard.authorization_ref.event_id,

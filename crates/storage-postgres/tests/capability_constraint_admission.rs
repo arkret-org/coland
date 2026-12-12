@@ -883,7 +883,7 @@ async fn strand_patch_exact_resource_and_field_grant_are_decided_at_the_pg_cut()
         }
         let mut conn = pool.get().await.unwrap();
         let query = "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS events, \
-                     (SELECT COUNT(*) FROM realm_commits WHERE realm_id=$1) AS commits";
+                     (SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1) AS commits";
         let counts: Counts = diesel::sql_query(query)
             .bind::<Text, _>(discussion.realm_id.as_str())
             .get_result(&mut conn)

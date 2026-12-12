@@ -315,7 +315,10 @@ pub(super) async fn fixture_archive_inventory(
             }
         };
         for commit in commits {
-            assert_eq!(commit.realm_id, manifest.realm_actor_id.realm_id);
+            assert_eq!(
+                commit.require_realm_id().expect("Realm commit").clone(),
+                manifest.realm_actor_id.realm_id
+            );
             assert_eq!(
                 commit.governance_generation, 0,
                 "this manual fixture has only one genuine governor"
@@ -891,7 +894,7 @@ async fn fixture_native_backup_transactions(
     use ed25519_dalek::Signer as _;
     let store = arkret_bridge_runtime::FileAuthoringStore::new(daily_path.to_owned()).unwrap();
     let root_ref = original.contents[0].root_ref.as_ref().unwrap();
-    let endpoint = arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+    let endpoint = arkret_wire::EndpointId::Device {
         device_id: device.device_id.clone(),
     };
     let root_key = format!(

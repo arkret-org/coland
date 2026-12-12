@@ -138,7 +138,7 @@ fn approvals(unit: &mut OrdinaryRealmBootstrapCommitUnit, slot: usize) {
             request_canonical_digest: Hash::new(digest.clone()).unwrap(),
             operation: "ak.self.events.command.submit.v1".to_owned(),
             action: CapabilityActionId::RealmProfile,
-            realm_id: event.realm_id.clone(),
+            realm_id: event.require_realm_id().expect("Realm fixture"),
             initiating_actor_id: event.actor_id.clone(),
             approver_did: did,
             approved_at: at,

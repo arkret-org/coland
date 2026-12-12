@@ -854,11 +854,11 @@ async fn realm_device_prepared_add_writer_wait_crosses_claim_deadline(
                 uuid::Uuid::now_v7(),
             ))
             .unwrap(),
-            realm_id: fixture.realm.clone(),
+
             effective_scope: scope.clone(),
             commit_event_ref: event.event_id.clone(),
             recipient_actor_id: ActorId::account(recipient.pcr.history.account.clone()),
-            recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            recipient_endpoint: arkret_wire::EndpointId::Device {
                 device_id: recipient.pcr.history.founding_device_id.clone(),
             },
             keypackage_claim_ref: draft.keypackage_claim_ref.clone(),
@@ -1132,8 +1132,7 @@ async fn realm_device_owned_query_prepared_guard_crosses_deadline(
         target_actor_id: Some(authority.actor_id.clone()),
         requester_account_id: Some(history.account.clone()),
         requester_actor_id: None,
-        intended_realm_id: fixture.realm.clone(),
-        effective_scope: scope.clone(),
+        intended_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
@@ -1344,7 +1343,9 @@ async fn obligation_install_native_roster(
         MlsMemberRosterAuthorityReadRequestBody, MlsSelfRosterAuthorityReadResponseBody,
     };
     let request = MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: accepted.event.realm_id.clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
+
         effective_scope: accepted.event.scope_ref.clone(),
         mls_group_id: accepted.event.scope_ref.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: accepted.event.event_id.clone(),
@@ -1646,11 +1647,11 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
             uuid::Uuid::now_v7()
         ))
         .unwrap(),
-        realm_id: fixture.realm.clone(),
+
         effective_scope: scope.clone(),
         commit_event_ref: event.event_id.clone(),
         recipient_actor_id: recipient_authority.actor_id.clone(),
-        recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        recipient_endpoint: arkret_wire::EndpointId::Device {
             device_id: recipient_device.clone(),
         },
         keypackage_claim_ref: added.welcome.keypackage_claim_ref,
@@ -1802,7 +1803,7 @@ async fn realm_device_consume_writer_wait_crosses_device_expiry_at(
             device_verification_method: recipient_method.clone(),
         },
         recipient_id: fixture.state.service_core_id(),
-        realm_id: welcome.realm_id.clone(),
+        effective_scope: welcome.effective_scope.clone(),
         mls_group_id: welcome.effective_scope.canonical_mls_group_id().unwrap(),
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),

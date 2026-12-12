@@ -21,7 +21,7 @@ use diesel_async::RunQueryDsl;
 
 const REALM_ID: &str = "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru";
 const GRANT_ID: &str = "ak:grant:AcFfzgdHkT6eFkto1gjLaKniVuMXx9sD0GKQwk8BXykz";
-const COMMIT_ID: &str = "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4";
+const COMMIT_ID: &str = "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4";
 
 static TEST_POOL: OnceLock<PgPool> = OnceLock::new();
 
@@ -137,7 +137,7 @@ fn fixture_signature(
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::RealmCommit,
+        context: arkret_wire::DetachedSignatureContext::StreamCommit,
         signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: arkret_wire::DidUrl::new(format!(
             "{}#authority",
@@ -193,20 +193,20 @@ fn transaction(
     authority: &CurrentRealmAuthority,
     event: &arkret_wire::Event,
     stream_position: u64,
-    previous_commit_ref: Option<arkret_wire::RealmCommitId>,
+    previous_commit_ref: Option<arkret_wire::StreamCommitId>,
     committed_at: chrono::DateTime<chrono::Utc>,
 ) -> AuthorityCommitTransaction {
-    let commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    let commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{}:{stream_position}", event.event_id).as_bytes(),
     ));
     let mut transaction = AuthorityCommitTransaction {
         expected_authority: authority.clone(),
-        commit: arkret_wire::RealmCommit {
+        commit: arkret_wire::StreamCommit {
             producer_signer_fact_digest: None,
             commit_id,
-            realm_id: event.realm_id.clone(),
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+
+            stream_ref: arkret_wire::StreamRef::Realm {
+                realm_id: event.require_realm_id().expect("Realm fixture"),
             },
             stream_position,
             previous_commit_ref,
@@ -223,7 +223,7 @@ fn transaction(
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
     };
-    transaction.commit.commit_id = arkret_wire::RealmCommitId::from_digest(
+    transaction.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(transaction.commit.canonical_id_bytes().unwrap()),
     );
     transaction
@@ -248,7 +248,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
         realm_id: realm_id.clone(),
         generation: 0,
         service_id: station_id.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             arkret_identifiers::EventIdentityKey::new(
                 realm_id.digest_suite_code(),
                 realm_id.digest_bytes(),
@@ -265,7 +265,7 @@ async fn authority_transaction_admits_grants_without_subject_kind_branches() {
     let now = chrono::DateTime::parse_from_rfc3339("2026-09-21T00:00:00Z")
         .unwrap()
         .to_utc();
-    let root_commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    let root_commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         b"capability-root-current",
     ));
     let mut conn = pool.get().await.unwrap();

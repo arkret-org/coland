@@ -69,13 +69,13 @@ async fn value(pool: &PgPool, query: &str, key: &str) -> Value {
 
 async fn space_write_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text),'[]'::jsonb) FROM canonical_events e WHERE realm_id=$1),'commits',(SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]'::jsonb) FROM realm_commits c WHERE realm_id=$1),'space',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id),'[]'::jsonb) FROM space_current_states s WHERE realm_id=$1),'parent',(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY space_id),'[]'::jsonb) FROM space_parent_current_states p WHERE realm_id=$1),'outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]'::jsonb) FROM federation_outbox o),'event_outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]'::jsonb) FROM event_federation_outbox o)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text),'[]'::jsonb) FROM canonical_events e WHERE realm_id=$1),'commits',(SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]'::jsonb) FROM stream_commits c WHERE realm_id=$1),'space',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY space_id),'[]'::jsonb) FROM space_current_states s WHERE realm_id=$1),'parent',(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY space_id),'[]'::jsonb) FROM space_parent_current_states p WHERE realm_id=$1),'outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]'::jsonb) FROM federation_outbox o),'event_outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]'::jsonb) FROM event_federation_outbox o)) AS value")
         .bind::<Text,_>(realm.as_str()).get_result::<ValueRow>(&mut conn).await.unwrap().value
 }
 
 async fn reaction_write_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text),'[]') FROM canonical_events e WHERE realm_id=$1),'commits',(SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]') FROM realm_commits c WHERE realm_id=$1),'reactions',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY target_ref),'[]') FROM message_reactions_current_states r WHERE realm_id=$1),'outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]') FROM federation_outbox o),'event_outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]') FROM event_federation_outbox o)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text),'[]') FROM canonical_events e WHERE realm_id=$1),'commits',(SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]') FROM stream_commits c WHERE realm_id=$1),'reactions',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY target_ref),'[]') FROM message_reactions_current_states r WHERE realm_id=$1),'outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]') FROM federation_outbox o),'event_outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]') FROM event_federation_outbox o)) AS value")
         .bind::<Text,_>(realm.as_str()).get_result::<ValueRow>(&mut conn).await.unwrap().value
 }
 
@@ -162,10 +162,10 @@ async fn relation_create_is_authorized_cas_guarded_and_rejects_cross_realm_struc
         ),
     ))
     .await;
-    let before = count(&pool, "realm_commits", &realm_id).await;
+    let before = count(&pool, "stream_commits", &realm_id).await;
     let error = uow.commit_event(denied).await.unwrap_err().to_string();
     assert!(error.contains("capability_denied"), "{error}");
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, before);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, before);
     assert_eq!(count(&pool, "relation_current_states", &realm_id).await, 0);
 
     let accepted = Box::pin(ordinary_realm::source_request(
@@ -219,10 +219,10 @@ async fn relation_create_is_authorized_cas_guarded_and_rejects_cross_realm_struc
         ),
     ))
     .await;
-    let before = count(&pool, "realm_commits", &realm_id).await;
+    let before = count(&pool, "stream_commits", &realm_id).await;
     let error = uow.commit_event(second).await.unwrap_err().to_string();
     assert!(error.contains("failed_precondition"), "{error}");
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, before);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, before);
 
     // relation.md section 4.4: a structural edge to another Realm's object.
     let cross = Box::pin(ordinary_realm::source_request(
@@ -243,7 +243,7 @@ async fn relation_create_is_authorized_cas_guarded_and_rejects_cross_realm_struc
     .await;
     let error = uow.commit_event(cross).await.unwrap_err().to_string();
     assert!(error.contains("cross_realm_structural_relation"), "{error}");
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, before);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, before);
     assert_eq!(count(&pool, "relation_current_states", &realm_id).await, 1);
 }
 
@@ -298,7 +298,7 @@ async fn space_lifecycle_basis(pool: PgPool) -> SpaceLifecycleBasis {
         .unwrap();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let last = unit.transactions.last().unwrap();
-    let realm_id = last.event.realm_id.clone();
+    let realm_id = last.event.require_realm_id().expect("Realm fixture");
     let at = last.commit.committed_at;
     let space_query = "SELECT value FROM space_current_states WHERE space_id=$1";
 
@@ -407,10 +407,10 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
         ),
     ))
     .await;
-    let before = count(&pool, "realm_commits", &realm_id).await;
+    let before = count(&pool, "stream_commits", &realm_id).await;
     let error = uow.commit_event(again).await.unwrap_err().to_string();
     assert!(error.contains("space_not_active"), "{error}");
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, before);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, before);
     // An archived parent admits no new child.
     let child_of_archived = Box::pin(ordinary_realm::source_request(
         &pool,
@@ -482,11 +482,11 @@ async fn space_terminal_cases(
         terminal(&child.authority_commit, &root_id),
     ))
     .await;
-    let baseline = count(&pool, "realm_commits", &realm_id).await;
+    let baseline = count(&pool, "stream_commits", &realm_id).await;
     let retained = value(&pool, space_query, root_id.as_str()).await;
     let error = uow.commit_event(blocked).await.unwrap_err().to_string();
     assert!(error.contains("space_has_live_dependents"), "{error}");
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, baseline);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, baseline);
     assert_eq!(value(&pool, space_query, root_id.as_str()).await, retained);
     let child_id = arkret_wire::SpaceId::from_event_id(&child.authority_commit.event.event_id);
     let child_terminal = Box::pin(ordinary_realm::source_request(
@@ -510,14 +510,14 @@ async fn space_terminal_cases(
         value(&pool, space_query, root_id.as_str()).await["state"],
         "tombstoned"
     );
-    let baseline = count(&pool, "realm_commits", &realm_id).await;
+    let baseline = count(&pool, "stream_commits", &realm_id).await;
     assert!(
         !uow.commit_event(root_terminal.clone())
             .await
             .unwrap()
             .event_inserted
     );
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, baseline);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, baseline);
     let restore_terminal = Box::pin(ordinary_realm::source_request(
         &pool,
         next_request(
@@ -535,7 +535,7 @@ async fn space_terminal_cases(
         .unwrap_err()
         .to_string();
     assert!(error.contains("space_already_terminal"), "{error}");
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, baseline);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, baseline);
     assert_eq!(
         value(&pool, space_query, root_id.as_str()).await["state"],
         "tombstoned"
@@ -579,10 +579,10 @@ async fn reactions_keep_only_active_sources_and_empty_rows_at_the_accepting_revi
         ),
     ))
     .await;
-    let before = count(&pool, "realm_commits", &realm_id).await;
+    let before = count(&pool, "stream_commits", &realm_id).await;
     let error = uow.commit_event(dangling).await.unwrap_err().to_string();
     assert!(error.contains("dependency_missing"), "{error}");
-    assert_eq!(count(&pool, "realm_commits", &realm_id).await, before);
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, before);
 
     let denied = Box::pin(ordinary_realm::source_request(
         &pool,
@@ -722,7 +722,7 @@ async fn reactions_keep_only_active_sources_and_empty_rows_at_the_accepting_revi
         .expect("the snapshot carries the reaction set");
     assert_eq!(
         disclosed.0,
-        &arkret_wire::CommitStreamRef::Realm {
+        &arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone()
         }
     );
@@ -800,7 +800,7 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
         .await
         .unwrap();
     let boot = unit.transactions.last().unwrap();
-    let realm = boot.event.realm_id.clone();
+    let realm = boot.event.require_realm_id().expect("Realm fixture");
     let at = boot.commit.committed_at;
     let create = Box::pin(ordinary_realm::source_request(
         &pool,
@@ -855,7 +855,7 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
     ] {
         assert_eq!(after[retained], before[retained]);
     }
-    let count_before = count(&pool, "realm_commits", &realm).await;
+    let count_before = count(&pool, "stream_commits", &realm).await;
     let footprint_before = space_write_footprint(&pool, &realm).await;
     for (actor, payload, reason) in [
         (
@@ -888,7 +888,7 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
         let error = uow.commit_event(request).await.unwrap_err().to_string();
         assert!(error.contains(reason), "{error}");
         assert_eq!(value(&pool, query, id.as_str()).await, after);
-        assert_eq!(count(&pool, "realm_commits", &realm).await, count_before);
+        assert_eq!(count(&pool, "stream_commits", &realm).await, count_before);
         assert_eq!(space_write_footprint(&pool, &realm).await, footprint_before);
     }
 }
@@ -910,7 +910,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         .await
         .unwrap();
     let boot = unit.transactions.last().unwrap();
-    let realm = boot.event.realm_id.clone();
+    let realm = boot.event.require_realm_id().expect("Realm fixture");
     let at = boot.commit.committed_at;
     let document = json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"ak.schema.local_test.v1","type":"object"});
     let define = Box::pin(ordinary_realm::source_request(
@@ -939,7 +939,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         }}),
         at,
     ))).await;
-    let baseline = count(&pool, "realm_commits", &realm).await;
+    let baseline = count(&pool, "stream_commits", &realm).await;
     assert!(
         uow.commit_event(changed)
             .await
@@ -947,7 +947,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
             .to_string()
             .contains("already occupied")
     );
-    assert_eq!(count(&pool, "realm_commits", &realm).await, baseline);
+    assert_eq!(count(&pool, "stream_commits", &realm).await, baseline);
     let snapshot = PgAuthorityCommitStore { pool: pool.clone() }
         .realm_state_snapshot_material(&realm)
         .await
@@ -976,7 +976,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
     ))
     .await;
     uow.commit_event(next.clone()).await.unwrap();
-    let baseline = count(&pool, "realm_commits", &realm).await;
+    let baseline = count(&pool, "stream_commits", &realm).await;
     for (actor, payload, reason) in [
         (
             founder(),
@@ -1007,7 +1007,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         .await;
         let error = uow.commit_event(request).await.unwrap_err().to_string();
         assert!(error.contains(reason), "{error}");
-        assert_eq!(count(&pool, "realm_commits", &realm).await, baseline);
+        assert_eq!(count(&pool, "stream_commits", &realm).await, baseline);
     }
 }
 
@@ -1034,7 +1034,7 @@ async fn relation_exact_current_proves_first_assignment_and_preserves_station_id
         "realm_id": realm,
         "selector": {"kind":"relation", "primary_conflict_domain":payload["primary_conflict_domain"]},
     })).unwrap();
-    let before = count(&pool, "realm_commits", &realm).await;
+    let before = count(&pool, "stream_commits", &realm).await;
     let SelfExactCurrentRead::Answer(
         absent @ ExactCurrentStateReadResponseBody::NeverWritten { .. },
     ) = store
@@ -1045,7 +1045,7 @@ async fn relation_exact_current_proves_first_assignment_and_preserves_station_id
         panic!("known admitted Strand and exact joined Account prove first assignment absence");
     };
     absent.validate_for_request(&request, 0).unwrap();
-    assert_eq!(count(&pool, "realm_commits", &realm).await, before);
+    assert_eq!(count(&pool, "stream_commits", &realm).await, before);
     for target in [
         json!(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             caller.principal_id.clone(),

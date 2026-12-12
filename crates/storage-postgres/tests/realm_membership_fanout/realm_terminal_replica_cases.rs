@@ -46,9 +46,13 @@ async fn terminal_replication_respects_last_member_departure_after_restart() {
             .await
             .unwrap();
         assert_eq!(
-            member_state(&pool, &last.event.realm_id, &alice)
-                .await
-                .as_deref(),
+            member_state(
+                &pool,
+                &last.event.require_realm_id().expect("Realm fixture"),
+                &alice
+            )
+            .await
+            .as_deref(),
             Some("leave")
         );
         let before = terminal_persistent_rows(&pool).await;
@@ -143,7 +147,7 @@ fn signed_audit_source(
         assert_eq!(typed.issuer_id, previous.expected_authority.service_id);
         assert_eq!(
             typed.scope.realm_id.as_ref(),
-            Some(&previous.event.realm_id)
+            Some(&previous.event.require_realm_id().expect("Realm fixture"))
         );
         let arkret_models_collaboration::events_payloads::event_wire::ErasureTrigger::Event {
             event_id,
@@ -161,7 +165,7 @@ fn signed_audit_source(
     let mut event = ordinary_realm::event_for_actor(
         kind,
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.event.realm_id.clone(),
+            realm_id: previous.event.require_realm_id().expect("Realm fixture"),
         },
         actor,
         payload,
@@ -198,13 +202,13 @@ fn signed_audit_source(
     let commit = &mut request.authority_commit.commit;
     let identity =
         arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new(method).unwrap(),
         at,
         &key,
@@ -213,7 +217,7 @@ fn signed_audit_source(
     arkret_signatures::detached_object::verify_detached_object_signature(
         &commit.signature,
         &unsigned,
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         &public,
     )
     .unwrap();
@@ -236,7 +240,7 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     };
     let scope = ErasureScope {
         storage_boundary: ErasureStorageBoundary::ServiceDefined,
-        realm_id: Some(terminal.event.realm_id.clone()),
+        realm_id: Some(terminal.event.require_realm_id().expect("Realm fixture")),
         target_refs: vec![subject.subject_ref.clone()],
         retention_policy_id: None,
         service_scope: Some("trusted-source terminal audit fixture".to_owned()),
@@ -329,7 +333,7 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     assert_eq!(receipt.canonical_proof_input().unwrap(), bytes);
     assert_eq!(
         receipt.scope.realm_id.as_ref(),
-        Some(&terminal.event.realm_id)
+        Some(&terminal.event.require_realm_id().expect("Realm fixture"))
     );
     let payload = serde_json::to_value(&receipt).unwrap();
     let decoded: ErasureReceipt = serde_json::from_value(payload.clone()).unwrap();
@@ -340,7 +344,10 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
 
 async fn retained_terminal_rows(pool: &PgPool, realm: &arkret_wire::RealmId) -> serde_json::Value {
     let mut snapshot = terminal_persistent_rows(pool).await;
-    for (alias, table) in [("events", "canonical_events"), ("commits", "realm_commits")] {
+    for (alias, table) in [
+        ("events", "canonical_events"),
+        ("commits", "stream_commits"),
+    ] {
         let count = snapshot[table]
             .as_array()
             .unwrap()
@@ -371,7 +378,10 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     let governor = TestDatabase::lease().await;
     let governor_pool = governor.pool();
     let unit = heap_future(|| admit(&governor_pool, "replica-terminal", "public")).await;
-    let realm = unit.transactions[0].event.realm_id.clone();
+    let realm = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let last = unit.transactions.last().unwrap();
     let alice = remote_member("replica-terminal-alice");
     let join = membership_request(last, alice.clone(), &alice, "join");
@@ -389,31 +399,6 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     let mut source = join.authority_commit.clone();
     source.producer_signer_fact = last.producer_signer_fact.clone();
     let before = retained_terminal_rows(&pool, &realm).await;
-    let destroy = sourced(next_request(
-        &source,
-        arkret_wire::EventKind::RealmDestroy,
-        &founder(),
-        serde_json::json!({"reason":"forbidden destructive confirmation"}),
-        last.commit.committed_at,
-    ));
-    let error = store
-        .install_committed_replica(&replica(&unit, &destroy, false))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("failed_precondition"), "{error}");
-    assert!(
-        !error.to_string().contains("realm_terminal_state"),
-        "{error}"
-    );
-    assert_eq!(retained_terminal_rows(&pool, &realm).await, before);
-    assert!(
-        store
-            .committed_event(&destroy.authority_commit.event.event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-
     let successor = "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
         .parse()
         .unwrap();
@@ -594,7 +579,7 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
                 audit.authority_commit.event.event_id.as_str(),
             ),
             (
-                "realm_commits",
+                "stream_commits",
                 "commit_id",
                 audit.authority_commit.commit.commit_id.as_str(),
             ),
@@ -637,7 +622,7 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
             assert_eq!(rows[table], accepted[table], "Audit changed {table}");
         }
         let commit = &audit.authority_commit.commit;
-        let latest = rows["realm_commits"]
+        let latest = rows["stream_commits"]
             .as_array()
             .unwrap()
             .iter()

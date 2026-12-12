@@ -593,7 +593,11 @@ async fn postgres_agent_sender_without_current_authorization_writes_nothing() {
     };
     let mut refused = batch("agent-sender", message(&device_a, &device_b, envelope));
     refused.sender_agent_guard = Some(coland_storage::AgentEndpointGuard {
-        pcr_realm_id: authorization_ref.stream_ref.realm_id().clone(),
+        pcr_realm_id: authorization_ref
+            .stream_ref
+            .require_realm_id()
+            .expect("Realm fixture")
+            .clone(),
         agent_id,
         authorization_ref,
         verification_method,
@@ -621,7 +625,7 @@ const AGENT_RUNTIME_SEED: [u8; 32] = [91; 32];
 
 /// An Agent whose PCR genesis and `ak.agent.key.authorize` are signed by the
 /// controller's accepted device and admitted through the Station's atomic
-/// Event committer. That committer signs each `RealmCommit` and projects the
+/// Event committer. That committer signs each `StreamCommit` and projects the
 /// `agent_status` / `agent_key` current results in the same transaction, so
 /// the queue's endpoint recheck reads exactly what a production commit wrote.
 struct CommittedAgent {
@@ -733,14 +737,17 @@ impl CommittedAgent {
             serde_json::to_value(&create).unwrap(),
             at,
         );
-        let pcr_realm_id = genesis.realm_id.clone();
+        let pcr_realm_id = genesis.require_realm_id().expect("Realm event").clone();
         // The controller provisions the Agent in its own PCR, forward-declaring
         // the genesis it froze; the genesis is then its own submission.
         let provision = device_authorization_history::sign_event(
             arkret_wire::test_support::raw_event_at(
                 arkret_wire::EventKind::AgentProvision.as_str(),
                 arkret_wire::ScopeRef::Realm {
-                    realm_id: controller.events[0].realm_id.clone(),
+                    realm_id: controller.events[0]
+                        .require_realm_id()
+                        .expect("Realm event")
+                        .clone(),
                 },
                 controller.account.principal_id.clone(),
                 controller.account.station_id.clone(),
@@ -885,7 +892,7 @@ impl CommittedAgent {
             created_at: chrono::DateTime<Utc>,
         }
         let mut conn = pool.get().await.unwrap();
-        let owner = sql_query("SELECT p.value AS provision,s.value AS status,c.committed_at AS created_at FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id JOIN realm_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position JOIN agent_status_current_states s ON s.agent_id=p.agent_id AND s.realm_id=p.value->>'principal_control_realm_id' JOIN realm_commits sc ON sc.commit_id=s.current_commit_id AND sc.realm_id=s.realm_id AND sc.stream_position=s.current_stream_position WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id")
+        let owner = sql_query("SELECT p.value AS provision,s.value AS status,c.committed_at AS created_at FROM agent_provisioning_current_states p JOIN pcr_genesis_units g ON g.realm_id=p.realm_id JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position JOIN agent_status_current_states s ON s.agent_id=p.agent_id AND s.realm_id=p.value->>'principal_control_realm_id' JOIN stream_commits sc ON sc.commit_id=s.current_commit_id AND sc.realm_id=s.realm_id AND sc.stream_position=s.current_stream_position WHERE p.agent_id=$1 AND g.station_id=$2 AND p.value->>'controller_principal_id'=g.principal_id")
         .bind::<Text, _>(agent_account.principal_id.as_str())
         .bind::<Text, _>(agent_account.station_id.as_str())
         .get_result::<AcceptedParticipationOwner>(&mut *conn).await.unwrap();
@@ -1122,14 +1129,14 @@ fn station_method(station: &arkret_wire::DidCoreId) -> arkret_wire::DidUrl {
 }
 
 /// Commit one Agent PCR control Event at the stream head through the
-/// Station's Agent control unit with a Station-signed `RealmCommit`.
+/// Station's Agent control unit with a Station-signed `StreamCommit`.
 async fn admit(
     authority: &coland_services::authority_commit::AuthorityCommitApplication,
     store: &coland_storage_postgres::PgAuthorityCommitStore,
     station: &arkret_wire::DidCoreId,
     event: &arkret_wire::Event,
     agent_runtime_key_claim: Option<arkret_wire::agent_runtime_key_claim::AgentRuntimeKeyClaim>,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     use coland_storage::ActorProfileStore as _;
 
     let committed_at = Utc::now();
@@ -1452,7 +1459,7 @@ async fn controller_agent_discussion(
         .expect("admit controller-owned ordinary Realm");
     let last = unit.transactions.last().unwrap();
     let creator = last.event.actor_id.clone();
-    let realm_id = last.event.realm_id.clone();
+    let realm_id = last.event.require_realm_id().expect("Realm fixture");
     let at = last.commit.committed_at;
     let strand = ordinary_realm::next_human_request_for_actor(
         last,
@@ -1832,7 +1839,7 @@ fn agent_message_send_gate_scenario() -> std::pin::Pin<Box<impl std::future::Fut
             .expect("discussion founder has accepted Human signer provenance");
         assert_eq!(
             creator_leaf_authority.endpoint,
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+            arkret_wire::EndpointId::Device {
                 device_id: founder_fact.device_id.clone()
             }
         );
@@ -2001,7 +2008,8 @@ async fn postgres_historical_agent_key_survives_revocation_at_exact_coordinate()
             .unwrap()
             .authorization_ref
             .stream_ref
-            .realm_id(),
+            .require_realm_id()
+            .unwrap(),
         &realm_id
     );
     assert_eq!(

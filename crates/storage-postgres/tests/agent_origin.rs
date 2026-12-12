@@ -95,7 +95,7 @@ impl BootstrapReaderFixture {
         use arkret_models_collaboration::governance::agent_membership_cascade::AgentControllerMembershipBinding;
         use arkret_models_collaboration::governance::membership_invite::MembershipPayload;
         let mut membership = MembershipPayload::join(
-            self.head.event.realm_id.clone(),
+            self.head.event.require_realm_id().expect("Realm fixture"),
             arkret_wire::ActorId::account(self.origin.agent.clone()),
             "accepted controller-authored Agent join",
         );
@@ -134,14 +134,14 @@ impl BootstrapReaderFixture {
 
     async fn readers(
         &self,
-    ) -> coland_storage::PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::RealmCommit)>>
+    ) -> coland_storage::PersistenceResult<Vec<(arkret_wire::AccountId, arkret_wire::StreamCommit)>>
     {
         PgAuthorityCommitStore {
             pool: self.origin.pool.clone(),
         }
         .replica_bootstrap_readers(
-            &arkret_wire::CommitStreamRef::Realm {
-                realm_id: self.head.event.realm_id.clone(),
+            &arkret_wire::StreamRef::Realm {
+                realm_id: self.head.event.require_realm_id().expect("Realm fixture"),
             },
             &self.origin.station,
         )
@@ -231,7 +231,7 @@ async fn wrong_terminal_and_stale_controller_bindings_cannot_create_a_bootstrap_
     let rejoined = f
         .admit_membership(
             MembershipPayload::join(
-                f.head.event.realm_id.clone(),
+                f.head.event.require_realm_id().expect("Realm fixture"),
                 controller,
                 "new controller joined generation",
             )
@@ -366,7 +366,7 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
     let event = agent_control_event(
         &f.controller.history,
         &f.agent,
-        &f.genesis.event.realm_id,
+        &f.genesis.event.require_realm_id().expect("Realm fixture"),
         &format!("{}#managed-controller", f.agent_did),
         EventKind::AgentKeyAuthorize,
         late_payload,
@@ -393,7 +393,7 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
     }
     let mut conn = f.pool.get().await.unwrap();
     let selector = diesel::sql_query("SELECT value->'subject_account_id'->>'principal_id' AS agent FROM agent_selector_claim_current_states WHERE realm_id=$1 AND agent_slug='origin'")
-        .bind::<Text,_>(f.provision.event.realm_id.as_str()).get_result::<Selector>(&mut *conn).await.unwrap();
+        .bind::<Text,_>(f.provision.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Selector>(&mut *conn).await.unwrap();
     assert_eq!(
         selector.agent,
         replacement.event.payload["agent_id"].as_str().unwrap()
@@ -423,8 +423,11 @@ async fn concurrent_agent_provisions_cannot_take_one_controller_slug() {
     let parent = PgAuthorityCommitStore {
         pool: f.pool.clone(),
     }
-    .held_stream_head_commit(&arkret_wire::CommitStreamRef::Realm {
-        realm_id: f.controller.unit.transactions[0].event.realm_id.clone(),
+    .held_stream_head_commit(&arkret_wire::StreamRef::Realm {
+        realm_id: f.controller.unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
     })
     .await
     .unwrap()
@@ -484,7 +487,7 @@ async fn different_controllers_can_reserve_the_same_agent_slug() {
     let event = agent_provision_event(
         &other.history,
         &custody,
-        &parent.realm_id,
+        &parent.require_realm_id().expect("Realm commit").clone(),
         &agent,
         &pcr,
         "origin",
@@ -594,7 +597,7 @@ async fn agent_origin_current_pause_rejects_prepared_gate_intent_without_retaini
     let paused = agent_control_event(
         &f.controller.history,
         &f.agent,
-        &f.genesis.event.realm_id,
+        &f.genesis.event.require_realm_id().expect("Realm fixture"),
         &format!("{}#managed-controller", f.agent_did),
         EventKind::SelfAgentPause,
         serde_json::json!({"transition":"pause","expected_status":"active","status_changed_at":arkret_canonical::format_timestamp_canonical(key.commit.committed_at)}),
@@ -745,8 +748,8 @@ async fn agent_origin_bad_staged_signature_rolls_back_original_acceptance_and_ne
         outbox: i64,
     }
     let mut conn = f.pool.get().await.unwrap();
-    let rows=diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events WHERE realm_id=$1) AS events,(SELECT count(*) FROM realm_commits WHERE realm_id=$1) AS commits,(SELECT count(*) FROM realm_authorities WHERE realm_id=$1) AS authorities,(SELECT count(*) FROM event_federation_outbox JOIN canonical_events ON canonical_events.pk=event_federation_outbox.event_pk WHERE canonical_events.realm_id=$1) AS outbox")
-        .bind::<Text,_>(f.genesis.event.realm_id.as_str()).get_result::<Footprint>(&mut *conn).await.unwrap();
+    let rows=diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events WHERE realm_id=$1) AS events,(SELECT count(*) FROM stream_commits WHERE realm_id=$1) AS commits,(SELECT count(*) FROM realm_authorities WHERE realm_id=$1) AS authorities,(SELECT count(*) FROM event_federation_outbox JOIN canonical_events ON canonical_events.pk=event_federation_outbox.event_pk WHERE canonical_events.realm_id=$1) AS outbox")
+        .bind::<Text,_>(f.genesis.event.require_realm_id().expect("Realm fixture").as_str()).get_result::<Footprint>(&mut *conn).await.unwrap();
     assert_eq!(
         (rows.events, rows.commits, rows.authorities, rows.outbox),
         (0, 0, 0, 0)
@@ -791,7 +794,10 @@ fn complete_carrier(
         accepted_binding.principal_id,
         principal.account.principal_id
     );
-    assert_eq!(accepted_binding.pcr_realm_id, principal.events[0].realm_id);
+    assert_eq!(
+        accepted_binding.pcr_realm_id,
+        principal.events[0].require_realm_id().expect("Realm event")
+    );
     assert_eq!(
         accepted_binding.control_key_digest,
         registration.control_key_digest

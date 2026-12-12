@@ -59,8 +59,7 @@ fn request(
         target_actor_id: None,
         requester_account_id: Some(requester),
         requester_actor_id: None,
-        intended_realm_id: realm,
-        effective_scope: scope.clone(),
+        intended_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: arkret_models_crypto::PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
@@ -243,7 +242,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
     };
     body.requester_account_id = None;
     body.requester_actor_id = Some(arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(
-        body.intended_realm_id.clone(),
+        body.intended_scope.require_realm_id().unwrap().clone(),
         arkret_wire::DidCoreId::new("ak:did_core:webvh:zRealmRequesterFixture").unwrap(),
     )));
     resign(&mut body, &SigningKey::from_bytes(&[171; 32]));
@@ -296,7 +295,7 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
         .bind::<diesel::sql_types::Text,_>(body.claim_request_id.as_str())
         .bind::<diesel::sql_types::Text,_>(&digest)
         .bind::<diesel::sql_types::Jsonb,_>(serde_json::to_value(&body).unwrap())
-        .bind::<diesel::sql_types::Text,_>(body.intended_realm_id.as_str())
+        .bind::<diesel::sql_types::Text,_>(body.intended_scope.require_realm_id().unwrap().as_str())
         .execute(&mut *conn).await.unwrap();
     drop(conn);
     let source = worker

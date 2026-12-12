@@ -118,12 +118,12 @@ async fn signed_resolution_cas_is_atomic_and_survives_cache_eviction_and_reopen(
         let identity =
             arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"])
                 .unwrap();
-        commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             arkret_canonical::canonical_json_bytes(&identity).unwrap(),
         ));
         commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             fixture.authority_method(),
             commit.committed_at,
             &SigningKey::from_bytes(&device_history_fixture::STATION_AUTHORITY_SEED),

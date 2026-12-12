@@ -1,10 +1,10 @@
 //! Real RFC application carriers through the governing PostgreSQL transaction.
 
-use arkret_models_collaboration::agent_sidecar::AgentSidecarExchangeControlsValue;
+use arkret_models_collaboration::sidecar::SidecarExchangeControlsValue;
 use arkret_models_crypto::EncryptedEnvelope;
 use arkret_wire::{
-    ActorId, CommitStreamRef, CurrentSelector, CurrentState, EncryptedPayloadScheme, EventKind,
-    ScopeRef, SemanticRef, SidecarId,
+    ActorId, CurrentSelector, CurrentState, EncryptedPayloadScheme, EventKind, ScopeRef,
+    SemanticRef, SidecarId, StreamRef,
 };
 use coland_storage::{AuthorityCommitStore, MlsGroupCurrentStore};
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
@@ -21,12 +21,11 @@ pub(super) async fn assert_current(
     agent: &arkret_wire::DidCoreId,
 ) {
     let controller = &principal.history.account;
-    let realm = &head.event.realm_id;
+    let realm = &head.event.require_realm_id().expect("Realm fixture");
     let scope = ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
-    let stream = CommitStreamRef::from_scope(&scope, None).unwrap();
+    let stream = StreamRef::from_scope(&scope, None).unwrap();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     // Observe the H-side transaction projections, including unchanged rows on rejection.
     let before = store
@@ -113,7 +112,7 @@ pub(super) async fn assert_current(
         Vec::new(),
     );
     let metadata = serde_json::json!({"sidecar_exchange_binding":{
-        "schema":"ak.schema.agent_sidecar_event_exchange_binding.v1","exchange_id":"pg-sidecar-current-000001","role":"request",
+        "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":"pg-sidecar-current-000001","role":"request",
         "request_context":{"source_track_ref":{"realm_id":source_project,"strand_id":strand_id,"track_name":"discussion"},
             "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"pg-request-1","addressed_agent_ids":[agent]}
     }});
@@ -201,12 +200,12 @@ pub(super) async fn assert_current(
         if message_id == &arkret_wire::MessageId::from_event_id(&request.authority_commit.event.event_id)
             && source_stream_ref == &stream && revision.commit_id == request.authority_commit.commit.commit_id
     )));
-    let control = arkret_models_collaboration::agent_sidecar::AgentSidecarExchangeControl {
-        schema: arkret_wire::SchemaId::AGENT_SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
+    let control = arkret_models_collaboration::sidecar::SidecarExchangeControl {
+        schema: arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
         exchange_id: "pg-sidecar-current-000001".to_owned(),
         request_event_id: request.authority_commit.event.event_id.clone(),
         basis_event_ids: vec![request.authority_commit.event.event_id.clone()],
-        action: arkret_models_collaboration::agent_sidecar::AgentSidecarExchangeAction::Close,
+        action: arkret_models_collaboration::sidecar::SidecarExchangeAction::Close,
         response_event_ids: Some(Vec::new()),
         failure_reason_code: None,
         expected_coordinator_agent_id: None,
@@ -214,8 +213,8 @@ pub(super) async fn assert_current(
     };
     control.validate_shape().unwrap();
     let envelope = encrypt(
-        EventKind::AgentSidecarExchangeControl,
-        "application/vnd.arkret.agent-sidecar-exchange-control+json",
+        EventKind::SidecarExchangeControl,
+        "application/vnd.arkret.sidecar-exchange-control+json",
         &serde_json::to_vec(&control).unwrap(),
         vec![SemanticRef::new(
             control.request_event_id.to_string(),
@@ -223,14 +222,14 @@ pub(super) async fn assert_current(
         )],
     );
     let payload =
-        arkret_models_collaboration::events_payloads::sidecar::AgentSidecarExchangeControlPayload {
-            sidecar_id: sidecar.clone(),
+        arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload {
             source_context_ref: context.clone(),
-            encrypted_payload: envelope,
+            encrypted_payload: Some(envelope),
+            plaintext_control: None,
         };
     let accepted = make(
         &request.authority_commit,
-        EventKind::AgentSidecarExchangeControl,
+        EventKind::SidecarExchangeControl,
         serde_json::to_value(&payload).unwrap(),
         vec![SemanticRef::new(
             control.request_event_id.to_string(),
@@ -241,7 +240,7 @@ pub(super) async fn assert_current(
     let outsider = super::accepted_controller(pool, principal.history.station_did.clone()).await;
     let foreign_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut foreign = ordinary_realm::event_for_actor(
-        EventKind::AgentSidecarExchangeControl,
+        EventKind::SidecarExchangeControl,
         scope.clone(),
         ActorId::account(outsider.history.account.clone()),
         serde_json::to_value(&payload).unwrap(),
@@ -278,7 +277,7 @@ pub(super) async fn assert_current(
         .await
         .unwrap()
         .unwrap();
-    let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::AgentSidecarExchangeControls {sidecar_id,source_context_ref},..} if sidecar_id == sidecar && source_context_ref == &context)).unwrap();
+    let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {sidecar_id,source_context_ref},..} if sidecar_id == sidecar && source_context_ref == &context)).unwrap();
     let CurrentState::Value {
         source_stream_ref,
         revision,
@@ -294,7 +293,7 @@ pub(super) async fn assert_current(
         revision.stream_position,
         accepted.authority_commit.commit.stream_position
     );
-    let set: AgentSidecarExchangeControlsValue = serde_json::from_value(value.clone()).unwrap();
+    let set: SidecarExchangeControlsValue = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(set.assertions().len(), 1);
     assert_eq!(
         set.assertions()[0].tag_id.event_id(),
@@ -322,7 +321,7 @@ pub(super) async fn assert_current(
         }
         let refused = make(
             &accepted.authority_commit,
-            EventKind::AgentSidecarExchangeControl,
+            EventKind::SidecarExchangeControl,
             wrong,
             vec![SemanticRef::new(
                 control.request_event_id.to_string(),
@@ -366,7 +365,13 @@ async fn publish_human_root(
         .unwrap()
         .unwrap();
     let declaration = PgAuthorityCommitStore { pool: pool.clone() }
-        .committed_event(&group.scope().realm_id().event_id())
+        .committed_event(
+            &group
+                .scope()
+                .require_realm_id()
+                .expect("Realm fixture")
+                .event_id(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -405,7 +410,7 @@ async fn publish_human_root(
                 device_authorize_event_id: principal.history.events[1].event_id.clone(),
             },
             source: KeyBackupSourceCommitRef {
-                realm_commit_id: head.commit_id,
+                stream_commit_id: head.commit_id,
                 device_generation_ref: generation.current_device_generation_ref,
             },
         },

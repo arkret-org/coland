@@ -15,8 +15,8 @@ use arkret_models_crypto::{
     MlsGroupStateRecord, MlsKeyPackageRecord,
 };
 use arkret_wire::{
-    ActorId, BlobRef, CommittedEventFullView, DeviceId, EventId, EventKind, MlsGroupValue,
-    MlsWelcomeRecipientEndpoint, RealmId, ScopeRef,
+    ActorId, BlobRef, CommittedEventFullView, DeviceId, EndpointId, EventId, EventKind,
+    MlsGroupValue, RealmId, ScopeRef,
 };
 use coland_storage::{
     AuthorityCommitStore, EventCommitRequest, MlsConsumedProposalInstallation,
@@ -119,6 +119,7 @@ impl MlsFixture {
         assert_eq!(leaves[0].actor_id, self.actor);
         let blobs = public_blobs(&info, &tree);
         let payload = MlsGenesisPayload {
+            encryption_backup_strategy: None,
             cipher_suite: arkret_wire::NonEmptyString::new(
                 tracker.ciphersuite_canonical_id().unwrap(),
             )
@@ -127,7 +128,7 @@ impl MlsFixture {
             ratchet_tree_ref: blobs[1].blob_ref.clone(),
             creator_leaf_authority: MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: leaves[0].signature_key.clone(),
-                endpoint: MlsWelcomeRecipientEndpoint::Device {
+                endpoint: EndpointId::Device {
                     device_id: self.device.clone(),
                 },
                 authorization_event_ref: self.authorization.clone(),

@@ -75,7 +75,7 @@ async fn realm_counts(pool: &PgPool, realm_id: &arkret_wire::RealmId) -> (i64, i
             .await
             .unwrap();
     let commits: Count =
-        diesel::sql_query("SELECT COUNT(*) AS count FROM realm_commits WHERE realm_id=$1")
+        diesel::sql_query("SELECT COUNT(*) AS count FROM stream_commits WHERE realm_id=$1")
             .bind::<Text, _>(realm_id.as_str())
             .get_result(&mut conn)
             .await
@@ -111,7 +111,12 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         .actor_id
         .signing_principal_id()
         .clone();
-    let realm_id = discussion.head.authority_commit.event.realm_id.clone();
+    let realm_id = discussion
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = discussion.head.authority_commit.commit.committed_at;
     let calendar = next_request(
         &discussion.head.authority_commit,

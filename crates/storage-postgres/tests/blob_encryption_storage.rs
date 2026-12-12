@@ -39,7 +39,7 @@ async fn blob_encryption_survives_reconnect_and_sql_rejects_private_descriptors(
             storage_key: sha256.clone(),
             media_type: "application/octet-stream".to_owned(),
             filename: None,
-            realm_id: None,
+            scope_ref: None,
             encryption,
             legal_hold: false,
             redacted: false,

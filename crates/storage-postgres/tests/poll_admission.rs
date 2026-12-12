@@ -18,7 +18,7 @@ struct Footprint {
 
 async fn footprint(pool: &PgPool) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events), 'commits',(SELECT count(*) FROM realm_commits), 'messages',(SELECT count(*) FROM message_revision_current_states), 'votes',(SELECT count(*) FROM poll_response_inputs), 'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events), 'commits',(SELECT count(*) FROM stream_commits), 'messages',(SELECT count(*) FROM message_revision_current_states), 'votes',(SELECT count(*) FROM poll_response_inputs), 'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
         .get_result::<Footprint>(&mut *conn).await.unwrap().value
 }
 

@@ -52,7 +52,7 @@ pub(super) async fn send_human_signal(
     use coland_test_support::AppStateTestExt as _;
     let persistence = fixture.state.test_persistence();
     let source = persistence.authority_commits();
-    let stream = arkret_wire::CommitStreamRef::from_scope(scope, None).unwrap();
+    let stream = arkret_wire::StreamRef::from_scope(scope, None).unwrap();
     let before = source.stream_head(&stream).await.unwrap().unwrap();
     let current = coland_storage_postgres::PgMlsGroupCurrentStore {
         pool: fixture.pool.clone(),

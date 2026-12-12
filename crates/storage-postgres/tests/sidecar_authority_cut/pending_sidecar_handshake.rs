@@ -3,8 +3,8 @@ use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork};
 use super::{
     PendingHandshakeChecks, PgAuthorityCommitStore, PgEventCommitUnitOfWork, SidecarId,
     TestDatabase, accepted_controller, assert_no_general_pcr_snapshot, historical_control_source,
-    ordinary_realm, pending_agent_handshake_reads, private_agent_enrollment_after,
-    provision_owned_agent, read, sidecar_agent,
+    ordinary_realm, pending_agent_handshake_reads, project_agent_change, provision_owned_agent,
+    read, sidecar_agent,
 };
 
 pub(super) async fn run(checks: PendingHandshakeChecks) {
@@ -37,13 +37,13 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     .await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     uow.commit_event(create.clone()).await.unwrap();
-    let realm_id = &create.authority_commit.event.realm_id;
+    let realm_id = &ordinary_realm::source_realm(&create);
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
     let no_key = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
-    assert!(no_key.desired_agent_ids.is_empty());
+    assert!(no_key.desired_agents.is_empty());
     assert!(
         PgAuthorityCommitStore { pool: pool.clone() }
             .committed_event(&provision_ref)
@@ -62,7 +62,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     let key_event = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
-        &genesis.event.realm_id,
+        &genesis.event.require_realm_id().expect("Realm fixture"),
         &delegation,
         sidecar_agent::runtime_key_authorization(
             &agent_did,
@@ -97,7 +97,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
             agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
                 &agent,
                 controller,
-                &genesis.event.realm_id,
+                &genesis.event.require_realm_id().expect("Realm fixture"),
                 key_at,
             )),
         },
@@ -108,20 +108,19 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         .await
         .unwrap()
         .unwrap();
-    assert!(not_joined.desired_agent_ids.is_empty());
+    assert!(not_joined.desired_agents.is_empty());
     assert_eq!(
         not_joined.participant_authority_digest,
         no_key.participant_authority_digest
     );
-    let join = Box::pin(private_agent_enrollment_after(
+    let join = project_agent_change(
         &pool,
-        &create,
-        &sidecar,
+        parent,
+        controller,
         &agent,
-        arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join,
-        None,
+        Some(&parent.event.event_id),
         key_commit.committed_at,
-    ))
+    )
     .await;
     let owner_cut = read(&pool, realm_id, &sidecar, controller)
         .await
@@ -130,8 +129,12 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     assert_eq!(&owner_cut.controller_account_id, controller);
     assert_eq!(owner_cut.sidecar_id, sidecar);
     assert_eq!(
-        owner_cut.desired_agent_ids,
-        vec![agent.principal_id.clone()]
+        owner_cut
+            .desired_agents
+            .iter()
+            .map(|entry| &entry.agent_account_id)
+            .collect::<Vec<_>>(),
+        vec![&agent]
     );
     let enrolled = &join.authority_commit.event;
     assert!(matches!(
@@ -144,7 +147,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     Box::pin(pending_agent_handshake_reads(
         &pool,
         &principal,
-        &join.authority_commit,
+        &create.authority_commit,
         parent,
         &create.authority_commit.event.event_id,
         &agent,
@@ -168,7 +171,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     let renewal = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
-        &genesis.event.realm_id,
+        &genesis.event.require_realm_id().expect("Realm fixture"),
         &delegation,
         renewed_authorization,
         renewed_at,
@@ -199,13 +202,15 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         .unwrap()
         .unwrap();
     assert_eq!(
-        current_cut.desired_agent_ids,
-        vec![agent.principal_id.clone()]
+        current_cut
+            .desired_agents
+            .iter()
+            .map(|entry| &entry.agent_account_id)
+            .collect::<Vec<_>>(),
+        vec![&agent]
     );
     let stale = arkret_wire::StreamScanRequestBody {
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Sidecar {
-            realm_id: realm_id.clone(),
+        stream_ref: arkret_wire::StreamRef::Sidecar {
             sidecar_id: sidecar,
         },
         direction: arkret_wire::StreamScanDirection::After(None),

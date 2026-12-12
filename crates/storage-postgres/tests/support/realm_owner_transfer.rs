@@ -15,8 +15,8 @@ use arkret_signatures::webvh::{
     ServiceRegistrationInceptionInput, prepare_service_registration_inception,
 };
 use arkret_wire::{
-    AccountId, ActorId, Did, DidCoreId, DidUrl, Event, EventKind, Hash, RealmCommit, RealmId,
-    ScopeRef, ServiceKind,
+    AccountId, ActorId, Did, DidCoreId, DidUrl, Event, EventKind, Hash, RealmId, ScopeRef,
+    ServiceKind, StreamCommit,
 };
 use chrono::{DateTime, Utc};
 use coland_storage::{
@@ -78,7 +78,7 @@ impl NativeOwnerTransfer {
     pub fn accepted_predecessor(&self) -> &AuthorityCommitTransaction {
         self.accepted_predecessor.as_ref()
     }
-    pub fn commit(&self) -> &RealmCommit {
+    pub fn commit(&self) -> &StreamCommit {
         &self.request.authority_commit.commit
     }
     pub async fn accept(&self) {
@@ -187,7 +187,7 @@ async fn join(
         head,
         EventKind::MemberState,
         actor.clone(),
-        json!({"realm_id":head.event.realm_id,"member_id":actor,"membership":"join"}),
+        json!({"realm_id":head.event.require_realm_id().expect("Realm fixture"),"member_id":actor,"membership":"join"}),
         now(),
     );
     let candidate =
@@ -263,7 +263,7 @@ async fn request(
     successor_label: &str,
     station: StationSigner,
 ) -> NativeOwnerTransfer {
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let intent = RealmOwnerTransferAcceptanceIntent {
         scope_ref: ScopeRef::Realm {
             realm_id: realm.clone(),

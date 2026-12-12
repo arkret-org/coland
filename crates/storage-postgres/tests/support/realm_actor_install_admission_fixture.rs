@@ -48,7 +48,13 @@ fn install_admission_rebind_package(fixture: &Fixture, body: &mut AppletInstallR
     basis.package_digest = package.package_digest.clone().unwrap();
     basis.registration_event = fixture.admin_event(
         EventKind::AppletRegistration,
-        ScopeRef::realm(basis.effective_scope.realm_id().clone()),
+        ScopeRef::realm(
+            basis
+                .effective_scope
+                .require_realm_id()
+                .expect("Realm fixture")
+                .clone(),
+        ),
         serde_json::to_value(
             package
                 .to_registration(
@@ -397,7 +403,7 @@ async fn install_admission_exact_material_binding(
         .unwrap();
     assert_eq!(
         material.registration.event.scope_ref,
-        ScopeRef::realm(scope.realm_id().clone())
+        ScopeRef::realm(scope.require_realm_id().unwrap().clone())
     );
     assert_eq!(json!(material.registration.event), json!(original.event));
     assert_eq!(json!(material.registration.commit), json!(original.commit));

@@ -13,7 +13,9 @@ pub(super) async fn peer_mls_reads(
         return;
     }
     let request = MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: accepted.event.realm_id.clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
+
         effective_scope: accepted.event.scope_ref.clone(),
         mls_group_id: accepted.event.scope_ref.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: accepted.event.event_id.clone(),

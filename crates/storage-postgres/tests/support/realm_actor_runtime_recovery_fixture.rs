@@ -156,7 +156,7 @@ async fn run_native_runtime_recovery<F>(
     let accepted = boxed_step(|| native_business_footprint(fixture)).await;
     for table in [
         "canonical_events",
-        "realm_commits",
+        "stream_commits",
         "realm_actor_private_signer_facts",
     ] {
         assert_eq!(

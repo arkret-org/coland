@@ -140,7 +140,7 @@ fn private_event(
 }
 
 /// Admit `event` through the actor-private transaction with the holder CAS
-/// it asks for; no producer guard, no RealmCommit.
+/// it asks for; no producer guard, no StreamCommit.
 async fn admit(
     store: &PgAccountDataStore,
     event: &arkret_wire::Event,
@@ -432,7 +432,7 @@ struct Count {
     count: i64,
 }
 #[tokio::test]
-async fn racing_realm_commit_accepts_only_one_event_and_rolls_back_the_loser() {
+async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() {
     use coland_storage::EventCommitUnitOfWork;
     use diesel_async::RunQueryDsl;
     let pool = pool().await;
@@ -456,7 +456,7 @@ async fn racing_realm_commit_accepts_only_one_event_and_rolls_back_the_loser() {
         realm_id: realm.clone(),
         generation: 0,
         service_id: station.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             arkret_identifiers::EventIdentityKey::new(
                 realm.digest_suite_code(),
                 realm.digest_bytes(),
@@ -516,13 +516,13 @@ async fn racing_realm_commit_accepts_only_one_event_and_rolls_back_the_loser() {
             verified_livekit_stop: None,
             authority_commit: coland_storage::AuthorityCommitTransaction {
                 expected_authority: authority.clone(),
-                commit: arkret_wire::RealmCommit {
+                commit: arkret_wire::StreamCommit {
                     producer_signer_fact_digest: None,
-                    commit_id: arkret_wire::RealmCommitId::from_digest(
+                    commit_id: arkret_wire::StreamCommitId::from_digest(
                         arkret_canonical::sha256_bytes(event.event_id.as_str().as_bytes()),
                     ),
-                    realm_id: realm.clone(),
-                    stream_ref: arkret_wire::CommitStreamRef::Realm {
+
+                    stream_ref: arkret_wire::StreamRef::Realm {
                         realm_id: realm.clone(),
                     },
                     stream_position: 0,
@@ -532,7 +532,7 @@ async fn racing_realm_commit_accepts_only_one_event_and_rolls_back_the_loser() {
                     authority_ref: authority.authority_ref.clone(),
                     committed_at: now,
                     signature: arkret_wire::DetachedObjectSignature {
-                        context: arkret_wire::DetachedSignatureContext::RealmCommit,
+                        context: arkret_wire::DetachedSignatureContext::StreamCommit,
                         signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
                         verification_method: arkret_wire::DidUrl::new(format!(
                             "did:{}#authority",
@@ -619,7 +619,7 @@ async fn racing_realm_commit_accepts_only_one_event_and_rolls_back_the_loser() {
     .unwrap();
     assert_eq!(committed.count, 1);
     let commits =
-        diesel::sql_query("SELECT count(*) AS count FROM realm_commits WHERE realm_id=$1")
+        diesel::sql_query("SELECT count(*) AS count FROM stream_commits WHERE realm_id=$1")
             .bind::<diesel::sql_types::Text, _>(realm.as_str())
             .get_result::<Count>(&mut *conn)
             .await

@@ -2,7 +2,7 @@
 
 use std::time::Duration as Wait;
 
-use arkret_wire::{ActorId, ActorProfileId, CommitStreamRef, RealmAuthorityRootValue};
+use arkret_wire::{ActorId, ActorProfileId, RealmAuthorityRootValue, StreamRef};
 use coland_storage::{AgentControlAdmissionOutcome, ConflictCode, PersistenceError};
 use diesel::sql_types::{Integer, Jsonb};
 use diesel_async::SimpleAsyncConnection as _;
@@ -29,7 +29,15 @@ struct Count {
 async fn fixture_with_business_realm_before_controller_pcr() -> BootstrapReaderFixture {
     for _ in 0..32 {
         let fixture = Box::pin(BootstrapReaderFixture::new()).await;
-        if fixture.head.event.realm_id < fixture.origin.controller.history.events[0].realm_id {
+        if fixture
+            .head
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            < fixture.origin.controller.history.events[0]
+                .require_realm_id()
+                .expect("Realm event")
+        {
             return fixture;
         }
     }
@@ -63,7 +71,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         // key/delegation. The later malformed request changes only its target.
         let at = origin.genesis.commit.committed_at + Duration::seconds(1);
         let profile_create = agent_control_event(
-            &origin.controller.history, &origin.agent, &origin.genesis.event.realm_id,
+            &origin.controller.history, &origin.agent, &origin.genesis.event.require_realm_id().expect("Realm fixture"),
             &format!("{}#managed-controller", origin.agent_did), EventKind::ProfileCreate,
             json!({"object": {
                 "principal_id":origin.agent.principal_id, "actor_kind":"agent",
@@ -80,7 +88,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         }).await.expect("the correct native H-to-J path must remain usable");
         assert!(matches!(accepted_profile, AgentControlAdmissionOutcome::Committed(_)));
 
-        let realm = &fixture.head.event.realm_id;
+        let realm = &fixture.head.event.require_realm_id().expect("Realm fixture");
         let mut conn = pool.get().await.unwrap();
         let before = diesel::sql_query("SELECT jsonb_build_object('controller_actor_id',controller_actor_id,'controller_epoch',controller_epoch,'authority_generation',authority_generation::text,'authority_event_ref',authority_event_ref) AS value FROM realm_authority_root_current_states WHERE realm_id=$1")
             .bind::<Text, _>(realm.as_str()).get_result::<JsonRow>(&mut conn).await.unwrap();
@@ -138,9 +146,9 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
             // Also hold H while R remains held. This second identical rejected
             // request proves binding precedes the first controller lock too.
             let held = diesel::sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
-                .bind::<Text, _>(origin.controller.history.events[0].realm_id.as_str())
+                .bind::<Text, _>(origin.controller.history.events[0].require_realm_id().expect("Realm event").as_str())
                 .get_result::<Locked>(&mut barrier).await.unwrap();
-            assert_eq!(held.realm_id, origin.controller.history.events[0].realm_id.as_str());
+            assert_eq!(held.realm_id, origin.controller.history.events[0].require_realm_id().expect("Realm event").as_str());
             let retry_pool = pool.clone();
             let mut task = tokio::spawn(async move {
                 PgActorProfileStore { pool: retry_pool }
@@ -174,7 +182,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
             "database deadlock is not a target-binding refusal: {error:?}");
         ordinary.expect("the real ordinary writer must commit after releasing R");
         assert_eq!(PgAuthorityCommitStore { pool: pool.clone() }
-            .held_stream_head_commit(&CommitStreamRef::Realm {realm_id:origin.genesis.event.realm_id.clone()})
+            .held_stream_head_commit(&StreamRef::Realm {realm_id:origin.genesis.event.require_realm_id().expect("Realm fixture").clone()})
             .await.unwrap().unwrap(), profile.commit);
         let mut conn = pool.get().await.unwrap();
         let wrong_rows = diesel::sql_query("SELECT COUNT(*) AS count FROM canonical_events WHERE envelope->>'event_id'=$1")

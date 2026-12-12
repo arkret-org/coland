@@ -62,7 +62,7 @@ async fn continuation_checks_exact_and_ancestor_identities_without_issuing() {
                 .unwrap()
         );
         let mut fork = head.clone();
-        fork.commit_id = arkret_wire::RealmCommitId::from_digest([0x55; 32]);
+        fork.commit_id = arkret_wire::StreamCommitId::from_digest([0x55; 32]);
         assert!(
             !store
                 .account_continuation_heads_covered(&realm, account, &[fork])
@@ -86,7 +86,7 @@ async fn continuation_checks_exact_and_ancestor_identities_without_issuing() {
         [0x44; 32],
     ));
     let mut unknown_head = exact;
-    unknown_head.stream_ref = arkret_wire::CommitStreamRef::Realm {
+    unknown_head.stream_ref = arkret_wire::StreamRef::Realm {
         realm_id: unknown.clone(),
     };
     assert!(
@@ -118,14 +118,14 @@ async fn inconsistent_actual_head_refuses_until_the_original_accepted_row_is_res
     let head = material.visible_stream_heads[0].clone();
     let mut conn = pool.get().await.unwrap();
     let original =
-        diesel::sql_query("SELECT to_jsonb(c) AS value FROM realm_commits c WHERE commit_id=$1")
+        diesel::sql_query("SELECT to_jsonb(c) AS value FROM stream_commits c WHERE commit_id=$1")
             .bind::<Text, _>(head.commit_id.as_str())
             .get_result::<JsonRow>(&mut conn)
             .await
             .unwrap()
             .value;
     assert_eq!(
-        diesel::sql_query("UPDATE realm_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
+        diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{event_ref}','null'::jsonb) WHERE commit_id=$1")
             .bind::<Text, _>(head.commit_id.as_str())
             .execute(&mut conn)
             .await
@@ -140,7 +140,7 @@ async fn inconsistent_actual_head_refuses_until_the_original_accepted_row_is_res
             .await,
         Ok(true)
     ));
-    diesel::sql_query("UPDATE realm_commits SET commit_json=$2 WHERE commit_id=$1")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=$2 WHERE commit_id=$1")
         .bind::<Text, _>(head.commit_id.as_str())
         .bind::<Jsonb, _>(original["commit_json"].clone())
         .execute(&mut conn)

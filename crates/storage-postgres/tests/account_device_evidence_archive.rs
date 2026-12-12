@@ -25,7 +25,8 @@ use arkret_signatures::webvh::{
 };
 use arkret_wire::{
     AccountId, CommittedEventRef, DeviceId, Did, DidCoreId, DidKey, DidUrl, Hash, IdempotencyKey,
-    NonEmptyString, PcrGenesisUnit, RealmCommitAuthorityRef, ServiceKind, TrustDomainId, WebOrigin,
+    NonEmptyString, PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, TrustDomainId,
+    WebOrigin,
 };
 use chrono::{Duration, Utc};
 use coland_storage::{
@@ -75,7 +76,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
             registration_anchor_digest: fixture.registration_anchor.canonical_digest().unwrap(),
             did_version_id: evidence.version_id.clone(),
             control_key_digest: evidence.control_key_digest.clone(),
-            pcr_realm_id: create.realm_id.clone(),
+            pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
             realm_create_payload_digest: create_digest,
             founding_authorize_payload_digest: authorize_digest,
             initial_session_request_digest: hash("fixture-initial-session"),
@@ -101,7 +102,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
         account_authority_id: station.clone(),
         principal_id: fixture.account.principal_id.clone(),
         did: fixture.did.clone(),
-        pcr_realm_id: create.realm_id.clone(),
+        pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
         did_version_id: evidence.version_id.clone(),
         control_key_digest: evidence.control_key_digest.clone(),
         idempotency_key: IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap(),
@@ -114,10 +115,10 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
         },
     };
     let authority = CurrentRealmAuthority {
-        realm_id: create.realm_id.clone(),
+        realm_id: create.require_realm_id().expect("Realm event").clone(),
         generation: 0,
         service_id: station,
-        authority_ref: RealmCommitAuthorityRef::GenesisOrChangeEvent(create.event_id.clone()),
+        authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(create.event_id.clone()),
         last_handoff_ref: None,
     };
     let transactions = [

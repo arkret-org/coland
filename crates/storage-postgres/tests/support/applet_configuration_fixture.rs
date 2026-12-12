@@ -645,7 +645,7 @@ pub(super) async fn run_configuration(pool: PgPool) {
             let source = observed.await.unwrap();
             assert_eq!(source, pending["source_response_body"]);
             let head = store
-                .stream_head(&arkret_wire::CommitStreamRef::Realm {
+                .stream_head(&arkret_wire::StreamRef::Realm {
                     realm_id: factory.fixture.realm.clone(),
                 })
                 .await
@@ -993,7 +993,7 @@ async fn activate_fixture_handoff(
         .iter()
         .find(|head| {
             head.stream_ref
-                == (CommitStreamRef::Realm {
+                == (StreamRef::Realm {
                     realm_id: previous.realm.clone(),
                 })
         })
@@ -1471,7 +1471,7 @@ fn configuration_review_vote(
             request_canonical_digest: request.target.canonical_target_digest().unwrap(),
             operation: ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.into(),
             action: CapabilityActionId::AppletBotProvision,
-            realm_id: event.realm_id.clone(),
+            realm_id: event.require_realm_id().expect("Realm fixture"),
             initiating_actor_id: event.actual_signer().clone(),
             approver_did: fixture.pcr.history.did.clone(),
             approved_at: at,
@@ -1774,7 +1774,6 @@ async fn configuration_peer_post_wire(
         authority: target[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.to_owned(),
         headers: vec![
-
             ("content-type".into(), "application/json".into()),
             (
                 "idempotency-key".into(),
@@ -1857,7 +1856,7 @@ pub(super) async fn handoff_runtime_realm(previous: &Fixture, next: &Fixture) {
         pool: previous.pool.clone(),
     };
     let head = store
-        .stream_head(&arkret_wire::CommitStreamRef::Realm {
+        .stream_head(&arkret_wire::StreamRef::Realm {
             realm_id: previous.realm.clone(),
         })
         .await

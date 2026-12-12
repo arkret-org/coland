@@ -523,8 +523,7 @@ fn admission_signed_claim(
         target_actor_id: Some(recipient.actor_id.clone()),
         requester_account_id: None,
         requester_actor_id: Some(source.actor_id.clone()),
-        intended_realm_id: source.realm_id.clone(),
-        effective_scope: scope.clone(),
+        intended_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
@@ -740,11 +739,11 @@ async fn admission_native_last_resort(
             uuid::Uuid::now_v7()
         ))
         .unwrap(),
-        realm_id: fixture.realm.clone(),
+
         effective_scope: candidate.creation_scope.clone(),
         commit_event_ref: event.event_id.clone(),
         recipient_actor_id: recipient.actor_id.clone(),
-        recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        recipient_endpoint: arkret_wire::EndpointId::Device {
             device_id: recipient.device_id.clone(),
         },
         keypackage_claim_ref: added.welcome.keypackage_claim_ref,
@@ -853,7 +852,9 @@ async fn admission_native_last_resort(
             device_verification_method: recipient_method.clone(),
         },
         recipient_id: fixture.state.service_core_id(),
-        realm_id: fixture.realm.clone(),
+        effective_scope: arkret_wire::ScopeRef::Realm {
+            realm_id: fixture.realm.clone(),
+        },
         mls_group_id: candidate.creation_scope.canonical_mls_group_id().unwrap(),
         mls_epoch: restored.epoch(),
         welcome_ref: welcome.welcome_id.clone(),
@@ -1465,11 +1466,11 @@ async fn admission_claimed_target_fence(
             uuid::Uuid::now_v7()
         ))
         .unwrap(),
-        realm_id: fixture.realm.clone(),
+
         effective_scope: candidate.creation_scope.clone(),
         commit_event_ref: event.event_id.clone(),
         recipient_actor_id: recipient.actor_id.clone(),
-        recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        recipient_endpoint: arkret_wire::EndpointId::Device {
             device_id: recipient.device_id.clone(),
         },
         keypackage_claim_ref: added.welcome.keypackage_claim_ref,
@@ -1579,7 +1580,7 @@ fn admission_verify_snapshot(fixture: &Fixture, snapshot: &arkret_wire::RealmSta
         &key,
     )
     .unwrap();
-    let stream = arkret_wire::CommitStreamRef::from_scope(
+    let stream = arkret_wire::StreamRef::from_scope(
         &ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
         },
@@ -1713,7 +1714,9 @@ async fn admission_read_material_and_snapshot_guards(
     .unwrap()
     .value;
     let request = MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: fixture.realm.clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
+
         effective_scope: candidate.creation_scope.clone(),
         mls_group_id: candidate.creation_scope.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: state.current_mls_commit_event_ref.clone(),

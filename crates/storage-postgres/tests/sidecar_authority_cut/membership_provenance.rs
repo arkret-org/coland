@@ -3,7 +3,7 @@
 //! existing trusted PG port. These tests do not claim native HTTP or Blob IO.
 
 use arkret_models_crypto::MlsGovernanceBindingPayload;
-use arkret_wire::{ActorId, CommitStreamRef, ScopeRef};
+use arkret_wire::{ActorId, ScopeRef, StreamRef};
 use coland_storage::AccountStreamScan;
 use diesel::sql_types::{Jsonb, Text};
 use diesel_async::RunQueryDsl as _;
@@ -34,7 +34,7 @@ async fn controller_group() -> Box<ControllerGroup> {
         EventKind::StrandCreate,
         founder.clone(),
         json!({"object":{
-            "schema":"ak.schema.strand.v1","realm_id":owner.head.event.realm_id,
+            "schema":"ak.schema.strand.v1","realm_id":owner.head.event.require_realm_id().expect("Realm fixture"),
             "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
             "metadata":{"title":"Controller membership source"},"state":"active",
             "created_by":founder,
@@ -51,20 +51,18 @@ async fn controller_group() -> Box<ControllerGroup> {
     ))
     .await;
     let at = create.authority_commit.commit.committed_at + chrono::TimeDelta::milliseconds(1);
-    fixture_commit_step(pool, create.clone()).await.unwrap();
-    let realm = &create.authority_commit.event.realm_id;
+    let initial_attach = Box::pin(ordinary_realm::ensure_private(pool, &create, &strand_id)).await;
+    let realm = &ordinary_realm::source_realm(&create);
     let sidecar = SidecarId::from_event_id(&create.authority_commit.event.event_id);
     let scope = ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
     let cut = read(pool, realm, &sidecar, controller)
         .await
         .unwrap()
         .unwrap();
-    assert!(cut.desired_agent_ids.is_empty());
+    assert!(cut.desired_agents.is_empty());
     let binding = MlsGovernanceBindingPayload::sidecar(
-        realm.clone(),
         sidecar.clone(),
         None,
         0,
@@ -129,10 +127,8 @@ async fn controller_group() -> Box<ControllerGroup> {
         owner.controller.history.device_verification_method.clone(),
         owner.controller.history.founding_device_signing_seed,
     );
-    let mut genesis = ordinary_realm::request_for_event(&create.authority_commit, event, at);
-    genesis.authority_commit.commit.stream_ref = CommitStreamRef::from_scope(&scope, None).unwrap();
-    genesis.authority_commit.commit.stream_position = 0;
-    genesis.authority_commit.commit.previous_commit_ref = None;
+    let mut genesis =
+        ordinary_realm::request_for_event(&initial_attach.authority_commit, event, at);
     let public_blob = |bytes: &[u8]| coland_storage::MlsPublicBlob {
         blob_ref: blob(bytes),
         bytes: bytes.to_vec(),
@@ -153,43 +149,15 @@ async fn controller_group() -> Box<ControllerGroup> {
         public_blobs: vec![public_blob(&info), public_blob(&tree)],
     });
     let genesis = ordinary_realm::source_pcr_request(pool, genesis).await;
-    assert!(
-        fixture_commit_step(pool, genesis.clone())
-            .await
-            .unwrap()
-            .event_inserted
-    );
-    let mut context_event = ordinary_realm::event_for_actor(
-        EventKind::SidecarContextAttach,
-        genesis.authority_commit.event.scope_ref.clone(),
-        ActorId::account(controller.clone()),
-        json!({"sidecar_id":sidecar,
-            "source_context_ref":{"kind":"strand","strand_id":strand_id},"version":1}),
-        at + chrono::TimeDelta::milliseconds(1),
-    );
-    context_event.semantic_refs = vec![arkret_wire::SemanticRef::new(
-        create.authority_commit.event.event_id.to_string(),
-        "after",
-    )];
-    let context_event = device_authorization_history::sign_event(
-        context_event,
-        owner.controller.history.device_verification_method.clone(),
-        owner.controller.history.founding_device_signing_seed,
-    );
-    let mut context = ordinary_realm::request_for_event(
-        &genesis.authority_commit,
-        context_event,
-        at + chrono::TimeDelta::milliseconds(1),
-    );
-    context.authority_commit.commit.stream_ref = genesis.authority_commit.commit.stream_ref.clone();
-    let context = ordinary_realm::source_pcr_request(pool, context).await;
-    fixture_commit_step(pool, context.clone()).await.unwrap();
+    Box::pin(ordinary_realm::submit_private(pool, &genesis))
+        .await
+        .unwrap();
     Box::new(ControllerGroup {
         owner,
         sidecar,
         create: create.authority_commit,
+        sidecar_head: genesis.authority_commit.clone(),
         genesis,
-        sidecar_head: context.authority_commit,
     })
 }
 
@@ -203,8 +171,8 @@ async fn stored(fixture: &ControllerGroup) -> Value {
     let mut conn = fixture.owner.pool.get().await.unwrap();
     diesel::sql_query("SELECT jsonb_build_object('basis',c.sidecar_membership_basis,'event',e.envelope, \
         'commit',c.commit_json,'current',g.value,'public_state',encode(g.public_state,'hex'), \
-        'events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits)) AS value \
-        FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk \
+        'events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits)) AS value \
+        FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk \
         JOIN mls_group_current_states g ON g.current_commit_id=c.commit_id WHERE c.commit_id=$1")
         .bind::<Text,_>(fixture.genesis.authority_commit.commit.commit_id.as_str())
         .get_result::<StoredSource>(&mut *conn).await.unwrap().value
@@ -227,7 +195,7 @@ async fn controller_only_source_case() {
     let mut conn = fixture.owner.pool.get().await.unwrap();
     assert_eq!(
         diesel::sql_query(
-            "UPDATE realm_commits SET sidecar_membership_basis=$1 WHERE commit_id=$2"
+            "UPDATE stream_commits SET sidecar_membership_basis=$1 WHERE commit_id=$2"
         )
         .bind::<Jsonb, _>(&before["basis"])
         .bind::<Text, _>(fixture.genesis.authority_commit.commit.commit_id.as_str())
@@ -255,11 +223,21 @@ async fn controller_rejoin_case() {
     let fixture = fixture_step(fixture_future(controller_group)).await;
     let pool = &fixture.owner.pool;
     let controller = &fixture.owner.controller.history.account;
-    let realm = &fixture.genesis.authority_commit.event.realm_id;
+    let realm = &fixture
+        .genesis
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let before = stored(&fixture).await;
     let previous = PgAuthorityCommitStore { pool: pool.clone() }
-        .held_stream_head_commit(&CommitStreamRef::Realm {
-            realm_id: fixture.owner.head.event.realm_id.clone(),
+        .held_stream_head_commit(&StreamRef::Realm {
+            realm_id: fixture
+                .owner
+                .head
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
         })
         .await
         .unwrap()
@@ -296,11 +274,10 @@ async fn controller_rejoin_case() {
         .await
         .unwrap()
         .unwrap();
-    assert!(local_cut.desired_agent_ids.is_empty());
+    assert!(local_cut.desired_agents.is_empty());
     let private_history = PgAuthorityCommitStore { pool: pool.clone() }
         .scan_stream_for_account(
             &arkret_wire::StreamScanRequestBody {
-                realm_id: realm.clone(),
                 stream_ref: fixture.sidecar_head.commit.stream_ref.clone(),
                 direction: arkret_wire::StreamScanDirection::Before(None),
                 limit: 1,
@@ -354,7 +331,7 @@ async fn controller_rejoin_case() {
         .await
         .unwrap()
         .unwrap();
-    assert!(cut.desired_agent_ids.is_empty());
+    assert!(cut.desired_agents.is_empty());
     let binding: arkret_models_collaboration::events_payloads::MlsGenesisPayload =
         serde_json::from_value(
             serde_json::to_value(&fixture.genesis.authority_commit.event.payload).unwrap(),
@@ -372,7 +349,7 @@ async fn controller_rejoin_case() {
     changed["controller_join_event_ref"] = json!(rejoin.authority_commit.event.event_id);
     let mut conn = pool.get().await.unwrap();
     let error = diesel::sql_query(
-        "UPDATE realm_commits SET sidecar_membership_basis=$1 WHERE commit_id=$2",
+        "UPDATE stream_commits SET sidecar_membership_basis=$1 WHERE commit_id=$2",
     )
     .bind::<Jsonb, _>(changed)
     .bind::<Text, _>(fixture.genesis.authority_commit.commit.commit_id.as_str())
@@ -390,7 +367,12 @@ async fn controller_rejoin_case() {
     assert!(
         PgAuthorityCommitStore { pool: pool.clone() }
             .member_station_bootstrap_material(
-                &fixture.owner.head.event.realm_id,
+                &fixture
+                    .owner
+                    .head
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
                 controller,
                 &fixture.owner.controller_join.commit.commit_id,
             )
@@ -427,9 +409,11 @@ async fn assert_project_and_home_reads(
     let controller = &fixture.owner.controller.history.account;
     let project_member = &fixture.owner.founder;
     let station = &fixture.owner.station;
-    let project = &current_join.event.realm_id;
-    let home = &fixture.create.event.realm_id;
-    assert_ne!(project, home);
+    let project = &current_join
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
+    let home = project;
     let store = PgAuthorityCommitStore {
         pool: fixture.owner.pool.clone(),
     };
@@ -451,7 +435,7 @@ async fn assert_project_and_home_reads(
         .unwrap();
     let project_snapshot = sign(&material).unwrap();
     project_snapshot.require_full_recovery().unwrap();
-    let project_stream = CommitStreamRef::Realm {
+    let project_stream = StreamRef::Realm {
         realm_id: project.clone(),
     };
     assert!(
@@ -464,7 +448,7 @@ async fn assert_project_and_home_reads(
         project_snapshot
             .visible_stream_heads
             .iter()
-            .all(|head| head.stream_ref.realm_id() == project)
+            .all(|head| head.stream_ref.realm_id() == Some(project))
     );
     assert!(
         project_snapshot
@@ -474,8 +458,7 @@ async fn assert_project_and_home_reads(
             .any(|floor| floor.stream_ref == project_stream
                 && floor.oldest_position == current_join.commit.stream_position)
     );
-    let scan_request = |stream: &CommitStreamRef| StreamScanRequestBody {
-        realm_id: stream.realm_id().clone(),
+    let scan_request = |stream: &StreamRef| StreamScanRequestBody {
         stream_ref: stream.clone(),
         direction: StreamScanDirection::After(None),
         limit: 100,
@@ -523,7 +506,7 @@ async fn assert_project_and_home_reads(
         .unwrap()
         .expect("H has accepted the owner's private Sidecar definition");
     assert_eq!(&cut.controller_account_id, controller);
-    assert_eq!(&cut.realm_id, home);
+    assert_eq!(&cut.source_realm_id, project);
     assert_eq!(cut.sidecar_id, fixture.sidecar);
     assert!(
         cut.visible_stream_heads
@@ -642,30 +625,31 @@ pub(super) async fn assert_accepted_agent_source_after_consume(
 ) {
     use coland_storage::MlsGroupCurrentStore as _;
     let controller = &principal.history.account;
-    let realm = &accepted_add.event.realm_id;
+    let realm = &accepted_add.expected_authority.realm_id;
     let scope = ScopeRef::Sidecar {
-        realm_id: realm.clone(),
         sidecar_id: sidecar.clone(),
     };
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
     let original_source = source_for_event(pool, &accepted_add.event.event_id).await;
-    let [join_ref]: [arkret_wire::EventId; 1] =
-        serde_json::from_value(original_source["basis"]["agent_join_event_refs"].clone()).unwrap();
+    let [admission]: [arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent; 1] =
+        serde_json::from_value(original_source["basis"]["agents"].clone()).unwrap();
+    assert_eq!(&admission.agent_account_id, agent);
+    let join_ref = admission.agent_join_event_ref;
     let enrollment = store.committed_event(&join_ref).await.unwrap().unwrap();
-    assert_eq!(enrollment.event.kind, EventKind::SidecarMemberState);
+    assert_eq!(enrollment.event.kind, EventKind::MemberState);
     assert_eq!(enrollment.event.actor_id.as_account_id(), Some(controller));
-    assert_eq!(enrollment.event.scope_ref, scope);
-    let membership: arkret_models_collaboration::events_payloads::sidecar::SidecarMemberStatePayload =
-        serde_json::from_value(json!(enrollment.event.payload)).unwrap();
-    assert_eq!(&membership.agent_account_id, agent);
+    assert_eq!(enrollment.event.require_realm_id().unwrap(), *realm);
+    assert_eq!(enrollment.event.payload["membership"], "join");
     assert_eq!(
-        membership.membership,
-        arkret_models_collaboration::events_payloads::sidecar::SidecarMembership::Join
+        enrollment.event.payload["member_id"],
+        json!(arkret_wire::ActorId::account(agent.clone()))
     );
-    let controller_create: arkret_wire::EventId =
-        serde_json::from_value(original_source["basis"]["controller_create_event_ref"].clone())
-            .unwrap();
+    assert_eq!(
+        enrollment.event.payload["agent_controller_binding"]["controller_membership_generation_ref"],
+        original_source["basis"]["controller_join_event_ref"]
+    );
+    let controller_create = sidecar.event_id();
     let original = store
         .committed_event(&controller_create)
         .await
@@ -673,8 +657,8 @@ pub(super) async fn assert_accepted_agent_source_after_consume(
         .unwrap();
     assert_eq!(original.event.kind, EventKind::SidecarCreate);
     assert_eq!(original.event.actor_id.as_account_id(), Some(controller));
-    assert_eq!(&original.event.realm_id, realm);
-    assert_eq!(&SidecarId::from_event_id(&original.event.event_id), sidecar);
+    assert_eq!(original.event.payload["source_realm_id"], json!(realm));
+    assert_eq!(original.event.scope_ref, ScopeRef::SidecarGenesis);
     let before = groups.current(&scope).await.unwrap().unwrap();
     assert_eq!(
         before.value.current_mls_commit_event_ref,
@@ -690,6 +674,6 @@ async fn source_for_event(
 ) -> Value {
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("SELECT jsonb_build_object('basis',c.sidecar_membership_basis,'event',e.envelope,'commit',c.commit_json) AS value \
-        FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed'")
+        FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed'")
         .bind::<Text,_>(event.as_str()).get_result::<StoredSource>(&mut *conn).await.unwrap().value
 }

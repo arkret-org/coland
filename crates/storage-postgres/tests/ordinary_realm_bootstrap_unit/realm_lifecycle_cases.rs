@@ -97,7 +97,13 @@ async fn archive_and_freeze_are_reversible_without_reopening_a_terminal_realm() 
             .await
             .unwrap();
         let material = store
-            .realm_state_snapshot_material(&head.authority_commit.event.realm_id)
+            .realm_state_snapshot_material(
+                &head
+                    .authority_commit
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -171,7 +177,11 @@ async fn terminal_child_consumer_case() {
     let grant_revision = serde_json::json!({"commit_id":grant.authority_commit.commit.commit_id,
         "stream_position":grant.authority_commit.commit.stream_position});
     let mut strand = grant;
-    let realm = strand.authority_commit.event.realm_id.clone();
+    let realm = strand
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let initial_policy = store
         .realm_state_snapshot_material(&realm)
         .await
@@ -317,10 +327,6 @@ async fn terminal_child_consumer_case() {
     let baseline_counts = lifecycle_write_counts(&pool, &realm).await;
     for (kind, payload) in [
         (
-            arkret_wire::EventKind::RealmDestroy,
-            serde_json::json!({"reason":"close"}),
-        ),
-        (
             arkret_wire::EventKind::RealmTombstone,
             serde_json::json!({"reason":"migrate"}),
         ),
@@ -329,8 +335,7 @@ async fn terminal_child_consumer_case() {
             serde_json::json!({"reason":"self", "successor_realm_id":realm}),
         ),
     ] {
-        let is_destroy = kind == arkret_wire::EventKind::RealmDestroy;
-        let missing_successor = !is_destroy && payload.get("successor_realm_id").is_none();
+        let missing_successor = payload.get("successor_realm_id").is_none();
         let request = realm_event_request_as(&strand, &actor, kind, payload);
         let request = lifecycle_future(|| source_if_human(&pool, request)).await;
         let error = lifecycle_future(|| uow.commit_event(request.clone()))
@@ -340,13 +345,6 @@ async fn terminal_child_consumer_case() {
             !error.to_string().contains("realm_terminal_state"),
             "{error}"
         );
-        if is_destroy {
-            assert!(error.to_string().contains("failed_precondition"), "{error}");
-            assert!(
-                !error.to_string().contains("realm_terminal_state"),
-                "{error}"
-            );
-        }
         if missing_successor {
             assert!(
                 matches!(error, coland_storage::PersistenceError::SchemaViolation(_)),

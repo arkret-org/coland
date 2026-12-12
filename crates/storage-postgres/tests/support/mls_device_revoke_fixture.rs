@@ -14,7 +14,7 @@ use arkret_models_crypto::{
 };
 use arkret_wire::{
     BackupId, BackupSeriesId, Base64UrlString, DetachedSignatureContext, DidUrl, EventKind, Hash,
-    RealmCommitId, ScopeRef, TransactionId,
+    ScopeRef, StreamCommitId, TransactionId,
 };
 use coland_storage::{
     AuthorityCommitStore, AuthorityCommitTransaction, DeviceRevocationGateSelector,
@@ -48,7 +48,7 @@ pub async fn accept_revoke(
     assert_eq!(prior.commit, *previous);
     let at = previous.committed_at + chrono::TimeDelta::seconds(1);
     let device = arkret_wire::DeviceId::new(authorizer.authorization.device_id.clone()).unwrap();
-    let mut event=arkret_wire::test_support::raw_event(EventKind::DeviceRevoke.as_str(),ScopeRef::Realm {realm_id:previous.realm_id.clone()},account.principal_id.clone(),account.station_id.clone(),
+    let mut event=arkret_wire::test_support::raw_event(EventKind::DeviceRevoke.as_str(),ScopeRef::Realm {realm_id:previous.require_realm_id().expect("Realm commit").clone().clone()},account.principal_id.clone(),account.station_id.clone(),
         serde_json::json!({"device_id":target.device_id,"revoked_by":device,"revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":"security_rotation"})).unwrap();
     event.created_at = at;
     let revoke = super::device_authorization_history::sign_event(
@@ -64,13 +64,13 @@ pub async fn accept_revoke(
     let identity =
         arkret_canonical::canonical::unsigned_value(&covering, &["commit_id", "signature"])
             .unwrap();
-    covering.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    covering.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(&covering, &["signature"]).unwrap();
     covering.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{}#authority", source.history.station_did)).unwrap(),
         at,
         &SigningKey::from_bytes(&super::device_authorization_history::STATION_AUTHORITY_SEED),

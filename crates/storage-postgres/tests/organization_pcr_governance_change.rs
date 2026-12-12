@@ -56,13 +56,19 @@ async fn finite_service_change_uses_its_real_source_and_keeps_one_atomic_origina
     );
     assert_eq!(
         store
-            .current_authority(&write.transaction.event.realm_id)
+            .current_authority(
+                &write
+                    .transaction
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture")
+            )
             .await
             .unwrap(),
         Some(fixture.write.transaction.expected_authority.clone())
     );
     let before = sql_fault_matrix::snapshot(&pool).await;
-    assert_eq!(before["realm_commits"].as_array().unwrap().len(), 2);
+    assert_eq!(before["stream_commits"].as_array().unwrap().len(), 2);
     assert_eq!(
         before["organization_pcr_genesis_sources"]
             .as_array()
@@ -159,7 +165,7 @@ async fn bootstrap_delegation_partial_votes_host_identity_wrong_root_and_bad_hea
             fixture.write.transaction.event.event_id.clone()
         };
         let head = if case == "stale_head" {
-            RealmCommitId::from_digest([76; 32])
+            StreamCommitId::from_digest([76; 32])
         } else {
             fixture.write.transaction.commit.commit_id.clone()
         };
@@ -525,7 +531,7 @@ async fn private_command_replay_revalidates_accepted_origin_and_approval_consump
         .await
         .unwrap();
     let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let request:ConsentPrivateProxyRequestBody=serde_json::from_value(json!({"holder_account_id":holder,"realm_id":fixture.write.transaction.event.realm_id,"governance_generation":"0","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expires_at":arkret_canonical::format_timestamp_canonical(now+Duration::seconds(25)),"context":{"kind":"station","actor_id":ActorId::service(holder.station_id.clone())},"command":{"kind":"request","body":{"requester_actor_id":fixture.write.transaction.event.actor_id,"request":{"holder_account_id":holder,"consent_scope":"voice_call"}}}})).unwrap();
+    let request:ConsentPrivateProxyRequestBody=serde_json::from_value(json!({"holder_account_id":holder,"realm_id":fixture.write.transaction.event.require_realm_id().expect("Realm fixture"),"governance_generation":"0","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expires_at":arkret_canonical::format_timestamp_canonical(now+Duration::seconds(25)),"context":{"kind":"station","actor_id":ActorId::service(holder.station_id.clone())},"command":{"kind":"request","body":{"requester_actor_id":fixture.write.transaction.event.actor_id,"request":{"holder_account_id":holder,"consent_scope":"voice_call"}}}})).unwrap();
     let store = PgConsentCurrentStore { pool: pool.clone() };
     let quota = Default::default();
     let mut stale = request.clone();

@@ -25,11 +25,11 @@ async fn realm_native_read_boundaries(
     event_id: &EventId,
 ) {
     use arkret_models_identity::{
-        RealmDeviceSignerKind, SignerKeyResolution, SignerKeyQuerySelector,
+        RealmDeviceSignerKind, SignerKeyQuerySelector, SignerKeyResolution,
         SignerKeysQueryRequestBody,
     };
     use arkret_wire::{
-        CommitStreamRef, CommittedEventRef, CommittedEventView, ErrorCode, ReadableFloorReason,
+        CommittedEventRef, CommittedEventView, ErrorCode, ReadableFloorReason, StreamRef,
         StreamScanDirection, StreamScanRequestBody,
     };
 
@@ -71,7 +71,11 @@ async fn realm_native_read_boundaries(
         parent.effective_scope(),
         &[arkret_wire::CapabilityActionId::EventRead]
     ));
-    assert!(parent_authority.scopes.contains_scope(reader.effective_scope()));
+    assert!(
+        parent_authority
+            .scopes
+            .contains_scope(reader.effective_scope())
+    );
 
     let original = fixture
         .state
@@ -124,7 +128,9 @@ async fn realm_native_read_boundaries(
     let query = SignerKeysQueryRequestBody {
         request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .unwrap(),
-        realm_id: fixture.realm.clone(),
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: fixture.realm.clone(),
+        },
         recipient_account_id: None,
         recipient_actor_id: Some(reader.actor_id.clone()),
         queries: vec![selector.clone(), current, wrong_coordinate],
@@ -142,11 +148,17 @@ async fn realm_native_read_boundaries(
     };
     assert_eq!(*accepted_at, original.commit.committed_at);
     assert!(
-        matches!(&keys.resolutions[1], SignerKeyResolution::Unavailable { .. }),
+        matches!(
+            &keys.resolutions[1],
+            SignerKeyResolution::Unavailable { .. }
+        ),
         "current selector has no independently authoritative target scope"
     );
     assert!(
-        matches!(&keys.resolutions[2], SignerKeyResolution::Unavailable { .. }),
+        matches!(
+            &keys.resolutions[2],
+            SignerKeyResolution::Unavailable { .. }
+        ),
         "wrong Commit coordinate cannot resolve a live projection"
     );
     let expected = fixture
@@ -166,7 +178,12 @@ async fn realm_native_read_boundaries(
         .await
         .unwrap()
         .unwrap();
-    let suite = original.event.realm_id.digest_suite_code().digest_suite();
+    let suite = original
+        .event
+        .require_realm_id()
+        .expect("Realm fixture")
+        .digest_suite_code()
+        .digest_suite();
     fact.validate_commit_binding(full, suite).unwrap();
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         &original.event,
@@ -210,9 +227,8 @@ async fn realm_native_read_boundaries(
         ErrorCode::NotFound,
     );
 
-    let stream = CommitStreamRef::from_scope(reader.effective_scope(), None).unwrap();
+    let stream = StreamRef::from_scope(reader.effective_scope(), None).unwrap();
     let mut request = StreamScanRequestBody {
-        realm_id: fixture.realm.clone(),
         stream_ref: stream.clone(),
         direction: StreamScanDirection::After(None),
         limit: 1,
@@ -306,13 +322,10 @@ async fn realm_native_read_boundaries(
     assert!(below.committed_events.is_empty() && !below.truncated);
     assert_eq!(below.readable_floor.as_ref(), Some(&floor));
 
-    for wrong_stream in [
-        CommitStreamRef::RealmControl {
-            realm_id: fixture.realm.clone(),
-        },
-    ] {
+    for wrong_stream in [StreamRef::RealmControl {
+        realm_id: fixture.realm.clone(),
+    }] {
         let request = StreamScanRequestBody {
-            realm_id: fixture.realm.clone(),
             stream_ref: wrong_stream,
             direction: StreamScanDirection::After(None),
             limit: 1,
@@ -365,7 +378,6 @@ async fn realm_native_read_boundaries(
         ErrorCode::Unauthenticated,
     );
     let request = StreamScanRequestBody {
-        realm_id: fixture.realm.clone(),
         stream_ref: stream,
         direction: StreamScanDirection::After(None),
         limit: 1,

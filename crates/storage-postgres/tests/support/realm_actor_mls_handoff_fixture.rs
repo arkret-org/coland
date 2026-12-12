@@ -169,11 +169,11 @@ async fn admission_add_boundary_recipient(
             uuid::Uuid::now_v7()
         ))
         .unwrap(),
-        realm_id: fixture.realm.clone(),
+
         effective_scope: candidate.creation_scope.clone(),
         commit_event_ref: event.event_id.clone(),
         recipient_actor_id: recipient.actor_id.clone(),
-        recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        recipient_endpoint: arkret_wire::EndpointId::Device {
             device_id: recipient.device_id.clone(),
         },
         keypackage_claim_ref: added.welcome.keypackage_claim_ref,

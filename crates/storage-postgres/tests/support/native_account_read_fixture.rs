@@ -19,8 +19,7 @@ async fn account_read(
     let mut request = client
         .request(method, &url)
         .header("authorization", format!("DPoP {}", fixture.token))
-        .header("dpop", proof.header_value)
-        ;
+        .header("dpop", proof.header_value);
     if let Some(body) = body {
         request = request
             .header("content-type", "application/json")
@@ -198,7 +197,10 @@ pub(super) async fn account_reads(fixture: &Fixture) {
     let mut event = fixture.admin_event(
         EventKind::ConsentReplace,
         ScopeRef::Realm {
-            realm_id: fixture.pcr.unit.transactions[0].event.realm_id.clone(),
+            realm_id: fixture.pcr.unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
         },
         json!(payload),
     );
@@ -282,7 +284,7 @@ pub(super) async fn account_reads(fixture: &Fixture) {
         request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
             .parse()
             .unwrap(),
-        realm_id: fixture.realm.clone(),
+        scope_ref: arkret_wire::ScopeRef::realm(fixture.realm.clone()),
     };
     let path = "/_arkret/self/media-service-bindings/query";
     let value = account_read(

@@ -8,7 +8,7 @@ mod historical_human;
 use arkret_models_collaboration::authority_commit::{
     HistoricalProducerSignerFactEntry, historical_signer_facts_digest,
 };
-use arkret_wire::{ActorId, DetachedSignatureContext, EventKind, RealmCommitAuthorityRef};
+use arkret_wire::{ActorId, DetachedSignatureContext, EventKind, StreamCommitAuthorityRef};
 use coland_storage::{AuthorityCommitStore, EventCommitUnitOfWork, SelfProducerCommitGuard};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork, PgPool};
@@ -98,14 +98,13 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
     let cases = [
         (
             arkret_wire::ScopeRef::Realm {
-                realm_id: realm_tail.event.realm_id.clone(),
+                realm_id: realm_tail.event.require_realm_id().expect("Realm fixture"),
             },
             realm_tail.clone(),
             true,
         ),
         (
             arkret_wire::ScopeRef::Sidecar {
-                realm_id: realm_tail.event.realm_id.clone(),
                 sidecar_id: sidecar,
             },
             realm_tail.clone(),
@@ -113,19 +112,21 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
         ),
         (
             arkret_wire::ScopeRef::Realm {
-                realm_id: pcr_tail.event.realm_id.clone(),
+                realm_id: pcr_tail.event.require_realm_id().expect("Realm fixture"),
             },
             pcr_tail,
             true,
         ),
     ];
     for (scope, mut previous, held) in cases {
-        let foreign = if previous.event.realm_id == realm_tail.event.realm_id {
+        let foreign = if previous.event.require_realm_id().expect("Realm fixture")
+            == realm_tail.event.require_realm_id().expect("Realm fixture")
+        {
             pcr_foreign.clone()
         } else {
             realm_tail.commit.commit_id.clone()
         };
-        let stream = arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap();
+        let stream = arkret_wire::StreamRef::from_scope(&scope, None).unwrap();
         for offset in 0..2 {
             let at = previous.commit.committed_at + chrono::TimeDelta::seconds(1);
             let raw = ordinary_realm::event_for_actor(
@@ -172,7 +173,7 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
                     _ => bad.commit.previous_commit_ref = Some(foreign.clone()),
                 }
                 bad.commit.commit_id =
-                    arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+                    arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                         arkret_canonical::canonical_json_bytes(
                             &arkret_canonical::unsigned_value(
                                 &bad.commit,
@@ -184,7 +185,7 @@ async fn every_stream_checks_genesis_successors_and_cross_stream_predecessors() 
                     ));
                 bad.commit.signature = arkret_signatures::detached_object::sign_detached_object(
                     &arkret_canonical::unsigned_value(&bad.commit, &["signature"]).unwrap(),
-                    DetachedSignatureContext::RealmCommit,
+                    DetachedSignatureContext::StreamCommit,
                     bad.commit.signature.verification_method.clone(),
                     bad.commit.committed_at,
                     &ed25519_dalek::SigningKey::from_bytes(
@@ -393,7 +394,7 @@ fn three_call_only_deadlines_write_terminal_originals() {
 async fn call_deadline_terminals_scenario() {
     use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
     use arkret_models_collaboration::events_payloads::call::CallLifecycleState as State;
-    use arkret_wire::{CallId, Did, RealmCommitId};
+    use arkret_wire::{CallId, Did, StreamCommitId};
     use chrono::{DateTime, TimeDelta, Utc};
     use diesel::sql_types::Text;
     use diesel_async::RunQueryDsl;
@@ -409,8 +410,8 @@ async fn call_deadline_terminals_scenario() {
         call_id: CallId,
         from: State,
         to: State,
-        source_commit: RealmCommitId,
-        roster_commit: Option<RealmCommitId>,
+        source_commit: StreamCommitId,
+        roster_commit: Option<StreamCommitId>,
         expires_at: DateTime<Utc>,
         failure_reason: Option<&'static str>,
     }
@@ -440,7 +441,7 @@ async fn call_deadline_terminals_scenario() {
     let account = &fixture.pcr.history.account;
     let station_id = &account.station_id;
     let mut head = fixture.unit.transactions.last().unwrap().clone();
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let mut expected = Vec::new();
     for (initial_state, from, to, timeout, failure_reason) in [
         ("ringing", State::Ringing, State::Missed, 60, None),
@@ -701,7 +702,7 @@ async fn call_current_handoff_scenario() {
     eprintln!("[2133-handoff] accepted founder fixture");
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let mut watch_tail = fixture.unit.transactions.last().unwrap().clone();
-    let realm = watch_tail.event.realm_id.clone();
+    let realm = watch_tail.event.require_realm_id().expect("Realm fixture");
     let watcher = ActorId::account(fixture.pcr.history.account.clone());
     let mut strands = Vec::new();
     for label in ["Written Watch", "Never Written Watch"] {
@@ -774,11 +775,13 @@ async fn call_current_handoff_scenario() {
     let fields = arkret_signatures::media::ParticipantBindingContext {
         actor_id: &watcher,
         call_id: &call_id,
-        device_id: device,
+        endpoint: &arkret_wire::EndpointId::Device {
+            device_id: (device).clone(),
+        },
         expires_at,
         focus_id: "handoff-media",
         participant_id: &participant,
-        realm_id: &realm,
+        scope_ref: &arkret_wire::ScopeRef::realm((&realm).clone()),
         issuer_kid: &issuer_kid,
         media: arkret_models_collaboration::call_invitation::CallInvitationMedia {
             audio: true,
@@ -871,7 +874,7 @@ async fn call_current_handoff_scenario() {
     eprintln!("[2133-handoff] issued original Snapshot");
     for payload in [
         serde_json::json!({"expected_governance_generation":"1","expected_realm_stream_commit_id":tail.commit.commit_id,"new_governance_station_id":next}),
-        serde_json::json!({"expected_governance_generation":"0","expected_realm_stream_commit_id":arkret_wire::RealmCommitId::from_digest([7;32]),"new_governance_station_id":next}),
+        serde_json::json!({"expected_governance_generation":"0","expected_realm_stream_commit_id":arkret_wire::StreamCommitId::from_digest([7;32]),"new_governance_station_id":next}),
         serde_json::json!({"expected_governance_generation":"0","expected_realm_stream_commit_id":tail.commit.commit_id,"new_governance_station_id":account.station_id}),
     ] {
         let bad = Box::pin(isolated_request(
@@ -1048,8 +1051,7 @@ async fn call_current_handoff_scenario() {
         }
     );
     let scan = arkret_wire::StreamScanRequestBody {
-        realm_id: realm.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         },
         direction: arkret_wire::StreamScanDirection::After(None),
@@ -1183,7 +1185,7 @@ async fn call_current_handoff_scenario() {
     .await;
     fresh.authority_commit.commit.governance_generation = 1;
     fresh.authority_commit.commit.authority_ref =
-        RealmCommitAuthorityRef::Handoff(handoff.handoff_id.clone());
+        StreamCommitAuthorityRef::Handoff(handoff.handoff_id.clone());
     historical_human::seal_commit(
         &mut fresh.authority_commit.commit,
         &"did:web:handoff-new.example".parse().unwrap(),
@@ -1191,7 +1193,7 @@ async fn call_current_handoff_scenario() {
     let fresh_commit = &mut fresh.authority_commit.commit;
     fresh_commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(fresh_commit, &["signature"]).unwrap(),
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new("did:web:handoff-new.example#authority").unwrap(),
         fresh_commit.committed_at,
         &successor_key,

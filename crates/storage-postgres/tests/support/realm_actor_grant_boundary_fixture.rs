@@ -182,7 +182,11 @@ async fn grant_boundary_historical_source(
     assert_eq!(source.key.registration_epoch, package.registration_epoch);
     assert_eq!(&source.key.registration_ref.event_id, registration);
     assert_eq!(source.key.effective_scope, event.scope_ref);
-    let suite = event.realm_id.digest_suite_code().digest_suite();
+    let suite = event
+        .require_realm_id()
+        .expect("Realm fixture")
+        .digest_suite_code()
+        .digest_suite();
     fact.validate_commit_binding(
         &arkret_wire::CommittedEventFullView {
             event: event.clone(),
@@ -217,7 +221,9 @@ async fn grant_boundary_historical_source(
     let query = arkret_models_identity::SignerKeysQueryRequestBody {
         request_id: arkret_wire::RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7()))
             .unwrap(),
-        realm_id: fixture.realm.clone(),
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: fixture.realm.clone(),
+        },
         recipient_account_id: Some(fixture.pcr.history.account.clone()),
         recipient_actor_id: None,
         queries: vec![selector],

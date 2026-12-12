@@ -128,7 +128,12 @@ struct PlacementSetup {
 async fn prepare_placement_setup(pool: &PgPool) -> PlacementSetup {
     let opened = Box::pin(open_discussion(pool, "strand-position-authority")).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = opened.head.authority_commit.event.actor_id.clone();
     let at = opened.head.authority_commit.commit.committed_at;
     let board = Box::pin(ordinary_realm::source_request(
@@ -212,7 +217,12 @@ async fn exercise_placement_cas_and_reorder(
     let list_a_id = setup.list_a_id.clone();
     let list_b_id = setup.list_b_id.clone();
     let list_b = &setup.list_b;
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let first = Box::pin(ordinary_realm::source_request(
@@ -241,7 +251,7 @@ async fn exercise_placement_cas_and_reorder(
     );
     let first_counts = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert!(
         !uow.commit_event(first.clone())
@@ -253,7 +263,7 @@ async fn exercise_placement_cas_and_reorder(
         first_counts,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await,
+            count(pool, &realm, "stream_commits").await,
         )
     );
     let replayed = position(pool, &board_id, &opened.strand_id).await;
@@ -282,13 +292,13 @@ async fn exercise_placement_cas_and_reorder(
     ))
     .await;
     let events_before = count(pool, &realm, "canonical_events").await;
-    let commits_before = count(pool, &realm, "realm_commits").await;
+    let commits_before = count(pool, &realm, "stream_commits").await;
     assert_eq!(
         uow.commit_event(bad).await.unwrap_err().conflict_code(),
         Some(ConflictCode::FailedPrecondition)
     );
     assert_eq!(count(pool, &realm, "canonical_events").await, events_before);
-    assert_eq!(count(pool, &realm, "realm_commits").await, commits_before);
+    assert_eq!(count(pool, &realm, "stream_commits").await, commits_before);
 
     let stranger = Box::pin(ordinary_realm::human_profile::admit(
         pool,
@@ -317,7 +327,7 @@ async fn exercise_placement_cas_and_reorder(
         Some(ConflictCode::CapabilityDenied)
     );
     assert_eq!(count(pool, &realm, "canonical_events").await, events_before);
-    assert_eq!(count(pool, &realm, "realm_commits").await, commits_before);
+    assert_eq!(count(pool, &realm, "stream_commits").await, commits_before);
     let refused = position(pool, &board_id, &opened.strand_id).await;
     assert_eq!(refused.value, initial.value);
     assert_eq!(
@@ -350,7 +360,7 @@ async fn exercise_placement_cas_and_reorder(
         Some(ConflictCode::CapabilityDenied)
     );
     assert_eq!(count(pool, &realm, "canonical_events").await, events_before);
-    assert_eq!(count(pool, &realm, "realm_commits").await, commits_before);
+    assert_eq!(count(pool, &realm, "stream_commits").await, commits_before);
 
     let reordered = Box::pin(ordinary_realm::source_request(
         pool,
@@ -377,7 +387,7 @@ async fn exercise_placement_cas_and_reorder(
     );
     let reordered_counts = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert!(
         !uow.commit_event(reordered.clone())
@@ -389,7 +399,7 @@ async fn exercise_placement_cas_and_reorder(
         reordered_counts,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await,
+            count(pool, &realm, "stream_commits").await,
         )
     );
     let replayed = position(pool, &board_id, &opened.strand_id).await;
@@ -414,7 +424,12 @@ async fn exercise_placement_wip_postimage(
     let board_id = setup.board_id.clone();
     let list_a_id = setup.list_a_id.clone();
     let list_b_id = setup.list_b_id.clone();
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = opened.head.authority_commit.event.actor_id.clone();
     let at = opened.head.authority_commit.commit.committed_at;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -459,7 +474,7 @@ async fn exercise_placement_wip_postimage(
     .await;
     let before = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert_eq!(
         uow.commit_event(over_wip)
@@ -472,7 +487,7 @@ async fn exercise_placement_wip_postimage(
         before,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await
+            count(pool, &realm, "stream_commits").await
         )
     );
 
@@ -540,7 +555,12 @@ struct WipWarnSetup {
 async fn prepare_wip_warn_setup(pool: &PgPool) -> WipWarnSetup {
     let opened = Box::pin(open_discussion(pool, "strand-position-wip-enforcement")).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = opened.head.authority_commit.event.actor_id.clone();
     let at = opened.head.authority_commit.commit.committed_at;
     let board = Box::pin(ordinary_realm::source_request(
@@ -654,7 +674,12 @@ async fn exercise_wip_warn_and_review(pool: &PgPool, setup: &WipWarnSetup) {
     let review_id = setup.review_id.clone();
     let second_id = setup.second_id.clone();
     let second_strand = &setup.second_strand;
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let warn_first = Box::pin(ordinary_realm::source_request(
@@ -737,7 +762,7 @@ async fn exercise_wip_warn_and_review(pool: &PgPool, setup: &WipWarnSetup) {
     .await;
     let before = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert_eq!(
         uow.commit_event(review_over_limit)
@@ -750,7 +775,7 @@ async fn exercise_wip_warn_and_review(pool: &PgPool, setup: &WipWarnSetup) {
         before,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await
+            count(pool, &realm, "stream_commits").await
         )
     );
     assert_eq!(
@@ -779,7 +804,12 @@ struct WipOverrideSetup {
 async fn prepare_wip_override_setup(pool: &PgPool) -> WipOverrideSetup {
     let opened = Box::pin(open_discussion(pool, "strand-position-wip-override")).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = opened.head.authority_commit.event.actor_id.clone();
     let at = opened.head.authority_commit.commit.committed_at;
     let board = Box::pin(ordinary_realm::source_request(
@@ -930,7 +960,12 @@ async fn exercise_wip_override_resource_grants(
     let list_a_id = setup.list_a_id.clone();
     let list_b_id = setup.list_b_id.clone();
     let second_id = setup.second_id.clone();
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let actor = opened.head.authority_commit.event.actor_id.clone();
@@ -999,7 +1034,7 @@ async fn exercise_wip_override_resource_grants(
     .await;
     let before = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert_eq!(
         uow.commit_event(conflicting_move)
@@ -1012,7 +1047,7 @@ async fn exercise_wip_override_resource_grants(
         before,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await
+            count(pool, &realm, "stream_commits").await
         )
     );
     let override_grant = Box::pin(ordinary_realm::source_request(
@@ -1055,7 +1090,7 @@ async fn exercise_wip_override_resource_grants(
     .await;
     let before = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert_eq!(
         uow.commit_event(wrong_target)
@@ -1068,7 +1103,7 @@ async fn exercise_wip_override_resource_grants(
         before,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await
+            count(pool, &realm, "stream_commits").await
         )
     );
 
@@ -1085,7 +1120,12 @@ async fn exercise_wip_override_global_deny(
     let list_a_id = setup.list_a_id.clone();
     let list_b_id = setup.list_b_id.clone();
     let second_id = setup.second_id.clone();
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let actor = opened.head.authority_commit.event.actor_id.clone();
@@ -1152,7 +1192,7 @@ async fn exercise_wip_override_global_deny(
     .await;
     let before = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert_eq!(
         uow.commit_event(denied_by_other_grant)
@@ -1165,7 +1205,7 @@ async fn exercise_wip_override_global_deny(
         before,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await
+            count(pool, &realm, "stream_commits").await
         )
     );
     let denial_revoked = Box::pin(ordinary_realm::source_request(
@@ -1226,7 +1266,12 @@ async fn exercise_wip_after_override_revocation(
     let list_a_id = setup.list_a_id.clone();
     let list_b_id = setup.list_b_id.clone();
     let second_id = setup.second_id.clone();
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let revoked = Box::pin(ordinary_realm::source_request(
@@ -1287,7 +1332,7 @@ async fn exercise_wip_after_override_revocation(
     .await;
     let before = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     assert_eq!(
         uow.commit_event(after_revocation)
@@ -1300,7 +1345,7 @@ async fn exercise_wip_after_override_revocation(
         before,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await
+            count(pool, &realm, "stream_commits").await
         )
     );
     assert_eq!(
@@ -1336,7 +1381,12 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
     let pool = database.pool();
     let opened = Box::pin(open_discussion(&pool, "strand-position-joined-view")).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = opened.head.authority_commit.event.actor_id.clone();
     let at = opened.head.authority_commit.commit.committed_at;
     let board = Box::pin(ordinary_realm::source_request(
@@ -1438,7 +1488,7 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
         ordinary_realm::station(),
     ));
     let events_before = count(&pool, &realm, "canonical_events").await;
-    let commits_before = count(&pool, &realm, "realm_commits").await;
+    let commits_before = count(&pool, &realm, "stream_commits").await;
     for target in [&list_a_id, &board_id] {
         // Assemble a joined-current read fixture; this does not claim that a
         // latest-cut tombstone with observed dependents is admissible.
@@ -1485,7 +1535,7 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
             count(&pool, &realm, "canonical_events").await,
             events_before
         );
-        assert_eq!(count(&pool, &realm, "realm_commits").await, commits_before);
+        assert_eq!(count(&pool, &realm, "stream_commits").await, commits_before);
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("UPDATE space_current_states SET value=$2 WHERE space_id=$1")
             .bind::<Text, _>(target.as_str())

@@ -35,7 +35,7 @@ use arkret_models_identity::{
 };
 use arkret_wire::{
     BackupId, BackupSeriesId, DetachedSignatureContext, DeviceId, DidCoreId, DidUrl, EventKind,
-    Hash, IdempotencyKey, PcrGenesisUnit, RealmCommitAuthorityRef, RealmCommitId, RealmId,
+    Hash, IdempotencyKey, PcrGenesisUnit, RealmId, StreamCommitAuthorityRef, StreamCommitId,
     TransactionId, TrustDomainId, WebOrigin,
 };
 use coland_storage::{
@@ -102,7 +102,7 @@ struct GenesisFootprint {
     #[diesel(sql_type = BigInt)]
     canonical_events: i64,
     #[diesel(sql_type = BigInt)]
-    realm_commits: i64,
+    stream_commits: i64,
     #[diesel(sql_type = BigInt)]
     authority_roots: i64,
     #[diesel(sql_type = BigInt)]
@@ -119,7 +119,7 @@ const NO_FOOTPRINT: GenesisFootprint = GenesisFootprint {
     genesis_units: 0,
     realm_authorities: 0,
     canonical_events: 0,
-    realm_commits: 0,
+    stream_commits: 0,
     authority_roots: 0,
     principal_resolutions: 0,
     devices: 0,
@@ -131,7 +131,7 @@ const ACCEPTED_FOOTPRINT: GenesisFootprint = GenesisFootprint {
     genesis_units: 1,
     realm_authorities: 1,
     canonical_events: 2,
-    realm_commits: 2,
+    stream_commits: 2,
     authority_roots: 1,
     principal_resolutions: 1,
     devices: 1,
@@ -150,7 +150,7 @@ async fn footprint(
            (SELECT COUNT(*) FROM pcr_genesis_units WHERE realm_id=$1) AS genesis_units, \
            (SELECT COUNT(*) FROM realm_authorities WHERE realm_id=$1) AS realm_authorities, \
            (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS canonical_events, \
-           (SELECT COUNT(*) FROM realm_commits WHERE realm_id=$1) AS realm_commits, \
+           (SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1) AS stream_commits, \
            (SELECT COUNT(*) FROM realm_authority_root_current_states WHERE realm_id=$1) \
              AS authority_roots, \
            (SELECT COUNT(*) FROM principal_resolutions WHERE principal_id=$2) \
@@ -320,7 +320,11 @@ fn reauthor_founding_generation(fixture: &mut DeviceHistoryFixture, generation: 
         DidUrl::new(format!("did:key:{root}#{root}")).unwrap(),
         root_seed,
     );
-    let authorize = fixture.raw_event(EventKind::DeviceAuthorize, payload, &create.realm_id);
+    let authorize = fixture.raw_event(
+        EventKind::DeviceAuthorize,
+        payload,
+        &create.require_realm_id().expect("Realm event"),
+    );
     let authorize = device_history_fixture::sign_event(
         authorize,
         fixture.device_verification_method.clone(),
@@ -364,7 +368,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
             registration_anchor_digest: fixture.registration_anchor.canonical_digest().unwrap(),
             did_version_id: evidence.version_id.clone(),
             control_key_digest: evidence.control_key_digest.clone(),
-            pcr_realm_id: create.realm_id.clone(),
+            pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
             realm_create_payload_digest: create_digest,
             founding_authorize_payload_digest: authorize_digest,
             initial_session_request_digest: hash("fixture-initial-session"),
@@ -392,7 +396,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         account_authority_id: station.clone(),
         principal_id: fixture.account.principal_id.clone(),
         did: fixture.did.clone(),
-        pcr_realm_id: create.realm_id.clone(),
+        pcr_realm_id: create.require_realm_id().expect("Realm event").clone(),
         did_version_id: evidence.version_id.clone(),
         control_key_digest: evidence.control_key_digest.clone(),
         idempotency_key: IdempotencyKey::new(uuid::Uuid::now_v7().to_string()).unwrap(),
@@ -405,10 +409,10 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         },
     };
     let authority = CurrentRealmAuthority {
-        realm_id: create.realm_id.clone(),
+        realm_id: create.require_realm_id().expect("Realm event").clone(),
         generation: 0,
         service_id: station,
-        authority_ref: RealmCommitAuthorityRef::GenesisOrChangeEvent(create.event_id.clone()),
+        authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(create.event_id.clone()),
         last_handoff_ref: None,
     };
     let transactions = [
@@ -654,8 +658,8 @@ async fn every_pcr_genesis_write_rolls_back_and_restart_preserves_the_first_outc
     assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
 }
 
-fn unrelated_commit_id() -> RealmCommitId {
-    RealmCommitId::from_digest(arkret_canonical::sha256_bytes(b"unrelated-commit"))
+fn unrelated_commit_id() -> StreamCommitId {
+    StreamCommitId::from_digest(arkret_canonical::sha256_bytes(b"unrelated-commit"))
 }
 
 /// A genesis unit whose Commit pair is not the exact ordered chain over its
@@ -1028,7 +1032,7 @@ async fn current_principal_survives_index_eviction_and_refuses_missing_typed_cur
 #[tokio::test]
 async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     use arkret_models_collaboration::events_payloads::DeviceRevokePayload;
-    use arkret_wire::RealmCommit;
+    use arkret_wire::StreamCommit;
 
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
@@ -1193,8 +1197,8 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         device_method.clone(),
         device_seed,
     );
-    let mut covering: RealmCommit = genesis.transactions[1].commit.clone();
-    covering.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    let mut covering: StreamCommit = genesis.transactions[1].commit.clone();
+    covering.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{}:revoke", revoke.event_id).as_bytes(),
     ));
     covering.stream_position += 1;
@@ -1205,7 +1209,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     let unsigned = arkret_canonical::canonical::unsigned_value(&covering, &["signature"]).unwrap();
     covering.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{}#authority", station_did)).unwrap(),
         covering.committed_at,
         &station_key,
@@ -1214,7 +1218,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
     arkret_signatures::detached_object::verify_detached_object_signature(
         &covering.signature,
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: station_key.verifying_key().to_bytes().to_vec(),
         },
@@ -1594,7 +1598,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         device_seed,
     );
     let mut reject_commit = covering.clone();
-    reject_commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    reject_commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{}:rejected", reject_event.event_id).as_bytes(),
     ));
     reject_commit.stream_position += 1;
@@ -1605,7 +1609,7 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
         arkret_canonical::canonical::unsigned_value(&reject_commit, &["signature"]).unwrap();
     reject_commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{}#authority", station_did)).unwrap(),
         reject_commit.committed_at,
         &station_key,
@@ -1797,11 +1801,11 @@ async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
 
 /// Station-sign one PCR successor Commit for `event` directly after `previous`.
 fn station_successor(
-    previous: &arkret_wire::RealmCommit,
+    previous: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
     offset_seconds: i64,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     let mut commit = previous.clone();
     commit.stream_position = previous.stream_position + 1;
     commit.previous_commit_ref = Some(previous.commit_id.clone());
@@ -1809,13 +1813,13 @@ fn station_successor(
     commit.committed_at = previous.committed_at + chrono::TimeDelta::seconds(offset_seconds);
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{station_did}#authority")).unwrap(),
         commit.committed_at,
         &SigningKey::from_bytes(&[83; 32]),
@@ -1838,7 +1842,7 @@ impl PointerAuthor {
         series: &BackupSeriesId,
         version: u64,
         previous: Vec<BackupSeriesId>,
-        source: &RealmCommitId,
+        source: &StreamCommitId,
         authorize_event_id: &arkret_wire::EventId,
         generation: u64,
         signing_seed: [u8; 32],
@@ -1909,7 +1913,7 @@ async fn pointer_footprint(pool: &PgPool, realm_id: &RealmId) -> (i64, i64, i64)
     let mut conn = pool.get().await.unwrap();
     let row = diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS events, \
-                (SELECT COUNT(*) FROM realm_commits WHERE realm_id=$1) AS commits, \
+                (SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1) AS commits, \
                 (SELECT COUNT(*) FROM key_backup_active_series_current_states WHERE realm_id=$1) \
                   AS pointers",
     )
@@ -1928,7 +1932,13 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
     let fixture = fixture(&station);
     let author = PointerAuthor {
         account: fixture.account.clone(),
-        realm_id: RealmId::new(fixture.events[0].realm_id.to_string()).unwrap(),
+        realm_id: RealmId::new(
+            fixture.events[0]
+                .require_realm_id()
+                .expect("Realm event")
+                .to_string(),
+        )
+        .unwrap(),
         method: fixture.device_verification_method.clone(),
         seed: fixture.founding_device_signing_seed,
     };
@@ -1947,7 +1957,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
     let authority = genesis.transactions[1].expected_authority.clone();
     let backups = PgKeyBackupStore { pool: pool.clone() };
     let series = BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    let write = |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let write = |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         KeyBackupActiveSeriesCommitWrite {
             commit: AuthorityCommitTransaction {
                 expected_authority: authority.clone(),
@@ -2396,7 +2406,7 @@ async fn accepted_device_footprint(
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS events, \
-                (SELECT COUNT(*) FROM realm_commits WHERE realm_id=$1) AS commits, \
+                (SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1) AS commits, \
                 (SELECT COUNT(*) FROM pcr_device_authorization_current_states WHERE realm_id=$1) \
                   AS authorizations, \
                 (SELECT COUNT(*) FROM devices WHERE actor_id=$2 AND verification_state='verified') \
@@ -2465,7 +2475,13 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
-    let realm_id = RealmId::new(fixture.events[0].realm_id.to_string()).unwrap();
+    let realm_id = RealmId::new(
+        fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let did = fixture.did.clone();
     let station_did = fixture.station_did.clone();
     let device_a = fixture.founding_device_id.clone();
@@ -2478,7 +2494,7 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
     let head = genesis.transactions[1].commit.clone();
     let authority = genesis.transactions[1].expected_authority.clone();
     let tx =
-        |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+        |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
             event,
             commit,
@@ -2499,7 +2515,7 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
         })
     );
     let before = accepted_device_footprint(&pool, &realm_id, &account).await;
-    let refusal = async |event: &arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let refusal = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         let error = store
             .admit_accepted_device_authorization(&tx(event.clone(), commit), at)
             .await
@@ -2717,7 +2733,13 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
-    let realm_id = RealmId::new(fixture.events[0].realm_id.to_string()).unwrap();
+    let realm_id = RealmId::new(
+        fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let did = fixture.did.clone();
     let station_did = fixture.station_did.clone();
     let device_a = fixture.founding_device_id.clone();
@@ -2739,7 +2761,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
     let backups = PgKeyBackupStore { pool: pool.clone() };
     let transactions = PgSecurityTransactionStore { pool: pool.clone() };
     let tx =
-        |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+        |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
             event,
             commit,
@@ -3373,7 +3395,13 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
-    let realm_id = RealmId::new(fixture.events[0].realm_id.to_string()).unwrap();
+    let realm_id = RealmId::new(
+        fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let station_did = fixture.station_did.clone();
     let device_a = fixture.founding_device_id.clone();
     let author_a = PointerAuthor {
@@ -3394,7 +3422,7 @@ async fn security_rotation_worker_units_and_local_commit_are_atomic() {
     let backups = PgKeyBackupStore { pool: pool.clone() };
     let transactions = PgSecurityTransactionStore { pool: pool.clone() };
     let tx =
-        |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+        |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
             event,
             commit,
@@ -4256,7 +4284,7 @@ async fn commit_at_position(
     pool: &PgPool,
     realm_id: &RealmId,
     position: i64,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     #[derive(diesel::QueryableByName)]
     struct CommitRow {
         #[diesel(sql_type = Jsonb)]
@@ -4264,7 +4292,7 @@ async fn commit_at_position(
     }
     let mut conn = pool.get().await.unwrap();
     let row = diesel::sql_query(
-        "SELECT commit_json FROM realm_commits WHERE realm_id=$1 AND stream_position=$2",
+        "SELECT commit_json FROM stream_commits WHERE realm_id=$1 AND stream_position=$2",
     )
     .bind::<Text, _>(realm_id.as_str())
     .bind::<BigInt, _>(position)
@@ -4294,7 +4322,7 @@ async fn policy_footprint(
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS events, \
-                (SELECT COUNT(*) FROM realm_commits WHERE realm_id=$1) AS commits, \
+                (SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1) AS commits, \
                 (SELECT COUNT(*) FROM recovery_policies WHERE principal_id=$2 AND station_id=$3) \
                   AS policies, \
                 (SELECT COUNT(*) FROM policy_current_states WHERE realm_id=$1) \
@@ -4371,7 +4399,13 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
-    let realm_id = RealmId::new(fixture.events[0].realm_id.to_string()).unwrap();
+    let realm_id = RealmId::new(
+        fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let did = fixture.did.clone();
     let station_did = fixture.station_did.clone();
     let device_a = fixture.founding_device_id.clone();
@@ -4383,7 +4417,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
     store.admit_pcr_genesis_unit(&genesis, at).await.unwrap();
     let authority = genesis.transactions[1].expected_authority.clone();
     let tx =
-        |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+        |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
             event,
             commit,
@@ -4405,7 +4439,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
         .unwrap();
     let method_d = DidUrl::new(format!("{did}#{device_d}")).unwrap();
     let policies = coland_storage_postgres::PgRecoveryPolicyStore { pool: pool.clone() };
-    let publish = async |event: &arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let publish = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         policies
             .commit_publication(RecoveryPolicyPublicationWrite {
                 approval: None,
@@ -4415,7 +4449,7 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
             .await
     };
     let before = policy_footprint(&pool, &realm_id, &account).await;
-    let refusal = async |event: &arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let refusal = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         let error = publish(event, commit).await.unwrap_err();
         assert_eq!(
             policy_footprint(&pool, &realm_id, &account).await,
@@ -4681,11 +4715,11 @@ async fn profile_footprint(pool: &PgPool, realms: &[&RealmId]) -> ProfileFootpri
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=ANY($1)) AS events, \
-                (SELECT COUNT(*) FROM realm_commits WHERE realm_id=ANY($1)) AS commits, \
+                (SELECT COUNT(*) FROM stream_commits WHERE realm_id=ANY($1)) AS commits, \
                 (SELECT COUNT(*) FROM actor_profile_current_states WHERE realm_id=ANY($1)) \
                   AS profiles, \
                 (SELECT COUNT(*) FROM actor_profile_result_versions v \
-                   JOIN realm_commits c ON c.commit_id=v.commit_id \
+                   JOIN stream_commits c ON c.commit_id=v.commit_id \
                   WHERE c.realm_id=ANY($1)) AS versions, \
                 (SELECT COUNT(*) FROM identity_accountability_current_states \
                   WHERE realm_id=ANY($1)) AS endorsements",
@@ -4788,7 +4822,13 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
     let (pool, station) = contract_store().await;
     let fixture = fixture(&station);
     let account = fixture.account.clone();
-    let realm_id = RealmId::new(fixture.events[0].realm_id.to_string()).unwrap();
+    let realm_id = RealmId::new(
+        fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let station_did = fixture.station_did.clone();
     let method = fixture.device_verification_method.clone();
     let seed = fixture.founding_device_signing_seed;
@@ -4799,7 +4839,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
     let authority = genesis.transactions[1].expected_authority.clone();
     let head = genesis.transactions[1].commit.clone();
     let tx =
-        |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+        |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
             expected_authority: authority.clone(),
             event,
             commit,
@@ -4810,7 +4850,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
             recipient_queue_capacity: 0,
         };
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
-    let admit = async |event: &arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let admit = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         profiles
             .admit_profile(ActorProfileAdmissionWrite {
                 commit: tx(event.clone(), commit),
@@ -5013,21 +5053,33 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
     };
     let issuer_fixture = fixture(&station);
     let issuer = issuer_fixture.account.clone();
-    let issuer_realm = RealmId::new(issuer_fixture.events[0].realm_id.to_string()).unwrap();
+    let issuer_realm = RealmId::new(
+        issuer_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let issuer_method = issuer_fixture.device_verification_method.clone();
     let issuer_seed = issuer_fixture.founding_device_signing_seed;
     let station_did = issuer_fixture.station_did.clone();
     let issuer_genesis = admit_genesis(issuer_fixture).await;
     let subject_fixture = fixture(&station);
     let subject = subject_fixture.account.clone();
-    let subject_realm = RealmId::new(subject_fixture.events[0].realm_id.to_string()).unwrap();
+    let subject_realm = RealmId::new(
+        subject_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let subject_method = subject_fixture.device_verification_method.clone();
     let subject_seed = subject_fixture.founding_device_signing_seed;
     let subject_genesis = admit_genesis(subject_fixture).await;
 
     let tx = |authority: &coland_storage::CurrentRealmAuthority,
               event: arkret_wire::Event,
-              commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+              commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
         expected_authority: authority.clone(),
         event,
         commit,
@@ -5042,7 +5094,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
     let issuer_head = issuer_genesis.transactions[1].commit.clone();
     let subject_head = subject_genesis.transactions[1].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
-    let admit_profile = async |event: &arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let admit_profile = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         profiles
             .admit_profile(ActorProfileAdmissionWrite {
                 commit: tx(&subject_authority, event.clone(), commit.clone()),
@@ -5050,7 +5102,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
             })
             .await
     };
-    let admit_grant = async |event: &arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let admit_grant = async |event: &arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         profiles
             .admit_accountability_grant(AccountabilityGrantAdmissionWrite {
                 commit: tx(&issuer_authority, event.clone(), commit.clone()),
@@ -5273,7 +5325,7 @@ async fn provision_footprint(pool: &PgPool, realms: &[&RealmId]) -> ProvisionFoo
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=ANY($1)) AS events, \
-                (SELECT COUNT(*) FROM realm_commits WHERE realm_id=ANY($1)) AS commits, \
+                (SELECT COUNT(*) FROM stream_commits WHERE realm_id=ANY($1)) AS commits, \
                 (SELECT COUNT(*) FROM agent_provisioning_current_states \
                   WHERE realm_id=ANY($1)) AS provisionings, \
                 (SELECT COUNT(*) FROM identity_accountability_current_states \
@@ -5354,21 +5406,33 @@ async fn agent_provision_commits_four_families_or_none() {
     };
     let controller_fixture = fixture(&station);
     let controller = controller_fixture.account.clone();
-    let controller_realm = RealmId::new(controller_fixture.events[0].realm_id.to_string()).unwrap();
+    let controller_realm = RealmId::new(
+        controller_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let method = controller_fixture.device_verification_method.clone();
     let seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
     let controller_genesis = admit_genesis(controller_fixture).await;
     let other_fixture = fixture(&station);
     let other = other_fixture.account.clone();
-    let other_realm = RealmId::new(other_fixture.events[0].realm_id.to_string()).unwrap();
+    let other_realm = RealmId::new(
+        other_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let other_method = other_fixture.device_verification_method.clone();
     let other_seed = other_fixture.founding_device_signing_seed;
     let other_genesis = admit_genesis(other_fixture).await;
 
     let tx = |authority: &coland_storage::CurrentRealmAuthority,
               event: arkret_wire::Event,
-              commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+              commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
         expected_authority: authority.clone(),
         event,
         commit,
@@ -5387,7 +5451,7 @@ async fn agent_provision_commits_four_families_or_none() {
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let admit = async |authority: &coland_storage::CurrentRealmAuthority,
                        event: &arkret_wire::Event,
-                       commit: arkret_wire::RealmCommit| {
+                       commit: arkret_wire::StreamCommit| {
         profiles
             .admit_agent_provision(AgentProvisionAdmissionWrite {
                 commit: tx(authority, event.clone(), commit.clone()),
@@ -5588,7 +5652,13 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
     };
     let controller_fixture = fixture(&station);
     let controller = controller_fixture.account.clone();
-    let controller_realm = RealmId::new(controller_fixture.events[0].realm_id.to_string()).unwrap();
+    let controller_realm = RealmId::new(
+        controller_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let controller_method = controller_fixture.device_verification_method.clone();
     let controller_seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
@@ -5597,14 +5667,20 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
     // profile principal, which the provision names as its agent_id.
     let agent_fixture = fixture(&station);
     let agent = agent_fixture.account.clone();
-    let agent_realm = RealmId::new(agent_fixture.events[0].realm_id.to_string()).unwrap();
+    let agent_realm = RealmId::new(
+        agent_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let agent_method = agent_fixture.device_verification_method.clone();
     let agent_seed = agent_fixture.founding_device_signing_seed;
     let agent_genesis = admit_genesis(agent_fixture).await;
 
     let tx = |authority: &coland_storage::CurrentRealmAuthority,
               event: arkret_wire::Event,
-              commit: arkret_wire::RealmCommit| AuthorityCommitTransaction {
+              commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
         expected_authority: authority.clone(),
         event,
         commit,
@@ -5786,31 +5862,30 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
 
 /// The position-zero Commit this Station signs for a new Realm's genesis.
 fn station_genesis_commit(
-    template: &arkret_wire::RealmCommit,
+    template: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
     committed_at: chrono::DateTime<chrono::Utc>,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     let realm_id = RealmId::from_event_id(&event.event_id);
     let mut commit = template.clone();
-    commit.realm_id = realm_id.clone();
-    commit.stream_ref = arkret_wire::CommitStreamRef::Realm { realm_id };
+    commit.stream_ref = arkret_wire::StreamRef::Realm { realm_id };
     commit.stream_position = 0;
     commit.previous_commit_ref = None;
     commit.event_ref = event.event_id.clone();
     commit.governance_generation = 0;
     commit.authority_ref =
-        arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
+        arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     commit.committed_at = committed_at;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{station_did}#authority")).unwrap(),
         commit.committed_at,
         &SigningKey::from_bytes(&[83; 32]),
@@ -5842,7 +5917,7 @@ async fn agent_pcr_footprint(pool: &PgPool, realm: &RealmId) -> AgentPcrFootprin
     diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM realm_authorities WHERE realm_id=$1) AS authorities, \
                 (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS events, \
-                (SELECT COUNT(*) FROM realm_commits WHERE realm_id=$1) AS commits, \
+                (SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1) AS commits, \
                 (SELECT COUNT(*) FROM realm_bootstrap_current_states WHERE realm_id=$1) \
                   AS singletons, \
                 (SELECT COUNT(*) FROM realm_authority_root_current_states WHERE realm_id=$1) \
@@ -5890,7 +5965,13 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         &controller_fixture.events[1].event_id,
     );
     let controller = controller_fixture.account.clone();
-    let controller_realm = RealmId::new(controller_fixture.events[0].realm_id.to_string()).unwrap();
+    let controller_realm = RealmId::new(
+        controller_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let method = controller_fixture.device_verification_method.clone();
     let seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
@@ -5953,7 +6034,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         realm_id: agent_pcr.clone(),
         generation: 0,
         service_id: station.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             genesis.event_id.clone(),
         ),
         last_handoff_ref: None,
@@ -5963,7 +6044,7 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         let transaction = AuthorityCommitTransaction {
             expected_authority: coland_storage::CurrentRealmAuthority {
                 realm_id: RealmId::from_event_id(&event.event_id),
-                authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     event.event_id.clone(),
                 ),
                 ..authority.clone()
@@ -6061,7 +6142,10 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
         panic!("the declared Agent PCR genesis commits");
     };
     assert_eq!(commit.stream_position, 0);
-    assert_eq!(commit.realm_id, agent_pcr);
+    assert_eq!(
+        commit.require_realm_id().expect("Realm commit").clone(),
+        agent_pcr
+    );
     assert_eq!(
         agent_pcr_footprint(&pool, &agent_pcr).await,
         AgentPcrFootprint {
@@ -6198,7 +6282,13 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         &controller_fixture.events[1].event_id,
     );
     let controller = controller_fixture.account.clone();
-    let controller_realm = RealmId::new(controller_fixture.events[0].realm_id.to_string()).unwrap();
+    let controller_realm = RealmId::new(
+        controller_fixture.events[0]
+            .require_realm_id()
+            .expect("Realm event")
+            .to_string(),
+    )
+    .unwrap();
     let method = controller_fixture.device_verification_method.clone();
     let seed = controller_fixture.founding_device_signing_seed;
     let station_did = controller_fixture.station_did.clone();
@@ -6222,9 +6312,9 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     admit_genesis(stranger_fixture).await;
     let head = controller_genesis.transactions[1].commit.clone();
     let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
-    let tx = |event: arkret_wire::Event, commit: arkret_wire::RealmCommit| {
+    let tx = |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| {
         let authority = coland_storage::CurrentRealmAuthority {
-            realm_id: commit.realm_id.clone(),
+            realm_id: commit.require_realm_id().expect("Realm fixture").clone(),
             generation: 0,
             service_id: station.clone(),
             authority_ref: commit.authority_ref.clone(),
@@ -6325,7 +6415,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     .unwrap();
 
     let historical_store = coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() };
-    let producer_selector = |event: &arkret_wire::Event, commit: &arkret_wire::RealmCommit| {
+    let producer_selector = |event: &arkret_wire::Event, commit: &arkret_wire::StreamCommit| {
         arkret_models_identity::SignerKeyQuerySelector::HistoricalEvent {
             sender: arkret_models_identity::HistoricalSignerKeyQuerySender::AccountDevice {
                 actor: event.actual_signer().clone(),
@@ -6344,7 +6434,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         let selector = producer_selector(original, accepted);
         let frozen = coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
             &historical_store,
-            &original.realm_id,
+            &original.require_realm_id().expect("Realm event"),
             &selector,
             &controller,
         )
@@ -6357,7 +6447,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
                 .unwrap()
                 .authorization_ref
                 .stream_ref
-                .realm_id(),
+                .require_realm_id()
+                .unwrap(),
             &controller_realm
         );
         let mut foreign = controller.clone();
@@ -6366,7 +6457,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         assert!(
             coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
                 &historical_store,
-                &original.realm_id,
+                &original.require_realm_id().expect("Realm event"),
                 &selector,
                 &foreign
             )
@@ -6389,7 +6480,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         assert!(
             coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
                 &historical_store,
-                &original.realm_id,
+                &original.require_realm_id().expect("Realm event"),
                 &wrong,
                 &controller
             )
@@ -6424,7 +6515,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         assert!(
             coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
                 &historical_store,
-                &genesis.realm_id,
+                &genesis.require_realm_id().expect("Realm event"),
                 &producer_selector(&genesis, &genesis_commit),
                 &controller
             )
@@ -6439,7 +6530,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         assert!(
             coland_storage::AuthorityCommitStore::historical_self_pcr_producer_signer_key(
                 &historical_store,
-                &genesis.realm_id,
+                &genesis.require_realm_id().expect("Realm event"),
                 &producer_selector(&genesis, &genesis_commit),
                 &controller
             )
@@ -6480,7 +6571,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             Some(arkret_wire::AuthorizationRef::new(delegation.clone()).unwrap());
         device_history_fixture::sign_event(event, signer_method.clone(), signing_seed)
     };
-    let admit = async |event: &arkret_wire::Event, previous: &arkret_wire::RealmCommit| {
+    let admit = async |event: &arkret_wire::Event, previous: &arkret_wire::StreamCommit| {
         let transaction = tx(
             event.clone(),
             station_successor(previous, event, &station_did, 1),
@@ -6757,12 +6848,12 @@ async fn genesis_resolution_uses_event_time_when_station_acceptance_is_later() {
         let identity =
             arkret_canonical::canonical::unsigned_value(&tx.commit, &["commit_id", "signature"])
                 .unwrap();
-        tx.commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        tx.commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             arkret_canonical::canonical_json_bytes(&identity).unwrap(),
         ));
         tx.commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::canonical::unsigned_value(&tx.commit, &["signature"]).unwrap(),
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             tx.commit.signature.verification_method.clone(),
             tx.commit.committed_at,
             &SigningKey::from_bytes(&device_history_fixture::STATION_AUTHORITY_SEED),

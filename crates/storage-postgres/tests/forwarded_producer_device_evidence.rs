@@ -33,7 +33,7 @@ async fn commit_count(pool: &PgPool, commit_id: &str) -> i64 {
         count: i64,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT count(*) AS count FROM realm_commits WHERE commit_id=$1")
+    diesel::sql_query("SELECT count(*) AS count FROM stream_commits WHERE commit_id=$1")
         .bind::<Text, _>(commit_id)
         .get_result::<Count>(&mut conn)
         .await
@@ -59,7 +59,7 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
         &origin,
         previous,
         arkret_wire::EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,"membership":"join"}),
+        serde_json::json!({"realm_id":previous.event.require_realm_id().expect("Realm fixture"),"member_id":actor,"membership":"join"}),
         previous.commit.committed_at + chrono::TimeDelta::seconds(1),
     );
     let mut request =

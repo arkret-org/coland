@@ -23,7 +23,7 @@ struct Counts {
 }
 async fn counts(pool: &coland_storage_postgres::PgPool, realm: &str) -> Counts {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events WHERE realm_id=$1) AS events,(SELECT count(*) FROM realm_commits WHERE realm_id=$1) AS commits,(SELECT count(*) FROM mimi_room_binding_current_states WHERE realm_id=$1) AS bindings,(SELECT count(*) FROM federation_outbox) AS outbox")
+    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events WHERE realm_id=$1) AS events,(SELECT count(*) FROM stream_commits WHERE realm_id=$1) AS commits,(SELECT count(*) FROM mimi_room_binding_current_states WHERE realm_id=$1) AS bindings,(SELECT count(*) FROM federation_outbox) AS outbox")
         .bind::<Text,_>(realm).get_result(&mut conn).await.unwrap()
 }
 async fn next(
@@ -144,7 +144,7 @@ async fn completed_and_rolled_back_use_exact_lineage_and_topology_at_cut() {
             record.current.source_stream_ref,
             accepted.authority_commit.commit.stream_ref
         );
-        assert_eq!(record.current.source_stream_ref.realm_id(), &realm);
+        assert_eq!(record.current.source_stream_ref.realm_id(), Some(&realm));
         assert_eq!(record.current.selector.mimi_room_uri, uri);
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("UPDATE mimi_room_binding_current_states SET current_stream_position=current_stream_position+1 WHERE mimi_room_uri=$1")

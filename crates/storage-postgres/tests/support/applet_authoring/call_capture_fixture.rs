@@ -71,7 +71,8 @@ async fn deactivate_actor_checkpoint(factory: &AppletAuthoringFactory) {
                 account_id: account.clone(),
                 principal_control_realm_id: factory.fixture.pcr.unit.transactions[0]
                     .event
-                    .realm_id
+                    .require_realm_id()
+                    .expect("Realm fixture")
                     .clone(),
                 binding_version: 1,
                 status_sequence: previous
@@ -226,7 +227,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     start.kind = EventKind::CallRecordingStart;
     start.created_at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     start.payload = serde_json::from_value(json!({"call_id":call,"recording_id":"segment-1",
-        "recording_agent_id":package.service_id,"capture_kind":"recording","mode":"audio","visible_notice":true,"capture_metadata":{"key_ref":recording_key_ref,"retention":retention}})).unwrap();
+        "capture_producer":{"kind":"media_service","service_id":package.service_id},"capture_kind":"recording","mode":"audio","visible_notice":true,"capture_metadata":{"key_ref":recording_key_ref,"retention":retention}})).unwrap();
     start.authorization_ref =
         Some(arkret_wire::AuthorizationRef::new(initiator.to_string()).unwrap());
     start = factory.fixture.sign_admin(start);
@@ -330,7 +331,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
                 storage_key,
                 media_type: "application/octet-stream".into(),
                 filename: None,
-                realm_id: Some(factory.fixture.realm.to_string()),
+                scope_ref: Some(arkret_wire::ScopeRef::realm(factory.fixture.realm.clone())),
                 encryption: Some(BlobStorageEncryption {
                     scheme: BlobStorageEncryptionScheme::StreamV1,
                 }),
@@ -359,13 +360,13 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         .expect("the actual BlobRecord must be durable before ready admission");
     assert_eq!(stored_blob.sha256, digest);
     assert_eq!(stored_blob.size_bytes, ciphertext.len() as i64);
-    let artifact = json!({"schema":"ak.schema.call_recording_artifact.v1","realm_id":factory.fixture.realm,"call_id":call,
+    let artifact = json!({"schema":"ak.schema.call_recording_artifact.v1","scope_ref":{"kind":"realm","realm_id":factory.fixture.realm},"call_id":call,
         "recording_id":"segment-1","recording_start_event_id":start.event_id,"blob_ref":blob_ref,"size_bytes":ciphertext.len(),
         "duration_ms":10,"media_type":"audio/ogg","encryption":{"encryption_algorithm":"mls_exporter_aead_xchacha20poly1305_stream",
-            "exporter_label":"ak.rtc-recording-key/v1","context":{"realm_id":factory.fixture.realm,"call_id":call,"recording_id":"segment-1",
+            "exporter_label":"ak.rtc-recording-key/v1","context":{"scope_ref":{"kind":"realm","realm_id":factory.fixture.realm},"call_id":call,"recording_id":"segment-1",
                 "focus_id":"capture-focus","media_service_id":package.service_id,"recording_start_event_id":start.event_id},
             "key_ref":recording_key_ref,"nonce_prefix":arkret_canonical::base64url_encode([0x53;19]),"segment_bytes":1024},
-        "retention":retention,"produced_by":package.service_id,"recording_initiator_capability_ref":initiator,
+        "retention":retention,"produced_by":{"kind":"media_service","service_id":package.service_id},"recording_initiator_capability_ref":initiator,
         "created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now())});
     let service_grant_for = |action: &str| {
         let event: Event = serde_json::from_value(
@@ -388,7 +389,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     };
     let service_grant = service_grant_for("ak.call.record");
     let sign = |artifact: Value,
-                guard: &arkret_wire::RealmCommitId,
+                guard: &arkret_wire::StreamCommitId,
                 producer_grant: &arkret_wire::GrantId| {
         let mut event = start.clone();
         event.kind = EventKind::CallState;
@@ -439,7 +440,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         }
     }
     let before = source
-        .stream_head(&arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap())
+        .stream_head(&arkret_wire::StreamRef::from_scope(&scope, None).unwrap())
         .await
         .unwrap();
     let wrong_producer = sign(
@@ -466,7 +467,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
     );
     assert_eq!(
         source
-            .stream_head(&arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap())
+            .stream_head(&arkret_wire::StreamRef::from_scope(&scope, None).unwrap())
             .await
             .unwrap(),
         before
@@ -813,7 +814,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
             drop(conn);
             (
                 source
-                    .stream_head(&arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap())
+                    .stream_head(&arkret_wire::StreamRef::from_scope(&scope, None).unwrap())
                     .await
                     .unwrap(),
                 count,
@@ -861,7 +862,7 @@ async fn registered_call_capture_scenario(pool: PgPool, scenario: CaptureScenari
         );
         assert_eq!(
             source
-                .stream_head(&arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap())
+                .stream_head(&arkret_wire::StreamRef::from_scope(&scope, None).unwrap())
                 .await
                 .unwrap(),
             head

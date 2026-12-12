@@ -65,7 +65,11 @@ async fn removed_key_history_case() {
     ))
     .await;
     uow.commit_event(message.clone()).await.unwrap();
-    let realm = message.authority_commit.event.realm_id.clone();
+    let realm = message
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let target = arkret_wire::MessageId::from_event_id(&message.authority_commit.event.event_id);
     let start = discussion.committed_at();
     let mut previous = message.authority_commit;
@@ -123,7 +127,7 @@ async fn removed_key_history_case() {
         1
     );
     let mut conn = pool.get().await.unwrap();
-    let history = diesel::sql_query("SELECT COUNT(*) AS count FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.state='committed' AND e.kind IN ('ak.reaction.add','ak.reaction.remove') AND e.envelope#>>'{payload,target_ref}'=$2")
+    let history = diesel::sql_query("SELECT COUNT(*) AS count FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.state='committed' AND e.kind IN ('ak.reaction.add','ak.reaction.remove') AND e.envelope#>>'{payload,target_ref}'=$2")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(target.as_str())
         .get_result::<Count>(&mut conn).await.unwrap().count;
     assert_eq!(history, (HISTORICAL_KEYS * 2) as i64);

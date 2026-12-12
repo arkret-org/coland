@@ -8,17 +8,20 @@ pub(super) async fn history_custody(
     pool: &coland_storage_postgres::PgPool,
     principal: &super::pcr_genesis::PcrGenesisFixture,
 ) -> (
-    arkret_wire::RealmCommit,
+    arkret_wire::StreamCommit,
     coland_test_support::agent_origin::AgentHistoryCustody,
 ) {
     use coland_storage::{AuthorityCommitStore, RecoveryPolicyStore};
     use ed25519_dalek::Signer as _;
     let account = &principal.history.account;
-    let realm = &principal.unit.transactions[0].event.realm_id;
+    let realm = &principal.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let commits = coland_storage_postgres::PgAuthorityCommitStore { pool: pool.clone() };
     let policies = coland_storage_postgres::PgRecoveryPolicyStore { pool: pool.clone() };
     let mut head = commits
-        .held_stream_head_commit(&arkret_wire::CommitStreamRef::Realm {
+        .held_stream_head_commit(&arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         })
         .await
@@ -122,13 +125,13 @@ pub(super) async fn history_custody(
 }
 
 pub(super) fn station_successor(
-    previous: &arkret_wire::RealmCommit,
+    previous: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
     offset_seconds: i64,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     let mut commit = previous.clone();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{}:{}:successor", event.event_id, previous.commit_id).as_bytes(),
     ));
     commit.stream_position = previous.stream_position + 1;
@@ -138,13 +141,13 @@ pub(super) fn station_successor(
     commit.producer_signer_fact_digest = None;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{station_did}#authority")).unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -154,35 +157,34 @@ pub(super) fn station_successor(
 }
 
 pub(super) fn station_genesis_commit(
-    template: &arkret_wire::RealmCommit,
+    template: &arkret_wire::StreamCommit,
     event: &arkret_wire::Event,
     station_did: &arkret_wire::Did,
     committed_at: chrono::DateTime<chrono::Utc>,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     let realm_id = RealmId::from_event_id(&event.event_id);
     let mut commit = template.clone();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{}:genesis", event.event_id).as_bytes(),
     ));
-    commit.realm_id = realm_id.clone();
-    commit.stream_ref = arkret_wire::CommitStreamRef::Realm { realm_id };
+    commit.stream_ref = arkret_wire::StreamRef::Realm { realm_id };
     commit.stream_position = 0;
     commit.previous_commit_ref = None;
     commit.event_ref = event.event_id.clone();
     commit.governance_generation = 0;
     commit.authority_ref =
-        arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
+        arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     commit.committed_at = committed_at;
     commit.producer_signer_fact_digest = None;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{station_did}#authority")).unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -297,7 +299,7 @@ const AUTHORIZED_RUNTIME_SEED: [u8; 32] = [0x61; 32];
 pub(super) fn runtime_key_authorization(
     agent_did: &arkret_wire::Did,
     controller: &AccountId,
-    expected_control_commit_id: &arkret_wire::RealmCommitId,
+    expected_control_commit_id: &arkret_wire::StreamCommitId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> serde_json::Value {
     let mut payload = coland_test_support::agent_origin::agent_key_authorization(

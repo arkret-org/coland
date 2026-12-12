@@ -48,7 +48,12 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
     let mut principal = AgentPrincipalRecord::new(
         fixture.agent.principal_id.to_string(),
         fixture.controller.history.account.principal_id.to_string(),
-        fixture.genesis.event.realm_id.to_string(),
+        fixture
+            .genesis
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .to_string(),
         authority.clone(),
         AgentLifecycleState::Active,
         now,
@@ -65,7 +70,11 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
             fixture.genesis.event.payload["object"]["initial_resolution"].clone(),
         )
         .unwrap(),
-        principal_control_realm_id: fixture.genesis.event.realm_id.clone(),
+        principal_control_realm_id: fixture
+            .genesis
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
         controller_authorization_ref: authority,
         pairing_request_id: pairing,
         pairing_code: principal.pairing_code.clone(),
@@ -174,6 +183,11 @@ async fn accepted_agent_source_survives_controller_terminal_state_without_privat
     assert_eq!(retained.id, fixture.agent.principal_id.as_str());
     assert_eq!(
         retained.principal_control_realm_id,
-        fixture.genesis.event.realm_id.as_str()
+        fixture
+            .genesis
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .as_str()
     );
 }

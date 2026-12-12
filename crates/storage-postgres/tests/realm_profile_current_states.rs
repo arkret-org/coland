@@ -56,7 +56,7 @@ async fn current(pool: &coland_storage_postgres::PgPool, realm: &arkret_wire::Re
 
 async fn commits(pool: &coland_storage_postgres::PgPool, realm: &arkret_wire::RealmId) -> i64 {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT COUNT(*) AS count FROM realm_commits WHERE realm_id=$1")
+    diesel::sql_query("SELECT COUNT(*) AS count FROM stream_commits WHERE realm_id=$1")
         .bind::<Text, _>(realm.as_str())
         .get_result::<Count>(&mut conn)
         .await

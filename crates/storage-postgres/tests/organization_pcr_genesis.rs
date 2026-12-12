@@ -87,14 +87,17 @@ async fn organization_finite_quorum_and_original_delegation_accept_one_create_wi
             1
         );
         assert_eq!(before["canonical_events"].as_array().unwrap().len(), 1);
-        assert_eq!(before["realm_commits"].as_array().unwrap().len(), 1);
+        assert_eq!(before["stream_commits"].as_array().unwrap().len(), 1);
         let current = PgPrincipalResolutionStore { pool: pool.clone() }
             .by_account_id(event.actor_id.as_account_id().unwrap())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(current.genesis_event, *event);
-        assert_eq!(current.pcr_realm_id, event.realm_id);
+        assert_eq!(
+            current.pcr_realm_id,
+            event.require_realm_id().expect("Realm event")
+        );
     }
 }
 
@@ -145,18 +148,29 @@ async fn organization_native_unit_rolls_back_every_actual_row_write_and_requires
     .await;
     let event = &fixture.write.request.event_submission.event;
     let reader = PgPrincipalResolutionStore { pool: pool.clone() };
-    reader.for_realm(&event.realm_id).await.unwrap().unwrap();
+    reader
+        .for_realm(&event.require_realm_id().expect("Realm fixture"))
+        .await
+        .unwrap()
+        .unwrap();
     // This is destructive corruption after a real native admission, never a
     // fabricated accepted fixture. Bare Event/Commit and editable index rows
     // cannot replace the missing original authority/source closure.
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("DELETE FROM organization_pcr_genesis_sources WHERE realm_id=$1")
-        .bind::<diesel::sql_types::Text, _>(event.realm_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(
+            event.require_realm_id().expect("Realm fixture").as_str(),
+        )
         .execute(&mut *conn)
         .await
         .unwrap();
     drop(conn);
-    assert!(reader.for_realm(&event.realm_id).await.is_err());
+    assert!(
+        reader
+            .for_realm(&event.require_realm_id().expect("Realm event"))
+            .await
+            .is_err()
+    );
     assert!(
         store
             .admit_organization_pcr_genesis(fixture.write)
@@ -184,8 +198,16 @@ async fn concurrent_different_creates_cannot_replace_one_full_organization_accou
     fixture.resign(true);
     let second = fixture.write.clone();
     assert_ne!(
-        first.transaction.event.realm_id,
-        second.transaction.event.realm_id
+        first
+            .transaction
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
+        second
+            .transaction
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
     );
     assert_eq!(
         first.transaction.event.actor_id,
@@ -210,7 +232,7 @@ async fn concurrent_different_creates_cannot_replace_one_full_organization_accou
     for table in [
         "organization_pcr_genesis_sources",
         "canonical_events",
-        "realm_commits",
+        "stream_commits",
         "principal_resolutions",
         "principal_resolution_current_states",
     ] {
@@ -499,7 +521,7 @@ async fn organization_commit_rejects_missing_or_other_source_even_with_a_real_go
         arkret_signatures::detached_object::verify_detached_object_signature(
             &write.transaction.commit.signature,
             &arkret_canonical::unsigned_value(&write.transaction.commit, &["signature"]).unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: ed25519_dalek::SigningKey::from_bytes(&fixture.governor.did_key_seed)
                     .verifying_key()
@@ -570,7 +592,10 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
             HistoricalProducerSignerFact::OrganizationGenesis(projected.clone())
         );
         // The handoff inventory uses this same source reader for each original.
-        let originals = app.handoff_originals(&event.realm_id, 0).await.unwrap();
+        let originals = app
+            .handoff_originals(&event.require_realm_id().expect("Realm fixture"), 0)
+            .await
+            .unwrap();
         assert_eq!(originals.len(), 1);
         assert_eq!(originals[0].event, *event);
         assert_eq!(originals[0].commit, commit);
@@ -593,7 +618,7 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
         .unwrap();
         let nonce = Base64UrlString::new(arkret_canonical::base64url_encode([73u8; 32])).unwrap();
         let request = RealmAuthorityBundleRequestBody {
-            realm_id: event.realm_id.clone(),
+            realm_id: event.require_realm_id().expect("Realm fixture"),
             nonce: nonce.clone(),
         };
         let key = ed25519_dalek::SigningKey::from_bytes(&fixture.governor.did_key_seed);
@@ -647,7 +672,9 @@ async fn public_bundle_and_cold_reader_project_the_one_atomic_native_source_with
         // covered by a cache row, a bare Commit or a hand-authored accepted row.
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query("DELETE FROM organization_pcr_genesis_sources WHERE realm_id=$1")
-            .bind::<diesel::sql_types::Text, _>(event.realm_id.as_str())
+            .bind::<diesel::sql_types::Text, _>(
+                event.require_realm_id().expect("Realm fixture").as_str(),
+            )
             .execute(&mut *conn)
             .await
             .unwrap();

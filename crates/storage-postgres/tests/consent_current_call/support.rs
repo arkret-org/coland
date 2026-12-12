@@ -1,5 +1,5 @@
 use arkret_models_collaboration::call_invitation::*;
-use arkret_wire::{ActorId, Did, DidUrl, EventKind, RealmCommit};
+use arkret_wire::{ActorId, Did, DidUrl, EventKind, StreamCommit};
 use coland_storage::ConsentAdmissionWrite;
 use coland_storage_postgres::{PgPersistenceStore, PgPool};
 use diesel::sql_types::Text;
@@ -23,7 +23,7 @@ pub async fn fixture(pool: &PgPool) -> pcr_genesis::PcrGenesisFixture {
 
 pub fn write(
     f: &pcr_genesis::PcrGenesisFixture,
-    previous: &RealmCommit,
+    previous: &StreamCommit,
     kind: EventKind,
     payload: serde_json::Value,
 ) -> ConsentAdmissionWrite<'static> {
@@ -31,7 +31,11 @@ pub fn write(
     let mut event = arkret_wire::test_support::raw_event_at(
         kind.as_str(),
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.realm_id.clone(),
+            realm_id: previous
+                .require_realm_id()
+                .expect("Realm commit")
+                .clone()
+                .clone(),
         },
         f.history.account.principal_id.clone(),
         f.history.account.station_id.clone(),
@@ -67,8 +71,7 @@ pub fn call_request(
 ) -> CallInvitationAdmissionRequestBody {
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut envelope:arkret_wire::SignalEnvelope=serde_json::from_value(serde_json::json!({
-        "realm_id":f.unit.transactions[0].event.realm_id,
-        "scope_ref":arkret_wire::ScopeRef::Realm{realm_id:f.unit.transactions[0].event.realm_id.clone()},
+        "scope_ref":arkret_wire::ScopeRef::Realm{realm_id:f.unit.transactions[0].event.require_realm_id().expect("Realm fixture").clone()},
         "sender_actor_id":peer,"sender_device_id":f.history.founding_device_id,
         "authority_commit_id":f.unit.transactions[1].commit.commit_id,
         "signal_class":"setup","sent_at":arkret_canonical::format_timestamp_canonical(at),"expires_at":arkret_canonical::format_timestamp_canonical(at+chrono::Duration::seconds(120)),
@@ -85,6 +88,8 @@ pub fn call_request(
     envelope.validate_structural().unwrap();
     let mut invitation = CallInvitationEnvelope {
         inviter_actor_id: peer,
+        inviter_admission_generation: None,
+        holder_admission_generation: None,
         holder_account_id: f.history.account.clone(),
         scope_ref: envelope.scope_ref.clone(),
         call_id: "ak:call:ARzVic5s2NUShp82C8GPo-shbkm7isUWyvILLThc3aNL"
@@ -109,7 +114,9 @@ pub fn call_request(
         envelope,
         admission_phase: CallInvitationAdmissionPhase::ProductDelivery,
         audience_actor_id: ActorId::service(f.history.account.station_id.clone()),
-        subject_device_id: f.history.founding_device_id.clone(),
+        subject_endpoint: arkret_wire::EndpointId::Device {
+            device_id: f.history.founding_device_id.clone(),
+        },
         nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
         focus_id: None,
         desired_media: None,
@@ -132,6 +139,9 @@ pub async fn call_permitted_at_native_cut(
     request: &CallInvitationAdmissionRequestBody,
     service: &arkret_wire::DidCoreId,
 ) -> coland_storage::PersistenceResult<Option<bool>> {
+    let arkret_wire::EndpointId::Device { device_id } = &request.subject_endpoint else {
+        return Ok(Some(false));
+    };
     let scope = request.invitation.media.consent_scope();
     let peer = arkret_models_collaboration::events_payloads::consent::ConsentPeer::Actor {
         actor_id: request.invitation.inviter_actor_id.clone(),
@@ -140,7 +150,7 @@ pub async fn call_permitted_at_native_cut(
         .read_cut(
             &request.invitation.holder_account_id,
             &peer,
-            Some(&request.subject_device_id),
+            Some(device_id),
         )
         .await?;
     Ok((cut.service_id == *service).then(|| {

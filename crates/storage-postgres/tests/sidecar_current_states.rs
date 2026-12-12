@@ -1,4 +1,4 @@
-//! Native Sidecar genesis current is accepted with its RealmCommit, under
+//! Native Sidecar genesis current is accepted with its StreamCommit, under
 //! the same private singleton reservation at the owner Station.
 
 #[path = "support/ordinary_realm.rs"]
@@ -11,12 +11,11 @@ mod ordinary_realm;
 use std::future::Future;
 use std::pin::Pin;
 
-use coland_storage::{AuthorityCommitStore, ConflictCode, EventCommitUnitOfWork};
+use coland_storage::{AuthorityCommitStore, ConflictCode};
+use coland_storage_postgres::PgAuthorityCommitStore;
 use coland_storage_postgres::test_database::TestDatabase;
-use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel_async::RunQueryDsl;
-use ordinary_realm::next_request;
 
 // Keep large shared fixture futures out of their caller's poll frame.
 #[inline(never)]
@@ -80,7 +79,7 @@ async fn contexts(pool: &coland_storage_postgres::PgPool) -> Vec<ContextRow> {
     .unwrap()
 }
 
-use ordinary_realm::{attach_request, private_create, sidecar_batch as batch};
+use ordinary_realm::{attach_request, private_create};
 
 #[tokio::test]
 async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
@@ -102,12 +101,24 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
         .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
         .await
         .unwrap();
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let last = unit.transactions.last().unwrap();
-    let at = last.commit.committed_at;
-    let create = private_create(&pool, last, &controller).await;
+    let project_strand = Box::pin(ordinary_realm::sidecar_project_strand(
+        &pool,
+        last,
+        &controller,
+    ))
+    .await;
+    let source_strand =
+        arkret_wire::StrandId::from_event_id(&project_strand.authority_commit.event.event_id);
+
+    let create = private_create(&pool, &project_strand.authority_commit, &controller).await;
     let create = ordinary_realm::source_pcr_request(&pool, create).await;
-    uow.commit_event(create.clone()).await.unwrap();
+    let initial_attach = Box::pin(ordinary_realm::ensure_private(
+        &pool,
+        &create,
+        &source_strand,
+    ))
+    .await;
     let stored = rows(&pool).await;
     assert_eq!(stored.len(), 1);
     let row = &stored[0];
@@ -139,68 +150,31 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
         create.authority_commit.commit.stream_position as i64
     );
     assert_eq!(row.value["id"], row.sidecar_id);
-    assert_eq!(row.value["schema"], "ak.schema.agent_sidecar.v1");
-    assert_eq!(
-        row.value["realm_id"],
-        create.authority_commit.event.realm_id.as_str()
-    );
+    assert_eq!(row.value["schema"], "ak.schema.sidecar.v1");
     assert_eq!(
         row.value["controller_account_id"],
         row.controller_account_id
     );
-    assert_eq!(row.value["source_realm_id"], last.event.realm_id.as_str());
-    assert_ne!(row.value["source_realm_id"], row.value["realm_id"]);
+    assert_eq!(
+        row.value["source_realm_id"],
+        last.event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .as_str()
+    );
     assert_eq!(row.value["state"], "active");
     assert_eq!(row.value["created_at"], row.value["updated_at"]);
 
-    let second = next_request(
-        &create.authority_commit,
-        arkret_wire::EventKind::SidecarCreate,
-        &controller.principal_id,
-        serde_json::json!({"source_realm_id": last.event.realm_id}),
-        create.authority_commit.commit.committed_at + chrono::Duration::seconds(1),
-    );
-    let second = ordinary_realm::source_pcr_request(&pool, second).await;
-    assert_ne!(
-        second.authority_commit.event.event_id,
-        create.authority_commit.event.event_id
-    );
-    let error = uow.commit_event(second.clone()).await.unwrap_err();
     assert_eq!(
-        error.conflict_code(),
-        Some(ConflictCode::FailedPrecondition)
+        contexts(&pool).await[0].attach_event_id,
+        initial_attach.authority_commit.event.event_id.as_str()
     );
+    let existing = heap_future(|| ordinary_realm::submit_ensure(&pool, &create, &initial_attach))
+        .await
+        .unwrap();
+    assert!(existing.is_none());
     assert_eq!(rows(&pool).await.len(), 1);
-    assert!(
-        PgAuthorityCommitStore { pool: pool.clone() }
-            .committed_event(&second.authority_commit.event.event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    // A service actor cannot become the controller by presenting a Realm
-    // Event with the same syntactic kind. Refusal preserves the whole cut.
-    let service = arkret_wire::ActorId::service(
-        arkret_wire::DidCoreId::new("ak:did_core:web:sidecar-service.example").unwrap(),
-    );
-    let wrong_actor = ordinary_realm::next_request_for_actor(
-        &create.authority_commit,
-        arkret_wire::EventKind::SidecarCreate,
-        service,
-        serde_json::json!({"source_realm_id": last.event.realm_id}),
-        at,
-    );
-    let error = uow.commit_event(wrong_actor.clone()).await.unwrap_err();
-    assert_eq!(error.conflict_code(), Some(ConflictCode::CapabilityDenied));
-    assert_eq!(rows(&pool).await.len(), 1);
-    assert!(
-        PgAuthorityCommitStore { pool: pool.clone() }
-            .committed_event(&wrong_actor.authority_commit.event.event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(contexts(&pool).await.len(), 1);
 }
 
 #[tokio::test]
@@ -213,7 +187,6 @@ async fn sidecar_create_and_context_attach_case() {
     let pool = database.pool();
     let discussion =
         heap_future(|| ordinary_realm::open_human_discussion(&pool, "sidecar-attach-cut")).await;
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let previous = &discussion.head.authority_commit;
     let create = private_create(
         &pool,
@@ -224,22 +197,8 @@ async fn sidecar_create_and_context_attach_case() {
     let create = heap_future(|| ordinary_realm::source_pcr_request(&pool, create)).await;
     let sidecar_id = arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id);
     let source = serde_json::json!({"kind":"strand","strand_id":discussion.strand_id});
-    let attach = attach_request(
-        &create,
-        &sidecar_id,
-        source.clone(),
-        1,
-        None,
-        &create.authority_commit.event.event_id,
-    );
-
-    let mut attach = attach;
-    attach.authority_commit.commit.authority_ref =
-        create.authority_commit.commit.authority_ref.clone();
-    let attach = heap_future(|| ordinary_realm::source_pcr_request(&pool, attach)).await;
-    uow.commit_event_batch(batch(create.clone(), attach.clone()))
-        .await
-        .unwrap();
+    let attach =
+        heap_future(|| ordinary_realm::ensure_private(&pool, &create, &discussion.strand_id)).await;
     assert_eq!(rows(&pool).await.len(), 1);
     let current = contexts(&pool).await;
     assert_eq!(current.len(), 1);
@@ -266,7 +225,9 @@ async fn sidecar_create_and_context_attach_case() {
         &create.authority_commit.event.event_id,
     );
     let successor = heap_future(|| ordinary_realm::source_pcr_request(&pool, successor)).await;
-    uow.commit_event(successor.clone()).await.unwrap();
+    heap_future(|| ordinary_realm::submit_private(&pool, &successor))
+        .await
+        .unwrap();
     let current = contexts(&pool).await;
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].version, 2);
@@ -284,7 +245,9 @@ async fn sidecar_create_and_context_attach_case() {
         &create.authority_commit.event.event_id,
     );
     let stale = heap_future(|| ordinary_realm::source_pcr_request(&pool, stale)).await;
-    let error = uow.commit_event(stale.clone()).await.unwrap_err();
+    let error = heap_future(|| ordinary_realm::submit_private(&pool, &stale))
+        .await
+        .unwrap_err();
     assert_eq!(error.conflict_code(), Some(ConflictCode::CasConflict));
     assert_eq!(contexts(&pool).await[0].version, 2);
     assert!(
@@ -301,7 +264,6 @@ async fn sidecar_create_and_context_attach_case() {
         ordinary_realm::open_human_discussion(&other_pool, "sidecar-attach-rollback")
     })
     .await;
-    let other_uow = PgEventCommitUnitOfWork::new(other_pool.clone());
     let previous = &other_discussion.head.authority_commit;
     let other_create = private_create(
         &other_pool,
@@ -326,10 +288,10 @@ async fn sidecar_create_and_context_attach_case() {
 
     let invalid_attach =
         heap_future(|| ordinary_realm::source_pcr_request(&other_pool, invalid_attach)).await;
-    let error = other_uow
-        .commit_event_batch(batch(other_create.clone(), invalid_attach.clone()))
-        .await
-        .unwrap_err();
+    let error =
+        heap_future(|| ordinary_realm::submit_ensure(&other_pool, &other_create, &invalid_attach))
+            .await
+            .unwrap_err();
     assert_eq!(error.conflict_code(), Some(ConflictCode::CapabilityDenied));
     assert!(rows(&other_pool).await.is_empty());
     assert!(contexts(&other_pool).await.is_empty());

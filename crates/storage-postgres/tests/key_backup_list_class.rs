@@ -12,8 +12,7 @@ use std::sync::OnceLock;
 
 use arkret_models_crypto::{BackupActiveSeriesPointer, BackupActiveSeriesState};
 use arkret_wire::{
-    AccountId, ActorId, CommitStreamRef, DidCoreId, Event, EventKind, RealmCommit, RealmId,
-    ScopeRef,
+    AccountId, ActorId, DidCoreId, Event, EventKind, RealmId, ScopeRef, StreamCommit, StreamRef,
 };
 use coland_storage::{KeyBackupListQuery, KeyBackupStore};
 use coland_storage_postgres::{Db, PgKeyBackupStore, PgPool};
@@ -46,27 +45,27 @@ fn random_digest() -> [u8; 32] {
     sha2::Sha256::digest(uuid::Uuid::now_v7().as_bytes()).into()
 }
 
-fn commit(event: &Event, realm_id: &RealmId) -> RealmCommit {
+fn commit(event: &Event, realm_id: &RealmId) -> StreamCommit {
     let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T00:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    RealmCommit {
+    StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest(random_digest()),
-        realm_id: realm_id.clone(),
-        stream_ref: CommitStreamRef::Realm {
+        commit_id: arkret_wire::StreamCommitId::from_digest(random_digest()),
+
+        stream_ref: StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         stream_position: 0,
         previous_commit_ref: None,
         event_ref: event.event_id.clone(),
         governance_generation: 0,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             event.event_id.clone(),
         ),
         committed_at: now,
         signature: arkret_wire::DetachedObjectSignature {
-            context: arkret_wire::DetachedSignatureContext::RealmCommit,
+            context: arkret_wire::DetachedSignatureContext::StreamCommit,
             signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
             verification_method: arkret_wire::DidUrl::new("did:web:station.example#authority")
                 .unwrap(),
@@ -79,7 +78,7 @@ fn commit(event: &Event, realm_id: &RealmId) -> RealmCommit {
 
 /// A PCR whose confirmed head is its genesis commit and that has no accepted
 /// pointer: the producer must answer the explicit `absent` branch.
-async fn seed_confirmed_pcr(pool: &PgPool) -> (AccountId, RealmCommit) {
+async fn seed_confirmed_pcr(pool: &PgPool) -> (AccountId, StreamCommit) {
     let run = unique();
     let account = AccountId::new(
         DidCoreId::new(format!("ak:did_core:web:kb-{run}.example")).unwrap(),
@@ -133,7 +132,7 @@ async fn seed_confirmed_pcr(pool: &PgPool) -> (AccountId, RealmCommit) {
     .bind::<Binary, _>(token.to_vec())
     .bind::<Binary, _>(token[1..].to_vec())
     .bind::<Text, _>(genesis.actor_id.to_string())
-    .bind::<Text, _>(genesis.realm_id.as_str())
+    .bind::<Text, _>(genesis.require_realm_id().expect("Realm event").as_str())
     .bind::<Jsonb, _>(serde_json::to_value(&genesis.scope_ref).unwrap())
     .bind::<Text, _>(genesis.kind.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(&genesis).unwrap())
@@ -142,12 +141,12 @@ async fn seed_confirmed_pcr(pool: &PgPool) -> (AccountId, RealmCommit) {
     .await
     .unwrap();
     diesel::sql_query(
-        "INSERT INTO realm_commits \
+        "INSERT INTO stream_commits \
          (commit_id,realm_id,stream_key,stream_ref,stream_position,previous_commit_ref,event_pk,governance_generation,commit_json,committed_at) \
          SELECT $1,$2,$3,$4,$5,$6,pk,0,$7,$8 FROM canonical_events WHERE id=$9",
     )
     .bind::<Text, _>(genesis_commit.commit_id.as_str())
-    .bind::<Text, _>(genesis_commit.realm_id.as_str())
+    .bind::<Text, _>(genesis_commit.require_realm_id().expect("Realm fixture").as_str())
     .bind::<Text, _>(arkret_canonical::canonical_json_string(&genesis_commit.stream_ref).unwrap())
     .bind::<Jsonb, _>(serde_json::to_value(&genesis_commit.stream_ref).unwrap())
     .bind::<BigInt, _>(0)
@@ -181,10 +180,13 @@ fn envelope(id: &str, actor: &ActorId, series: &str, backup_kind: &str) -> serde
 fn assert_closed_absent_state(
     state: &BackupActiveSeriesState,
     account: &AccountId,
-    head: &RealmCommit,
+    head: &StreamCommit,
 ) {
     assert_eq!(&state.account_id, account);
-    assert_eq!(state.control_realm_id, head.realm_id);
+    assert_eq!(
+        state.control_realm_id,
+        head.require_realm_id().expect("Realm commit").clone()
+    );
     assert_eq!(state.authority_commit_id, head.commit_id);
     assert_eq!(state.secret_storage, BackupActiveSeriesPointer::Absent {});
     let wire = serde_json::to_value(state).unwrap();
@@ -335,7 +337,12 @@ async fn initial_schema_rejects_every_other_backup_class() {
           current_stream_position,value,updated_at) \
          VALUES($1,$2,$3,'mls_history',$4,$5,0,$6,now())",
     )
-    .bind::<Text, _>(head.realm_id.as_str())
+    .bind::<Text, _>(
+        head.require_realm_id()
+            .expect("Realm commit")
+            .clone()
+            .as_str(),
+    )
     .bind::<Text, _>(format!("mls-history-{}", unique()))
     .bind::<Jsonb, _>(serde_json::to_value(&actor).unwrap())
     .bind::<Text, _>(head.event_ref.as_str())

@@ -44,14 +44,13 @@ fn cover(
 ) -> CommittedEventFullView {
     let event = fixture.write.request.event_submission.event.clone();
     let mut commit = fixture.write.transaction.commit.clone();
-    commit.realm_id = event.realm_id.clone();
-    commit.stream_ref = CommitStreamRef::Realm {
-        realm_id: event.realm_id.clone(),
+    commit.stream_ref = StreamRef::Realm {
+        realm_id: event.require_realm_id().expect("Realm fixture"),
     };
     commit.event_ref = event.event_id.clone();
-    commit.authority_ref = RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
+    commit.authority_ref = StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap(),
         )
@@ -59,7 +58,7 @@ fn cover(
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(&fixture.governor.did_key_id).unwrap(),
         commit.committed_at,
         &SigningKey::from_bytes(&fixture.governor.did_key_seed),
@@ -100,7 +99,7 @@ fn bundle_for_service(
         commit_id: original.commit.commit_id.clone(),
     };
     let mut current = RealmAuthorityCurrentAssertion {
-        realm_id: original.event.realm_id.clone(),
+        realm_id: original.event.require_realm_id().expect("Realm fixture"),
         current_generation: 0,
         current_service_id: service.clone(),
         last_handoff_ref: None,
@@ -118,7 +117,7 @@ fn bundle_for_service(
     )
     .unwrap();
     let bundle = RealmAuthorityBundle {
-        realm_id: original.event.realm_id.clone(),
+        realm_id: original.event.require_realm_id().expect("Realm fixture"),
         genesis_event: original.event.clone(),
         genesis_commit: original.commit.clone(),
         producer_signer_fact: Some(serde_json::to_value(fact).unwrap()),
@@ -335,7 +334,7 @@ fn another_real_governor_cannot_reseal_the_unchanged_org_selected_genesis() {
         let mut forged = original.clone();
         forged.commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::unsigned_value(&forged.commit, &["signature"]).unwrap(),
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             attacker_method,
             forged.commit.committed_at,
             &attacker_key,
@@ -345,7 +344,7 @@ fn another_real_governor_cannot_reseal_the_unchanged_org_selected_genesis() {
         arkret_signatures::detached_object::verify_detached_object_signature(
             &forged.commit.signature,
             &arkret_canonical::unsigned_value(&forged.commit, &["signature"]).unwrap(),
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             &material,
         )
         .unwrap();

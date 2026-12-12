@@ -280,13 +280,21 @@ pub(super) async fn continuous_registration_sources(pool: PgPool) {
     );
     fact.validate_commit_binding(
         &accepted_child,
-        child_event.realm_id.digest_suite_code().digest_suite(),
+        child_event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .digest_suite_code()
+            .digest_suite(),
     )
     .unwrap();
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         &child_event,
         &fact,
-        child_event.realm_id.digest_suite_code().digest_suite(),
+        child_event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .digest_suite_code()
+            .digest_suite(),
     )
     .unwrap();
     #[derive(diesel::QueryableByName)]

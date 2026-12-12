@@ -23,14 +23,14 @@ pub(crate) fn application(
 pub(crate) fn author_change(
     fixture: &OrganizationFixture,
     root: EventId,
-    expected_head: RealmCommitId,
+    expected_head: StreamCommitId,
     methods: &[(u8, DidUrl, DateTime<Utc>)],
     at: DateTime<Utc>,
 ) -> EventAdmissionSubmission {
     let mut event = fixture.write.request.event_submission.event.clone();
     event.kind = EventKind::RealmGovernanceStationChange;
     event.scope_ref = ScopeRef::Realm {
-        realm_id: event.realm_id.clone(),
+        realm_id: event.require_realm_id().expect("Realm fixture"),
     };
     event.created_at = at - Duration::seconds(2);
     event.authorization_ref = Some(serde_json::from_value(json!(root)).unwrap());
@@ -77,7 +77,7 @@ pub(crate) fn approve_event(
                     .unwrap(),
                     operation: ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.into(),
                     action: CapabilityActionId::RealmGovernanceStationChange,
-                    realm_id: event.realm_id.clone(),
+                    realm_id: event.require_realm_id().expect("Realm fixture"),
                     initiating_actor_id: event.actor_id.clone(),
                     approver_did: fixture.organization_did.clone(),
                     approved_at: *approved_at,

@@ -16,7 +16,7 @@ mod device_authorization_history;
 mod pcr_genesis;
 
 use arkret_wire::{
-    AccountId, ActorId, DetachedSignatureContext, DidCoreId, DidUrl, EventKind, RealmCommitId,
+    AccountId, ActorId, DetachedSignatureContext, DidCoreId, DidUrl, EventKind, StreamCommitId,
 };
 use coland_storage::{ActorProfileAdmissionWrite, ActorProfileStore, AuthorityCommitTransaction};
 use coland_storage_postgres::{PgActorProfileStore, PgPersistenceStore, PgPool};
@@ -136,7 +136,7 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
     }
     let present = diesel::sql_query(
         "SELECT EXISTS (SELECT 1 FROM actor_profile_current_states p \
-         JOIN realm_commits c ON c.commit_id=p.current_commit_id \
+         JOIN stream_commits c ON c.commit_id=p.current_commit_id \
          JOIN canonical_events e ON e.pk=c.event_pk \
          WHERE e.envelope->'actor_id'=$1 AND p.value->>'actor_kind'='user') AS present",
     )
@@ -169,7 +169,7 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
     let event = device_authorization_history::sign_event(
         arkret_wire::test_support::raw_event_at(
             EventKind::ProfileCreate.as_str(),
-            arkret_wire::ScopeRef::Realm { realm_id: previous.realm_id.clone() },
+            arkret_wire::ScopeRef::Realm { realm_id: previous.require_realm_id().expect("Realm fixture").clone() },
             account.principal_id.clone(), account.station_id.clone(),
             serde_json::json!({"object":{
                 "principal_id":account.principal_id,"actor_kind":"user","display_name":"Verified Human fixture"
@@ -179,7 +179,7 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
         fixture.history.founding_device_signing_seed,
     );
     let mut commit = previous.clone();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{}:{}:profile", event.event_id, previous.commit_id).as_bytes(),
     ));
     commit.stream_position += 1;
@@ -188,12 +188,12 @@ async fn admit_fixture_inner(pool: &PgPool, fixture: pcr_genesis::PcrGenesisFixt
     commit.committed_at = at;
     let identity =
         arkret_canonical::canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(&commit, &["signature"]).unwrap(),
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(format!("{}#authority", fixture.history.station_did)).unwrap(),
         at,
         &SigningKey::from_bytes(&device_authorization_history::STATION_AUTHORITY_SEED),

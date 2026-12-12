@@ -26,7 +26,7 @@ fn realm_review_vote(
                 .as_str()
                 .into(),
             action,
-            realm_id: event.realm_id.clone(),
+            realm_id: event.require_realm_id().expect("Realm fixture"),
             initiating_actor_id: event.actual_signer().clone(),
             approver_did: fixture.pcr.history.did.clone(),
             approved_at: at,
@@ -325,7 +325,7 @@ fn realm_review_installation_target(
     assert_eq!(effective_scope, candidate.creation_scope);
     assert_eq!(
         context.registration.scope_ref,
-        ScopeRef::realm(effective_scope.realm_id().clone())
+        ScopeRef::realm(effective_scope.require_realm_id().unwrap().clone())
     );
     assert_eq!(
         context.registration.payload["applet_id"],

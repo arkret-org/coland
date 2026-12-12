@@ -354,7 +354,11 @@ pub(super) async fn bridge_epoch_ack_loss_recovers_original(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
-    let suite = event_a.realm_id.digest_suite_code().digest_suite();
+    let suite = event_a
+        .require_realm_id()
+        .expect("Realm event")
+        .digest_suite_code()
+        .digest_suite();
     a_fact.validate_commit_binding(&a_full, suite).unwrap();
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         &event_a, &a_fact, suite,

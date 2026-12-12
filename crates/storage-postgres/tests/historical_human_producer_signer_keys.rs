@@ -33,7 +33,7 @@ struct Footprint {
 }
 async fn footprint(pool: &coland_storage_postgres::PgPool) -> Footprint {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events) AS events,(SELECT count(*) FROM realm_commits) AS commits,(SELECT count(*) FROM agent_producer_signer_keys) AS keys,(SELECT count(*) FROM agent_producer_signer_keys WHERE producer_source_fact IS NOT NULL) AS full_source_facts,(SELECT count(*) FROM federation_outbox) AS federation_outbox,(SELECT count(*) FROM event_federation_outbox) AS event_outbox")
+    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events) AS events,(SELECT count(*) FROM stream_commits) AS commits,(SELECT count(*) FROM agent_producer_signer_keys) AS keys,(SELECT count(*) FROM agent_producer_signer_keys WHERE producer_source_fact IS NOT NULL) AS full_source_facts,(SELECT count(*) FROM federation_outbox) AS federation_outbox,(SELECT count(*) FROM event_federation_outbox) AS event_outbox")
         .get_result(&mut *conn).await.unwrap()
 }
 
@@ -76,7 +76,7 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
         .unwrap();
         let result = store
             .historical_producer_signer_key(
-                &transaction.event.realm_id,
+                &transaction.event.require_realm_id().expect("Realm fixture"),
                 &fixture.selector(transaction),
             )
             .await
@@ -100,15 +100,19 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
                 .unwrap()
                 .authorization_ref
                 .stream_ref
-                .realm_id(),
-            &transaction.event.realm_id
+                .require_realm_id()
+                .unwrap(),
+            &transaction.event.require_realm_id().expect("Realm fixture")
         );
     }
     let ordinary_target = fixture.unit.transactions.last().unwrap();
     assert!(
         store
             .historical_self_pcr_producer_signer_key(
-                &ordinary_target.event.realm_id,
+                &ordinary_target
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture"),
                 &fixture.selector(ordinary_target),
                 &fixture.pcr.history.account
             )
@@ -121,7 +125,10 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
         assert!(
             store
                 .historical_self_pcr_producer_signer_key(
-                    &registration.event.realm_id,
+                    &registration
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
                     &fixture.selector(registration),
                     &fixture.pcr.history.account
                 )
@@ -156,7 +163,10 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
         .unwrap();
     let selector = fixture.selector(&valid.authority_commit);
     let frozen = store
-        .historical_producer_signer_key(&head.event.realm_id, &selector)
+        .historical_producer_signer_key(
+            &head.event.require_realm_id().expect("Realm fixture"),
+            &selector,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -184,7 +194,10 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
     }
     assert!(
         store
-            .historical_producer_signer_key(&head.event.realm_id, &wrong)
+            .historical_producer_signer_key(
+                &head.event.require_realm_id().expect("Realm fixture"),
+                &wrong
+            )
             .await
             .unwrap()
             .is_none()
@@ -201,7 +214,10 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
     }
     assert!(
         store
-            .historical_producer_signer_key(&head.event.realm_id, &foreign)
+            .historical_producer_signer_key(
+                &head.event.require_realm_id().expect("Realm fixture"),
+                &foreign
+            )
             .await
             .unwrap()
             .is_none(),
@@ -211,7 +227,10 @@ async fn historical_human_true_signature_atomic_bootstrap_and_exact_coordinate()
     let reopened = PgAuthorityCommitStore { pool: pool.clone() };
     assert_eq!(
         reopened
-            .historical_producer_signer_key(&head.event.realm_id, &selector)
+            .historical_producer_signer_key(
+                &head.event.require_realm_id().expect("Realm fixture"),
+                &selector
+            )
             .await
             .unwrap(),
         Some(frozen)
@@ -232,7 +251,10 @@ async fn historical_human_frozen_fact_survives_current_device_gate_revocation() 
     let selector = fixture.selector(transaction);
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let frozen = store
-        .historical_producer_signer_key(&transaction.event.realm_id, &selector)
+        .historical_producer_signer_key(
+            &transaction.event.require_realm_id().expect("Realm fixture"),
+            &selector,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -246,7 +268,7 @@ async fn historical_human_frozen_fact_survives_current_device_gate_revocation() 
                     arkret_canonical::DigestSuite::Sha256,
                     [0x70; 32],
                 ),
-                commit_id: arkret_wire::RealmCommitId::from_digest([0x71; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([0x71; 32]),
                 stream_ref: fixture.guard.authorization_ref.stream_ref.clone(),
                 stream_position: fixture.guard.authorization_ref.stream_position + 1,
             },
@@ -293,7 +315,10 @@ async fn historical_human_frozen_fact_survives_current_device_gate_revocation() 
     let reopened = PgAuthorityCommitStore { pool: pool.clone() };
     assert_eq!(
         reopened
-            .historical_producer_signer_key(&transaction.event.realm_id, &selector)
+            .historical_producer_signer_key(
+                &transaction.event.require_realm_id().expect("Realm fixture"),
+                &selector
+            )
             .await
             .unwrap(),
         Some(frozen),
@@ -329,7 +354,7 @@ async fn historical_human_locked_full_source_equality_rejects_resigned_substitut
         match variant {
             0 => {
                 fact.key.revision.stream_position += 1;
-                fact.key.revision.commit_id = arkret_wire::RealmCommitId::from_digest([0x9b; 32]);
+                fact.key.revision.commit_id = arkret_wire::StreamCommitId::from_digest([0x9b; 32]);
             }
             1 => fact.key.governance_generation += 1,
             2 => fact.accepted_at += chrono::TimeDelta::seconds(1),
@@ -382,7 +407,6 @@ async fn peer_full_scan_carries_each_original_fact_and_never_repairs_missing_arc
     // as peer and issuer. This tests the genuine authorization/read port;
     // it is not an HTTP federation authentication or live cold-scan claim.
     let request = arkret_wire::StreamScanRequestBody {
-        realm_id: head.event.realm_id.clone(),
         stream_ref: head.commit.stream_ref.clone(),
         direction: arkret_wire::StreamScanDirection::After(None),
         limit: 32,
@@ -458,7 +482,7 @@ async fn peer_full_scan_carries_each_original_fact_and_never_repairs_missing_arc
     assert!(
         store
             .historical_producer_signer_key(
-                &full[0].event.realm_id,
+                &full[0].event.require_realm_id().expect("Realm fixture"),
                 &fixture.selector(
                     fixture
                         .unit
@@ -516,7 +540,7 @@ async fn production_uow_exact_accepted_retry_precedes_current_revocation_and_nev
                     arkret_canonical::DigestSuite::Sha256,
                     [0xa7; 32],
                 ),
-                commit_id: arkret_wire::RealmCommitId::from_digest([0xa8; 32]),
+                commit_id: arkret_wire::StreamCommitId::from_digest([0xa8; 32]),
                 stream_ref: fixture.guard.authorization_ref.stream_ref.clone(),
                 stream_position: fixture.guard.authorization_ref.stream_position + 1,
             },
@@ -578,7 +602,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         &joining,
         previous,
         arkret_wire::EventKind::MemberState,
-        serde_json::json!({"realm_id":previous.event.realm_id,"member_id":actor,"membership":"join","reason":"true source upgrade reader"}),
+        serde_json::json!({"realm_id":previous.event.require_realm_id().expect("Realm fixture"),"member_id":actor,"membership":"join","reason":"true source upgrade reader"}),
         at,
     );
     let mut join = historical_human::request_for_event(&joining, previous, event, at);
@@ -650,7 +674,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     );
     let genesis_original = coland_test_support::member_bootstrap::genesis_original(
         &source_store,
-        &previous.event.realm_id,
+        &previous.event.require_realm_id().expect("Realm fixture"),
     )
     .await;
     let anchor = |material: coland_storage::RealmStateSnapshotMaterial| {
@@ -686,7 +710,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     };
     let material = source_store
         .member_station_bootstrap_material(
-            &previous.event.realm_id,
+            &previous.event.require_realm_id().expect("Realm fixture"),
             &member_account,
             &join.authority_commit.commit.commit_id,
         )
@@ -730,7 +754,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         .await
         .unwrap();
     let held_anchor = member
-        .replica_stream_anchor(&original.event.realm_id)
+        .replica_stream_anchor(&original.event.require_realm_id().expect("Realm fixture"))
         .await
         .unwrap();
     let before = footprint(&member_pool).await;
@@ -740,7 +764,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     assert_eq!(footprint(&member_pool).await, before);
     assert_eq!(
         member
-            .replica_stream_anchor(&original.event.realm_id)
+            .replica_stream_anchor(&original.event.require_realm_id().expect("Realm fixture"))
             .await
             .unwrap(),
         held_anchor
@@ -793,7 +817,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     );
     assert_eq!(
         member
-            .replica_stream_anchor(&original.event.realm_id)
+            .replica_stream_anchor(&original.event.require_realm_id().expect("Realm fixture"))
             .await
             .unwrap(),
         held_anchor
@@ -801,7 +825,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     // The disclosed position-zero original is not the member's stream floor.
     // Restart must preserve the sparse suffix and every independent current cell.
     let current_before_restart = member
-        .realm_state_snapshot_material(&original.event.realm_id)
+        .realm_state_snapshot_material(&original.event.require_realm_id().expect("Realm fixture"))
         .await
         .unwrap();
     let footprint_before_restart = footprint(&member_pool).await;
@@ -812,27 +836,35 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
             .hydrate_from_persistence(
                 &coland_storage_postgres::PgPersistenceStore::new(member_pool.clone()),
                 &hydration::BootstrapHydrationAdapter,
-                [original.event.realm_id.clone()],
+                [original.event.require_realm_id().expect("Realm fixture")],
             )
             .await
             .unwrap();
         assert!(
             restarted
                 .snapshot()
-                .realm_create_log(original.event.realm_id.as_str())
+                .realm_create_log(
+                    original
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture")
+                        .as_str()
+                )
                 .is_none(),
             "member custody must not execute the Genesis reducer"
         );
         assert_eq!(
             member
-                .realm_state_snapshot_material(&original.event.realm_id)
+                .realm_state_snapshot_material(
+                    &original.event.require_realm_id().expect("Realm fixture")
+                )
                 .await
                 .unwrap(),
             current_before_restart
         );
         assert_eq!(
             member
-                .replica_stream_anchor(&original.event.realm_id)
+                .replica_stream_anchor(&original.event.require_realm_id().expect("Realm fixture"))
                 .await
                 .unwrap(),
             held_anchor
@@ -873,7 +905,6 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         MemberCommittedEventRead::NotVisible
     ));
     let scan = arkret_wire::StreamScanRequestBody {
-        realm_id: original.event.realm_id.clone(),
         stream_ref: original.commit.stream_ref.clone(),
         direction: arkret_wire::StreamScanDirection::After(None),
         limit: 128,
@@ -930,7 +961,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     assert_eq!(footprint(&member_pool).await, before);
     let material = source_store
         .member_station_bootstrap_material(
-            &previous.event.realm_id,
+            &previous.event.require_realm_id().expect("Realm fixture"),
             &member_account,
             &join.authority_commit.commit.commit_id,
         )
@@ -946,7 +977,7 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         .await
         .unwrap();
     let current_before = member
-        .realm_state_snapshot_material(&previous.event.realm_id)
+        .realm_state_snapshot_material(&previous.event.require_realm_id().expect("Realm fixture"))
         .await
         .unwrap();
     assert_eq!(
@@ -981,7 +1012,9 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
     );
     assert_eq!(
         member
-            .realm_state_snapshot_material(&previous.event.realm_id)
+            .realm_state_snapshot_material(
+                &previous.event.require_realm_id().expect("Realm fixture")
+            )
             .await
             .unwrap(),
         current_before
@@ -1024,7 +1057,7 @@ mod forward_retention {
 
     async fn installed(pool: &PgPool) -> serde_json::Value {
         let mut conn = pool.get().await.unwrap();
-        sql_query("SELECT jsonb_build_object(        'commits',(SELECT count(*) FROM realm_commits),        'authorities',(SELECT count(*) FROM realm_authorities),        'anchors',(SELECT count(*) FROM replica_stream_anchors),'cuts',(SELECT count(*) FROM replica_authorization_cuts),'rows',(SELECT count(*) FROM replica_authorization_rows),'current_heads',(SELECT count(*) FROM current_state_heads),        'snapshots',(SELECT count(*) FROM realm_state_snapshots),        'members',(SELECT count(*) FROM member_state_current_states),        'facts',(SELECT count(*) FROM agent_producer_signer_keys),        'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
+        sql_query("SELECT jsonb_build_object(        'commits',(SELECT count(*) FROM stream_commits),        'authorities',(SELECT count(*) FROM realm_authorities),        'anchors',(SELECT count(*) FROM replica_stream_anchors),'cuts',(SELECT count(*) FROM replica_authorization_cuts),'rows',(SELECT count(*) FROM replica_authorization_rows),'current_heads',(SELECT count(*) FROM current_state_heads),        'snapshots',(SELECT count(*) FROM realm_state_snapshots),        'members',(SELECT count(*) FROM member_state_current_states),        'facts',(SELECT count(*) FROM agent_producer_signer_keys),        'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
             .get_result::<InstalledFootprint>(&mut *conn).await.unwrap().value
     }
 
@@ -1199,7 +1232,7 @@ mod forward_retention {
                 .unwrap();
             assert_eq!(unchanged, retained);
             let mut wrong_id = transaction.commit.clone();
-            wrong_id.commit_id = arkret_wire::RealmCommitId::from_digest([42; 32]);
+            wrong_id.commit_id = arkret_wire::StreamCommitId::from_digest([42; 32]);
             assert!(
                 reopened
                     .retain_forwarded_outcome(

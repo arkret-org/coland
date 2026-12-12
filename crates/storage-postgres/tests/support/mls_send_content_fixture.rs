@@ -206,7 +206,7 @@ fn policy_principal(
     station_did: &Did,
     label: &str,
     signing_seed: [u8; 32],
-    originals: (&[arkret_wire::Event], &[arkret_wire::RealmCommit]),
+    originals: (&[arkret_wire::Event], &[arkret_wire::StreamCommit]),
 ) -> coland_test_support::pcr_genesis::PcrGenesisFixture {
     let (events, commits) = originals;
     let expected_account = events[0].actor_id.as_account_id().unwrap();
@@ -237,7 +237,13 @@ async fn epoch(
 ) -> Epoch {
     let group = Box::pin(mls.accepted_private_group(reference)).await;
     let declaration = (PgAuthorityCommitStore { pool: pool.clone() })
-        .committed_event(&current.effective_scope.realm_id().event_id())
+        .committed_event(
+            &current
+                .effective_scope
+                .require_realm_id()
+                .expect("Realm fixture")
+                .event_id(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -304,8 +310,7 @@ pub async fn prepare(
     ] {
         let group = arkret_mls::ArkretMlsGroup::restore_from_state_record(record).unwrap();
         let endpoint = group.local_content_endpoint().unwrap();
-        let arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } = endpoint.endpoint
-        else {
+        let arkret_wire::EndpointId::Device { device_id } = endpoint.endpoint else {
             panic!("this case uses actual Human Device endpoints")
         };
         let epoch = if group.epoch() == current.context.epoch {
@@ -480,7 +485,7 @@ pub async fn prepare(
                     device_authorize_event_id: principal.history.events[1].event_id.clone(),
                 },
                 source: KeyBackupSourceCommitRef {
-                    realm_commit_id: head.commit_id,
+                    stream_commit_id: head.commit_id,
                     device_generation_ref: authorization.authorized_generation_ref,
                 },
             },

@@ -152,7 +152,12 @@ fn validate_original_addresses(value: &Value) {
                 original
                     .event
                     .verify_event_id_matches_content_with_digest_suite(
-                        original.event.realm_id.digest_suite_code().digest_suite(),
+                        original
+                            .event
+                            .require_realm_id()
+                            .expect("Realm fixture")
+                            .digest_suite_code()
+                            .digest_suite(),
                     )
                     .unwrap();
                 assert_eq!(original.commit.event_ref, original.event.event_id);

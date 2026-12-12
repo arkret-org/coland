@@ -21,7 +21,7 @@ struct Footprint {
 }
 async fn footprint(pool: &PgPool) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'watches',(SELECT count(*) FROM strand_watch_current_states),'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'watches',(SELECT count(*) FROM strand_watch_current_states),'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
         .get_result::<Footprint>(&mut *conn).await.unwrap().value
 }
 
@@ -209,47 +209,18 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let discussion = ordinary_realm::open_human_discussion(&pool, "watch-with-sidecar").await;
-    let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let previous = &discussion.head.authority_commit;
-    let create = ordinary_realm::next_request(
-        previous,
-        arkret_wire::EventKind::SidecarCreate,
-        previous.event.actor_id.signing_principal_id(),
-        json!({}),
-        discussion.committed_at(),
-    );
-    let create = Box::pin(ordinary_realm::source_request(&pool, create)).await;
-    uow.commit_event(create.clone()).await.unwrap();
-    let sidecar = arkret_wire::SidecarId::from_event_id(&create.authority_commit.event.event_id);
-    let scope = arkret_wire::ScopeRef::Sidecar {
-        realm_id: discussion.realm_id(),
-        sidecar_id: sidecar.clone(),
-    };
-    let mut event = ordinary_realm::event_for_actor(
-        arkret_wire::EventKind::SidecarContextAttach,
-        scope.clone(),
-        previous.event.actor_id.clone(),
-        json!({"sidecar_id":sidecar,"source_context_ref":{"kind":"strand","strand_id":discussion.strand_id},"version":1}),
-        discussion.committed_at(),
-    );
-    event.semantic_refs = vec![arkret_wire::SemanticRef::new(
-        create.authority_commit.event.event_id.to_string(),
-        "after",
-    )];
-    ordinary_realm::reseal(&mut event);
-    let mut attach = ordinary_realm::request_for_event(
-        &create.authority_commit,
-        event,
-        discussion.committed_at(),
-    );
-    attach.authority_commit.commit.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-        realm_id: discussion.realm_id(),
-        sidecar_id: sidecar,
-    };
-    attach.authority_commit.commit.stream_position = 0;
-    attach.authority_commit.commit.previous_commit_ref = None;
-    let attach = Box::pin(ordinary_realm::source_request(&pool, attach)).await;
-    uow.commit_event(attach).await.unwrap();
+    let controller = previous.event.actor_id.as_account_id().unwrap();
+    let create = Box::pin(ordinary_realm::sourced_private_create(
+        &pool, previous, controller,
+    ))
+    .await;
+    Box::pin(ordinary_realm::ensure_private(
+        &pool,
+        &create,
+        &discussion.strand_id,
+    ))
+    .await;
     assert!(matches!(
         read(&pool, &discussion).await,
         SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::NeverWritten { .. })
@@ -575,8 +546,8 @@ async fn remote_watch_delivery_uses_the_verified_peer_cut_without_local_reducer_
     let outcome = StrandWatchCurrentResponseBody::NeverWritten {
         realm_id: realm.clone(), governance_generation: 4,
         stream_head: arkret_wire::CommitStreamHead {
-            stream_ref: arkret_wire::CommitStreamRef::Realm { realm_id: realm.clone() },
-            commit_id: arkret_wire::RealmCommitId::from_digest([55;32]), stream_position: 17,
+            stream_ref: arkret_wire::StreamRef::Realm { realm_id: realm.clone() },
+            commit_id: arkret_wire::StreamCommitId::from_digest([55;32]), stream_position: 17,
         },
         selector: arkret_models_collaboration::strand_watch_operations::StrandWatchCurrentSelector {
             kind: arkret_models_collaboration::strand_watch_operations::StrandWatchSelectorKind::StrandWatch,
@@ -587,7 +558,7 @@ async fn remote_watch_delivery_uses_the_verified_peer_cut_without_local_reducer_
         realm_id: realm.clone(),
         generation: 4,
         service_id: foreign,
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::Handoff(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::Handoff(
             arkret_wire::RealmAuthorityHandoffId::from_digest([56; 32]),
         ),
         last_handoff_ref: Some(arkret_wire::RealmAuthorityHandoffId::from_digest([56; 32])),
@@ -623,7 +594,7 @@ async fn remote_watch_delivery_uses_the_verified_peer_cut_without_local_reducer_
     // authenticated governor's current active namespace. This is not a replica.
     diesel::sql_query("INSERT INTO strand_current_states(realm_id,strand_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,9,$4,now())")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(request.strand_id.as_str())
-        .bind::<Text,_>(arkret_wire::RealmCommitId::from_digest([70;32]).as_str())
+        .bind::<Text,_>(arkret_wire::StreamCommitId::from_digest([70;32]).as_str())
         .bind::<Jsonb,_>(json!({"id":request.strand_id,"realm_id":realm,"state":"archived"}))
         .execute(&mut *conn).await.unwrap();
     drop(conn);
@@ -666,7 +637,7 @@ async fn remote_watch_delivery_uses_the_verified_peer_cut_without_local_reducer_
                     .as_mut()
                     .unwrap()
                     .authorization_ref
-                    .commit_id = arkret_wire::RealmCommitId::from_digest([57; 32])
+                    .commit_id = arkret_wire::StreamCommitId::from_digest([57; 32])
             }
             "other_account" => {
                 rejected
@@ -727,7 +698,7 @@ async fn a_missing_original_in_the_effective_namespace_never_proves_never_writte
     .await;
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
-        "UPDATE realm_commits SET event_pk=NULL WHERE realm_id=$1 AND stream_position=0",
+        "UPDATE stream_commits SET event_pk=NULL WHERE realm_id=$1 AND stream_position=0",
     )
     .bind::<Text, _>(discussion.realm_id().as_str())
     .execute(&mut *conn)

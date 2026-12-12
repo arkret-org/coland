@@ -25,7 +25,7 @@ pub(super) fn signed_submission(
         admission_id: id.to_string(),
         join_event_ref: event.event_id.clone(),
         join_event_envelope_digest: digest(serde_json::json!(event)),
-        realm_id: event.realm_id.clone(),
+        realm_id: event.require_realm_id().expect("Realm fixture"),
         effective_scope: event.scope_ref.clone(),
         mls_group_id: event.scope_ref.canonical_mls_group_id().unwrap(),
         governance_generation: join.commit.governance_generation,
@@ -86,7 +86,7 @@ pub(super) fn signed_submission(
         executor_id: committer.actor_id,
         executor_service_id: reservation.issuer_station_id,
         verification_method: committer.verification_method,
-        resource_realm_id: event.realm_id.clone(),
+        resource_realm_id: event.require_realm_id().expect("Realm fixture"),
         expires_at: reservation.expires_at,
         action: MembershipCompensationAction::Leave,
     };

@@ -41,7 +41,7 @@ async fn current(pool: &PgPool, strand: &StrandId) -> Current {
 }
 async fn footprint(pool: &PgPool) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'currents',(SELECT count(*) FROM strand_current_states),'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'currents',(SELECT count(*) FROM strand_current_states),'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
         .get_result::<Footprint>(&mut *conn).await.unwrap().value
 }
 
@@ -49,7 +49,7 @@ async fn full_write_footprint(pool: &PgPool) -> Value {
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("SELECT jsonb_build_object( \
         'events',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM canonical_events r), \
-        'commits',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM realm_commits r), \
+        'commits',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM stream_commits r), \
         'current',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM strand_current_states r), \
         'authority',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM realm_authorities r), \
         'producer_keys',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb) FROM agent_producer_signer_keys r), \
@@ -113,7 +113,7 @@ async fn create_for_actor(
         previous,
         EventKind::StrandCreate,
         actor.clone(),
-        json!({"object":{"schema":"ak.schema.strand.v1","realm_id":previous.event.realm_id,
+        json!({"object":{"schema":"ak.schema.strand.v1","realm_id":previous.event.require_realm_id().expect("Realm fixture"),
             "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
             "metadata":{"title":title},"state":"active","created_by":actor,
             "created_at":arkret_canonical::format_timestamp_canonical(at)}}),
@@ -659,7 +659,6 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
     let event = ordinary_realm::event(
         EventKind::StrandStageSet,
         arkret_wire::ScopeRef::Sidecar {
-            realm_id: discussion.realm_id(),
             sidecar_id: arkret_wire::SidecarId::from_event_id(&previous.event.event_id),
         },
         previous.event.actor_id.signing_principal_id(),

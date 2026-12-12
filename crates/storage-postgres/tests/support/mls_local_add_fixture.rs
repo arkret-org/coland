@@ -63,7 +63,11 @@ pub async fn add_for_identity(
     let mut group = Box::pin(mls.accepted_private_group(base)).await;
     let mut tracker = mls.tracker(base);
     let binding = MlsGovernanceBindingPayload::realm(
-        previous.authority_commit.event.realm_id.clone(),
+        previous
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
         Some(base.clone()),
         epoch,
         epoch + 1,

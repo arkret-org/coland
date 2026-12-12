@@ -716,9 +716,16 @@ async fn run_manager_runtime_transfer(
     let other_reader = boxed_step(|| previous_runtime.open_reader(&other_device))
         .await
         .unwrap();
-    boxed_step(|| other_reader.client().snapshot_head(&fixture.realm))
-        .await
-        .unwrap();
+    boxed_step(|| async {
+        other_reader
+            .client()
+            .snapshot_head(&arkret_wire::StreamRef::Realm {
+                realm_id: (fixture.realm).clone(),
+            })
+            .await
+    })
+    .await
+    .unwrap();
     let location = json!({"protocol":"fixture","network_id":"bridge-native","location_id":"other-service-continues"});
     boxed_step(|| {
         author.maintain_backup_series(&other_candidate.actor_id, &candidate.creation_scope)
@@ -740,9 +747,16 @@ async fn run_manager_runtime_transfer(
         .await
         .unwrap();
     assert!(
-        boxed_step(|| old_reader.client().snapshot_head(&fixture.realm))
-            .await
-            .is_err()
+        boxed_step(|| async {
+            old_reader
+                .client()
+                .snapshot_head(&arkret_wire::StreamRef::Realm {
+                    realm_id: fixture.realm.clone(),
+                })
+                .await
+        })
+        .await
+        .is_err()
     );
     assert!(
         boxed_step(|| previous_runtime.recover_control(actor, "old-service-recovery"))
@@ -815,9 +829,16 @@ async fn run_manager_runtime_transfer(
     let receiving_reader = boxed_step(|| runtime.open_reader(&receiving_device))
         .await
         .unwrap();
-    boxed_step(|| receiving_reader.client().snapshot_head(&fixture.realm))
-        .await
-        .unwrap();
+    boxed_step(|| async {
+        receiving_reader
+            .client()
+            .snapshot_head(&arkret_wire::StreamRef::Realm {
+                realm_id: (fixture.realm).clone(),
+            })
+            .await
+    })
+    .await
+    .unwrap();
     let receiving_location = json!({"protocol":"fixture","network_id":"bridge-native","location_id":"receiving-companion"});
     boxed_step(|| {
         receiving_manager
@@ -995,9 +1016,16 @@ async fn run_manager_runtime_transfer(
         .await
         .unwrap();
     assert!(
-        boxed_step(|| old_reader.client().snapshot_head(&fixture.realm))
-            .await
-            .is_err(),
+        boxed_step(|| async {
+            old_reader
+                .client()
+                .snapshot_head(&arkret_wire::StreamRef::Realm {
+                    realm_id: fixture.realm.clone(),
+                })
+                .await
+        })
+        .await
+        .is_err(),
         "old Device remains invalid after owner resume"
     );
     let device = boxed_step(|| runtime.device_for_actor(actor))
@@ -1154,9 +1182,16 @@ async fn run_manager_runtime_transfer(
     );
     let obsolete_reader = boxed_step(|| runtime.open_reader(&device)).await.unwrap();
     assert!(
-        boxed_step(|| obsolete_reader.client().snapshot_head(&fixture.realm))
-            .await
-            .is_err()
+        boxed_step(|| async {
+            obsolete_reader
+                .client()
+                .snapshot_head(&arkret_wire::StreamRef::Realm {
+                    realm_id: fixture.realm.clone(),
+                })
+                .await
+        })
+        .await
+        .is_err()
     );
     let (status, body) = fixture
         .admin_post_network(

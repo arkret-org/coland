@@ -43,9 +43,10 @@ async fn active_revoke_device_submit(
         nonce: arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
     };
     let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
-    let request = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-        arkret_wire::EventAdmissionSubmission::new(event.clone()),
-    );
+    let request =
+        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+            arkret_wire::EventAdmissionSubmission::new(event.clone()),
+        );
     request.validate().unwrap();
     managed_device_post(
         fixture,
@@ -63,7 +64,7 @@ pub(super) async fn run_active_revoke(
     fixture: &Fixture,
     package: &AppletPackage,
     candidate: &RealmActorCreatePayload,
-    creation_commit: &arkret_wire::RealmCommit,
+    creation_commit: &arkret_wire::StreamCommit,
 ) {
     use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
     assert!(matches!(candidate.creation_scope, ScopeRef::Realm { .. }));
@@ -80,7 +81,9 @@ pub(super) async fn run_active_revoke(
         .unwrap()
         .unwrap();
     assert_eq!(installation["status"], "partially_installed");
-    assert!(installation["capabilities"].as_array().unwrap().len() < package.requested_scopes.len());
+    assert!(
+        installation["capabilities"].as_array().unwrap().len() < package.requested_scopes.len()
+    );
     let creation = fixture
         .state
         .test_persistence()

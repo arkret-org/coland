@@ -66,7 +66,7 @@ fn proofs_for_action(
                     request_canonical_digest: Hash::new(digest.clone()).unwrap(),
                     operation: "ak.self.events.command.submit.v1".to_owned(),
                     action,
-                    realm_id: event.realm_id.clone(),
+                    realm_id: event.require_realm_id().expect("Realm fixture"),
                     initiating_actor_id: event.actor_id.clone(),
                     approver_did: did,
                     approved_at: request.authority_commit.commit.committed_at,
@@ -144,7 +144,7 @@ async fn message_write_counts(pool: &PgPool, realm: &arkret_wire::RealmId) -> Ve
     let mut counts = Vec::new();
     for table in [
         "canonical_events",
-        "realm_commits",
+        "stream_commits",
         "message_revision_current_states",
         "event_approval_private_audit",
     ] {
@@ -176,7 +176,7 @@ async fn message_create_consumes_two_layers_atomically_and_preserves_nonce_on_fa
 async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup>) {
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mut head = setup.head;
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let actor = head.event.actor_id.clone();
     let at = setup.opened.committed_at() + chrono::TimeDelta::seconds(120);
     let target =
@@ -325,7 +325,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
     let opened = Box::pin(open_discussion(pool, "grant-approval-roster")).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mut head = opened.head.authority_commit.clone();
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let actor = head.event.actor_id.clone();
     let at = head.commit.committed_at;
     let board = Box::pin(ordinary_realm::source_request(
@@ -472,13 +472,13 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
     let list_id = setup.list_id.clone();
     let grant_id = setup.grant_id.clone();
     let command = setup.command.clone();
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
     let command_at = at + chrono::TimeDelta::seconds(120);
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let before = (
         count(&pool, &realm, "canonical_events").await,
-        count(&pool, &realm, "realm_commits").await,
+        count(&pool, &realm, "stream_commits").await,
     );
     for (seeds, governance) in [(vec![81], false), (vec![81, 82], true)] {
         let failure = uow
@@ -497,7 +497,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
             before,
             (
                 count(&pool, &realm, "canonical_events").await,
-                count(&pool, &realm, "realm_commits").await
+                count(&pool, &realm, "stream_commits").await
             )
         );
         assert_eq!(
@@ -534,7 +534,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
             before,
             (
                 count(&pool, &realm, "canonical_events").await,
-                count(&pool, &realm, "realm_commits").await
+                count(&pool, &realm, "stream_commits").await
             )
         );
         assert_eq!(
@@ -559,7 +559,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
         before,
         (
             count(&pool, &realm, "canonical_events").await,
-            count(&pool, &realm, "realm_commits").await
+            count(&pool, &realm, "stream_commits").await
         )
     );
     assert_eq!(
@@ -598,7 +598,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
     ))).await;
     let before = (
         count(&pool, &realm, "canonical_events").await,
-        count(&pool, &realm, "realm_commits").await,
+        count(&pool, &realm, "stream_commits").await,
     );
     let proof = proofs(&reused, &grant_id, &[81, 82], false);
     assert_eq!(
@@ -612,7 +612,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
         before,
         (
             count(&pool, &realm, "canonical_events").await,
-            count(&pool, &realm, "realm_commits").await
+            count(&pool, &realm, "stream_commits").await
         )
     );
     assert_eq!(
@@ -711,7 +711,7 @@ async fn ordinary_writer_approval_transaction(
     let message_id =
         arkret_wire::MessageId::from_event_id(&message.authority_commit.event.event_id);
     let mut head = message.authority_commit;
-    let realm = head.event.realm_id.clone();
+    let realm = head.event.require_realm_id().expect("Realm fixture");
     let actor = head.event.actor_id.clone();
     let at = setup.opened.committed_at() + chrono::TimeDelta::seconds(120);
 

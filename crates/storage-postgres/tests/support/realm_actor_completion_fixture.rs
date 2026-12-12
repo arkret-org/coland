@@ -35,7 +35,6 @@ async fn post_original_completion(
         authority: url[url::Position::BeforeHost..url::Position::AfterPort].into(),
         path: path.into(),
         headers: vec![
-
             ("content-type".into(), "application/json".into()),
             ("content-digest".into(), digest.clone()),
             ("source-service-id".into(), task.source_id.to_string()),
@@ -102,7 +101,7 @@ async fn actual_completion_receiver<F>(
     fixture: &Fixture,
     native: &NativeService,
     actor: &ActorId,
-    creation: &arkret_wire::RealmCommit,
+    creation: &arkret_wire::StreamCommit,
     path: &std::path::Path,
     make_edge: &F,
 ) where

@@ -25,7 +25,7 @@ async fn write_summary(
     let durable = diesel::sql_query(
         r#"SELECT jsonb_build_object(
           'events',(SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1),
-          'commits',(SELECT COUNT(*) FROM realm_commits WHERE realm_id=$1),
+          'commits',(SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1),
           'projection_events',(SELECT COUNT(*) FROM projection_events WHERE realm_id=$1),
           'approval',(SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY to_jsonb(a)::text),'[]') FROM event_approval_private_audit a WHERE realm_id=$1),
           'outbox',(SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY to_jsonb(o)::text),'[]') FROM federation_outbox o),
@@ -35,7 +35,7 @@ async fn write_summary(
           'quota_buckets',(SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY to_jsonb(q)::text),'[]') FROM capability_quota_buckets q JOIN capability_grant_current_states g ON g.grant_id=q.grant_id WHERE g.realm_id=$1)
         ) AS value"#,
     )
-    .bind::<Text, _>(previous.event.realm_id.as_str())
+    .bind::<Text, _>(previous.event.require_realm_id().expect("Realm fixture").as_str())
     .get_result::<ValueRow>(&mut conn)
     .await
     .unwrap()
@@ -90,7 +90,11 @@ async fn active_capacity_case() {
     .await;
     uow.commit_event(message.clone()).await.unwrap();
     let target = arkret_wire::MessageId::from_event_id(&message.authority_commit.event.event_id);
-    let realm = message.authority_commit.event.realm_id.clone();
+    let realm = message
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let mut previous = message.authority_commit;
     let mut active = 0usize;
     let mut last_accepted = None;

@@ -174,7 +174,7 @@ pub(super) async fn advance(
 
 pub(super) async fn footprint(fixture: &Fixture) -> Value {
     let mut conn = fixture.pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY pk),'[]') FROM canonical_events e WHERE state='committed'),'commits',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY commit_id),'[]') FROM realm_commits c),'capture',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY call_id,selector::text),'[]') FROM call_component_current_states c),'quota',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]') FROM capability_quota_consumptions c)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY pk),'[]') FROM canonical_events e WHERE state='committed'),'commits',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY commit_id),'[]') FROM stream_commits c),'capture',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY call_id,selector::text),'[]') FROM call_component_current_states c),'quota',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY to_jsonb(c)::text),'[]') FROM capability_quota_consumptions c)) AS value")
         .get_result::<Current>(&mut *conn).await.unwrap().value
 }
 

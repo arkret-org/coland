@@ -1,4 +1,4 @@
-//! `ak.strand.update` advances its target value at the accepted RealmCommit cut.
+//! `ak.strand.update` advances its target value at the accepted StreamCommit cut.
 //! Every rejected update leaves the Event, Commit and current value untouched.
 
 #[path = "support/ordinary_realm.rs"]
@@ -56,7 +56,7 @@ async fn realm_counts(
             .await
             .unwrap();
     let commits: Count =
-        diesel::sql_query("SELECT COUNT(*) AS count FROM realm_commits WHERE realm_id=$1")
+        diesel::sql_query("SELECT COUNT(*) AS count FROM stream_commits WHERE realm_id=$1")
             .bind::<Text, _>(realm_id.as_str())
             .get_result(&mut conn)
             .await
@@ -138,11 +138,16 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
     let pool = database.pool();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let discussion = Box::pin(open_discussion(&pool, "synthesis-content-current")).await;
-    let realm = discussion.head.authority_commit.event.realm_id.clone();
+    let realm = discussion
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = discussion.head.authority_commit.commit.committed_at;
     let update = |head: &coland_storage::AuthorityCommitTransaction,
                   body: &str,
-                  basis: Option<arkret_wire::RealmCommitId>| {
+                  basis: Option<arkret_wire::StreamCommitId>| {
         next_request(
             head,
             arkret_wire::EventKind::StrandUpdate,
@@ -260,7 +265,12 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
     let pool = database.pool();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let discussion = Box::pin(open_discussion(&pool, "synthesis-independent-slot")).await;
-    let realm = discussion.head.authority_commit.event.realm_id.clone();
+    let realm = discussion
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = discussion
         .head
         .authority_commit
@@ -418,7 +428,12 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
     let pool = database.pool();
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let discussion = Box::new(Box::pin(open_discussion(&pool, "strand-update-current-cas")).await);
-    let realm_id = discussion.head.authority_commit.event.realm_id.clone();
+    let realm_id = discussion
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = discussion.head.authority_commit.commit.committed_at;
     let before = current(&pool, &discussion.strand_id).await;
     let baseline = realm_counts(&pool, &realm_id).await;
@@ -714,7 +729,12 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         .actor_id
         .signing_principal_id()
         .clone();
-    let realm_id = discussion.head.authority_commit.event.realm_id.clone();
+    let realm_id = discussion
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = discussion.head.authority_commit.commit.committed_at;
     let schedule = json!({
         "start": "2026-06-22",

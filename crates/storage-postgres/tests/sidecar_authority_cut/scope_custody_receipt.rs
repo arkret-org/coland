@@ -64,7 +64,10 @@ fn signed_status(
             schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
             account_authority_id: fixture.station.core.clone(),
             account_id: fixture.controller.history.account.clone(),
-            principal_control_realm_id: fixture.controller.history.events[0].realm_id.clone(),
+            principal_control_realm_id: fixture.controller.history.events[0]
+                .require_realm_id()
+                .expect("Realm event")
+                .clone(),
             binding_version: 1,
             status_sequence: previous.map_or(1, |old| old.status_sequence + 1),
             previous_account_status_record_id: previous

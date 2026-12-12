@@ -1,7 +1,7 @@
 //! Contact admission at the governing Station's transaction cut
 //! (`contact-and-direct-conversation.md` sections 2 and 3.1).
 //!
-//! A Contact Event, its covering `RealmCommit`, the holder-private Contact row
+//! A Contact Event, its covering `StreamCommit`, the holder-private Contact row
 //! and the frozen completion intent commit in one transaction. The request-slot
 //! CAS the intent signs -- a request's slot version and predecessor, a normal
 //! response's exact lifetime version and original predecessor -- is
@@ -622,12 +622,29 @@ async fn request_and_normal_response_commit_with_the_slot_cas_they_sign() {
 
     let response = response(&requested, |_| {}).await;
     assert_eq!(
-        response.authority_commit.event.realm_id,
-        requested.responder_head.event.realm_id
+        response
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
+        requested
+            .responder_head
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
     );
     assert_ne!(
-        response.authority_commit.event.realm_id,
-        requested.request.authority_commit.event.realm_id
+        response
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
+        requested
+            .request
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
     );
     PgEventCommitUnitOfWork::new(requested.pool.clone())
         .commit_event(response.clone())

@@ -539,7 +539,7 @@ async fn terminal_private_owner_refuses_both_new_effects_and_old_private_ledger_
         assert_eq!(count(&pool, "agent_action_requests").await, 0);
         assert_eq!(count(&pool, "device_push_routes").await, 1);
         assert_eq!(count(&pool, "canonical_events").await, 0);
-        assert_eq!(count(&pool, "realm_commits").await, 0);
+        assert_eq!(count(&pool, "stream_commits").await, 0);
     }
 }
 
@@ -576,5 +576,5 @@ async fn private_owner_gate_keeps_the_full_account_pair_and_does_not_reclassify_
     assert_eq!(count(&pool, "actor_private_events").await, 2);
     assert_eq!(count(&pool, "agent_action_requests").await, 1);
     assert_eq!(count(&pool, "canonical_events").await, 0);
-    assert_eq!(count(&pool, "realm_commits").await, 0);
+    assert_eq!(count(&pool, "stream_commits").await, 0);
 }

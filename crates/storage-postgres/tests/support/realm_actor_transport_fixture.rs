@@ -13,7 +13,7 @@ pub(super) async fn native_business_footprint(fixture: &Fixture) -> Value {
     let mut result = serde_json::Map::new();
     for table in [
         "canonical_events",
-        "realm_commits",
+        "stream_commits",
         "realm_actor_creations",
         "realm_actor_current_states",
         "realm_actor_private_signer_facts",
@@ -766,7 +766,7 @@ async fn realm_creation_quota_exhaustion(
 async fn realm_profile_control_and_writer_atomicity(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
-    creation_commit: &arkret_wire::RealmCommit,
+    creation_commit: &arkret_wire::StreamCommit,
 ) {
     use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
     use arkret_models_collaboration::events_payloads::ActorProfileCreatePayload;
@@ -888,7 +888,7 @@ async fn realm_profile_control_and_writer_atomicity(
 async fn realm_profile_update_source_failure_and_cas(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
-    creation_commit: &arkret_wire::RealmCommit,
+    creation_commit: &arkret_wire::StreamCommit,
     original: &coland_storage::CommittedEventRecord,
 ) {
     use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
@@ -1021,7 +1021,7 @@ async fn realm_profile_update_source_failure_and_cas(
 async fn realm_profile_post(
     fixture: &Fixture,
     candidate: &RealmActorCreatePayload,
-    creation_commit: &arkret_wire::RealmCommit,
+    creation_commit: &arkret_wire::StreamCommit,
     request: &arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
 ) -> (StatusCode, Value) {
     let metadata = RealmActorControlHttpMetadata {

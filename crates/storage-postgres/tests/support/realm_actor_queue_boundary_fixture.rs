@@ -108,7 +108,7 @@ fn welcome_ids(
             assert_eq!(&mls_welcome.effective_scope, scope);
             assert_eq!(&mls_welcome.recipient_actor_id, actor);
             assert!(matches!(&mls_welcome.recipient_endpoint,
-            arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } if device_id == device));
+            arkret_wire::EndpointId::Device { device_id } if device_id == device));
             mls_welcome.welcome_id.clone()
         })
         .collect()
@@ -154,7 +154,7 @@ async fn welcome_checkpoint_consume_and_ack_recovery<F>(
     assert_eq!(welcome.recipient_actor_id, *actor);
     assert_eq!(welcome.effective_scope, *device.effective_scope());
     assert!(
-        matches!(&welcome.recipient_endpoint, arkret_wire::MlsWelcomeRecipientEndpoint::Device { device_id } if device_id == &id)
+        matches!(&welcome.recipient_endpoint, arkret_wire::EndpointId::Device { device_id } if device_id == &id)
     );
     let ledger = fixture
         .state
@@ -319,7 +319,7 @@ async fn welcome_checkpoint_consume_and_ack_recovery<F>(
     let after = boxed_step(|| native_business_footprint(fixture)).await;
     for table in [
         "canonical_events",
-        "realm_commits",
+        "stream_commits",
         "realm_actor_creations",
         "realm_actor_current_states",
         "realm_actor_private_signer_facts",
@@ -370,7 +370,6 @@ pub(super) async fn native_boundary_response(
     );
     let url = url::Url::parse(&uri).unwrap();
     let mut headers = vec![
-
         (
             "destination-service-id".into(),
             state.service_core_id().to_string(),

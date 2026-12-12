@@ -63,7 +63,6 @@ async fn boundary_native_response(
     );
     let url = url::Url::parse(&uri).unwrap();
     let mut headers = vec![
-
         (
             "destination-service-id".into(),
             state.service_core_id().to_string(),
@@ -435,7 +434,9 @@ async fn boundary_exact_current(
         assert_eq!(historical.status_code, Some(StatusCode::NOT_FOUND));
     }
     let request = ExactCurrentStateReadRequestBody {
-        realm_id: fixture.realm.clone(),
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: fixture.realm.clone(),
+        },
         selector: ExactCurrentStateSelector::CalendarScheduleSource(
             CalendarScheduleSourceExactSelector {
                 kind: CalendarScheduleSourceExactSelectorKind::CalendarScheduleSource,
@@ -1452,7 +1453,10 @@ pub(super) async fn realm_actor_mls_boundary(
     assert_eq!(&candidate.actor_id, &authority.actor_id);
     assert_eq!(device, &authority.device_id);
     if matches!(case, BoundaryCase::HumanPcrHandoff) {
-        boxed_step(|| boundary_human_pcr_handoff(fixture, package,candidate,device,authority,child)).await;
+        boxed_step(|| {
+            boundary_human_pcr_handoff(fixture, package, candidate, device, authority, child)
+        })
+        .await;
         return;
     }
     let mut group =
@@ -1594,12 +1598,20 @@ async fn boundary_refresh_accepted_human_pcr(human: &mut Fixture) {
         assert_eq!(
             accepted.event.scope_ref,
             ScopeRef::Realm {
-                realm_id: history.events[0].realm_id.clone()
+                realm_id: history.events[0]
+                    .require_realm_id()
+                    .expect("Realm event")
+                    .clone()
             }
         );
         accepted.commit.validate_shape().unwrap();
         accepted.commit.verify_commit_id_matches_content().unwrap();
-        let suite = accepted.event.realm_id.digest_suite_code().digest_suite();
+        let suite = accepted
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+            .digest_suite_code()
+            .digest_suite();
         accepted
             .event
             .verify_event_id_matches_content_with_digest_suite(suite)
@@ -1631,7 +1643,7 @@ async fn boundary_refresh_accepted_human_pcr(human: &mut Fixture) {
         arkret_signatures::detached_object::verify_detached_object_signature(
             &accepted.commit.signature,
             &arkret_canonical::unsigned_value(&accepted.commit, &["signature"]).unwrap(),
-            arkret_wire::DetachedSignatureContext::RealmCommit,
+            arkret_wire::DetachedSignatureContext::StreamCommit,
             &commit_key,
         )
         .unwrap();
@@ -1663,11 +1675,11 @@ async fn boundary_refresh_accepted_human_pcr(human: &mut Fixture) {
 
 async fn boundary_human_pcr_handoff(
     fixture: &Fixture,
-    package:&AppletPackage,
-    candidate:&RealmActorCreatePayload,
-    device:&DeviceId,
+    package: &AppletPackage,
+    candidate: &RealmActorCreatePayload,
+    device: &DeviceId,
     authority: &coland_storage::AppletManagedDeviceAuthority,
-    child:&GrantId,
+    child: &GrantId,
 ) {
     use diesel_async::RunQueryDsl as _;
     #[derive(diesel::QueryableByName)]
@@ -1770,11 +1782,11 @@ async fn boundary_human_pcr_handoff(
         reference.as_str(),
         chrono::Duration::minutes(4),
     );
-    use arkret_wire::{MlsJoinSigner, MlsLeafAllocation, MlsWelcomeRecipientEndpoint};
+    use arkret_wire::{EndpointId, MlsJoinSigner, MlsLeafAllocation};
     let current = coland_storage_postgres::PgMlsGroupCurrentStore {
         pool: fixture.pool.clone(),
     }
-    .current(&command.effective_scope)
+    .current(&command.intended_scope)
     .await
     .unwrap()
     .unwrap()
@@ -1789,11 +1801,11 @@ async fn boundary_human_pcr_handoff(
         .unwrap(),
         genesis_event_ref: current.genesis_event_ref,
         target_membership_commit_id: commit.commit_id.clone(),
-        effective_scope: command.effective_scope.clone(),
+        effective_scope: command.intended_scope.clone(),
         mls_group_id: command.mls_group_id.clone(),
         target: MlsJoinSigner {
             actor_id: ActorId::account(human.pcr.history.account.clone()),
-            endpoint: MlsWelcomeRecipientEndpoint::Device {
+            endpoint: EndpointId::Device {
                 device_id: human.pcr.history.founding_device_id.clone(),
             },
             authorization_event_ref: human.pcr.history.events[1].event_id.clone(),
@@ -1801,7 +1813,7 @@ async fn boundary_human_pcr_handoff(
         },
         committer: MlsJoinSigner {
             actor_id: authority.actor_id.clone(),
-            endpoint: MlsWelcomeRecipientEndpoint::Device {
+            endpoint: EndpointId::Device {
                 device_id: authority.device_id.clone(),
             },
             authorization_event_ref: authority.authorization_ref.event_id.clone(),
@@ -1859,10 +1871,16 @@ async fn boundary_human_pcr_handoff(
         !readers.is_empty(),
         "real prepared response must retain its DB cut"
     );
-    let counterpart_pcr = human.pcr.history.events[0].realm_id.clone();
+    let counterpart_pcr = human.pcr.history.events[0]
+        .require_realm_id()
+        .expect("Realm event")
+        .clone();
     assert_eq!(
         counterpart_pcr,
-        human.pcr.unit.transactions[0].event.realm_id
+        human.pcr.unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
     );
     let (writer_phase, writer_phase_rx) = tokio::sync::watch::channel("not_started");
     let revoke = boxed_step(|| boundary_terminal_human_revoke(&human, &revoker, &writer_phase));
@@ -2062,13 +2080,18 @@ async fn boundary_terminal_human_revoke(
                 .unwrap(),
             )
             .unwrap();
-        sign_as_other(fixture.admin_event(
-            EventKind::KeyBackupActiveSeries,
-            ScopeRef::Realm {
-                realm_id: fixture.pcr.unit.transactions[0].event.realm_id.clone(),
-            },
-            serde_json::to_value(payload).unwrap(),
-        ))
+        sign_as_other(
+            fixture.admin_event(
+                EventKind::KeyBackupActiveSeries,
+                ScopeRef::Realm {
+                    realm_id: fixture.pcr.unit.transactions[0]
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
+                },
+                serde_json::to_value(payload).unwrap(),
+            ),
+        )
     };
     let store = PgAuthorityCommitStore {
         pool: fixture.pool.clone(),
@@ -2106,7 +2129,7 @@ async fn boundary_terminal_human_revoke(
         .await
         .unwrap();
     let _ = writer_phase.send_replace("revoke_prepare");
-    let revoke = sign_as_other(fixture.admin_event(EventKind::DeviceRevoke,ScopeRef::Realm {realm_id:stream.realm_id().clone()},json!({"device_id":device,"revoked_by":authorizer,"revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":"security_rotation"})));
+    let revoke = sign_as_other(fixture.admin_event(EventKind::DeviceRevoke,ScopeRef::Realm {realm_id:stream.require_realm_id().expect("Realm fixture").clone()},json!({"device_id":device,"revoked_by":authorizer,"revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":"security_rotation"})));
     let transaction = coland_services::authority_commit::AuthorityCommitApplication::new(
         coland_services::persistence::PersistenceHandle::from_shared(
             fixture.state.test_persistence(),

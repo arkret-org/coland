@@ -32,7 +32,7 @@ async fn ordinary_message_and_owner_transfer_do_not_reverse_the_primary_source_l
         let pool = fixture.pool.clone();
         let before = native_owner::root_value(&pool, &fixture.realm).await;
         let mut conn = pool.get().await.unwrap();
-        let predecessor = diesel::sql_query("SELECT e.envelope,c.commit_json FROM realm_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
+        let predecessor = diesel::sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
             .bind::<Text, _>(fixture.commit().previous_commit_ref.as_ref().unwrap().as_str())
             .get_result::<Original>(&mut conn).await.unwrap();
         let strand = diesel::sql_query("SELECT value FROM realm_set_default_strand_current_states WHERE realm_id=$1")

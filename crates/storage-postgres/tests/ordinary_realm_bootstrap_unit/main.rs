@@ -105,8 +105,17 @@ async fn realm_directory_entry_replays_only_its_committed_realm() {
         )
         .await
         .unwrap();
-    let realm_id = &target.transactions[0].event.realm_id;
-    assert_ne!(realm_id, &unrelated.transactions[0].event.realm_id);
+    let realm_id = &target.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
+    assert_ne!(
+        realm_id,
+        &unrelated.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
+    );
     let persistence = coland_services::persistence::PersistenceHandle::new(std::sync::Arc::new(
         coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
     ));
@@ -173,7 +182,12 @@ async fn realm_directory_entry_rejects_target_commit_binding_mismatch() {
     damaged["payload"]["title"] = serde_json::json!("forged title");
     damage_hydration_mirror(&pool, &target.transactions[1].event.event_id, damaged).await;
     let error = persistence
-        .hydrate_realm_directory_entry(&target.transactions[0].event.realm_id)
+        .hydrate_realm_directory_entry(
+            &target.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -235,7 +249,10 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
         .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
         .await
         .unwrap();
-    let realm = unit.transactions[0].event.realm_id.clone();
+    let realm = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let controller = unit.transactions[0]
         .event
         .actor_id
@@ -290,7 +307,7 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
         &bootstrap_tail(&unit),
         &controller,
         arkret_wire::EventKind::CapabilityRevoke,
-        serde_json::json!({"grant_id":grant_id,"expected_commit_id":arkret_wire::RealmCommitId::from_digest([0x93; 32])}),
+        serde_json::json!({"grant_id":grant_id,"expected_commit_id":arkret_wire::StreamCommitId::from_digest([0x93; 32])}),
     );
     assert_refused_with_zero_writes(
         &uow,
@@ -368,7 +385,10 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     // Plain-text messages need the Station in the plaintext-services facet.
     let unit = unit_with_plaintext_service(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -454,7 +474,7 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
         isolated
             .visible_stream_heads
             .iter()
-            .all(|head| matches!(head.stream_ref, arkret_wire::CommitStreamRef::Realm { .. }))
+            .all(|head| matches!(head.stream_ref, arkret_wire::StreamRef::Realm { .. }))
     );
     let sidecar_id = arkret_wire::SidecarId::from_event_id(&unit.transactions[0].event.event_id);
     diesel::sql_query(
@@ -585,7 +605,10 @@ async fn account_snapshot_issuance_is_same_cut_and_by_ref_rechecks_disclosure() 
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit_with_plaintext_service(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -701,7 +724,8 @@ async fn account_snapshot_issuance_is_same_cut_and_by_ref_rechecks_disclosure() 
     );
     let other_realm = unit_with_plaintext_service(&pool).await.transactions[0]
         .event
-        .realm_id
+        .require_realm_id()
+        .expect("Realm fixture")
         .clone();
     assert!(
         by_ref(
@@ -1003,7 +1027,7 @@ fn rebind_authorization_ref(
     proof.event_digest = digest.clone();
     proof.jws = arkret_wire::test_support::structural_only_detached_jws(&digest);
     request.authority_commit.commit.event_ref = event.event_id.clone();
-    request.authority_commit.commit.commit_id = arkret_wire::RealmCommitId::from_digest(
+    request.authority_commit.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(format!("message:{}", event.event_id).as_bytes()),
     );
     request.event.event_id = event.event_id.to_string();
@@ -1032,7 +1056,7 @@ fn signature(
 ) -> arkret_wire::DetachedObjectSignature {
     let did = station.as_str().replace("ak:did_core:", "did:");
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::RealmCommit,
+        context: arkret_wire::DetachedSignatureContext::StreamCommit,
         signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: arkret_wire::DidUrl::new(format!("{did}#authority")).unwrap(),
         signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
@@ -1065,7 +1089,7 @@ fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
         }}),
         at,
     );
-    let realm_id = genesis.realm_id.clone();
+    let realm_id = genesis.require_realm_id().expect("Realm event").clone();
     let mut events = vec![genesis];
     let creator = events[0].actor_id.clone();
     for kind in [
@@ -1112,7 +1136,7 @@ fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
         realm_id: realm_id.clone(),
         generation: 0,
         service_id: station.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             events[0].event_id.clone(),
         ),
         last_handoff_ref: None,
@@ -1122,17 +1146,17 @@ fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
         .iter()
         .enumerate()
         .map(|(index, event)| {
-            let commit_id = arkret_wire::RealmCommitId::from_digest(
+            let commit_id = arkret_wire::StreamCommitId::from_digest(
                 arkret_canonical::sha256_bytes(format!("{}:{index}", event.event_id).as_bytes()),
             );
             let transaction = AuthorityCommitTransaction {
                 expected_authority: authority.clone(),
                 event: event.clone(),
-                commit: arkret_wire::RealmCommit {
+                commit: arkret_wire::StreamCommit {
                     producer_signer_fact_digest: None,
                     commit_id: commit_id.clone(),
-                    realm_id: realm_id.clone(),
-                    stream_ref: arkret_wire::CommitStreamRef::Realm {
+
+                    stream_ref: arkret_wire::StreamRef::Realm {
                         realm_id: realm_id.clone(),
                     },
                     stream_position: index as u64,
@@ -1176,7 +1200,7 @@ fn legacy_unit() -> OrdinaryRealmBootstrapCommitUnit {
 fn legacy_unit_with_plaintext_service() -> OrdinaryRealmBootstrapCommitUnit {
     let mut unit = legacy_unit();
     let first = &unit.transactions[0];
-    let realm_id = first.event.realm_id.clone();
+    let realm_id = first.event.require_realm_id().expect("Realm fixture");
     let account = first.event.actor_id.as_account_id().unwrap();
     let station = first.expected_authority.service_id.clone();
     let at = first.commit.committed_at;
@@ -1199,7 +1223,7 @@ fn legacy_unit_with_plaintext_service() -> OrdinaryRealmBootstrapCommitUnit {
     let mut transaction = unit.transactions[6].clone();
     transaction.event = event.clone();
     transaction.commit.event_ref = event.event_id.clone();
-    transaction.commit.commit_id = arkret_wire::RealmCommitId::from_digest(
+    transaction.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(format!("plaintext:{}", event.event_id).as_bytes()),
     );
     transaction.commit.previous_commit_ref = Some(unit.transactions[5].commit.commit_id.clone());
@@ -1218,7 +1242,7 @@ fn legacy_unit_with_plaintext_service() -> OrdinaryRealmBootstrapCommitUnit {
 
 fn strand_create_request(unit: &OrdinaryRealmBootstrapCommitUnit) -> EventCommitRequest {
     let previous = unit.transactions.last().unwrap();
-    let realm_id = previous.event.realm_id.clone();
+    let realm_id = previous.event.require_realm_id().expect("Realm fixture");
     let actor = previous.event.actor_id.clone();
     let station = previous.expected_authority.service_id.clone();
     let principal = actor.as_account_id().unwrap().principal_id.clone();
@@ -1241,13 +1265,13 @@ fn strand_create_request(unit: &OrdinaryRealmBootstrapCommitUnit) -> EventCommit
         }}),
         at,
     );
-    let commit = arkret_wire::RealmCommit {
+    let commit = arkret_wire::StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("strand:{}", event.event_id).as_bytes(),
         )),
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         stream_position: previous.commit.stream_position + 1,
@@ -1332,7 +1356,7 @@ fn set_default_strand_request(
     let mut request = previous.clone();
     let previous_commit = &previous.authority_commit.commit;
     let previous_event = &previous.authority_commit.event;
-    let realm_id = previous_event.realm_id.clone();
+    let realm_id = previous_event.require_realm_id().expect("Realm fixture");
     let actor = previous_event.actor_id.as_account_id().unwrap();
     let event = event(
         arkret_wire::EventKind::RealmSetDefaultStrand,
@@ -1350,7 +1374,7 @@ fn set_default_strand_request(
     );
     request.authority_commit.event = event.clone();
     request.authority_commit.commit.event_ref = event.event_id.clone();
-    request.authority_commit.commit.commit_id = arkret_wire::RealmCommitId::from_digest(
+    request.authority_commit.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(format!("default:{}", event.event_id).as_bytes()),
     );
     request.authority_commit.commit.stream_position = previous_commit.stream_position + 1;
@@ -1386,7 +1410,7 @@ fn message_create_request_with_format(
     let mut request = previous.clone();
     let previous_commit = &previous.authority_commit.commit;
     let previous_event = &previous.authority_commit.event;
-    let realm_id = previous_event.realm_id.clone();
+    let realm_id = previous_event.require_realm_id().expect("Realm fixture");
     let actor = previous_event.actor_id.as_account_id().unwrap();
     let event = event(
         arkret_wire::EventKind::MessageCreate,
@@ -1404,7 +1428,7 @@ fn message_create_request_with_format(
     );
     request.authority_commit.event = event.clone();
     request.authority_commit.commit.event_ref = event.event_id.clone();
-    request.authority_commit.commit.commit_id = arkret_wire::RealmCommitId::from_digest(
+    request.authority_commit.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(format!("message:{}", event.event_id).as_bytes()),
     );
     request.authority_commit.commit.stream_position = previous_commit.stream_position + 1;
@@ -1431,7 +1455,10 @@ async fn ordinary_bootstrap_failure_rolls_back_every_event_then_exact_replay_ret
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
     unit.validate().unwrap();
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let first_event_id = unit.transactions[0].event.event_id.clone();
     let at = unit.transactions[0].commit.committed_at;
 
@@ -1594,7 +1621,10 @@ async fn confirmed_bootstrap_recovers_after_postcommit_projection_install_is_los
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0].event.actor_id.clone();
     let at = unit.transactions[0].commit.committed_at;
 
@@ -1680,7 +1710,10 @@ async fn governor_hydration_rejects_genesis_without_confirmed_facets() {
     )
     .await;
     let unit = unit(&pool).await;
-    let realm = &unit.transactions[0].event.realm_id;
+    let realm = &unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     PgAuthorityCommitStore { pool: pool.clone() }
         .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
         .await
@@ -1689,7 +1722,7 @@ async fn governor_hydration_rejects_genesis_without_confirmed_facets() {
     // in the governing stream index.
     let mut connection = pool.get().await.unwrap();
     let hidden = diesel::sql_query(
-        "UPDATE realm_commits SET stream_key=stream_key || '-detached' WHERE realm_id=$1 AND stream_position>0",
+        "UPDATE stream_commits SET stream_key=stream_key || '-detached' WHERE realm_id=$1 AND stream_position>0",
     )
     .bind::<Text, _>(realm.as_str())
     .execute(&mut *connection)
@@ -1731,14 +1764,17 @@ async fn governor_hydration_rejects_corrupted_bootstrap_prefix() {
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm = unit.transactions[0].event.realm_id.clone();
+    let realm = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     store
         .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
         .await
         .unwrap();
     assert!(store.replica_stream_anchor(&realm).await.unwrap().is_none());
     let mut connection = pool.get().await.unwrap();
-    diesel::sql_query("UPDATE realm_commits SET commit_json=jsonb_set(commit_json,'{previous_commit_ref}',to_jsonb($1::text)) WHERE realm_id=$2 AND stream_position=2")
+    diesel::sql_query("UPDATE stream_commits SET commit_json=jsonb_set(commit_json,'{previous_commit_ref}',to_jsonb($1::text)) WHERE realm_id=$2 AND stream_position=2")
         .bind::<Text, _>(unit.transactions[0].commit.commit_id.as_str())
         .bind::<Text, _>(realm.as_str())
         .execute(&mut *connection).await.unwrap();
@@ -1787,7 +1823,12 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
     assert_eq!(outcome.projections_inserted, 1);
     assert_eq!(outcome.outbox_inserted, 0);
     let snapshot = bootstrap_store
-        .realm_state_snapshot_material(&unit.transactions[0].event.realm_id)
+        .realm_state_snapshot_material(
+            &unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -1804,7 +1845,14 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
             && value.get("state") == Some(&serde_json::json!("active")))
     }));
     assert_eq!(
-        source_outbox_count(&pool, &unit.transactions[0].event.realm_id).await,
+        source_outbox_count(
+            &pool,
+            &unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")
+        )
+        .await,
         0
     );
     let restarted = ProjectionService::new("strand-current-restart-test");
@@ -1812,7 +1860,10 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
         .hydrate_from_persistence(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
             &BootstrapHydrationAdapter,
-            [unit.transactions[0].event.realm_id.clone()],
+            [unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")],
         )
         .await
         .unwrap();
@@ -1824,7 +1875,7 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
     );
 
     // A confirmed remote joined member makes an empty source target set
-    // false. Inject that current row at a valid RealmCommit basis, then prove
+    // false. Inject that current row at a valid StreamCommit basis, then prove
     // the next Strand Event/Commit/current result all roll back together.
     let remote = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new("ak:did_core:web:remote.example").unwrap(),
@@ -1836,7 +1887,7 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
          (realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) \
          VALUES($1,$2,'join',$3,$4,$5,$6)",
     )
-    .bind::<Text, _>(unit.transactions[0].event.realm_id.as_str())
+    .bind::<Text, _>(unit.transactions[0].event.require_realm_id().expect("Realm fixture").as_str())
     .bind::<Text, _>(serde_json::to_string(&remote).unwrap())
     .bind::<Text, _>(unit.transactions[6].commit.commit_id.as_str())
     .bind::<BigInt, _>(unit.transactions[6].commit.stream_position as i64)
@@ -1854,7 +1905,10 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
     denied.authority_commit.event = event(
         arkret_wire::EventKind::StrandCreate,
         arkret_wire::ScopeRef::Realm {
-            realm_id: unit.transactions[0].event.realm_id.clone(),
+            realm_id: unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
         },
         &unit.transactions[0]
             .event
@@ -1867,7 +1921,7 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
         at,
     );
     denied.authority_commit.commit.event_ref = denied.authority_commit.event.event_id.clone();
-    denied.authority_commit.commit.commit_id = arkret_wire::RealmCommitId::from_digest(
+    denied.authority_commit.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(denied.authority_commit.event.event_id.as_str().as_bytes()),
     );
     denied.authority_commit.commit.previous_commit_ref =
@@ -1896,7 +1950,12 @@ async fn strand_create_writes_registered_current_state_and_rejects_remote_unplan
             .is_none()
     );
     let snapshot = bootstrap_store
-        .realm_state_snapshot_material(&unit.transactions[0].event.realm_id)
+        .realm_state_snapshot_material(
+            &unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -1954,7 +2013,10 @@ async fn default_strand_writes_exact_current_at_commit_and_rejects_dangling_and_
     assert!(outcome.event_inserted);
     assert_eq!(outcome.projections_inserted, 1);
     assert_eq!(outcome.outbox_inserted, 0);
-    let realm_id = &unit.transactions[0].event.realm_id;
+    let realm_id = &unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let snapshot = store
         .realm_state_snapshot_material(realm_id)
         .await
@@ -2011,7 +2073,7 @@ async fn default_strand_writes_exact_current_at_commit_and_rejects_dangling_and_
 
     // Replica snapshots can retain unrelated typed rows before the local
     // history floor. Default-pointer hydration needs only its own source cut.
-    let absent_commit = arkret_wire::RealmCommitId::from_digest([0xee; 32]);
+    let absent_commit = arkret_wire::StreamCommitId::from_digest([0xee; 32]);
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "UPDATE member_state_current_states SET current_commit_id=$2 WHERE realm_id=$1",
@@ -2114,7 +2176,10 @@ async fn account_summary_follows_bootstrap_and_default_strand_in_the_commit_tran
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let cursors = coland_storage_postgres::PgSyncCursorStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0].event.actor_id.canonical_key().unwrap();
     let at = unit.transactions[0].commit.committed_at;
 
@@ -2258,7 +2323,10 @@ async fn local_markdown_text_message_writes_exact_revision_and_rejects_missing_s
     assert_eq!(outcome.outbox_inserted, 0);
     let message_id =
         arkret_wire::MessageId::from_event_id(&request.authority_commit.event.event_id);
-    let realm_id = &unit.transactions[0].event.realm_id;
+    let realm_id = &unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let snapshot = store
         .realm_state_snapshot_material(realm_id)
         .await
@@ -2348,7 +2416,7 @@ async fn local_markdown_text_message_writes_exact_revision_and_rejects_missing_s
 
     // A current row whose covering Commit vanished cannot silently disappear
     // from a snapshot (an INNER JOIN previously caused that data loss).
-    let nonexistent = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    let nonexistent = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         b"missing-message-covering-commit",
     ));
     let mut conn = pool.get().await.unwrap();
@@ -2382,7 +2450,10 @@ async fn snapshot_issuance_racing_a_handoff_is_retryable_unavailability() {
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -2506,7 +2577,10 @@ async fn account_window_basis_reserves_exact_issued_snapshot_or_is_preview_only(
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let cursors = coland_storage_postgres::PgSyncCursorStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -2527,7 +2601,7 @@ async fn account_window_basis_reserves_exact_issued_snapshot_or_is_preview_only(
         .unwrap()
         .unwrap()
         .service_id;
-    let stream_ref = arkret_wire::CommitStreamRef::Realm {
+    let stream_ref = arkret_wire::StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
@@ -2822,8 +2896,7 @@ fn scan_request(
     limit: u16,
 ) -> arkret_wire::StreamScanRequestBody {
     arkret_wire::StreamScanRequestBody {
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
+        stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
         },
         direction,
@@ -2860,7 +2933,10 @@ async fn account_stream_scan_serves_only_the_proved_sole_founder_interval() {
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -2967,8 +3043,7 @@ async fn account_stream_scan_serves_only_the_proved_sole_founder_interval() {
         AccountStreamScan::Unproved(_)
     ));
     let mut sidecar = scan_request(&realm_id, After(None), 3);
-    sidecar.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-        realm_id: realm_id.clone(),
+    sidecar.stream_ref = arkret_wire::StreamRef::Sidecar {
         sidecar_id: arkret_wire::SidecarId::from_event_id(&unit.transactions[1].event.event_id),
     };
     assert!(matches!(
@@ -3038,7 +3113,10 @@ async fn account_window_carries_same_cut_current_and_reservation_deadline() {
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -3223,7 +3301,10 @@ async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit_with_plaintext_service(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -3428,7 +3509,7 @@ async fn message_tail_window_beyond_twenty_commits_names_the_issued_anchor() {
         .freeze_account_realm_window(
             &AccountRealmWindowRequest {
                 delivered_heads: vec![arkret_wire::CommitStreamHead {
-                    commit_id: arkret_wire::RealmCommitId::from_digest([0x7f; 32]),
+                    commit_id: arkret_wire::StreamCommitId::from_digest([0x7f; 32]),
                     ..delivered
                 }],
                 window_cursor: format!("ak:cursor:{}", uuid::Uuid::now_v7().as_simple()),
@@ -3484,7 +3565,10 @@ async fn issued_snapshots_and_window_reservations_stay_within_their_caps() {
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let cursors = coland_storage_postgres::PgSyncCursorStore { pool: pool.clone() };
     let unit = unit_with_plaintext_service(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -3505,7 +3589,7 @@ async fn issued_snapshots_and_window_reservations_stay_within_their_caps() {
         .unwrap()
         .unwrap()
         .service_id;
-    let stream_ref = arkret_wire::CommitStreamRef::Realm {
+    let stream_ref = arkret_wire::StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
@@ -3716,7 +3800,10 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit_with_plaintext_service(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -3947,7 +4034,10 @@ async fn peer_stream_scan_refuses_non_hosting_peers_and_serves_a_hosting_peer_it
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -4037,8 +4127,7 @@ async fn peer_stream_scan_refuses_non_hosting_peers_and_serves_a_hosting_peer_it
     }
     // The same holds for an unknown Sidecar stream and for a Station that lost tenure.
     let mut sidecar = scan_request(&realm_id, After(None), 3);
-    sidecar.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-        realm_id: realm_id.clone(),
+    sidecar.stream_ref = arkret_wire::StreamRef::Sidecar {
         sidecar_id: arkret_wire::SidecarId::from_event_id(&unit.transactions[1].event.event_id),
     };
     assert!(matches!(
@@ -4103,7 +4192,10 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     .await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let unit = unit(&pool).await;
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = unit.transactions[0]
         .event
         .actor_id
@@ -4137,7 +4229,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     assert_eq!(
         rows,
         vec![arkret_wire::RealmStreamView {
-            stream_ref: arkret_wire::CommitStreamRef::Realm {
+            stream_ref: arkret_wire::StreamRef::Realm {
                 realm_id: realm_id.clone(),
             },
             head_commit_ref: head.commit_id.clone(),
@@ -4233,7 +4325,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     .await
     .unwrap();
     let SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
-        realm_id: answered_realm,
+        attribution: None,
         governance_generation,
         effective_stream_head,
         current_state: ExactCurrentState::Relation(entry),
@@ -4246,7 +4338,7 @@ async fn self_current_reads_answer_only_the_provable_cut() {
     else {
         panic!("a Realm-scope Relation row is answered present");
     };
-    assert_eq!(answered_realm, realm_id);
+    assert_eq!(effective_stream_head.stream_ref.realm_id(), Some(&realm_id));
     assert_eq!(governance_generation, 0);
     assert_eq!(effective_stream_head.commit_id, head.commit_id);
     assert_eq!(effective_stream_head.stream_position, 6);
@@ -4363,7 +4455,11 @@ fn realm_event_request_as(
     kind: arkret_wire::EventKind,
     payload: serde_json::Value,
 ) -> EventCommitRequest {
-    let realm_id = previous.authority_commit.event.realm_id.clone();
+    let realm_id = previous
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     scoped_event_request_as(
         previous,
         actor,
@@ -4392,13 +4488,13 @@ fn scoped_event_request_as(
     );
     request.authority_commit.event = event.clone();
     request.authority_commit.commit.event_ref = event.event_id.clone();
-    request.authority_commit.commit.commit_id = arkret_wire::RealmCommitId::from_digest(
+    request.authority_commit.commit.commit_id = arkret_wire::StreamCommitId::from_digest(
         arkret_canonical::sha256_bytes(format!("invite:{}", event.event_id).as_bytes()),
     );
     request.authority_commit.commit.stream_position = previous_commit.stream_position + 1;
     request.authority_commit.commit.previous_commit_ref = Some(previous_commit.commit_id.clone());
     request.authority_commit.commit.stream_ref =
-        arkret_wire::CommitStreamRef::from_scope(&scope, None).unwrap();
+        arkret_wire::StreamRef::from_scope(&scope, None).unwrap();
     request.event.event_id = event.event_id.to_string();
     request.event.actor_id = event.actor_id.to_string();
     request.event.kind = event.kind.as_str().to_owned();
@@ -4545,7 +4641,7 @@ async fn invite_families(
             .unwrap()
             .count;
     let commits =
-        diesel::sql_query("SELECT COUNT(*) AS count FROM realm_commits WHERE realm_id=$1")
+        diesel::sql_query("SELECT COUNT(*) AS count FROM stream_commits WHERE realm_id=$1")
             .bind::<Text, _>(realm_id.as_str())
             .get_result::<CountRow>(&mut *conn)
             .await
@@ -4620,7 +4716,7 @@ async fn inject_joined_member(
          (realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) \
          VALUES($1,$2,'join',$3,$4,$5,$6)",
     )
-    .bind::<Text, _>(basis.event.realm_id.as_str())
+    .bind::<Text, _>(basis.event.require_realm_id().expect("Realm fixture").as_str())
     .bind::<Text, _>(arkret_wire::ActorId::account(member.clone()).to_string())
     .bind::<Text, _>(basis.commit.commit_id.as_str())
     .bind::<BigInt, _>(basis.commit.stream_position as i64)
@@ -4717,7 +4813,10 @@ fn invite_grant_request<'a>(
     actions: &'a [&'a str],
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = EventCommitRequest> + Send + 'a>> {
     Box::pin(async move {
-        let realm_id = unit.transactions[0].event.realm_id.clone();
+        let realm_id = unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let request = realm_event_request_as(
             previous,
             &creator_account(unit),
@@ -4759,7 +4858,11 @@ fn assert_refused_with_zero_writes<'a>(
     // commit future in their default-stack poll frames.
     Box::pin(async move {
         let request = source_if_human(pool, request.clone()).await;
-        let realm_id = &request.authority_commit.event.realm_id;
+        let realm_id = &request
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let before = invite_families(pool, realm_id).await;
         let error = uow.commit_event(request.clone()).await.unwrap_err();
         assert_eq!(error.conflict_code(), Some(code), "{error}");
@@ -4788,7 +4891,11 @@ fn assert_schema_refused_with_zero_writes<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
     Box::pin(async move {
         let request = source_if_human(pool, request.clone()).await;
-        let realm_id = &request.authority_commit.event.realm_id;
+        let realm_id = &request
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let before = invite_families(pool, realm_id).await;
         let error = uow.commit_event(request.clone()).await.unwrap_err();
         assert!(
@@ -4847,7 +4954,10 @@ fn relation_snapshot_base(
         .await;
         let unit = unit_with_plaintext_service(pool).await;
         let creator = creator_account(&unit);
-        let _realm_id = unit.transactions[0].event.realm_id.clone();
+        let _realm_id = unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         store
             .admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at)
@@ -4894,7 +5004,10 @@ fn relation_snapshot_fixture(
         use arkret_wire::{EventKind, StrandId};
         let RelationSnapshotBase { unit, bob, public } = base;
         let creator = creator_account(&unit);
-        let _realm_id = unit.transactions[0].event.realm_id.clone();
+        let _realm_id = unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let public_id = StrandId::from_event_id(&public.authority_commit.event.event_id);
         let public_payload = serde_json::to_value(&public.authority_commit.event.payload).unwrap();
         let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -4955,7 +5068,10 @@ fn assert_cross_realm_relation_snapshot_disclosure<'a>(
             ..
         } = fixture;
         let creator = creator_account(unit);
-        let realm_id = &unit.transactions[0].event.realm_id;
+        let realm_id = &unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let relation_id = RelationId::from_event_id(&relation.authority_commit.event.event_id);
         let public_id = StrandId::from_event_id(&public.authority_commit.event.event_id);
         let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -5213,7 +5329,10 @@ fn assert_invite_sequenced_revocation<'a>(
             ..
         } = fixture;
         let at = unit.transactions[0].commit.committed_at;
-        let realm_id = &unit.transactions[0].event.realm_id;
+        let realm_id = &unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         let uow = PgEventCommitUnitOfWork::new(pool.clone());
         let root_event_ref = realm_root_authority_event_ref(pool, realm_id).await;
@@ -5292,7 +5411,10 @@ fn assert_invite_racing_revocation<'a>(
             unit, member, bob, ..
         } = fixture;
         let at = unit.transactions[0].commit.committed_at;
-        let realm_id = &unit.transactions[0].event.realm_id;
+        let realm_id = &unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         let uow = PgEventCommitUnitOfWork::new(pool.clone());
         let root_event_ref = realm_root_authority_event_ref(pool, realm_id).await;
@@ -5407,7 +5529,10 @@ async fn expired_invite_slot_replacement_uses_commit_time_and_survives_old_revok
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let creator = creator_account(&unit);
     let bob = invite_account("expired-bob.example", "bob-station.example");
-    let realm = unit.transactions[0].event.realm_id.clone();
+    let realm = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let slot = live_target_key(&bob);
     let expiry = at + chrono::TimeDelta::seconds(1);
     let mut payload = invite_create_payload(&bob, '7', at);
@@ -5568,7 +5693,10 @@ async fn invite_revoke_releases_live_target_and_stale_previous_state_fails() {
         .admit_ordinary_realm_bootstrap_unit(&unit, at)
         .await
         .unwrap();
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let creator = creator_account(&unit);
     let bob = invite_account("bob.example", "bob-station.example");
@@ -5847,7 +5975,11 @@ fn assert_message_write_refused<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = coland_storage::PersistenceError> + 'a>> {
     Box::pin(async move {
         let request = source_if_human(pool, request.clone()).await;
-        let realm_id = &request.authority_commit.event.realm_id;
+        let realm_id = &request
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let before = message_families(pool, realm_id).await;
         let error = uow.commit_event(request.clone()).await.unwrap_err();
         assert_eq!(error.conflict_code(), code, "{error}");
@@ -5900,7 +6032,10 @@ async fn historical_snapshot_rechecks_original_rows_after_updates_and_withdrawal
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let fixture = message_revision_fixture(&pool).await;
-    let realm = &fixture.unit.transactions[0].event.realm_id;
+    let realm = &fixture.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = creator_account(&fixture.unit);
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let issuer = store
@@ -6047,7 +6182,10 @@ async fn historical_snapshot_watch_publication_is_rechecked_for_other_members() 
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let fixture = message_revision_fixture(&pool).await;
-    let realm = &fixture.unit.transactions[0].event.realm_id;
+    let realm = &fixture.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = creator_account(&fixture.unit);
     let actor = arkret_wire::ActorId::account(creator.clone());
     let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -6197,7 +6335,10 @@ fn assert_message_revision_carriers<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = EventCommitRequest> + 'a>> {
     Box::pin(async move {
         let MessageRevisionFixture { unit, created, .. } = fixture;
-        let realm_id = &unit.transactions[0].event.realm_id;
+        let realm_id = &unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let creator = creator_account(unit);
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         let uow = PgEventCommitUnitOfWork::new(pool.clone());
@@ -6313,7 +6454,10 @@ fn assert_message_revision_editor_grants<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = EventCommitRequest> + 'a>> {
     Box::pin(async move {
         let unit = &fixture.unit;
-        let realm_id = &unit.transactions[0].event.realm_id;
+        let realm_id = &unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let message_id =
             arkret_wire::MessageId::from_event_id(&fixture.created.authority_commit.event.event_id);
         let store = PgAuthorityCommitStore { pool: pool.clone() };
@@ -6415,7 +6559,10 @@ fn assert_message_revision_window_and_redaction<'a>(
             strand_id,
             created,
         } = fixture;
-        let realm_id = &unit.transactions[0].event.realm_id;
+        let realm_id = &unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let creator = creator_account(unit);
         let message_id =
             arkret_wire::MessageId::from_event_id(&created.authority_commit.event.event_id);
@@ -6547,7 +6694,10 @@ async fn message_redact_writes_object_redaction_and_withholds_on_scan() {
         .admit_ordinary_realm_bootstrap_unit(&unit, at)
         .await
         .unwrap();
-    let realm_id = unit.transactions[0].event.realm_id.clone();
+    let realm_id = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let creator = creator_account(&unit);
     let issuer = store
         .current_authority(&realm_id)
@@ -6814,7 +6964,12 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
     let second = response(&first, serde_json::json!(["b"]), valid_head.clone());
     uow.commit_event(second.clone()).await.unwrap();
     let material = store
-        .realm_state_snapshot_material(&unit.transactions[0].event.realm_id)
+        .realm_state_snapshot_material(
+            &unit.transactions[0]
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -6827,10 +6982,26 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
             arkret_wire::CurrentState::Value { selector: arkret_wire::CurrentSelector::MessageRevision { message_id }, .. }
                 if message_id == &response_id)));
     }
-    let before = message_families(&pool, &head.authority_commit.event.realm_id).await;
+    let before = message_families(
+        &pool,
+        &head
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
+    )
+    .await;
     uow.commit_event(second.clone()).await.unwrap();
     assert_eq!(
-        message_families(&pool, &head.authority_commit.event.realm_id).await,
+        message_families(
+            &pool,
+            &head
+                .authority_commit
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")
+        )
+        .await,
         before
     );
     for (selections, heads) in [
@@ -6848,7 +7019,15 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
         ),
     ] {
         let rejected = response(&second, selections, heads);
-        let saved = message_families(&pool, &head.authority_commit.event.realm_id).await;
+        let saved = message_families(
+            &pool,
+            &head
+                .authority_commit
+                .event
+                .require_realm_id()
+                .expect("Realm fixture"),
+        )
+        .await;
         assert!(uow.commit_event(rejected.clone()).await.is_err());
         assert!(
             store
@@ -6858,7 +7037,15 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
                 .is_none()
         );
         assert_eq!(
-            message_families(&pool, &head.authority_commit.event.realm_id).await,
+            message_families(
+                &pool,
+                &head
+                    .authority_commit
+                    .event
+                    .require_realm_id()
+                    .expect("Realm fixture")
+            )
+            .await,
             saved
         );
     }
@@ -6866,7 +7053,11 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
         store
             .scan_stream_for_account(
                 &scan_request(
-                    &head.authority_commit.event.realm_id,
+                    &head
+                        .authority_commit
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
                     arkret_wire::StreamScanDirection::After(None),
                     100,
                 ),
@@ -6881,13 +7072,17 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
         (0..=second.authority_commit.commit.stream_position).collect::<Vec<_>>()
     );
     let partition = PollPartition {
-        realm_id: head.authority_commit.event.realm_id.clone(),
+        realm_id: head
+            .authority_commit
+            .event
+            .require_realm_id()
+            .expect("Realm fixture"),
         stream_ref: second.authority_commit.commit.stream_ref.clone(),
         poll_ref: poll_id,
         poll_event_ref: poll_event,
         actor_id: second.authority_commit.event.actor_id.clone(),
     };
-    let accepted = |commit: &arkret_wire::RealmCommit| arkret_wire::CommittedEventRef {
+    let accepted = |commit: &arkret_wire::StreamCommit| arkret_wire::CommittedEventRef {
         event_id: commit.event_ref.clone(),
         commit_id: commit.commit_id.clone(),
         stream_ref: commit.stream_ref.clone(),
@@ -7001,7 +7196,7 @@ async fn replies_and_direct_mentions_require_accepted_visible_full_accounts() {
             payload,
         );
         let request = source_if_human(&pool, request).await;
-        let before = message_families(&pool, &head.authority_commit.event.realm_id).await;
+        let before = message_families(&pool, &head.authority_commit.event.require_realm_id().expect("Realm fixture")).await;
         assert!(uow.commit_event(request.clone()).await.is_err());
         assert!(
             store
@@ -7011,7 +7206,7 @@ async fn replies_and_direct_mentions_require_accepted_visible_full_accounts() {
                 .is_none()
         );
         assert_eq!(
-            message_families(&pool, &head.authority_commit.event.realm_id).await,
+            message_families(&pool, &head.authority_commit.event.require_realm_id().expect("Realm fixture")).await,
             before
         );
     }
@@ -7031,7 +7226,7 @@ async fn replies_and_direct_mentions_require_accepted_visible_full_accounts() {
     drop(conn);
     let (late_member, joined) =
         admit_joined_account(&pool, &uow, &reply, unit, account_without_profile, 'c').await;
-    let root = realm_root_authority_event_ref(&pool, &head.authority_commit.event.realm_id).await;
+    let root = realm_root_authority_event_ref(&pool, &head.authority_commit.event.require_realm_id().expect("Realm fixture")).await;
     let grant = invite_grant_request(
         &pool,
         &joined,
@@ -7097,7 +7292,10 @@ async fn replies_and_direct_mentions_require_accepted_visible_full_accounts() {
 
 fn identity_payload(unit: &OrdinaryRealmBootstrapCommitUnit, name: &str) -> serde_json::Value {
     let actor = &unit.transactions[0].event.actor_id;
-    let realm = &unit.transactions[0].event.realm_id;
+    let realm = &unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     serde_json::json!({
         "realm_id": realm, "member_id":actor,"segment":"member_identity","replaces":[],
         "identity_payload":{"member_identity":{
@@ -7118,7 +7316,10 @@ async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_e
     let pool = database.pool();
     let (unit, head, _) = admitted_message_discussion(&pool).await;
     let actor = creator_account(&unit);
-    let realm = unit.transactions[0].event.realm_id.clone();
+    let realm = unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let mut first_payload = identity_payload(&unit, "Unverified first");
     first_payload["expected_state_digest"] = serde_json::json!(
@@ -7314,15 +7515,15 @@ async fn unit_with_plaintext_service(
 ) -> OrdinaryRealmBootstrapCommitUnit {
     Box::pin(source_unit(pool, legacy_unit_with_plaintext_service())).await
 }
-fn seal_suite_commit(commit: &mut arkret_wire::RealmCommit) {
+fn seal_suite_commit(commit: &mut arkret_wire::StreamCommit) {
     let identity =
         arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         commit.signature.verification_method.clone(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -7361,7 +7562,10 @@ async fn relation_exact_current_checks_membership_and_source_integrity() {
     let base = relation_snapshot_base(&pool).await;
     let fixture = relation_snapshot_fixture(&pool, base).await;
     let creator = creator_account(&fixture.unit);
-    let realm = fixture.unit.transactions[0].event.realm_id.clone();
+    let realm = fixture.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let request = |from: serde_json::Value| -> ExactCurrentStateReadRequestBody {
         serde_json::from_value(serde_json::json!({"realm_id":realm,"selector":{

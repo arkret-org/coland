@@ -13,7 +13,7 @@ mod device_authorization_history;
 )]
 mod pcr_genesis;
 
-use arkret_wire::{ActorId, DetachedSignatureContext, Did, DidUrl, Event, EventKind, RealmCommit};
+use arkret_wire::{ActorId, DetachedSignatureContext, Did, DidUrl, Event, EventKind, StreamCommit};
 use coland_storage::{
     AuthorityCommitStore, ConsentAdmissionOutcome, ConsentAdmissionWrite, ConsentCurrentStore,
 };
@@ -54,7 +54,7 @@ async fn fixture(pool: &PgPool) -> pcr_genesis::PcrGenesisFixture {
 
 fn signed_event(
     f: &pcr_genesis::PcrGenesisFixture,
-    previous: &RealmCommit,
+    previous: &StreamCommit,
     kind: EventKind,
     payload: serde_json::Value,
 ) -> Event {
@@ -62,7 +62,11 @@ fn signed_event(
     let mut event = arkret_wire::test_support::raw_event_at(
         kind.as_str(),
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.realm_id.clone(),
+            realm_id: previous
+                .require_realm_id()
+                .expect("Realm commit")
+                .clone()
+                .clone(),
         },
         f.history.account.principal_id.clone(),
         f.history.account.station_id.clone(),
@@ -80,7 +84,7 @@ fn signed_event(
 
 fn write(
     f: &pcr_genesis::PcrGenesisFixture,
-    previous: &RealmCommit,
+    previous: &StreamCommit,
     kind: EventKind,
     payload: serde_json::Value,
 ) -> ConsentAdmissionWrite<'static> {
@@ -115,7 +119,7 @@ struct Footprint {
 }
 async fn footprint(pool: &PgPool) -> Footprint {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM realm_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes)) AS footprint").get_result(&mut conn).await.unwrap()
+    diesel::sql_query("SELECT jsonb_build_array((SELECT count(*) FROM canonical_events),(SELECT count(*) FROM stream_commits),(SELECT jsonb_agg(to_jsonb(r) ORDER BY peer_id) FROM consent_current_states r),(SELECT count(*) FROM consent_result_versions),(SELECT count(*) FROM account_data_changes)) AS footprint").get_result(&mut conn).await.unwrap()
 }
 
 #[tokio::test]
@@ -759,7 +763,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let before = footprint(&pool).await;
     let current = store
-        .current_authority(&tail.realm_id)
+        .current_authority(&tail.require_realm_id().expect("Realm commit").clone())
         .await
         .unwrap()
         .unwrap();
@@ -823,7 +827,11 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     let now = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let request = ConsentPrivateProxyRequestBody {
         holder_account_id: account.clone(),
-        realm_id: tail.realm_id.clone(),
+        realm_id: tail
+            .require_realm_id()
+            .expect("Realm commit")
+            .clone()
+            .clone(),
         governance_generation: 0,
         nonce: arkret_canonical::base64url_encode([7u8; 24]),
         expires_at: now + chrono::Duration::seconds(30),
@@ -846,8 +854,8 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         "canonical_realms",
         "canonical_events",
         "realm_authorities",
-        "realm_commits",
-        "realm_commit_event_kinds",
+        "stream_commits",
+        "stream_commit_event_kinds",
         "realm_authority_handoffs",
         "pcr_private_handoff_imports",
         "realm_state_snapshots",
@@ -887,10 +895,14 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         tables.insert(table.into(), serde_json::json!([]));
     }
     tables["canonical_events"] = serde_json::json!([{"envelope":f.unit.transactions[0].event}]);
-    let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":account,"realm_id":tail.realm_id,"tables":tables});
+    let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":account,"realm_id":tail.require_realm_id().expect("Realm commit").clone(),"tables":tables});
     let bytes = arkret_canonical::canonical_json_bytes(&archive).unwrap();
     let manifest = arkret_models_collaboration::authority_commit::PcrPrivateHandoffManifest {
-        realm_id: tail.realm_id.clone(),
+        realm_id: tail
+            .require_realm_id()
+            .expect("Realm commit")
+            .clone()
+            .clone(),
         holder_account_id: account.clone(),
         governance_generation: 0,
         effective_stream_head: arkret_wire::CommitStreamHead {
@@ -909,7 +921,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     // Even a content-addressed Snapshot, matching private manifest and both
     // real Station signatures cannot activate a Human PCR at another Station.
     let material = store
-        .realm_state_snapshot_material(&tail.realm_id)
+        .realm_state_snapshot_material(&tail.require_realm_id().expect("Realm commit").clone())
         .await
         .unwrap()
         .unwrap();
@@ -926,12 +938,16 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     // This is an unaccepted hostile handoff candidate. The Human governance
     // gate must refuse it before any private inventory can be imported.
     let management_bytes = arkret_canonical::canonical_json_bytes(&serde_json::json!({
-        "format":"realm-management-postgres-v1","realm_id":tail.realm_id,"tables":{}
+        "format":"realm-management-postgres-v1","realm_id":tail.require_realm_id().expect("Realm commit").clone(),"tables":{}
     }))
     .unwrap();
     let management =
         arkret_models_collaboration::authority_commit::ManagementPrivateHandoffManifest {
-            realm_id: tail.realm_id.clone(),
+            realm_id: tail
+                .require_realm_id()
+                .expect("Realm commit")
+                .clone()
+                .clone(),
             governance_generation: 0,
             final_stream_heads_digest: arkret_wire::Hash::new(
                 arkret_canonical::canonical_sha256(&heads).unwrap(),
@@ -949,7 +965,11 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         mls_admission_floor_at: None,
         pcr_private_state_digest: Some(manifest.digest().unwrap()),
         handoff_id: arkret_wire::RealmAuthorityHandoffId::from_digest([0x43; 32]),
-        realm_id: tail.realm_id.clone(),
+        realm_id: tail
+            .require_realm_id()
+            .expect("Realm commit")
+            .clone()
+            .clone(),
         from_generation: 0,
         to_generation: 1,
         from_service_id: account.station_id.clone(),
@@ -1004,7 +1024,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     assert!(refused.to_string().contains("Human PCR"), "{refused}");
     assert_eq!(
         store
-            .current_authority(&tail.realm_id)
+            .current_authority(&tail.require_realm_id().expect("Realm commit").clone())
             .await
             .unwrap()
             .unwrap(),
@@ -1120,7 +1140,13 @@ async fn incomplete_holder_projection_cannot_issue_or_accept_never_written_for_a
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("UPDATE consent_current_states SET holder_account_id=$1 WHERE realm_id=$2")
         .bind::<Jsonb, _>(serde_json::to_value(misplaced).unwrap())
-        .bind::<Text, _>(f.unit.transactions[1].commit.realm_id.as_str())
+        .bind::<Text, _>(
+            f.unit.transactions[1]
+                .commit
+                .require_realm_id()
+                .expect("Realm fixture")
+                .as_str(),
+        )
         .execute(&mut conn)
         .await
         .unwrap();
@@ -1147,7 +1173,13 @@ async fn incomplete_holder_projection_cannot_issue_or_accept_never_written_for_a
 
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("DELETE FROM consent_current_states WHERE realm_id=$1")
-        .bind::<Text, _>(accepted.event.realm_id.as_str())
+        .bind::<Text, _>(
+            accepted
+                .event
+                .require_realm_id()
+                .expect("Realm fixture")
+                .as_str(),
+        )
         .execute(&mut conn)
         .await
         .unwrap();

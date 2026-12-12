@@ -35,7 +35,7 @@ fn vote(
             request_canonical_digest: Hash::new(digest.clone()).unwrap(),
             operation: "ak.self.events.command.submit.v1".to_owned(),
             action: CapabilityActionId::StrandMove,
-            realm_id: event.realm_id.clone(),
+            realm_id: event.require_realm_id().expect("Realm fixture"),
             initiating_actor_id: event.actor_id.clone(),
             approver_did: approver.history.did,
             approved_at: request.authority_commit.commit.committed_at,
@@ -86,7 +86,12 @@ struct WipSetup {
 async fn prepare_wip_setup(pool: &PgPool) -> WipSetup {
     let opened = Box::pin(open_discussion(pool, "list-wip-approval")).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = opened.head.authority_commit.event.actor_id.clone();
     let at = opened.head.authority_commit.commit.committed_at;
     let board = Box::pin(ordinary_realm::source_request(
@@ -156,7 +161,12 @@ async fn qualify_wip_review(pool: &PgPool, setup: &WipSetup) -> coland_storage::
     let list_id = setup.list_id.clone();
     let second_id = setup.second_id.clone();
     let first = &setup.first;
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let actor = opened.head.authority_commit.event.actor_id.clone();
     let at = opened.head.authority_commit.commit.committed_at;
     let revision = CurrentRevision {
@@ -231,7 +241,7 @@ async fn qualify_wip_review(pool: &PgPool, setup: &WipSetup) -> coland_storage::
     );
     let before_incomplete = (
         count(pool, &realm, "canonical_events").await,
-        count(pool, &realm, "realm_commits").await,
+        count(pool, &realm, "stream_commits").await,
     );
     let incomplete = uow
         .commit_event_batch(batch(incomplete_review, incomplete_proof))
@@ -245,7 +255,7 @@ async fn qualify_wip_review(pool: &PgPool, setup: &WipSetup) -> coland_storage::
         before_incomplete,
         (
             count(pool, &realm, "canonical_events").await,
-            count(pool, &realm, "realm_commits").await,
+            count(pool, &realm, "stream_commits").await,
         )
     );
     assert_eq!(count(pool, &realm, "event_approval_private_audit").await, 0);
@@ -289,7 +299,12 @@ async fn list_wip_review_transaction(pool: PgPool, setup: Box<WipSetup>) {
     let list_id = setup.list_id.clone();
     let second_id = setup.second_id.clone();
     let first = &setup.first;
-    let realm = opened.head.authority_commit.event.realm_id.clone();
+    let realm = opened
+        .head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let at = opened.head.authority_commit.commit.committed_at;
     let revision = CurrentRevision {
         commit_id: list.authority_commit.commit.commit_id.clone(),
@@ -304,7 +319,7 @@ async fn list_wip_review_transaction(pool: PgPool, setup: Box<WipSetup>) {
     );
     let before = (
         count(&pool, &realm, "canonical_events").await,
-        count(&pool, &realm, "realm_commits").await,
+        count(&pool, &realm, "stream_commits").await,
     );
     let mut bad = proof.clone();
     bad.methods[0].signature.input.nonce.push('x');
@@ -319,7 +334,7 @@ async fn list_wip_review_transaction(pool: PgPool, setup: Box<WipSetup>) {
         before,
         (
             count(&pool, &realm, "canonical_events").await,
-            count(&pool, &realm, "realm_commits").await
+            count(&pool, &realm, "stream_commits").await
         )
     );
     assert_eq!(
@@ -362,7 +377,7 @@ async fn list_wip_review_transaction(pool: PgPool, setup: Box<WipSetup>) {
         before,
         (
             count(&pool, &realm, "canonical_events").await,
-            count(&pool, &realm, "realm_commits").await
+            count(&pool, &realm, "stream_commits").await
         )
     );
     assert_eq!(
@@ -406,7 +421,7 @@ async fn list_wip_review_transaction(pool: PgPool, setup: Box<WipSetup>) {
     );
     let before = (
         count(&pool, &realm, "canonical_events").await,
-        count(&pool, &realm, "realm_commits").await,
+        count(&pool, &realm, "stream_commits").await,
     );
     assert_eq!(
         uow.commit_event_batch(batch(reused, reused_proof))
@@ -423,7 +438,7 @@ async fn list_wip_review_transaction(pool: PgPool, setup: Box<WipSetup>) {
         before,
         (
             count(&pool, &realm, "canonical_events").await,
-            count(&pool, &realm, "realm_commits").await
+            count(&pool, &realm, "stream_commits").await
         )
     );
     assert_eq!(

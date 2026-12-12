@@ -43,7 +43,7 @@ async fn accepted_space_parent_replica_cases() {
     );
     let unit = fixture.unit.clone();
     let last = unit.transactions.last().unwrap();
-    let realm = last.event.realm_id.clone();
+    let realm = last.event.require_realm_id().expect("Realm fixture");
     let at = last.commit.committed_at;
     let actor = arkret_wire::ActorId::account(fixture.pcr.history.account.clone());
     let principal = fixture.pcr.history.account.principal_id.clone();
@@ -192,7 +192,7 @@ async fn snapshot_only_parent_cases() {
     .unwrap();
     let source_uow = PgEventCommitUnitOfWork::new(source_pool.clone());
     let source_last = source_unit.transactions.last().unwrap();
-    let source_realm = source_last.event.realm_id.clone();
+    let source_realm = source_last.event.require_realm_id().expect("Realm fixture");
     let child = next_request(
         source_last,
         arkret_wire::EventKind::SpaceCreate,
@@ -233,7 +233,7 @@ async fn snapshot_only_parent_cases() {
     };
     let governor_uow = PgEventCommitUnitOfWork::new(governor_pool.clone());
     let last = unit.transactions.last().unwrap();
-    let foreign_realm = last.event.realm_id.clone();
+    let foreign_realm = last.event.require_realm_id().expect("Realm fixture");
     let foreign = next_request(
         last,
         arkret_wire::EventKind::SpaceCreate,
@@ -321,7 +321,7 @@ async fn snapshot_only_parent_cases() {
         ..
     } = original_space;
     let mut conn = source_pool.get().await.unwrap();
-    let old_commits = diesel::sql_query("SELECT COUNT(*)::bigint AS count FROM realm_commits WHERE realm_id=$1 AND stream_position<$2 AND commit_id<>$3")
+    let old_commits = diesel::sql_query("SELECT COUNT(*)::bigint AS count FROM stream_commits WHERE realm_id=$1 AND stream_position<$2 AND commit_id<>$3")
         .bind::<Text,_>(foreign_realm.as_str())
         .bind::<BigInt,_>(join.authority_commit.commit.stream_position as i64)
         .bind::<Text,_>(unit.transactions[0].commit.commit_id.as_str())
@@ -485,7 +485,7 @@ async fn snapshot_parent_footprint(
         value: serde_json::Value,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.pk) FROM canonical_events e WHERE e.realm_id=$1),'commits',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.stream_position,c.commit_id) FROM realm_commits c WHERE c.realm_id=$1),'event_outbox',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.event_pk,o.outbox_id) FROM event_federation_outbox o),'federation_outbox',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM federation_outbox o),'space',(SELECT jsonb_agg(to_jsonb(s) ORDER BY space_id) FROM space_current_states s WHERE realm_id=$1),'parent',(SELECT jsonb_agg(to_jsonb(p) ORDER BY space_id) FROM space_parent_current_states p WHERE realm_id=$1)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.pk) FROM canonical_events e WHERE e.realm_id=$1),'commits',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.stream_position,c.commit_id) FROM stream_commits c WHERE c.realm_id=$1),'event_outbox',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.event_pk,o.outbox_id) FROM event_federation_outbox o),'federation_outbox',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM federation_outbox o),'space',(SELECT jsonb_agg(to_jsonb(s) ORDER BY space_id) FROM space_current_states s WHERE realm_id=$1),'parent',(SELECT jsonb_agg(to_jsonb(p) ORDER BY space_id) FROM space_parent_current_states p WHERE realm_id=$1)) AS value")
         .bind::<Text,_>(realm.as_str()).get_result::<Row>(&mut conn).await.unwrap().value
 }
 

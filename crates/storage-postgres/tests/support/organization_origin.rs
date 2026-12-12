@@ -250,7 +250,7 @@ impl OrganizationFixture {
                 .unwrap(),
                 operation: ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.into(),
                 action: CapabilityActionId::RealmCreate,
-                realm_id: event.realm_id.clone(),
+                realm_id: event.require_realm_id().expect("Realm fixture"),
                 initiating_actor_id: event.actor_id.clone(),
                 approver_did: self.organization_did.clone(),
                 approved_at: at,
@@ -457,7 +457,7 @@ impl OrganizationFixture {
         let commit = &mut transaction.commit;
         commit.producer_signer_fact_digest =
             fact.as_ref().map(|fact| fact.digest()).transpose().unwrap();
-        commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             arkret_canonical::canonical_json_bytes(
                 &arkret_canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap(),
             )
@@ -465,7 +465,7 @@ impl OrganizationFixture {
         ));
         commit.signature = arkret_signatures::detached_object::sign_detached_object(
             &arkret_canonical::unsigned_value(commit, &["signature"]).unwrap(),
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             self.governor_method.clone(),
             commit.committed_at,
             &SigningKey::from_bytes(&self.governor_seed),
@@ -501,7 +501,7 @@ impl OrganizationFixture {
                 approval_context:ApprovalContext::RealmGovernance {},approval_target:ApprovalTarget::Event {event_id:event.event_id.clone()},
                 request_canonical_digest:Hash::new(arkret_canonical::canonical_sha256(&event).unwrap()).unwrap(),
                 operation:ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.to_owned(),action:CapabilityActionId::RealmCreate,
-                realm_id:event.realm_id.clone(),initiating_actor_id:event.actor_id.clone(),approver_did:self.organization_did.clone(),
+                realm_id:event.require_realm_id().expect("Realm fixture"),initiating_actor_id:event.actor_id.clone(),approver_did:self.organization_did.clone(),
                 approved_at:self.write.queued_at-Duration::seconds(1),nonce:arkret_canonical::base64url_encode(rand::random::<[u8; 32]>()),
             },proof:ApprovalSignatureProof {kind:ApprovalSignatureProofKind::DetachedJws,verification_method:method,jws:String::new()}};
             approval.proof.jws=signer.sign_detached_jws(&arkret_signatures::approval_signature::approval_signature_signing_bytes(&approval).unwrap());
@@ -566,14 +566,14 @@ fn signed_transaction(
     seed: [u8; 32],
     at: DateTime<Utc>,
 ) -> AuthorityCommitTransaction {
-    let authority_ref = RealmCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
+    let authority_ref = StreamCommitAuthorityRef::GenesisOrChangeEvent(event.event_id.clone());
     let key = SigningKey::from_bytes(&seed);
-    let mut commit = RealmCommit {
+    let mut commit = StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: RealmCommitId::from_digest([0; 32]),
-        realm_id: event.realm_id.clone(),
-        stream_ref: CommitStreamRef::Realm {
-            realm_id: event.realm_id.clone(),
+        commit_id: StreamCommitId::from_digest([0; 32]),
+
+        stream_ref: StreamRef::Realm {
+            realm_id: event.require_realm_id().expect("Realm fixture"),
         },
         stream_position: 0,
         previous_commit_ref: None,
@@ -583,7 +583,7 @@ fn signed_transaction(
         committed_at: at,
         signature: arkret_signatures::detached_object::sign_detached_object(
             &json!({}),
-            DetachedSignatureContext::RealmCommit,
+            DetachedSignatureContext::StreamCommit,
             method.clone(),
             at,
             &key,
@@ -591,13 +591,13 @@ fn signed_transaction(
         .unwrap(),
     };
     let identity = arkret_canonical::unsigned_value(&commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&identity).unwrap(),
     ));
     let unsigned = arkret_canonical::unsigned_value(&commit, &["signature"]).unwrap();
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &unsigned,
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         method,
         at,
         &key,
@@ -606,7 +606,7 @@ fn signed_transaction(
     commit.verify_commit_id_matches_content().unwrap();
     AuthorityCommitTransaction {
         expected_authority: CurrentRealmAuthority {
-            realm_id: event.realm_id.clone(),
+            realm_id: event.require_realm_id().expect("Realm fixture"),
             generation: 0,
             service_id: detached_signature_service_id(&commit.signature).unwrap(),
             authority_ref,

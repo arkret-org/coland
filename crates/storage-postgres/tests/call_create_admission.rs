@@ -21,7 +21,7 @@ struct ValueRow {
 
 async fn footprint(pool: &PgPool) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'token_nonces',(SELECT count(*) FROM call_voluntary_join_nonces),'issuer_keys',(SELECT count(*) FROM call_participant_issuer_sources),'calls',(SELECT count(*) FROM call_state_current_states),'stop_intents',(SELECT count(*) FROM call_media_stop_intents),'axes',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY realm_id,call_id,selector),'[]') FROM call_component_current_states t)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM stream_commits),'token_nonces',(SELECT count(*) FROM call_voluntary_join_nonces),'issuer_keys',(SELECT count(*) FROM call_participant_issuer_sources),'calls',(SELECT count(*) FROM call_state_current_states),'stop_intents',(SELECT count(*) FROM call_media_stop_intents),'axes',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY realm_id,call_id,selector),'[]') FROM call_component_current_states t)) AS value")
         .get_result::<ValueRow>(&mut *conn).await.unwrap().value
 }
 
@@ -113,7 +113,10 @@ async fn accepted_call_scope_is_not_inherited_by_another_realm_or_the_home_pcr()
         "ordinary-founder",
     ));
     assert_eq!(actor.as_account_id(), Some(&home.history.account));
-    let home_realm = &home.unit.transactions[0].event.realm_id;
+    let home_realm = &home.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
 
@@ -347,7 +350,6 @@ async fn retired_schedule_other_invalid_creates_and_wrong_scope_have_no_writes()
     let error = arkret_wire::test_support::raw_event_for_actor_at(
         EventKind::CallCreate.as_str(),
         arkret_wire::ScopeRef::Sidecar {
-            realm_id: discussion.realm_id(),
             sidecar_id: arkret_wire::SidecarId::from_event_id(&head.event.event_id),
         },
         head.event.actor_id.clone(),
@@ -406,7 +408,11 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         Some(coland_storage::ConflictCode::CapabilityDenied)
     );
     assert_eq!(footprint(&pool).await, before);
-    let realm = head.authority_commit.event.realm_id.clone();
+    let realm = head
+        .authority_commit
+        .event
+        .require_realm_id()
+        .expect("Realm fixture");
     #[derive(diesel::QueryableByName)]
     struct RootRow {
         #[diesel(sql_type = Text)]
@@ -509,7 +515,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     let key = ed25519_dalek::SigningKey::from_bytes(&member_history.founding_device_signing_seed);
     let now = arkret_canonical::canonical::normalize_timestamp_canonical(chrono::Utc::now());
     let mut request = arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody {
-        realm_id: realm.clone(), call_id, actor_id: ActorId::account(member.clone()), device_id: device,
+        scope_ref:arkret_wire::ScopeRef::realm(realm.clone()), call_id, actor_id: ActorId::account(member.clone()), endpoint:arkret_wire::EndpointId::Device{device_id:device},
         focus_id: "permission-cut".to_owned(), capability_refs: None, desired_media: None,
         join_context: arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(
             arkret_models_collaboration::call_invitation::CallVoluntaryJoinContext {
@@ -659,7 +665,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
         at,
     );
     uow.commit_event(kick.clone()).await.unwrap();
-    let restore = |revision: &arkret_wire::RealmCommit| {
+    let restore = |revision: &arkret_wire::StreamCommit| {
         ordinary_realm::next_request_for_actor(
             &kick.authority_commit,
             EventKind::CallState,
@@ -712,7 +718,7 @@ async fn moderation_entries_retain_bans_kicks_and_guard_the_whole_axis() {
         kick.authority_commit.commit
     );
     for original in [&ban, &kick, &restored] {
-        let retained = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN realm_commits c ON c.event_pk=e.pk WHERE c.commit_json->>'commit_id'=$1) AS found")
+        let retained = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.commit_json->>'commit_id'=$1) AS found")
             .bind::<Text,_>(original.authority_commit.commit.commit_id.as_str())
             .get_result::<RetainedSource>(&mut *conn).await.unwrap();
         assert!(retained.found);
@@ -929,9 +935,11 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         let expires_at = at + chrono::Duration::seconds(300 + i64::from(index));
         let fields = arkret_signatures::media::ParticipantBindingContext {
             actor_id: &founder,
-            device_id: &device,
+            endpoint: &arkret_wire::EndpointId::Device {
+                device_id: (&device).clone(),
+            },
             call_id: &call_id,
-            realm_id: &realm_id,
+            scope_ref: &arkret_wire::ScopeRef::realm((&realm_id).clone()),
             focus_id: "direct-actor",
             participant_id: &participant,
             expires_at,
@@ -1000,7 +1008,12 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
         .unwrap();
     assert_eq!(cut.participants.len(), 1);
     assert_eq!(cut.participants[0].0.actor_id, founder);
-    assert_eq!(cut.participants[0].0.device_id, device.as_str());
+    assert_eq!(
+        cut.participants[0].0.endpoint,
+        arkret_wire::EndpointId::Device {
+            device_id: device.clone()
+        }
+    );
     let room =
         coland_storage::livekit_room_name(realm_id.as_str(), call_id.as_str(), "direct-actor");
     let original_identity = cut.participants[0].0.participant_id.clone().unwrap();
@@ -1064,10 +1077,12 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .is_some()
     );
     let mut refresh = CallMediaTokenExchangeRequestBody {
-        realm_id: discussion.realm_id(),
+        scope_ref: arkret_wire::ScopeRef::realm(discussion.realm_id()),
         call_id: call_id.clone(),
         actor_id: founder.clone(),
-        device_id: device.clone(),
+        endpoint: arkret_wire::EndpointId::Device {
+            device_id: device.clone(),
+        },
         focus_id: "direct-actor".into(),
         capability_refs: None,
         desired_media: Some(CallMediaDesiredMedia {
@@ -1097,9 +1112,11 @@ async fn full_actor_roster_refresh_rejects_other_station_old_leg_kick_and_leave(
             .unwrap()
     );
     let mut other_device = refresh.clone();
-    other_device.device_id = "ak:device:01964137-0000-7000-8000-00000000dead"
-        .parse()
-        .unwrap();
+    other_device.endpoint = arkret_wire::EndpointId::Device {
+        device_id: "ak:device:01964137-0000-7000-8000-00000000dead"
+            .parse()
+            .unwrap(),
+    };
     assert!(
         !store
             .check_call_media_release(&other_device, &issuer)

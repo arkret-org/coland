@@ -283,7 +283,7 @@ pub(super) async fn run_widget_inventory() {
         let authority_store = PgAuthorityCommitStore {
             pool: fixture.pool.clone(),
         };
-        let stream = arkret_wire::CommitStreamRef::Realm {
+        let stream = arkret_wire::StreamRef::Realm {
             realm_id: fixture.realm.clone(),
         };
         let head = authority_store.stream_head(&stream).await.unwrap().unwrap();
@@ -320,7 +320,7 @@ pub(super) async fn run_widget_inventory() {
             arkret_signatures::detached_object::sign_detached_object(
                 &arkret_canonical::unsigned_value(&request.authority_commit.commit, &["signature"])
                     .unwrap(),
-                arkret_wire::DetachedSignatureContext::RealmCommit,
+                arkret_wire::DetachedSignatureContext::StreamCommit,
                 arkret_wire::DidUrl::new(format!(
                     "{}#federation-fanout-key",
                     fixture.state.service_did()
@@ -545,7 +545,7 @@ async fn widget_authority_snapshot(pool: &PgPool) -> Value {
     let mut result = serde_json::Map::new();
     for (key, table) in [
         ("events", "canonical_events"),
-        ("commits", "realm_commits"),
+        ("commits", "stream_commits"),
         ("profiles", "actor_profile_current_states"),
         ("grants", "capability_grant_current_states"),
         ("managed", "applet_managed_identities"),

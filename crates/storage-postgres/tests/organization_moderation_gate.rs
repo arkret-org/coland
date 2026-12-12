@@ -34,7 +34,7 @@ fn organization_request(
     let core = arkret_wire::project_did_to_core_id(&did).unwrap();
     let method = arkret_wire::DidUrl::new(format!("{did}#{multibase}")).unwrap();
     let mut raw = serde_json::json!({
-        "statement_id":uuid::Uuid::now_v7().to_string(), "realm_id":previous.event.realm_id,
+        "statement_id":uuid::Uuid::now_v7().to_string(), "realm_id":previous.event.require_realm_id().expect("Realm fixture"),
         "organization_id":core,"relationship":"governance","status":status,
         "control_scopes":scopes,"issued_at":arkret_canonical::format_timestamp_canonical(at),
         "authorization":{"issuer_id":core,"issuer_role":"organization","verification_method":method,
@@ -95,7 +95,7 @@ async fn snapshot(pool: &PgPool) -> serde_json::Value {
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("SELECT jsonb_build_object( \
         'events',(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text) FROM canonical_events r), \
-        'commits',(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text) FROM realm_commits r), \
+        'commits',(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text) FROM stream_commits r), \
         'authority',(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text) FROM realm_authorities r), \
         'relationships',(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text) FROM realm_organization_current_states r), \
         'members',(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text) FROM member_state_current_states r), \
@@ -166,7 +166,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         .unwrap();
     let relationships = PgRealmOrganizationStatementStore { pool: pool.clone() };
     let list = relationships
-        .accepted_relationships(&head.event.realm_id, at)
+        .accepted_relationships(&head.event.require_realm_id().expect("Realm fixture"), at)
         .await
         .unwrap();
     assert_eq!(list.len(), 1);
@@ -242,7 +242,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         .await
         .unwrap();
     let list = relationships
-        .accepted_relationships(&head.event.realm_id, at)
+        .accepted_relationships(&head.event.require_realm_id().expect("Realm fixture"), at)
         .await
         .unwrap();
     assert_eq!(list.len(), 1);

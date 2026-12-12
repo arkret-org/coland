@@ -1,6 +1,6 @@
 //! Real durable current-device checks: exact attempts replay, later checks
 //! of the same business intent obtain a new current decision.
-use arkret_wire::{CommitStreamRef, CommittedEventRef, DeviceRevocationDeniedAction};
+use arkret_wire::{CommittedEventRef, DeviceRevocationDeniedAction, StreamRef};
 use chrono::{DateTime, TimeDelta, Utc};
 use coland_storage::{
     DeviceRevocationGateLinearizationRequest, DeviceRevocationGateSelector,
@@ -15,11 +15,11 @@ fn committed(seed: u8, position: u64) -> CommittedEventRef {
         arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [seed; 32]);
     CommittedEventRef {
         event_id: event.clone(),
-        commit_id: arkret_wire::RealmCommitId::new(
-            event.as_str().replace("ak:event:", "ak:realm_commit:"),
+        commit_id: arkret_wire::StreamCommitId::new(
+            event.as_str().replace("ak:event:", "ak:stream_commit:"),
         )
         .unwrap(),
-        stream_ref: CommitStreamRef::Realm {
+        stream_ref: StreamRef::Realm {
             realm_id: arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [3; 32],

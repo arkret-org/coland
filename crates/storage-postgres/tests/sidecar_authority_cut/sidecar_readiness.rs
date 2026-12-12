@@ -28,7 +28,7 @@ pub(super) fn claim_outcome(
     )
     .unwrap();
     let request: PeerKeyPackagesClaimFields = signed_request.map_or_else(|| serde_json::from_value(serde_json::json!({
-        "claim_request_id":request_id,"requester_account_id":controller,"intended_realm_id":scope.realm_id(),"effective_scope":scope,
+        "claim_request_id":request_id,"requester_account_id":controller,"intended_scope":scope,
         "mls_group_id":scope.canonical_mls_group_id().unwrap(),"claim_purpose":"realm_membership",
         "required_capabilities":package.capabilities,"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
         "target_agent_id":agent.principal_id,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
@@ -43,7 +43,7 @@ pub(super) fn claim_outcome(
             scope,
             &arkret_wire::ActorId::account(controller.clone()),
             &arkret_wire::ActorId::account(agent.clone()),
-            arkret_wire::MlsWelcomeRecipientEndpoint::AgentRuntime {
+            arkret_wire::EndpointId::AgentRuntime {
                 verification_method: method.clone(),
             },
             authorization,

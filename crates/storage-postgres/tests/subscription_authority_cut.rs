@@ -6,7 +6,7 @@
 )]
 mod ordinary_realm;
 
-use arkret_wire::{EventKind, RealmCommitId};
+use arkret_wire::{EventKind, StreamCommitId};
 use coland_storage::{AccountRealmStreamList, AuthorityCommitStore, EventCommitUnitOfWork};
 use coland_storage_postgres::test_database::TestDatabase;
 use coland_storage_postgres::{PgAuthorityCommitStore, PgEventCommitUnitOfWork};
@@ -24,7 +24,7 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     )
     .await;
     let head = &discussion.head.authority_commit;
-    let realm = &head.event.realm_id;
+    let realm = &head.event.require_realm_id().expect("Realm fixture");
     let account = head.event.actor_id.as_account_id().unwrap();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let before = store
@@ -92,7 +92,7 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     // Fault the stored source identity rather than inventing an accepted policy.
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("UPDATE realm_bootstrap_current_states SET current_commit_id=$2 WHERE realm_id=$1 AND state_family='realm_history_access'")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(RealmCommitId::from_digest([91;32]).as_str())
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(StreamCommitId::from_digest([91;32]).as_str())
         .execute(&mut *conn).await.unwrap();
     drop(conn);
     let unproved = store

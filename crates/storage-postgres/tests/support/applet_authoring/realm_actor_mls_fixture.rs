@@ -216,7 +216,7 @@ async fn business_authority(
             "ak.message.redact".into(),
         ],
         resources: vec![arkret_wire::WireResourceSelector::realm(
-            scope.realm_id().clone(),
+            scope.require_realm_id().unwrap().clone(),
         )],
         constraints: vec![
             GrantConstraint::applet_authority(
@@ -236,7 +236,7 @@ async fn business_authority(
     let event = fixture.admin_event(
         EventKind::CapabilityGrant,
         ScopeRef::Realm {
-            realm_id: scope.realm_id().clone(),
+            realm_id: scope.require_realm_id().expect("Realm fixture").clone(),
         },
         json!(CapabilityGrantPayload {
             grant: parent.clone()
@@ -315,7 +315,7 @@ async fn business_terminal_child(
     let event = signed_event(
         package,
         service_actor,
-        ScopeRef::realm(scope.realm_id().clone()),
+        ScopeRef::realm(scope.require_realm_id().expect("Realm fixture").clone()),
         EventKind::CapabilityGrant,
         json!(CapabilityGrantPayload { grant: child }),
         Some(&parent_id),
@@ -639,8 +639,7 @@ fn claim_request_with_lifetime(
         target_actor_id: None,
         requester_account_id: None,
         requester_actor_id: Some(authority.actor_id.clone()),
-        intended_realm_id: authority.realm_id.clone(),
-        effective_scope: scope.clone(),
+        intended_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
@@ -997,7 +996,10 @@ pub(super) async fn publish_human_root(
                 .to_bytes(),
         ))
         .unwrap();
-    let pcr = fixture.pcr.history.events[0].realm_id.clone();
+    let pcr = fixture.pcr.history.events[0]
+        .require_realm_id()
+        .expect("Realm event")
+        .clone();
     let event = fixture.admin_event(
         EventKind::PolicySet,
         ScopeRef::Realm {
@@ -1033,7 +1035,7 @@ pub(super) async fn publish_human_root(
         pool: fixture.pool.clone(),
     };
     let head = store
-        .stream_head(&arkret_wire::CommitStreamRef::Realm { realm_id: pcr })
+        .stream_head(&arkret_wire::StreamRef::Realm { realm_id: pcr })
         .await
         .unwrap()
         .unwrap();
@@ -1092,7 +1094,7 @@ pub(super) async fn publish_human_root(
                 device_authorize_event_id: fixture.pcr.history.events[1].event_id.clone(),
             },
             source: KeyBackupSourceCommitRef {
-                realm_commit_id: head.commit_id,
+                stream_commit_id: head.commit_id,
                 device_generation_ref: generation.current_device_generation_ref,
             },
         },
@@ -1147,7 +1149,7 @@ pub(super) async fn invalid_human_messages(
         arkret_canonical::DigestSuite::Sha256,
         [0x93; 32],
     ));
-    assert_ne!(&foreign.realm_id, scope.realm_id());
+    assert_ne!(&foreign.realm_id, scope.require_realm_id().unwrap());
     let content = arkret::ContentBlock::text("Authenticated but invalid target")
         .with_direct_mention_nodes(vec![arkret::MentionNode::RealmMention(
             arkret::RealmMention::new(ActorId::realm(foreign)).unwrap(),
@@ -1389,7 +1391,9 @@ pub(super) async fn verify_runtime_message(
         request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
             .parse()
             .unwrap(),
-        realm_id: fixture.realm.clone(),
+        stream_ref: arkret_wire::StreamRef::Realm {
+            realm_id: fixture.realm.clone(),
+        },
         recipient_account_id: Some(fixture.pcr.history.account.clone()),
         recipient_actor_id: None,
         queries: vec![selector, wrong],
@@ -1721,7 +1725,7 @@ async fn commit_add(
     recipient_identity: arkret_mls::ArkretMlsIdentity,
     claim: KeyPackagesClaimResponseBody,
     group: &mut arkret_mls::ArkretMlsGroup,
-) -> (SelfAuthoritySubmitRequestBody, arkret_wire::RealmCommit) {
+) -> (SelfAuthoritySubmitRequestBody, arkret_wire::StreamCommit) {
     let scope = candidate.creation_scope.clone();
     let key = SigningKey::from_bytes(&[79; 32]);
     let signer = Ed25519PayloadSigner::new(
@@ -1769,11 +1773,11 @@ async fn commit_add(
             uuid::Uuid::now_v7()
         ))
         .unwrap(),
-        realm_id: fixture.realm.clone(),
+
         effective_scope: scope.clone(),
         commit_event_ref: event.event_id.clone(),
         recipient_actor_id: ActorId::account(recipient.pcr.history.account.clone()),
-        recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        recipient_endpoint: arkret_wire::EndpointId::Device {
             device_id: recipient.pcr.history.founding_device_id.clone(),
         },
         keypackage_claim_ref: added.welcome.keypackage_claim_ref,
@@ -2047,7 +2051,7 @@ async fn receive_and_consume(
             device_verification_method: recipient.pcr.history.device_verification_method.clone(),
         },
         recipient_id: recipient.state.service_core_id(),
-        realm_id: queued.realm_id.clone(),
+        effective_scope: queued.effective_scope.clone(),
         mls_group_id: queued.effective_scope.canonical_mls_group_id().unwrap(),
         mls_epoch: restored.epoch(),
         welcome_ref: queued.welcome_id.clone(),
@@ -2167,7 +2171,8 @@ async fn install_received_roster(
         MlsMemberRosterAuthorityReadRequestBody, MlsSelfRosterAuthorityReadResponseBody,
     };
     let request = MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: accepted.event.realm_id.clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
         effective_scope: accepted.event.scope_ref.clone(),
         mls_group_id: accepted.event.scope_ref.canonical_mls_group_id().unwrap(),
         target_commit_event_ref: accepted.event.event_id.clone(),
@@ -2353,8 +2358,7 @@ async fn human_adds_runtime_to_group_in_authority(
         target_actor_id: Some(device.actor_id.clone()),
         requester_account_id: Some(history.account.clone()),
         requester_actor_id: None,
-        intended_realm_id: fixture.realm.clone(),
-        effective_scope: scope.clone(),
+        intended_scope: scope.clone(),
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
@@ -2549,11 +2553,11 @@ async fn human_adds_runtime_to_group_in_authority(
             uuid::Uuid::now_v7()
         ))
         .unwrap(),
-        realm_id: fixture.realm.clone(),
+
         effective_scope: scope,
         commit_event_ref: event.event_id.clone(),
         recipient_actor_id: device.actor_id.clone(),
-        recipient_endpoint: arkret_wire::MlsWelcomeRecipientEndpoint::Device {
+        recipient_endpoint: arkret_wire::EndpointId::Device {
             device_id: device.device_id.clone(),
         },
         keypackage_claim_ref: added.welcome.keypackage_claim_ref,

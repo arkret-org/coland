@@ -120,7 +120,13 @@ impl Fixture {
         let bundle = app
             .authority_bundle(
                 &RealmAuthorityBundleRequestBody {
-                    realm_id: self.native.write.transaction.event.realm_id.clone(),
+                    realm_id: self
+                        .native
+                        .write
+                        .transaction
+                        .event
+                        .require_realm_id()
+                        .expect("Realm fixture"),
                     nonce: nonce.clone(),
                 },
                 &governor,
@@ -191,7 +197,7 @@ async fn hosting_source_and_original_install_are_atomic_cold_and_do_not_duplicat
             .unwrap()
             .is_empty()
     );
-    assert!(prepared["realm_commits"].as_array().unwrap().is_empty());
+    assert!(prepared["stream_commits"].as_array().unwrap().is_empty());
     assert_eq!(
         prepared["authority_forward_attempts"]
             .as_array()
@@ -221,7 +227,7 @@ async fn hosting_source_and_original_install_are_atomic_cold_and_do_not_duplicat
     for table in [
         "accounts",
         "principal_resolution_current_states",
-        "realm_commits",
+        "stream_commits",
         "agent_producer_signer_keys",
     ] {
         assert_eq!(
@@ -389,7 +395,7 @@ async fn accepted_terminal_record_before_h_account_exists_blocks_late_g_install_
             schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.into(),
             account_authority_id: fixture.hosting.clone(),
             account_id: holder.clone(),
-            principal_control_realm_id: event.realm_id.clone(),
+            principal_control_realm_id: event.require_realm_id().expect("Realm fixture"),
             binding_version: 1,
             status_sequence: 1,
             previous_account_status_record_id: None,
@@ -462,7 +468,7 @@ async fn accepted_terminal_record_before_h_account_exists_blocks_late_g_install_
         .is_err()
     );
     assert_eq!(sql_fault_matrix::snapshot(&fixture.h.pool).await, before);
-    assert!(before["realm_commits"].as_array().unwrap().is_empty());
+    assert!(before["stream_commits"].as_array().unwrap().is_empty());
     assert!(
         before["principal_resolution_current_states"]
             .as_array()
@@ -501,7 +507,7 @@ impl DeviceFixture {
         let mut previous = None;
         for (index, tx) in pcr.unit.transactions.iter_mut().enumerate() {
             tx.commit.previous_commit_ref = previous;
-            tx.commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+            tx.commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
                 arkret_canonical::canonical_json_bytes(
                     &arkret_canonical::unsigned_value(&tx.commit, &["commit_id", "signature"])
                         .unwrap(),
@@ -510,7 +516,7 @@ impl DeviceFixture {
             ));
             tx.commit.signature = arkret_signatures::detached_object::sign_detached_object(
                 &arkret_canonical::unsigned_value(&tx.commit, &["signature"]).unwrap(),
-                DetachedSignatureContext::RealmCommit,
+                DetachedSignatureContext::StreamCommit,
                 method.clone(),
                 tx.commit.committed_at,
                 &key,
@@ -579,7 +585,7 @@ impl DeviceFixture {
                 event_id: original.event.event_id.clone(),
             };
             vote.input.request_canonical_digest = digest.clone();
-            vote.input.realm_id = original.event.realm_id.clone();
+            vote.input.realm_id = original.event.require_realm_id().expect("Realm fixture");
             vote.input.initiating_actor_id = original.event.actor_id.clone();
             vote.input.approved_at =
                 arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
@@ -862,7 +868,7 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
     let mut wrong_g_commit = bundle.genesis_commit.clone();
     let wrong_g_key =
         ed25519_dalek::SigningKey::from_bytes(&fixture.base.native.producer.did_key_seed);
-    wrong_g_commit.commit_id = RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    wrong_g_commit.commit_id = StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::unsigned_value(&wrong_g_commit, &["commit_id", "signature"])
                 .unwrap(),
@@ -871,7 +877,7 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
     ));
     wrong_g_commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::unsigned_value(&wrong_g_commit, &["signature"]).unwrap(),
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         DidUrl::new(&fixture.base.native.producer.did_key_id).unwrap(),
         wrong_g_commit.committed_at,
         &wrong_g_key,
@@ -880,7 +886,7 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
     arkret_signatures::detached_object::verify_detached_object_signature(
         &wrong_g_commit.signature,
         &arkret_canonical::unsigned_value(&wrong_g_commit, &["signature"]).unwrap(),
-        DetachedSignatureContext::RealmCommit,
+        DetachedSignatureContext::StreamCommit,
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: wrong_g_key.verifying_key().to_bytes().to_vec(),
         },
@@ -1149,7 +1155,9 @@ async fn c_erasure_clears_private_peer_source_without_releasing_o_unknown_choice
         fixture
             .erase(
                 &fixture.pcr.history.account,
-                &fixture.pcr.history.events[0].realm_id,
+                &fixture.pcr.history.events[0]
+                    .require_realm_id()
+                    .expect("Realm event"),
             )
             .await;
         let after_erasure = sql_fault_matrix::snapshot(&fixture.base.h.pool).await;
@@ -1243,7 +1251,12 @@ async fn o_erasure_after_g_success_prevents_every_late_h_private_install() {
     let original = fixture.prepare().await;
     fixture.base.admit_g().await;
     let holder = original.event.actor_id.as_account_id().unwrap();
-    fixture.erase(holder, &original.event.realm_id).await;
+    fixture
+        .erase(
+            holder,
+            &original.event.require_realm_id().expect("Realm fixture"),
+        )
+        .await;
     let before = sql_fault_matrix::snapshot(&fixture.base.h.pool).await;
     let (bundle, freshness, keys) = fixture.base.certificate().await;
     let error = fixture
@@ -1415,14 +1428,19 @@ async fn local_inspection_requires_accepted_this_h_org_and_never_crosses_o_erasu
             .require_accepted_organization_hosting_account(account, &fixture.base.hosting)
             .await
             .unwrap(),
-        original.event.realm_id
+        original.event.require_realm_id().expect("Realm fixture")
     );
     assert_eq!(
         sql_fault_matrix::snapshot(&fixture.base.h.pool).await,
         accepted,
         "qualification itself may not alter accepted source/current/choice"
     );
-    fixture.erase(account, &original.event.realm_id).await;
+    fixture
+        .erase(
+            account,
+            &original.event.require_realm_id().expect("Realm fixture"),
+        )
+        .await;
     let erased = sql_fault_matrix::snapshot(&fixture.base.h.pool).await;
     let error = fixture
         .base

@@ -110,7 +110,7 @@ async fn seed_ordinary_material(
                 || matches!(
                     t.name.as_str(),
                     "canonical_events"
-                        | "realm_commits"
+                        | "stream_commits"
                         | "account_device_committed_evidence"
                         | "agent_producer_signer_keys"
                         | "forwarded_producer_device_evidence"
@@ -174,8 +174,8 @@ async fn seed_ordinary_material(
             }).collect::<Vec<_>>().join(",");
             let predicate=match table.name.as_str() {
                 "canonical_events"=>"WHERE t.scope_ref->>'kind'<>'realm_control'",
-                "realm_commits"=>"WHERE t.stream_ref->>'kind'<>'realm_control'",
-                "account_device_committed_evidence" | "agent_producer_signer_keys" | "forwarded_producer_device_evidence" => "WHERE NOT EXISTS(SELECT 1 FROM realm_commits c WHERE c.commit_id=t.commit_id AND c.stream_ref->>'kind'='realm_control')",
+                "stream_commits"=>"WHERE t.stream_ref->>'kind'<>'realm_control'",
+                "account_device_committed_evidence" | "agent_producer_signer_keys" | "forwarded_producer_device_evidence" => "WHERE NOT EXISTS(SELECT 1 FROM stream_commits c WHERE c.commit_id=t.commit_id AND c.stream_ref->>'kind'='realm_control')",
                 "applet_managed_creation_service_sources" => "WHERE NOT EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.provision_event_pk AND e.scope_ref->>'kind'='realm_control')",
                 _=>"",
             };

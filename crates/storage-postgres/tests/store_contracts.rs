@@ -613,13 +613,13 @@ enum FixtureCommitSettlement {
 
 /// One independent commit stream a Postgres fixture drives.
 ///
-/// A `RealmCommit` orders exactly one Event, so a fixture that commits several
+/// A `StreamCommit` orders exactly one Event, so a fixture that commits several
 /// Events into one Realm owes a chained sequence: consecutive `stream_position`s
 /// and a `previous_commit_ref` naming the current stream head.
 struct FixtureCommitStream {
     authority: CurrentRealmAuthority,
     next_position: u64,
-    previous_commit_ref: Option<arkret_wire::RealmCommitId>,
+    previous_commit_ref: Option<arkret_wire::StreamCommitId>,
 }
 
 impl FixtureCommitStream {
@@ -637,7 +637,7 @@ impl FixtureCommitStream {
                 realm_id: realm_id.clone(),
                 generation: 0,
                 service_id: station_id.clone(),
-                authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     genesis_event_ref,
                 ),
                 last_handoff_ref: None,
@@ -662,20 +662,18 @@ impl FixtureCommitStream {
         event: &arkret_wire::Event,
         committed_at: chrono::DateTime<chrono::Utc>,
     ) -> AuthorityCommitTransaction {
-        let stream_ref = arkret_wire::CommitStreamRef::from_scope(
-            &event.scope_ref,
-            Some(event.realm_id.clone()),
-        )
-        .expect("fixture Event scope names one commit stream");
-        let commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        let stream_ref = event
+            .stream_ref()
+            .expect("fixture Event scope names one commit stream");
+        let commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("{}:{}", event.event_id, self.next_position).as_bytes(),
         ));
         let transaction = AuthorityCommitTransaction {
             expected_authority: self.authority.clone(),
-            commit: arkret_wire::RealmCommit {
+            commit: arkret_wire::StreamCommit {
                 producer_signer_fact_digest: None,
                 commit_id: commit_id.clone(),
-                realm_id: event.realm_id.clone(),
+
                 stream_ref,
                 stream_position: self.next_position,
                 previous_commit_ref: self.previous_commit_ref.clone(),
@@ -711,7 +709,7 @@ fn fixture_did(core_id: &arkret_wire::DidCoreId) -> String {
     )
 }
 
-/// The current Station's detached signature over a fixture `RealmCommit`.
+/// The current Station's detached signature over a fixture `StreamCommit`.
 ///
 /// The adapter authenticates the signer by projecting the verification
 /// method's controller to a service id, so the method has to name the same
@@ -721,7 +719,7 @@ fn fixture_authority_signature(
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::RealmCommit,
+        context: arkret_wire::DetachedSignatureContext::StreamCommit,
         signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: arkret_wire::DidUrl::new(format!(
             "{}#authority",
@@ -827,7 +825,7 @@ fn signed_event_request(
 async fn assert_event_and_commit_absent(
     pool: &PgPool,
     event_id: arkret_wire::EventId,
-    commit_id: arkret_wire::RealmCommitId,
+    commit_id: arkret_wire::StreamCommitId,
 ) {
     use coland_storage::EventStore;
     use diesel::sql_types::Text;
@@ -840,15 +838,16 @@ async fn assert_event_and_commit_absent(
             .unwrap()
     );
     let mut conn = pool.get().await.unwrap();
-    let count =
-        diesel::sql_query("SELECT COUNT(*)::bigint AS value FROM realm_commits WHERE commit_id=$1")
-            .bind::<Text, _>(commit_id.as_str())
-            .get_result::<LedgerCountRow>(&mut *conn)
-            .await
-            .unwrap();
+    let count = diesel::sql_query(
+        "SELECT COUNT(*)::bigint AS value FROM stream_commits WHERE commit_id=$1",
+    )
+    .bind::<Text, _>(commit_id.as_str())
+    .get_result::<LedgerCountRow>(&mut *conn)
+    .await
+    .unwrap();
     assert_eq!(
         count.value, 0,
-        "rejected CAS must roll back its RealmCommit"
+        "rejected CAS must roll back its StreamCommit"
     );
 }
 
@@ -924,7 +923,7 @@ async fn postgres_oversized_realm_snapshot_rejects_the_commit_without_writes() {
     let realm_id = discussion.realm_id();
 
     // Grow an already-authoritative typed row -- the bootstrap Realm profile,
-    // still covered by the RealmCommit that installed it -- until the closed
+    // still covered by the StreamCommit that installed it -- until the closed
     // signed snapshot is necessarily larger than 8 MiB. The next admission
     // must measure the full post-commit durable cut and roll the whole
     // transaction back.
@@ -1108,7 +1107,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
         arkret_wire::EventKind::RelationUpdate,
         serde_json::json!({
             "primary_conflict_domain":domain,
-            "expected_commit_id":arkret_wire::RealmCommitId::from_digest([0x55;32]),
+            "expected_commit_id":arkret_wire::StreamCommitId::from_digest([0x55;32]),
             "patch":{"fields.note":"stale"},
             "relation_id":first_relation_id
         }),
@@ -1216,7 +1215,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
     assert_eq!(row.state, "active");
 
     // The restart reader must expose the same authoritative row written by
-    // the RealmCommit transaction, including its exact CAS revision.
+    // the StreamCommit transaction, including its exact CAS revision.
     let stored = PgRelationCurrentStateStore { pool: pool.clone() }
         .snapshot_all()
         .await
@@ -1284,7 +1283,7 @@ async fn postgres_relation_current_state_is_exact_commit_cas_and_atomic() {
 
     // A corrupted legacy value without lifecycle state must not be healed to
     // active by a subsequent update. The failed admission also rolls back its
-    // queued Event and RealmCommit.
+    // queued Event and StreamCommit.
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("UPDATE relation_current_states SET value=value-'state' WHERE realm_id=$1")
         .bind::<Text, _>(realm_id.as_str())
@@ -1556,7 +1555,7 @@ async fn postgres_local_current_member_read_requires_matching_authority_and_comm
     let event_digest = arkret_canonical::sha256_bytes(namespace.as_bytes());
     let mut event_id = vec![1_u8];
     event_id.extend_from_slice(&event_digest);
-    let commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    let commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         format!("{namespace}:commit").as_bytes(),
     ));
     let now = chrono::Utc::now();
@@ -1589,7 +1588,7 @@ async fn postgres_local_current_member_read_requires_matching_authority_and_comm
         .pk
     };
     diesel::sql_query(
-        "INSERT INTO realm_commits \
+        "INSERT INTO stream_commits \
          (commit_id,realm_id,stream_key,stream_ref,stream_position,event_pk,governance_generation,commit_json,committed_at) \
          VALUES ($1,$2,$3,$4,0,$5,0,$6,$7)",
     )
@@ -2283,7 +2282,7 @@ async fn postgres_applet_parent_sources_keep_exact_installation_instances() {
             let arkret_models_collaboration::exact_current_state::ExactCurrentStateReadResponseBody::Present {
                 effective_stream_head,current_state:arkret_models_collaboration::exact_current_state::ExactCurrentState::CapabilityGrant(row),..
             }=current else {panic!("old parent returns its exact Grant current");};
-            assert_eq!(row.source_stream_ref,arkret_wire::CommitStreamRef::Realm{realm_id:first.effective_scope.realm_id().clone()});
+            assert_eq!(row.source_stream_ref,arkret_wire::StreamRef::Realm{realm_id:first.effective_scope.require_realm_id().unwrap().clone()});
             assert_eq!(effective_stream_head.stream_ref,row.source_stream_ref);
         }
         let mut wrong_scope=old_request.clone();

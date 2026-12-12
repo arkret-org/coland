@@ -174,15 +174,15 @@ impl HumanFixture {
     }
 }
 
-pub fn seal_commit(commit: &mut arkret_wire::RealmCommit, station: &Did) {
+pub fn seal_commit(commit: &mut arkret_wire::StreamCommit, station: &Did) {
     let body =
         arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"]).unwrap();
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(&body).unwrap(),
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         arkret_wire::DidUrl::new(format!("{station}#authority")).unwrap(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(
@@ -191,7 +191,7 @@ pub fn seal_commit(commit: &mut arkret_wire::RealmCommit, station: &Did) {
     )
     .unwrap();
     commit.verify_commit_id_matches_content().unwrap();
-    let roundtrip: arkret_wire::RealmCommit =
+    let roundtrip: arkret_wire::StreamCommit =
         serde_json::from_slice(&serde_json::to_vec(commit).unwrap()).unwrap();
     assert_eq!(
         *commit, roundtrip,

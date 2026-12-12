@@ -110,7 +110,7 @@ pub fn event_for_actor(
     event
 }
 
-/// The current Station's detached signature over a fixture `RealmCommit`.
+/// The current Station's detached signature over a fixture `StreamCommit`.
 pub fn signature(
     station: &arkret_wire::DidCoreId,
     at: chrono::DateTime<chrono::Utc>,
@@ -128,7 +128,7 @@ pub fn signature_for_did(
     at: chrono::DateTime<chrono::Utc>,
 ) -> arkret_wire::DetachedObjectSignature {
     arkret_wire::DetachedObjectSignature {
-        context: arkret_wire::DetachedSignatureContext::RealmCommit,
+        context: arkret_wire::DetachedSignatureContext::StreamCommit,
         signature_algorithm: arkret_wire::DetachedSignatureAlgorithm::Ed25519,
         verification_method: arkret_wire::DidUrl::new(format!("{station_did}#authority")).unwrap(),
         signed_digest: arkret_wire::Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
@@ -252,7 +252,7 @@ fn bootstrap_unit_with_join_rule_for_station(
             "initial_discoverability":"invite_only"
         }}),
     );
-    let realm_id = genesis.realm_id.clone();
+    let realm_id = genesis.require_realm_id().expect("Realm fixture").clone();
     let creator = genesis.actor_id.clone();
     let realm_scope = || arkret_wire::ScopeRef::Realm {
         realm_id: realm_id.clone(),
@@ -301,7 +301,7 @@ fn bootstrap_unit_with_join_rule_for_station(
         realm_id: realm_id.clone(),
         generation: 0,
         service_id: station.clone(),
-        authority_ref: arkret_wire::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+        authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
             events[0].event_id.clone(),
         ),
         last_handoff_ref: None,
@@ -311,17 +311,17 @@ fn bootstrap_unit_with_join_rule_for_station(
         .iter()
         .enumerate()
         .map(|(index, event)| {
-            let commit_id = arkret_wire::RealmCommitId::from_digest(
+            let commit_id = arkret_wire::StreamCommitId::from_digest(
                 arkret_canonical::sha256_bytes(format!("{}:{index}", event.event_id).as_bytes()),
             );
             let transaction = AuthorityCommitTransaction {
                 expected_authority: authority.clone(),
                 event: event.clone(),
-                commit: arkret_wire::RealmCommit {
+                commit: arkret_wire::StreamCommit {
                     producer_signer_fact_digest: None,
                     commit_id: commit_id.clone(),
-                    realm_id: realm_id.clone(),
-                    stream_ref: arkret_wire::CommitStreamRef::Realm {
+
+                    stream_ref: arkret_wire::StreamRef::Realm {
                         realm_id: realm_id.clone(),
                     },
                     stream_position: index as u64,
@@ -387,7 +387,7 @@ pub fn next_request(
     let event = event(
         kind,
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.event.realm_id.clone(),
+            realm_id: previous.event.require_realm_id().expect("Realm fixture"),
         },
         actor,
         &previous.expected_authority.service_id,
@@ -408,7 +408,7 @@ pub fn next_human_request_for_actor(
     let mut event = event_for_actor(
         kind,
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.event.realm_id.clone(),
+            realm_id: previous.event.require_realm_id().expect("Realm fixture"),
         },
         actor,
         payload,
@@ -429,7 +429,7 @@ pub fn next_request_for_actor(
     let event = event_for_actor(
         kind,
         arkret_wire::ScopeRef::Realm {
-            realm_id: previous.event.realm_id.clone(),
+            realm_id: previous.event.require_realm_id().expect("Realm fixture"),
         },
         actor,
         payload,
@@ -472,19 +472,23 @@ pub fn request_for_event(
     event: arkret_wire::Event,
     at: chrono::DateTime<chrono::Utc>,
 ) -> EventCommitRequest {
-    let realm_id = previous.event.realm_id.clone();
+    let stream = event.stream_ref().unwrap();
+    let continuing = previous.commit.stream_ref == stream;
+    let realm_id = &previous.expected_authority.realm_id;
     let station = previous.expected_authority.service_id.clone();
-    let mut commit = arkret_wire::RealmCommit {
+    let mut commit = arkret_wire::StreamCommit {
         producer_signer_fact_digest: None,
-        commit_id: arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+        commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
             format!("{}:{}", event.event_id, previous.commit.stream_position + 1).as_bytes(),
         )),
-        realm_id: realm_id.clone(),
-        stream_ref: arkret_wire::CommitStreamRef::Realm {
-            realm_id: realm_id.clone(),
+
+        stream_ref: stream,
+        stream_position: if continuing {
+            previous.commit.stream_position + 1
+        } else {
+            0
         },
-        stream_position: previous.commit.stream_position + 1,
-        previous_commit_ref: Some(previous.commit.commit_id.clone()),
+        previous_commit_ref: continuing.then(|| previous.commit.commit_id.clone()),
         event_ref: event.event_id.clone(),
         governance_generation: previous.expected_authority.generation,
         authority_ref: previous.expected_authority.authority_ref.clone(),
@@ -517,7 +521,7 @@ pub fn request_for_event(
     let record = coland_storage::CanonicalEventRecord {
         event_id: event.event_id.to_string(),
         actor_id: event.actor_id.to_string(),
-        realm_id: Some(realm_id.to_string()),
+        realm_id: event.realm_id().map(|id| id.to_string()),
         kind: event.kind.as_str().to_owned(),
         schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
         digest_suite: arkret_canonical::DigestSuite::Sha256,
@@ -558,7 +562,14 @@ pub fn request_for_event(
 
         device_revocation_transition: None,
         device_revocation_gate: None,
-        projections: vec![projection],
+        projections: if matches!(
+            projection.event_kind.as_str(),
+            "ak.sidecar.create" | "ak.sidecar.context.attach"
+        ) {
+            Vec::new()
+        } else {
+            vec![projection]
+        },
         idempotency: None,
         outbox: Vec::new(),
         realm_fanout_source: None,
@@ -584,7 +595,10 @@ pub struct Discussion {
 
 impl Discussion {
     pub fn realm_id(&self) -> arkret_wire::RealmId {
-        self.unit.transactions[0].event.realm_id.clone()
+        self.unit.transactions[0]
+            .event
+            .require_realm_id()
+            .expect("Realm fixture")
     }
 
     pub fn committed_at(&self) -> chrono::DateTime<chrono::Utc> {
@@ -628,9 +642,11 @@ pub async fn source_pcr_request(pool: &PgPool, request: EventCommitRequest) -> E
     let tx = &request.authority_commit;
     assert_eq!(
         tx.producer_signer_fact.is_some(),
-        matches!(tx.event.scope_ref, arkret_wire::ScopeRef::Sidecar { .. })
-            && tx.event.account_device_producer().unwrap().is_some(),
-        "a Human Sidecar row freezes its original source even in the owner's PCR"
+        matches!(
+            tx.event.scope_ref,
+            arkret_wire::ScopeRef::Sidecar { .. } | arkret_wire::ScopeRef::SidecarGenesis
+        ) && tx.event.account_device_producer().unwrap().is_some(),
+        "a Human Sidecar row freezes its original source on its native stream"
     );
     request
 }
@@ -656,6 +672,7 @@ async fn signed_source_request(
                 Some(arkret_wire::EventAdmissionSubmission::new(event.clone()));
         }
         request.authority_commit.commit.event_ref = event.event_id.clone();
+        request.authority_commit.commit.stream_ref = event.stream_ref().unwrap();
         request.authority_commit.event = event;
     }
     let tx = &mut request.authority_commit;
@@ -667,6 +684,11 @@ async fn signed_source_request(
     {
         request.realm_fanout_source =
             Some(arkret_wire::EventAdmissionSubmission::new(tx.event.clone()));
+    }
+    if let arkret_wire::StreamRef::Sidecar { sidecar_id } = &tx.commit.stream_ref {
+        tx.commit.governance_generation = 0;
+        tx.commit.authority_ref =
+            arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(sidecar_id.event_id());
     }
     tx.producer_signer_fact = PgAuthorityCommitStore { pool: pool.clone() }
         .prepare_account_device_signer_fact(&tx.event, tx.commit.committed_at)
@@ -680,8 +702,8 @@ async fn signed_source_request(
     seal_final_commit(&mut tx.commit);
     request
 }
-pub fn seal_final_commit(commit: &mut arkret_wire::RealmCommit) {
-    commit.commit_id = arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
+pub fn seal_final_commit(commit: &mut arkret_wire::StreamCommit) {
+    commit.commit_id = arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
         arkret_canonical::canonical_json_bytes(
             &arkret_canonical::canonical::unsigned_value(commit, &["commit_id", "signature"])
                 .unwrap(),
@@ -690,7 +712,7 @@ pub fn seal_final_commit(commit: &mut arkret_wire::RealmCommit) {
     ));
     commit.signature = arkret_signatures::detached_object::sign_detached_object(
         &arkret_canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-        arkret_wire::DetachedSignatureContext::RealmCommit,
+        arkret_wire::DetachedSignatureContext::StreamCommit,
         commit.signature.verification_method.clone(),
         commit.committed_at,
         &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -799,7 +821,7 @@ async fn open_discussion_unit_inner(
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let last = unit.transactions.last().unwrap();
     let at = last.commit.committed_at;
-    let realm_id = last.event.realm_id.clone();
+    let realm_id = last.event.require_realm_id().expect("Realm fixture");
     let creator = last.event.actor_id.clone();
     let strand = next_request(
         last,
@@ -886,55 +908,32 @@ where
     Box::pin(make())
 }
 
-/// Derive the native head from this controller's actually admitted PCR. The
-/// project fixture remains the source of the ordinary Strand locator.
+/// Start a native stream at the source project's current authority.
 pub async fn private_create(
-    pool: &coland_storage_postgres::PgPool,
-    project: &coland_storage::AuthorityCommitTransaction,
+    _pool: &PgPool,
+    project: &AuthorityCommitTransaction,
     owner: &arkret_wire::AccountId,
 ) -> EventCommitRequest {
-    use diesel::sql_types::{Jsonb, Text};
-    use diesel_async::RunQueryDsl as _;
-    #[derive(diesel::QueryableByName)]
-    struct Head {
-        #[diesel(sql_type = Jsonb)]
-        original: serde_json::Value,
-        #[diesel(sql_type = Jsonb)]
-        receipt: serde_json::Value,
-    }
-    let mut conn = pool.get().await.unwrap();
-    let head = diesel::sql_query(
-        "SELECT e.envelope AS original,c.commit_json AS receipt
-        FROM pcr_genesis_units p JOIN realm_commits c ON c.realm_id=p.realm_id
-        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-        WHERE p.principal_id=$1 AND p.station_id=$2 AND c.stream_ref->>'kind'='realm'
-        ORDER BY c.stream_position DESC LIMIT 1",
-    )
-    .bind::<Text, _>(owner.principal_id.as_str())
-    .bind::<Text, _>(owner.station_id.as_str())
-    .get_result::<Head>(&mut *conn)
-    .await
-    .unwrap();
-    drop(conn);
-    let mut home = project.clone();
-    home.event = serde_json::from_value(head.original).unwrap();
-    home.commit = serde_json::from_value(head.receipt).unwrap();
-    home.expected_authority = PgAuthorityCommitStore { pool: pool.clone() }
-        .current_authority(&home.commit.realm_id)
-        .await
-        .unwrap()
-        .unwrap();
-    next_request(
-        &home,
+    let at = project.commit.committed_at + chrono::Duration::milliseconds(1);
+    let event = event_for_actor(
         arkret_wire::EventKind::SidecarCreate,
-        &owner.principal_id,
-        serde_json::json!({"source_realm_id": project.event.realm_id}),
-        std::cmp::max(project.commit.committed_at, home.commit.committed_at)
-            + chrono::Duration::seconds(1),
-    )
+        arkret_wire::ScopeRef::SidecarGenesis,
+        arkret_wire::ActorId::account(owner.clone()),
+        serde_json::json!({
+          "source_realm_id": project.event.require_realm_id().unwrap(),
+          "encryption_mode":"mls_required",
+          "encryption_backup_strategy":"ak.encryption_backup.epoch_content_roots.v1"
+        }),
+        at,
+    );
+    request_for_event(project, event, at)
 }
 
-/// Sign the project locator through the controller's own accepted PCR history.
+pub fn source_realm(create: &EventCommitRequest) -> arkret_wire::RealmId {
+    serde_json::from_value(create.authority_commit.event.payload["source_realm_id"].clone())
+        .unwrap()
+}
+
 pub async fn sourced_private_create(
     pool: &PgPool,
     project: &AuthorityCommitTransaction,
@@ -953,9 +952,7 @@ pub fn attach_request(
     create_event_id: &arkret_wire::EventId,
 ) -> EventCommitRequest {
     let at = prior.authority_commit.commit.committed_at;
-    let realm_id = prior.authority_commit.event.realm_id.clone();
     let mut payload = serde_json::json!({
-        "sidecar_id": sidecar_id,
         "source_context_ref": source_context_ref,
         "version": version,
     });
@@ -965,7 +962,6 @@ pub fn attach_request(
     let mut event = event_for_actor(
         arkret_wire::EventKind::SidecarContextAttach,
         arkret_wire::ScopeRef::Sidecar {
-            realm_id: realm_id.clone(),
             sidecar_id: sidecar_id.clone(),
         },
         prior.authority_commit.event.actor_id.clone(),
@@ -977,43 +973,124 @@ pub fn attach_request(
         "after",
     )];
     reseal(&mut event);
-    let mut request = request_for_event(&prior.authority_commit, event, at);
-    request.authority_commit.commit.stream_ref = arkret_wire::CommitStreamRef::Sidecar {
-        realm_id,
-        sidecar_id: sidecar_id.clone(),
-    };
-    if matches!(&prior.authority_commit.commit.stream_ref,
-        arkret_wire::CommitStreamRef::Sidecar { sidecar_id: prior_id, .. } if prior_id == sidecar_id)
-    {
-        request.authority_commit.commit.stream_position =
-            prior.authority_commit.commit.stream_position + 1;
-        request.authority_commit.commit.previous_commit_ref =
-            Some(prior.authority_commit.commit.commit_id.clone());
-    } else {
-        request.authority_commit.commit.stream_position = 0;
-        request.authority_commit.commit.previous_commit_ref = None;
-    }
-    request.authority_commit.commit.commit_id =
-        arkret_wire::RealmCommitId::from_digest(arkret_canonical::sha256_bytes(
-            format!(
-                "sidecar-context:{}",
-                request.authority_commit.event.event_id
-            )
-            .as_bytes(),
-        ));
-    request
+    request_for_event(&prior.authority_commit, event, at)
 }
 
-pub fn sidecar_batch(
-    create: EventCommitRequest,
-    attach: EventCommitRequest,
-) -> coland_storage::EventBatchCommitRequest {
-    coland_storage::EventBatchCommitRequest {
-        events: vec![create, attach],
-        realm_organization_proof: None,
-        event_approvals: None,
-        mimi_mapping: None,
-        applet_authoring_preview: None,
-        agent_membership_cascade: None,
+/// The controller can attach only a real, visible project context.
+pub async fn sidecar_project_strand(
+    pool: &PgPool,
+    project: &AuthorityCommitTransaction,
+    controller: &arkret_wire::AccountId,
+) -> EventCommitRequest {
+    let at = project.commit.committed_at + chrono::Duration::milliseconds(1);
+    let actor = arkret_wire::ActorId::account(controller.clone());
+    let strand = next_request_for_actor(
+        project,
+        arkret_wire::EventKind::StrandCreate,
+        actor.clone(),
+        serde_json::json!({"object":{
+            "schema":"ak.schema.strand.v1","realm_id":project.event.require_realm_id().unwrap(),
+            "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
+            "metadata":{"title":"Sidecar context"},"state":"active","created_by":actor,
+            "created_at":arkret_canonical::format_timestamp_canonical(at)
+        }}),
+        at,
+    );
+    let strand = Box::pin(source_request(pool, strand)).await;
+    PgEventCommitUnitOfWork::new(pool.clone())
+        .commit_event(strand.clone())
+        .await
+        .unwrap();
+    strand
+}
+
+/// Preserve the signed controller source, independent stream and fresh device guard.
+pub fn private_position(request: &EventCommitRequest) -> coland_storage::PrivatePosition {
+    let tx = &request.authority_commit;
+    let fact = tx
+        .producer_signer_fact
+        .as_ref()
+        .and_then(|f| f.as_account_device())
+        .unwrap();
+    let owner = fact.actor.as_account_id().unwrap();
+    let selector = coland_storage::DeviceRevocationGateSelector {
+        principal_id: owner.principal_id.clone(),
+        station_id: owner.station_id.clone(),
+        device_id: fact.device_id.to_string(),
+        authorization_ref: fact.key.authorization_ref.clone(),
+    };
+    coland_storage::PrivatePosition {
+        invitation: None,
+        mls_state: tx.mls_state.clone(),
+        welcomes: tx.welcomes.clone(),
+        recipient_queue_capacity: tx.recipient_queue_capacity,
+        original: None,
+        commit: tx.commit.clone(),
+        guard: coland_storage::SelfProducerCommitGuard::HumanDevice(selector),
+        fact: Some(fact.clone()),
     }
+}
+
+/// Submit both originals to the native atomic ensure and return its first head.
+pub async fn ensure_private(
+    pool: &PgPool,
+    create: &EventCommitRequest,
+    strand_id: &arkret_wire::StrandId,
+) -> EventCommitRequest {
+    use arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody;
+    let event = &create.authority_commit.event;
+    let sidecar = arkret_wire::SidecarId::from_event_id(&event.event_id);
+    let attach = attach_request(
+        create,
+        &sidecar,
+        serde_json::json!({"kind":"strand","strand_id":strand_id}),
+        1,
+        None,
+        &event.event_id,
+    );
+    let attach = Box::pin(source_pcr_request(pool, attach)).await;
+    let outcome = Box::pin(submit_ensure(pool, create, &attach))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        SidecarEnsureResponseBody::Committed { .. }
+    ));
+    attach
+}
+
+pub async fn submit_private(
+    pool: &PgPool,
+    request: &EventCommitRequest,
+) -> coland_storage::PersistenceResult<arkret_wire::AuthoritySubmitResponseBody> {
+    let position = private_position(request);
+    PgAuthorityCommitStore { pool: pool.clone() }
+        .commit_sidecar_control(&request.authority_commit.event, &position)
+        .await
+}
+
+pub async fn submit_ensure(
+    pool: &PgPool,
+    create: &EventCommitRequest,
+    attach: &EventCommitRequest,
+) -> coland_storage::PersistenceResult<
+    Option<arkret_models_collaboration::sidecar_operations::SidecarEnsureResponseBody>,
+> {
+    use arkret_models_collaboration::sidecar_operations::SidecarEnsureRequestBody;
+    let body = SidecarEnsureRequestBody {
+        idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
+            .unwrap(),
+        create_event: create.authority_commit.event.clone(),
+        context_attach_event: attach.authority_commit.event.clone(),
+    };
+    body.validate_shape().unwrap();
+    let positions = [private_position(create), private_position(attach)];
+    let outcome = PgAuthorityCommitStore { pool: pool.clone() }
+        .commit_sidecar_ensure(&body, &positions)
+        .await?;
+    if let Some(receipt) = &outcome {
+        receipt.validate_for_request(&body).unwrap();
+    }
+    Ok(outcome)
 }

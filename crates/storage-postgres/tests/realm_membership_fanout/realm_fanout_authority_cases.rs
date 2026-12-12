@@ -74,7 +74,7 @@ async fn withdrawn_terminal_case() {
     tombstones
         .put(&RetentionTombstoneRecord {
             event_id: event.event_id.to_string(),
-            realm_id: event.realm_id.to_string(),
+            realm_id: event.require_realm_id().expect("Realm fixture").to_string(),
             reason: "expired".into(),
             policy_ttl_seconds: 1,
             expired_at: at,
@@ -91,9 +91,13 @@ async fn withdrawn_terminal_case() {
             .unwrap()
     );
     assert_eq!(
-        member_state(&pool, &event.realm_id, &member)
-            .await
-            .as_deref(),
+        member_state(
+            &pool,
+            &event.require_realm_id().expect("Realm event"),
+            &member
+        )
+        .await
+        .as_deref(),
         Some("join")
     );
     let held = store
@@ -130,7 +134,7 @@ async fn witness_or_case() {
         arkret_wire::EventKind::StrandCreate,
         &founder(),
         serde_json::json!({"object": {"schema":"ak.schema.strand.v1",
-            "realm_id":carol_join.authority_commit.event.realm_id,
+            "realm_id":carol_join.authority_commit.event.require_realm_id().expect("Realm fixture"),
             "tracks":{"discussion":{"is_primary":true,"profile":"discussion"}},
             "metadata":{"title":"Frozen witness read"},"state":"active",
             "created_by":founder_actor(),"created_at":arkret_canonical::format_timestamp_canonical(at)}}),

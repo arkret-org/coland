@@ -90,7 +90,7 @@ fn non_event_grant_accepted_response(
     event: &Event,
     value: Value,
     expected_status: arkret_wire::AuthorityCommitStatus,
-) -> arkret_wire::RealmCommit {
+) -> arkret_wire::StreamCommit {
     use arkret_models_collaboration::authority_commit::{
         SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
     };

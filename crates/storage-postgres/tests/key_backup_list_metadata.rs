@@ -114,7 +114,7 @@ fn successor(id: &str, actor: &ActorId, series: &str, prior: &str) -> Value {
         "series_id": series, "series_sequence": 1,
         "supersedes_id": prior, "supersedes_digest": PRIOR_DIGEST,
         "source_commit_ref": {
-            "realm_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+            "stream_commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
             "device_generation_ref": 3
         },
         "recovery_policy_ref": {
@@ -163,7 +163,7 @@ fn list_page(account: &AccountId, backups: Vec<Value>) -> Value {
         "active_series": {
             "account_id": account,
             "control_realm_id": "ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5",
-            "authority_commit_id": "ak:realm_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
+            "authority_commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
             "secret_storage": {"state": "absent"}
         },
         "has_more": false

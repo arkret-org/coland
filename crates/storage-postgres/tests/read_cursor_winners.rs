@@ -756,7 +756,7 @@ async fn read_cursor_origin_and_revoked_sibling_are_not_delivery_targets() {
             arkret_canonical::DigestSuite::Sha256,
             [111; 32],
         ),
-        commit_id: arkret_wire::RealmCommitId::from_digest([112; 32]),
+        commit_id: arkret_wire::StreamCommitId::from_digest([112; 32]),
         stream_ref: selector.authorization_ref.stream_ref.clone(),
         stream_position: selector.authorization_ref.stream_position + 2,
     };

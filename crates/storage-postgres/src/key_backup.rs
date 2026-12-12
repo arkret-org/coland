@@ -125,7 +125,6 @@ async fn require_personal_root_writer(
     conn: &mut diesel_async::AsyncPgConnection,
     backup: &arkret_models_crypto::KeyBackup,
 ) -> PersistenceResult<()> {
-    use arkret_event_draft::EventPayloadExt as _;
     let denied =
         || PersistenceError::Conflict("capability_denied: private root writer unavailable".into());
     for item in &backup.contents {
@@ -169,25 +168,7 @@ async fn require_personal_root_writer(
         {
             return Err(denied());
         }
-        let strategy = crate::committed_disclosure::accepted_full_event_in_connection(
-            conn,
-            &context.backup_strategy_ref,
-        )
-        .await?
-        .ok_or_else(denied)?;
-        if strategy
-            .event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != *realm_id
-            || strategy
-                .event
-                .as_realm_create()
-                .map_err(|_| denied())?
-                .object
-                .initial_encryption_backup_strategy
-                != context.encryption_backup_strategy
-        {
+        if &crate::agent_root_backup::sidecar_context(conn, sidecar_id).await? != context {
             return Err(denied());
         }
         if subject == &owner {
@@ -542,6 +523,17 @@ impl KeyBackupStore for PgKeyBackupStore {
         Box<dyn coland_storage::AccountContentDeliveryGuard>,
     )> {
         crate::agent_root_backup::prepare(&self.pool, input, sidecar).await
+    }
+
+    async fn prepare_sidecar_capture(
+        &self,
+        input: &coland_storage::AccountContentDeliveryInput,
+        query: &arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery,
+    ) -> PersistenceResult<(
+        arkret_models_crypto::realm_actor_content_backup::SidecarCaptureSeriesContextResponseBody,
+        Box<dyn coland_storage::AccountContentDeliveryGuard>,
+    )> {
+        crate::agent_root_backup::prepare_capture(&self.pool, input, query).await
     }
 
     async fn put_agent_root_backup(

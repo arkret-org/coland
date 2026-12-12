@@ -140,13 +140,13 @@ async fn native_stop_and_result_cas_are_separate_and_failed_does_not_reopen_capt
         &commit,
         &payload,
         transition,
-        &current(&payload, &commit),
+        Some(&current(&payload, &commit)),
     )
     .await
     .unwrap();
     let state = axis(
         &mut conn,
-        &event.require_realm_id().expect("Realm fixture"),
+        &commit.stream_ref,
         &selector(
             RecordingCaptureKind::Recording,
             false,
@@ -204,7 +204,7 @@ async fn a_stop_from_another_kind_cannot_authorize_a_recording_result() {
     let transition = payload.recording_transition.as_ref().unwrap();
     let mut state = axis(
         &mut conn,
-        &event.require_realm_id().expect("Realm fixture"),
+        &commit.stream_ref,
         &selector(
             RecordingCaptureKind::Recording,
             false,
@@ -220,7 +220,6 @@ async fn a_stop_from_another_kind_cannot_authorize_a_recording_result() {
     assert!(
         stop_source(
             &mut conn,
-            &event.require_realm_id().unwrap(),
             &state,
             &payload.call_id,
             &transition.recording_id,
@@ -234,7 +233,6 @@ async fn a_stop_from_another_kind_cannot_authorize_a_recording_result() {
     assert!(
         stop_source(
             &mut conn,
-            &event.require_realm_id().unwrap(),
             &state,
             &payload.call_id,
             &transition.recording_id,
@@ -290,14 +288,10 @@ async fn complete_capture_snapshot_installs_both_axes_and_refuses_partial_replac
             value,
             ..
         } = entry;
-        let retained = axis(
-            &mut conn,
-            head.stream_ref.require_realm_id().expect("Realm fixture"),
-            &selector,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let retained = axis(&mut conn, &head.stream_ref, &selector)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(retained.value, value);
         assert_eq!(retained.current_commit_id, revision.commit_id.as_str());
     }
@@ -366,7 +360,7 @@ async fn concurrent_result_writers_serialize_on_the_real_axis_and_only_one_cas_s
             &commit,
             &payload,
             payload.recording_transition.as_ref().unwrap(),
-            &current(&payload, &commit),
+            Some(&current(&payload, &commit)),
         )
         .await;
         conn.batch_execute("ROLLBACK").await.unwrap();
@@ -388,7 +382,7 @@ async fn concurrent_result_writers_serialize_on_the_real_axis_and_only_one_cas_s
         &commit,
         &payload,
         transition,
-        &current(&payload, &commit),
+        Some(&current(&payload, &commit)),
     )
     .await
     .unwrap();
@@ -433,7 +427,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         .bind::<Text,_>(root["authority_event_ref"].as_str().unwrap()).bind::<Text,_>(grant_commit.commit_id.as_str())
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
     sql_query("INSERT INTO capability_grant_current_states(realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value,updated_at) VALUES($1,$2,'active',$3,$4,$5,19,$6,$7)")
-        .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Text,_>(artifact.recording_initiator_capability_ref.as_str())
+        .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Text,_>(artifact.recording_initiator_capability_ref.as_ref().unwrap().as_str())
         .bind::<Text,_>(grant_commit.event_ref.as_str()).bind::<Text,_>(grant_commit.commit_id.as_str())
         .bind::<Jsonb,_>(json!(grant_commit.stream_ref)).bind::<Jsonb,_>(grant)
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
@@ -460,7 +454,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         &commit,
         &start,
         &opening,
-        &cut,
+        Some(&cut),
         artifact,
         &json!({"status":"pending"}),
     )
@@ -491,7 +485,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
                 &commit,
                 &start,
                 &opening,
-                &cut,
+                Some(&cut),
                 &changed,
                 &json!({"status":"pending"})
             )

@@ -29,7 +29,6 @@ fn denied() -> PersistenceError {
 }
 
 struct WriterCut {
-    controller_realm: arkret_wire::RealmId,
     series_id: arkret_wire::BackupSeriesId,
     custody_ref: arkret_wire::EventId,
     policy_ref: arkret_models_crypto::RecoveryPolicyRef,
@@ -70,14 +69,21 @@ async fn current(
     let realm = crate::human_account_identity::human_realm_in_connection(conn, owner).await?;
     crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &realm).await?;
-    if let Some(sidecar) = sidecar
-        && (crate::sidecar_access::controller_account_in_connection(conn, &realm, sidecar)
+    let project = if let Some(id) = sidecar {
+        let project = crate::sidecar_authority_cut::source_project(conn, id).await?;
+        crate::project_head::require_current(conn, &project, &owner.station_id).await?;
+        Some(project)
+    } else {
+        None
+    };
+    if let (Some(sidecar), Some(project)) = (sidecar, project.as_ref())
+        && (crate::sidecar_access::controller_account_in_connection(conn, project, sidecar)
             .await?
             .as_ref()
             != Some(owner)
             || !crate::sidecar_access::can_reply_in_connection(
                 conn,
-                &realm,
+                project,
                 sidecar,
                 &account,
                 &endpoint.verification_method,
@@ -85,7 +91,7 @@ async fn current(
             )
             .await?
             || crate::sidecar_authority_cut::controller_floor_in_connection(
-                conn, &realm, sidecar, &custodian,
+                conn, project, sidecar, &custodian,
             )
             .await?
             .is_none())
@@ -132,12 +138,12 @@ async fn current(
     if !permits(put) {
         return Err(denied());
     }
-    if let Some(sidecar) = sidecar {
+    if let (Some(sidecar), Some(project)) = (sidecar, project.as_ref()) {
         if !permits(ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1) {
             return Err(denied());
         }
         require_current_reply(
-            conn, &realm, sidecar, &account, owner, actions, details, ceilings, now,
+            conn, project, sidecar, &account, owner, actions, details, ceilings, now,
         )
         .await?;
     } else {
@@ -264,7 +270,6 @@ async fn current(
     .raw_public_key;
     crate::key_backup::lock_backup_series_in_connection(conn, &actor).await?;
     Ok(WriterCut {
-        controller_realm,
         series_id,
         custody_ref: reference.event_id,
         policy_ref,
@@ -277,9 +282,8 @@ async fn current(
     })
 }
 
-async fn sidecar_context(
+pub(crate) async fn sidecar_context(
     conn: &mut AsyncPgConnection,
-    realm: &arkret_wire::RealmId,
     sidecar: &SidecarId,
 ) -> PersistenceResult<ContentRootContext> {
     let scope = ScopeRef::Sidecar {
@@ -290,31 +294,56 @@ async fn sidecar_context(
             .await?
             .ok_or_else(denied)?;
     let create =
-        crate::committed_disclosure::accepted_full_event_in_connection(conn, &realm.event_id())
+        crate::committed_disclosure::accepted_full_event_in_connection(conn, &sidecar.event_id())
             .await?
             .ok_or_else(denied)?;
+    let creation: arkret_models_collaboration::events_payloads::sidecar::SidecarCreatePayload =
+        serde_json::from_value(serde_json::json!(create.event.payload)).map_err(|_| denied())?;
     if group.effective_scope != scope
-        || &create
-            .event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != realm
+        || create.event.kind != arkret_wire::EventKind::SidecarCreate
+        || create.event.scope_ref != ScopeRef::SidecarGenesis
+        || create.commit.stream_position != 0
+        || create.commit.stream_ref.scope_ref() != scope
+        || create.commit.event_ref != sidecar.event_id()
+        || creation.source_realm_id
+            != crate::sidecar_authority_cut::source_project(conn, sidecar).await?
     {
         return Err(denied());
     }
+    let (encryption_backup_strategy, backup_strategy_ref) =
+        if let Some(strategy) = creation.encryption_backup_strategy {
+            (strategy, create.event.event_id)
+        } else {
+            let genesis = crate::committed_disclosure::accepted_full_event_in_connection(
+                conn,
+                &group.genesis_event_ref,
+            )
+            .await?
+            .ok_or_else(denied)?;
+            if genesis.event.scope_ref != scope
+                || genesis.commit.stream_ref != create.commit.stream_ref
+                || genesis.commit.event_ref != group.genesis_event_ref
+            {
+                return Err(denied());
+            }
+            (
+                genesis
+                    .event
+                    .as_mls_genesis()
+                    .map_err(|_| denied())?
+                    .encryption_backup_strategy
+                    .ok_or_else(denied)?,
+                genesis.event.event_id,
+            )
+        };
     Ok(ContentRootContext {
         effective_scope: scope,
         genesis_event_ref: group.genesis_event_ref,
         epoch: group.epoch,
         group_state_ref: group.current_mls_commit_event_ref,
         cipher_suite: group.cipher_suite.as_str().into(),
-        encryption_backup_strategy: create
-            .event
-            .as_realm_create()
-            .map_err(|_| denied())?
-            .object
-            .initial_encryption_backup_strategy,
-        backup_strategy_ref: create.event.event_id,
+        encryption_backup_strategy,
+        backup_strategy_ref,
     })
 }
 
@@ -324,7 +353,7 @@ async fn current_prepare(
     sidecar: &SidecarId,
 ) -> PersistenceResult<(SidecarBackupSeriesContextResponseBody, DateTime<Utc>)> {
     let cut = current(conn, input, Some(sidecar)).await?;
-    let root_context = sidecar_context(conn, &cut.controller_realm, sidecar).await?;
+    let root_context = sidecar_context(conn, sidecar).await?;
     let predecessor = sql_query("SELECT jsonb_build_array('ak:backup:' || id::text, signing_payload_digest, series_sequence, deleted_at IS NULL) AS payload
         FROM key_backup_identities WHERE actor_id=$1 AND series_id=$2 ORDER BY series_sequence DESC LIMIT 1 FOR SHARE")
         .bind::<Text,_>(cut.actor.to_string()).bind::<Text,_>(cut.series_id.as_str())
@@ -399,9 +428,10 @@ async fn require_current_reply(
     } else {
         for strand in &details.strand_ids {
             let attached = sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states s
-                JOIN stream_commits c ON c.realm_id=s.realm_id AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position
+                JOIN sidecar_current_states owner ON owner.sidecar_id=s.sidecar_id AND owner.source_stream_ref=s.source_stream_ref
+                JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position
                 JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.context.attach'
-                WHERE s.realm_id=$1 AND s.sidecar_id=$2 AND c.stream_ref=s.source_stream_ref AND e.envelope->'scope_ref'=s.source_stream_ref
+                WHERE owner.source_realm_id=$1 AND s.sidecar_id=$2 AND e.envelope->'scope_ref'=s.source_stream_ref
                 AND e.envelope->'actor_id'=$4 AND e.envelope->'payload'=s.value
                 AND s.value->'source_context_ref'=jsonb_build_object('kind','strand','strand_id',$3::text)) AS present")
                 .bind::<Text,_>(realm.as_str()).bind::<Text,_>(sidecar.as_str()).bind::<Text,_>(strand.as_str())
@@ -551,7 +581,7 @@ pub(crate) async fn put(
         let item = &backup.contents[0];
         if item.item_kind != SecretStorageItemKind::ContentEpochRoot
             || item.root_ref.is_none()
-            || *first != sidecar_context(held.connection(), &cut.controller_realm, id).await?
+            || *first != sidecar_context(held.connection(), id).await?
         {
             return Err(denied());
         }

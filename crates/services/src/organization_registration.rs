@@ -7,7 +7,8 @@ use arkret_models_identity::{
     OrganizationRegistrationEnsureRequestBody, OrganizationRegistrationReceipt,
     OrganizationRegistrationRefreshRequestBody, OrganizationRegistrationResponseBody,
     OrganizationRegistrationRevokeReason, OrganizationRegistrationRevokeRequestBody,
-    OrganizationRegistrationStatus, next_organization_registration_generation,
+    OrganizationRegistrationStatus, OrganizationRegistrationValidationError,
+    next_organization_registration_generation,
 };
 use arkret_signatures::{Ed25519DetachedJwsVerifier, PublicKeyMaterial};
 use arkret_wire::{Did, DidCoreId, DidUrl, Hash, PayloadProof, ProofContextId, TrustDomainId};
@@ -252,7 +253,9 @@ impl OrganizationRegistrationService {
             .await
             .map_err(map_storage)?
             .ok_or_else(|| OrganizationRegistrationError::challenge("challenge not found"))?;
-        validate_ensure_challenge_binding(&request, &challenge.challenge, now)?;
+        request
+            .validate_for_challenge_at(&challenge.challenge, now)
+            .map_err(map_registration_validation)?;
 
         let pinned = self
             .resolver
@@ -369,7 +372,14 @@ impl OrganizationRegistrationService {
             .await
             .map_err(map_storage)?
             .ok_or_else(|| OrganizationRegistrationError::challenge("challenge not found"))?;
-        validate_refresh_challenge_binding(&request, &challenge.challenge, current, now)?;
+        request
+            .validate_for_challenge_at(
+                &challenge.challenge,
+                &current.generation.local_admin_subject_id,
+                &current.generation.delegated_scopes,
+                now,
+            )
+            .map_err(map_registration_validation)?;
         let pinned = self
             .resolver
             .resolve_pinned_webvh_state(
@@ -751,98 +761,18 @@ fn verify_refresh_control_proof(
     )
 }
 
-fn validate_ensure_challenge_binding(
-    request: &OrganizationRegistrationEnsureRequestBody,
-    challenge: &OrganizationRegistrationChallenge,
-    now: DateTime<Utc>,
-) -> Result<(), OrganizationRegistrationError> {
-    let challenge_request = OrganizationRegistrationChallengeRequestBody {
-        organization_id: request.organization_id.clone(),
-        organization_did: request.organization_did.clone(),
-        local_admin_subject_id: request.local_admin_subject_id.clone(),
-        requested_scopes: request.requested_scopes.clone(),
-    };
-    challenge
-        .validate_for_at(&challenge_request, now)
-        .map_err(|error| OrganizationRegistrationError::challenge(error.to_string()))?;
-    if request.challenge_id != challenge.challenge_id {
-        return Err(OrganizationRegistrationError::challenge(
-            "organization registration ensure challenge_id mismatch",
-        ));
+fn map_registration_validation(
+    error: OrganizationRegistrationValidationError,
+) -> OrganizationRegistrationError {
+    match error {
+        OrganizationRegistrationValidationError::Request(error) => schema(error.to_string()),
+        OrganizationRegistrationValidationError::Challenge(error) => {
+            OrganizationRegistrationError::challenge(error.to_string())
+        }
+        OrganizationRegistrationValidationError::ControlProof(kind, error) => {
+            control_proof_error(kind, error.to_string())
+        }
     }
-    validate_control_proof_challenge_binding(
-        &request.control_proof,
-        &request.challenge_id,
-        &request.organization_id,
-        &request.organization_did,
-        &request.local_admin_subject_id,
-        &request.version_id,
-        &request.log_head_digest,
-        challenge,
-    )
-}
-
-fn validate_refresh_challenge_binding(
-    request: &OrganizationRegistrationRefreshRequestBody,
-    challenge: &OrganizationRegistrationChallenge,
-    current: &OrganizationRegistrationCurrent,
-    now: DateTime<Utc>,
-) -> Result<(), OrganizationRegistrationError> {
-    let challenge_request = OrganizationRegistrationChallengeRequestBody {
-        organization_id: request.organization_id.clone(),
-        organization_did: request.organization_did.clone(),
-        local_admin_subject_id: current.generation.local_admin_subject_id.clone(),
-        requested_scopes: current.generation.delegated_scopes.clone(),
-    };
-    challenge
-        .validate_for_at(&challenge_request, now)
-        .map_err(|error| OrganizationRegistrationError::challenge(error.to_string()))?;
-    if request.challenge_id != challenge.challenge_id {
-        return Err(OrganizationRegistrationError::challenge(
-            "organization registration refresh challenge_id mismatch",
-        ));
-    }
-    validate_control_proof_challenge_binding(
-        &request.control_proof,
-        &request.challenge_id,
-        &request.organization_id,
-        &request.organization_did,
-        &current.generation.local_admin_subject_id,
-        &request.version_id,
-        &request.log_head_digest,
-        challenge,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn validate_control_proof_challenge_binding(
-    proof: &OrganizationControlProof,
-    challenge_id: &str,
-    organization_id: &DidCoreId,
-    organization_did: &Did,
-    local_admin_subject_id: &DidCoreId,
-    version_id: &str,
-    log_head_digest: &Hash,
-    challenge: &OrganizationRegistrationChallenge,
-) -> Result<(), OrganizationRegistrationError> {
-    proof
-        .validate_transcript_bindings(
-            challenge_id,
-            organization_id,
-            organization_did,
-            local_admin_subject_id,
-            version_id,
-            log_head_digest,
-        )
-        .map_err(|error| control_proof_error(proof.proof_kind, error.to_string()))?;
-    if proof.proofs.iter().any(|proof| {
-        proof.created_at < challenge.created_at || proof.created_at >= challenge.expires_at
-    }) {
-        return Err(OrganizationRegistrationError::challenge(
-            "organization control proof was not created during the challenge lifetime",
-        ));
-    }
-    Ok(())
 }
 
 fn control_proof_error(
@@ -2552,5 +2482,277 @@ mod tests {
             database.pool(),
         )))
         .await;
+    }
+
+    #[tokio::test]
+    async fn challenge_validation_preserves_error_classes_and_unconsumed_storage() {
+        let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+        let persistence: Arc<dyn PersistenceStore> = Arc::new(
+            coland_storage_postgres::PgPersistenceStore::new(database.pool()),
+        );
+        let fixture = semantic_fixture(
+            persistence.clone(),
+            &uuid::Uuid::now_v7().simple().to_string(),
+        );
+        let profile = vec![OrganizationRegistrationScope::OrganizationProfileManage];
+        for case in [
+            "before_creation",
+            "at_expiry",
+            "expired_challenge",
+            "beneficiary",
+            "scope",
+            "resolved_digest",
+            "quorum_digest",
+        ] {
+            let challenge = fixture
+                .service
+                .prepare(
+                    challenge_request(&fixture, profile.clone()),
+                    "https://registry.example",
+                    "ak:trust_domain:registry.example",
+                    fixture.receipt_signer.issuer_id(),
+                    fixture.now,
+                )
+                .await
+                .unwrap();
+            let created_at = match case {
+                "before_creation" => challenge.created_at - Duration::milliseconds(1),
+                "at_expiry" => challenge.expires_at,
+                _ => challenge.created_at,
+            };
+            let (kind, signers) = if case == "quorum_digest" {
+                (
+                    OrganizationControlProofKind::GovernanceQuorum,
+                    fixture.governance_signers.iter().collect::<Vec<_>>(),
+                )
+            } else {
+                (
+                    OrganizationControlProofKind::ResolvedVerificationMethod,
+                    vec![&fixture.control_signer],
+                )
+            };
+            let proof = signed_proof(
+                &challenge,
+                &fixture.pinned,
+                &fixture.admin_id,
+                kind,
+                &signers,
+                created_at,
+            );
+            let mut request = ensure_request(&fixture, &challenge, profile.clone(), proof);
+            match case {
+                "beneficiary" => request.local_admin_subject_id = fixture.organization_id.clone(),
+                "scope" => {
+                    request.requested_scopes =
+                        vec![OrganizationRegistrationScope::OrganizationRealmEndorse]
+                }
+                "resolved_digest" | "quorum_digest" => {
+                    request.control_proof.proofs[0].payload_digest =
+                        Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap()
+                }
+                _ => {}
+            }
+            let now = if case == "expired_challenge" {
+                challenge.expires_at
+            } else {
+                fixture.now
+            };
+            let expected = match case {
+                "resolved_digest" => OrganizationRegistrationErrorCode::ControlProofInvalid,
+                "quorum_digest" => OrganizationRegistrationErrorCode::QuorumNotMet,
+                _ => OrganizationRegistrationErrorCode::ChallengeInvalid,
+            };
+            let before = persistence
+                .organization_registrations()
+                .get_challenge(&challenge.challenge_id)
+                .await
+                .unwrap();
+            let sdk_error = request
+                .validate_for_challenge_at(&challenge, now)
+                .unwrap_err();
+            assert_eq!(
+                map_registration_validation(sdk_error).code,
+                expected,
+                "SDK {case}"
+            );
+            let error = fixture
+                .service
+                .ensure(request, &fixture.receipt_signer, now)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, expected, "service {case}");
+            assert_eq!(
+                persistence
+                    .organization_registrations()
+                    .get_challenge(&challenge.challenge_id)
+                    .await
+                    .unwrap(),
+                before,
+                "challenge consumed on {case}"
+            );
+            assert!(
+                persistence
+                    .organization_registrations()
+                    .get_current(&fixture.organization_id)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "registration written on {case}"
+            );
+        }
+        let challenge = fixture
+            .service
+            .prepare(
+                challenge_request(&fixture, profile.clone()),
+                "https://registry.example",
+                "ak:trust_domain:registry.example",
+                fixture.receipt_signer.issuer_id(),
+                fixture.now,
+            )
+            .await
+            .unwrap();
+        let proof = signed_proof(
+            &challenge,
+            &fixture.pinned,
+            &fixture.admin_id,
+            OrganizationControlProofKind::ResolvedVerificationMethod,
+            &[&fixture.control_signer],
+            challenge.created_at,
+        );
+        fixture
+            .service
+            .ensure(
+                ensure_request(&fixture, &challenge, profile.clone(), proof),
+                &fixture.receipt_signer,
+                challenge.created_at,
+            )
+            .await
+            .unwrap();
+        let current = persistence
+            .organization_registrations()
+            .get_current(&fixture.organization_id)
+            .await
+            .unwrap()
+            .unwrap();
+        for case in [
+            "before_creation",
+            "at_expiry",
+            "expired_challenge",
+            "beneficiary",
+            "scope",
+            "resolved_digest",
+            "quorum_digest",
+            "last_instant",
+        ] {
+            let mut prepared = challenge_request(&fixture, profile.clone());
+            if case == "beneficiary" {
+                prepared.local_admin_subject_id = fixture.organization_id.clone();
+            }
+            if case == "scope" {
+                prepared.requested_scopes =
+                    vec![OrganizationRegistrationScope::OrganizationRealmEndorse];
+            }
+            let challenge = fixture
+                .service
+                .prepare(
+                    prepared,
+                    "https://registry.example",
+                    "ak:trust_domain:registry.example",
+                    fixture.receipt_signer.issuer_id(),
+                    fixture.now,
+                )
+                .await
+                .unwrap();
+            let created_at = match case {
+                "before_creation" => challenge.created_at - Duration::milliseconds(1),
+                "at_expiry" => challenge.expires_at,
+                "last_instant" => challenge.expires_at - Duration::milliseconds(1),
+                _ => challenge.created_at,
+            };
+            let (kind, signers) = if case == "quorum_digest" {
+                (
+                    OrganizationControlProofKind::GovernanceQuorum,
+                    fixture.governance_signers.iter().collect::<Vec<_>>(),
+                )
+            } else {
+                (
+                    OrganizationControlProofKind::ResolvedVerificationMethod,
+                    vec![&fixture.control_signer],
+                )
+            };
+            let mut proof = signed_proof(
+                &challenge,
+                &fixture.pinned,
+                &fixture.admin_id,
+                kind,
+                &signers,
+                created_at,
+            );
+            if matches!(case, "resolved_digest" | "quorum_digest") {
+                proof.proofs[0].payload_digest =
+                    Hash::new(format!("sha256:{}", "5".repeat(64))).unwrap();
+            }
+            let request = OrganizationRegistrationRefreshRequestBody {
+                organization_id: fixture.organization_id.clone(),
+                organization_did: fixture.organization_did.clone(),
+                challenge_id: challenge.challenge_id.clone(),
+                version_id: fixture.pinned.version_id.clone(),
+                log_head_digest: fixture.pinned.log_head_digest.clone(),
+                control_proof: proof,
+            };
+            let now = match case {
+                "expired_challenge" => challenge.expires_at,
+                "last_instant" => created_at,
+                _ => fixture.now,
+            };
+            let before = persistence
+                .organization_registrations()
+                .get_challenge(&challenge.challenge_id)
+                .await
+                .unwrap();
+            let result = fixture
+                .service
+                .refresh(request, &current, &fixture.receipt_signer, now)
+                .await;
+            if case == "last_instant" {
+                assert!(result.is_ok(), "last valid millisecond: {result:?}");
+                assert!(
+                    persistence
+                        .organization_registrations()
+                        .get_challenge(&challenge.challenge_id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .consumed_at
+                        .is_some()
+                );
+                continue;
+            }
+            let expected = match case {
+                "resolved_digest" => OrganizationRegistrationErrorCode::ControlProofInvalid,
+                "quorum_digest" => OrganizationRegistrationErrorCode::QuorumNotMet,
+                _ => OrganizationRegistrationErrorCode::ChallengeInvalid,
+            };
+            assert_eq!(result.unwrap_err().code, expected, "refresh {case}");
+            assert_eq!(
+                persistence
+                    .organization_registrations()
+                    .get_challenge(&challenge.challenge_id)
+                    .await
+                    .unwrap(),
+                before,
+                "refresh challenge consumed on {case}"
+            );
+            assert_eq!(
+                persistence
+                    .organization_registrations()
+                    .get_current(&fixture.organization_id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                current,
+                "refresh wrote state on {case}"
+            );
+        }
     }
 }

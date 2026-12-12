@@ -50,23 +50,11 @@ fn same_scope(
     source: &CommittedEventFullView,
     event: &Event,
     accepting: &StreamCommit,
+    scope: &arkret_wire::ScopeRef,
 ) -> PersistenceResult<()> {
-    let event_realm_id = event
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let stream =
         StreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?;
-    if source
-        .event
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?
-        != event_realm_id
-        || source.event.scope_ref != event.scope_ref
-        || *source
-            .commit
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != event_realm_id
+    if &source.event.scope_ref != scope
         || source.commit.stream_ref != stream
         || accepting.stream_ref != stream
         || source.commit.stream_position >= accepting.stream_position
@@ -104,7 +92,7 @@ fn require_genesis(
     Ok(())
 }
 
-/// The caller already holds the Realm authorization cut used by Start's
+/// The caller already holds the parent stream authorization cut used by Start's
 /// capability, Call, consent and lifecycle gates. This is internal provenance
 /// verification; it does not grant the recorder any historical Event or key read.
 pub(super) async fn require_current(
@@ -122,17 +110,36 @@ pub(super) async fn require_current(
         .group_state_ref
         .event_id()
         .map_err(PersistenceError::database)?;
-    let scope_key = crate::mls_group_current_states::scope_key(&event.scope_ref)?;
+    let scope = arkret_wire::ScopeRef::Call {
+        parent_scope: Box::new(event.scope_ref.clone()),
+        call_id: opening.call_id.clone(),
+    };
+    let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
     let group = crate::mls_group_current_states::locked_group(conn, &scope_key)
         .await?
         .ok_or_else(|| refused("has no accepted current MLS group"))?;
-    if group.value.effective_scope != event.scope_ref
+    if group.value.effective_scope != scope
+        || group.value.current_key_access_revision != group.value.covered_key_access_revision
         || selected != group.value.current_mls_commit_event_ref
     {
         return Err(refused("is not this scope's exact accepted winning state"));
     }
+    if let super::CaptureProducer::ParticipantEndpoint { actor_id, endpoint } =
+        &opening.capture_producer
+    {
+        use diesel::sql_query;
+        use diesel::sql_types::{Jsonb, Text};
+        use horme::RunQueryDsl;
+        let leaf=sql_query("SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND actor_id=$2 AND current_event_ref=$3 AND binding->'endpoint'=$4) AS present")
+            .bind::<Text,_>(&scope_key).bind::<Jsonb,_>(serde_json::json!(actor_id))
+            .bind::<Text,_>(selected.as_str()).bind::<Jsonb,_>(serde_json::json!(endpoint))
+            .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+        if !leaf || actor_id != &event.actor_id {
+            return Err(refused("producer is absent from the winning call tree"));
+        }
+    }
     let source = original(conn, &selected).await?;
-    same_scope(&source, event, accepting)?;
+    same_scope(&source, event, accepting, &scope)?;
     // A membership/key-access update may cover mls_group without replacing Q.
     // Its current row revision is not Q's creation Commit.
     if selected == group.value.genesis_event_ref {
@@ -157,8 +164,7 @@ pub(super) async fn require_current(
         if payload.next_epoch() != group.value.epoch
             || payload.ratchet_tree_ref() != &group.value.public_tree_ref
             || payload.mls_group_id().map_err(PersistenceError::database)?
-                != event
-                    .scope_ref
+                != scope
                     .canonical_mls_group_id()
                     .map_err(PersistenceError::database)?
         {
@@ -167,7 +173,7 @@ pub(super) async fn require_current(
             ));
         }
         let genesis = original(conn, &group.value.genesis_event_ref).await?;
-        same_scope(&genesis, event, accepting)?;
+        same_scope(&genesis, event, accepting, &scope)?;
         require_genesis(&genesis, &group.value)?;
         if genesis.commit.stream_position >= source.commit.stream_position {
             return Err(unavailable("winning Commit precedes its immutable Genesis"));

@@ -147,25 +147,10 @@ pub(crate) async fn admit(
             serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
         return insert_call(conn, event, commit, payload).await;
     }
-    if event.kind != EventKind::CallState {
-        return Err(conflict("private capture needs an authorized segment"));
-    }
-    let payload: CallStatePayload =
-        serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
-    payload.validate().map_err(invalid)?;
-    if payload.focus.is_some()
-        || payload.moderation_delta.is_some()
-        || payload.recording_transition.is_some()
-        || payload.transcript_transition.is_some()
-        || payload
-            .state_transition
-            .as_ref()
-            .is_some_and(|t| t.timeout_basis.is_some())
-    {
-        return Err(conflict("additional call authority required"));
-    }
     let stream = json!(commit.stream_ref);
-    let call = &payload.call_id;
+    let call_id: CallId = serde_json::from_value(json!(event.payload)["call_id"].clone())
+        .map_err(PersistenceError::database)?;
+    let call = &call_id;
     #[derive(QueryableByName)]
     struct State {
         #[diesel(sql_type=Jsonb)]
@@ -182,17 +167,13 @@ pub(crate) async fn admit(
     let create: Event = serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let state: CallStateCurrentValue =
         serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-    if &CallId::from_event_id(&create.event_id) != call
-        || create.scope_ref != event.scope_ref
-        || !matches!(
-            state.to,
-            CallLifecycleState::Ringing
-                | CallLifecycleState::Connecting
-                | CallLifecycleState::Active
-        )
-    {
-        return Err(conflict("call_state_terminal"));
+    if &CallId::from_event_id(&create.event_id) != call || create.scope_ref != event.scope_ref {
+        return Err(conflict("private call origin differs"));
     }
+    let live = matches!(
+        state.to,
+        CallLifecycleState::Ringing | CallLifecycleState::Connecting | CallLifecycleState::Active
+    );
     let roster=sql_query("SELECT value FROM call_component_current_states WHERE source_stream_ref=$1 AND call_id=$2 AND selector->>'kind'='call_roster' FOR UPDATE")
         .bind::<Jsonb,_>(&stream).bind::<Text,_>(call.as_str()).get_result::<ValueRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .map(|r|serde_json::from_value::<CallRosterCurrentValue>(r.value).map_err(PersistenceError::database)).transpose()?;
@@ -204,6 +185,69 @@ pub(crate) async fn admit(
     let joined = participants
         .iter()
         .any(|(p, _)| p.actor_id == event.actor_id && p.endpoint == endpoint);
+    let allowed = |kind: RecordingCaptureKind| {
+        actor == owner
+            || grant.as_ref().is_some_and(|g| match kind {
+                RecordingCaptureKind::Recording => g.recording_allowed,
+                RecordingCaptureKind::Transcript => g.transcription_allowed,
+            })
+    };
+    let produced = |producer: &CaptureProducer| matches!(producer,CaptureProducer::ParticipantEndpoint{actor_id,endpoint:leg} if actor_id==&event.actor_id && leg==&endpoint);
+    if event.kind == EventKind::CallRecordingStart {
+        let start: CallRecordingStartPayload =
+            serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
+        start.validate().map_err(invalid)?;
+        if state.to != CallLifecycleState::Active
+            || !joined
+            || !allowed(start.capture_kind)
+            || !produced(&start.capture_producer)
+        {
+            return Err(conflict("active authorized capture endpoint required"));
+        }
+        if actor != owner {
+            require_owner_recipient(conn, owner, commit.committed_at).await?;
+        }
+        return capture::start_in_scope(conn, event, commit, &start).await;
+    }
+    let payload: CallStatePayload =
+        serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
+    payload.validate().map_err(invalid)?;
+    if payload.focus.is_some()
+        || payload.moderation_delta.is_some()
+        || payload
+            .state_transition
+            .as_ref()
+            .is_some_and(|t| t.timeout_basis.is_some())
+    {
+        return Err(conflict("additional call authority required"));
+    }
+    let transition = payload
+        .recording_transition
+        .as_ref()
+        .map(|t| (&t.recording_id, t.to == CallRecordingState::Stopped))
+        .or_else(|| {
+            payload
+                .transcript_transition
+                .as_ref()
+                .map(|t| (&t.recording_id, t.to == CallTranscriptState::Stopped))
+        });
+    if let Some((segment, stop)) = transition {
+        let (_, opening) = capture::original_start(conn, call, segment, &commit.stream_ref).await?;
+        if (stop && actor != owner && !produced(&opening.capture_producer))
+            || (!stop && (!produced(&opening.capture_producer) || !allowed(opening.capture_kind)))
+        {
+            return Err(conflict(
+                "capture producer or current authorization changed",
+            ));
+        }
+        return Box::pin(capture::scoped_transitions(
+            conn, event, commit, &payload, None,
+        ))
+        .await;
+    }
+    if !live {
+        return Err(conflict("call_state_terminal"));
+    }
     match &payload.roster_delta {
         Some(CallRosterDelta::Join { participant }) => {
             if participant.actor_id != event.actor_id
@@ -304,4 +348,32 @@ pub(crate) async fn admit(
         write_lifecycle(conn, commit, call, t).await?;
     }
     write_axes(conn, event, commit, &payload, None).await
+}
+
+async fn require_owner_recipient(
+    conn: &mut AsyncPgConnection,
+    owner: &arkret_wire::AccountId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<()> {
+    use arkret_models_crypto::{RecoveryMethod, RecoveryPolicy};
+    let unavailable = || conflict("failed_precondition: controller recovery recipient unavailable");
+    let accepted = crate::pcr_recovery_policy_unit::current_policy(conn, owner)
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?
+        .ok_or_else(unavailable)?;
+    let policy: RecoveryPolicy =
+        serde_json::from_value(accepted.raw_payload).map_err(PersistenceError::database)?;
+    policy.validate_shape().map_err(|_| unavailable())?;
+    if policy.account_id != *owner
+        || policy.issued_at > at
+        || policy.not_before.is_some_and(|t| t > at)
+        || policy.expires_at.is_some_and(|t| t <= at)
+        || !policy
+            .methods
+            .iter()
+            .any(|m| matches!(m,RecoveryMethod::RecoveryUnlock{keys} if !keys.is_empty()))
+    {
+        return Err(unavailable());
+    }
+    Ok(())
 }

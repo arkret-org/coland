@@ -665,12 +665,7 @@ pub(crate) async fn control(
         return Err(denied("private stream authority changed").into());
     }
     match event.kind {
-        EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart => {
-            Box::pin(crate::call_state_current_states::private::admit(
-                conn, event, position, &sidecar,
-            ))
-            .await?;
-        }
+        EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart => {}
         EventKind::SidecarContextAttach => admit_context_attach(conn, event, c).await?,
         EventKind::SidecarExchangeControl => {
             crate::sidecar_exchange_controls::commit_in_connection(conn, event, c, true).await?
@@ -787,7 +782,17 @@ pub(crate) async fn control(
         _ => return Err(denied("unsupported private control operation").into()),
     }
     append(conn, event, position).await?;
-    if call_mls {
+    // Capture validation reads the immutable signer fact written by append.
+    // Both operations share this transaction and roll back on admission failure.
+    if matches!(
+        event.kind,
+        EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart
+    ) {
+        Box::pin(crate::call_state_current_states::private::admit(
+            conn, event, position, &sidecar,
+        ))
+        .await?;
+    } else if call_mls {
         Box::pin(crate::mls_group_current_states::call::private(
             conn, event, position, &sidecar,
         ))

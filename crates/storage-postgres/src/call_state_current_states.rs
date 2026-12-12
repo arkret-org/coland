@@ -1,13 +1,14 @@
 //! Call genesis admission and registered current at the accepting Commit cut.
 use arkret_models_collaboration::events_payloads::call::*;
 use arkret_wire::{CallId, Event, EventKind, ScopeRef, StreamCommit, StreamRef};
-use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
+use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 
 mod capture;
+pub(crate) use capture::capture_blob_access;
 mod deadline;
 pub(crate) mod private;
 pub(crate) mod scope;
@@ -739,6 +740,10 @@ pub(crate) async fn write_axes(
         .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64)
         .bind::<Jsonb,_>(value).bind::<Timestamptz,_>(commit.committed_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        Box::pin(crate::mls_group_current_states::call::axis_changed(
+            conn, event, commit, payload, kind,
+        ))
+        .await?;
     }
     Ok(())
 }

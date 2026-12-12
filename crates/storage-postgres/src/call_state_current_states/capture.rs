@@ -2,7 +2,7 @@
 use arkret_models_collaboration::events_payloads::call::{
     CallTranscriptArtifact, CaptureOrigin, CaptureProducer,
 };
-use arkret_wire::{BlobRef, CurrentSelector, EventId, GrantId, PolicyId, RealmId};
+use arkret_wire::{BlobRef, CurrentSelector, EventId, GrantId, PolicyId};
 use serde_json::{Value, json};
 
 use super::*;
@@ -54,7 +54,7 @@ fn selector(
 
 async fn axis(
     conn: &mut AsyncPgConnection,
-    realm: &RealmId,
+    stream: &StreamRef,
     selector: &CurrentSelector,
 ) -> PersistenceResult<Option<Axis>> {
     let call = match selector {
@@ -64,8 +64,8 @@ async fn axis(
         | CurrentSelector::CallTranscriptArtifact { call_id, .. } => call_id,
         _ => return Err(invalid("Not a capture current selector")),
     };
-    sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM call_component_current_states WHERE realm_id=$1 AND call_id=$2 AND selector=$3 FOR UPDATE")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(call.as_str())
+    sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM call_component_current_states WHERE source_stream_ref=$1 AND call_id=$2 AND selector=$3 FOR UPDATE")
+        .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(call.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(selector).map_err(PersistenceError::database)?)
         .get_result::<Axis>(&mut *conn).await.optional().map_err(PersistenceError::database)
 }
@@ -78,8 +78,11 @@ async fn write(
     selector: &CurrentSelector,
     value: Value,
 ) -> PersistenceResult<()> {
-    sql_query("INSERT INTO call_component_current_states(realm_id,call_id,selector,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(realm_id,call_id,selector) DO UPDATE SET source_stream_ref=EXCLUDED.source_stream_ref,current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at")
-        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(call.as_str())
+    if event.stream_ref().map_err(PersistenceError::database)? != commit.stream_ref {
+        return Err(conflict("capture stream changed"));
+    }
+    sql_query("INSERT INTO call_component_current_states(realm_id,call_id,selector,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(source_stream_ref,call_id,selector) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at")
+        .bind::<diesel::sql_types::Nullable<Text>,_>(commit.realm_id().map(|r| r.as_str())).bind::<Text,_>(call.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(selector).map_err(PersistenceError::database)?)
         .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(PersistenceError::database)?)
@@ -102,12 +105,6 @@ fn decode_source(source: Source, stream: &StreamRef) -> PersistenceResult<(Event
     let commit: StreamCommit =
         serde_json::from_value(source.commit_json).map_err(PersistenceError::database)?;
     if commit.event_ref != event.event_id
-        || *commit
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
         || &commit.stream_ref != stream
         || StreamRef::from_scope(&event.scope_ref, None).map_err(PersistenceError::database)?
             != *stream
@@ -119,15 +116,14 @@ fn decode_source(source: Source, stream: &StreamRef) -> PersistenceResult<(Event
     Ok((event, commit))
 }
 
-async fn original_start(
+pub(super) async fn original_start(
     conn: &mut AsyncPgConnection,
-    realm: &RealmId,
     call: &CallId,
     segment: &CallRecordingId,
     stream: &StreamRef,
 ) -> PersistenceResult<(Event, CallRecordingStartPayload)> {
-    let sources = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.state='committed' AND e.kind='ak.call.recording.start' AND e.envelope#>>'{payload,call_id}'=$2 AND e.envelope#>>'{payload,recording_id}'=$3")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(call.as_str()).bind::<Text,_>(segment.as_str())
+    let sources = sql_query("SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.stream_ref=$1 AND e.state='committed' AND e.kind='ak.call.recording.start' AND e.envelope#>>'{payload,call_id}'=$2 AND e.envelope#>>'{payload,recording_id}'=$3")
+        .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(call.as_str()).bind::<Text,_>(segment.as_str())
         .load::<Source>(&mut *conn).await.map_err(PersistenceError::database)?;
     let [source]: [Source; 1] = sources
         .try_into()
@@ -144,23 +140,29 @@ async fn original_start(
 
 async fn stop_source(
     conn: &mut AsyncPgConnection,
-    realm: &RealmId,
     state: &Axis,
     call: &CallId,
     segment: &CallRecordingId,
     transcript: bool,
     stream: &StreamRef,
-) -> PersistenceResult<EventId> {
+) -> PersistenceResult<(EventId, chrono::DateTime<chrono::Utc>)> {
     if state.value != json!("stopped") || state.source_stream_ref != json!(stream) {
         return Err(conflict(
             "Capture result requires the exact native stopped state",
         ));
     }
-    let source = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND e.state='committed'")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(&state.current_commit_id).bind::<BigInt,_>(state.current_stream_position)
+    let source = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_ref=$1 AND c.commit_id=$2 AND c.stream_position=$3 AND e.state='committed'")
+        .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(&state.current_commit_id).bind::<BigInt,_>(state.current_stream_position)
         .get_result::<Source>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| conflict("Capture stop native history is unavailable"))?;
-    let (event, _) = decode_source(source, stream)?;
+    let (event, stopped) = decode_source(source, stream)?;
+    if stopped.commit_id.as_str() != state.current_commit_id
+        || stopped.stream_position as i64 != state.current_stream_position
+    {
+        return Err(conflict(
+            "Capture stop revision does not match native history",
+        ));
+    }
     if event.kind != EventKind::CallState {
         return Err(invalid("Capture stop source is not CallState"));
     }
@@ -185,7 +187,7 @@ async fn stop_source(
             "Capture stop belongs to another Call, segment or kind",
         ));
     }
-    Ok(event.event_id)
+    Ok((event.event_id, stopped.committed_at))
 }
 
 fn retention(
@@ -244,6 +246,18 @@ pub(super) async fn start(
     crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id).await?;
     let cut =
         crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
+    let direct = scope::eligible_realm(conn, &event_realm_id, commit.governance_generation)
+        .await?
+        .ok_or_else(|| conflict("ineligible call scope"))?
+        == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation;
+    if direct
+        && !matches!(
+            payload.capture_producer,
+            CaptureProducer::ParticipantEndpoint { .. }
+        )
+    {
+        return Err(conflict("Direct capture requires a participant endpoint"));
+    }
     let action = if payload.capture_kind == RecordingCaptureKind::Transcript {
         arkret_wire::CapabilityActionId::CALL_TRANSCRIBE
     } else {
@@ -323,14 +337,23 @@ pub(super) async fn start(
             require_endpoint_signer(conn, event, commit, &payload.capture_producer).await?;
         }
     }
+    start_in_scope(conn, event, commit, &payload).await
+}
+
+pub(super) async fn start_in_scope(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &StreamCommit,
+    payload: &CallRecordingStartPayload,
+) -> PersistenceResult<()> {
     retention(
         &payload.capture_metadata.retention,
         &payload.capture_metadata.retention,
         commit.committed_at,
     )?;
-    key_source::require_current(conn, event, commit, &payload).await?;
-    let occupied = sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM call_component_current_states WHERE realm_id=$1 AND call_id=$2 AND selector->>'recording_id'=$3 FOR UPDATE")
-        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.call_id.as_str()).bind::<Text,_>(payload.recording_id.as_str())
+    key_source::require_current(conn, event, commit, payload).await?;
+    let occupied = sql_query("SELECT value,source_stream_ref,current_commit_id,current_stream_position FROM call_component_current_states WHERE source_stream_ref=$1 AND call_id=$2 AND selector->>'recording_id'=$3 FOR UPDATE")
+        .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<Text,_>(payload.call_id.as_str()).bind::<Text,_>(payload.recording_id.as_str())
         .load::<Axis>(&mut *conn).await.map_err(PersistenceError::database)?;
     if !occupied.is_empty() {
         return Err(conflict("Capture segment identifier has already been used"));
@@ -380,6 +403,16 @@ pub(super) async fn transitions(
     payload: &CallStatePayload,
     current: &coland_storage::CallCurrentCut,
 ) -> PersistenceResult<()> {
+    scoped_transitions(conn, event, commit, payload, Some(current)).await
+}
+
+pub(super) async fn scoped_transitions(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    commit: &StreamCommit,
+    payload: &CallStatePayload,
+    current: Option<&coland_storage::CallCurrentCut>,
+) -> PersistenceResult<()> {
     if let Some(transition) = &payload.recording_transition {
         crate::boxed_future(|| {
             transition_recording(conn, event, commit, payload, transition, current)
@@ -404,39 +437,43 @@ async fn result_basis(
     transcript: bool,
     expected: &arkret_wire::StreamCommitId,
 ) -> PersistenceResult<(Event, CallRecordingStartPayload, EventId, Axis)> {
-    let event_realm_id = event
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let kind = if transcript {
         RecordingCaptureKind::Transcript
     } else {
         RecordingCaptureKind::Recording
     };
-    let state = axis(conn, &event_realm_id, &selector(kind, false, call, segment))
-        .await?
-        .ok_or_else(|| conflict("Capture state is absent"))?;
-    let result = axis(conn, &event_realm_id, &selector(kind, true, call, segment))
-        .await?
-        .ok_or_else(|| conflict("Capture result is absent"))?;
-    if result.current_commit_id != expected.as_str()
+    let state = axis(
+        conn,
+        &commit.stream_ref,
+        &selector(kind, false, call, segment),
+    )
+    .await?
+    .ok_or_else(|| conflict("Capture state is absent"))?;
+    let result = axis(
+        conn,
+        &commit.stream_ref,
+        &selector(kind, true, call, segment),
+    )
+    .await?
+    .ok_or_else(|| conflict("Capture result is absent"))?;
+    if event.scope_ref != commit.stream_ref.scope_ref()
+        || result.value.get("status") != Some(&json!("pending"))
+        || result.current_commit_id != expected.as_str()
         || result.source_stream_ref != json!(commit.stream_ref)
         || result.current_stream_position >= commit.stream_position as i64
         || state.current_stream_position >= commit.stream_position as i64
     {
         return Err(conflict("Capture result revision changed"));
     }
-    let stop = stop_source(
-        conn,
-        &event_realm_id,
-        &state,
-        call,
-        segment,
-        transcript,
-        &commit.stream_ref,
-    )
-    .await?;
-    let (start, opening) =
-        original_start(conn, &event_realm_id, call, segment, &commit.stream_ref).await?;
+    let (stop, stopped_at) =
+        stop_source(conn, &state, call, segment, transcript, &commit.stream_ref).await?;
+    if commit.committed_at < stopped_at
+        || commit.committed_at.signed_duration_since(stopped_at)
+            >= chrono::Duration::milliseconds(120_000)
+    {
+        return Err(conflict("Capture finalization window closed"));
+    }
+    let (start, opening) = original_start(conn, call, segment, &commit.stream_ref).await?;
     if (opening.capture_kind == RecordingCaptureKind::Transcript) != transcript {
         return Err(invalid("Capture result kind differs from original start"));
     }
@@ -451,16 +488,13 @@ async fn stop(
     segment: &CallRecordingId,
     transcript: bool,
 ) -> PersistenceResult<()> {
-    let event_realm_id = event
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?;
     let kind = if transcript {
         RecordingCaptureKind::Transcript
     } else {
         RecordingCaptureKind::Recording
     };
     let key = selector(kind, false, call, segment);
-    let current = axis(conn, &event_realm_id, &key)
+    let current = axis(conn, &commit.stream_ref, &key)
         .await?
         .ok_or_else(|| conflict("Capture state is absent"))?;
     if current.value
@@ -476,8 +510,7 @@ async fn stop(
             "Capture is already stopped or belongs to another stream",
         ));
     }
-    let (_, opening) =
-        original_start(conn, &event_realm_id, call, segment, &commit.stream_ref).await?;
+    let (_, opening) = original_start(conn, call, segment, &commit.stream_ref).await?;
     if (opening.capture_kind == RecordingCaptureKind::Transcript) != transcript {
         return Err(invalid("Capture stop kind differs"));
     }
@@ -490,7 +523,7 @@ async fn transition_recording(
     commit: &StreamCommit,
     payload: &CallStatePayload,
     transition: &CallRecordingTransition,
-    current: &coland_storage::CallCurrentCut,
+    current: Option<&coland_storage::CallCurrentCut>,
 ) -> PersistenceResult<()> {
     if transition.to == CallRecordingState::Stopped {
         return stop(
@@ -544,7 +577,7 @@ async fn transition_recording(
                 event,
                 commit,
                 &start,
-                &artifact.recording_initiator_capability_ref,
+                artifact.recording_initiator_capability_ref.as_ref(),
             )
         })
         .await?;
@@ -594,7 +627,7 @@ async fn transition_transcript(
     commit: &StreamCommit,
     payload: &CallStatePayload,
     transition: &CallTranscriptTransition,
-    current: &coland_storage::CallCurrentCut,
+    current: Option<&coland_storage::CallCurrentCut>,
 ) -> PersistenceResult<()> {
     if transition.to == CallTranscriptState::Stopped {
         return stop(
@@ -643,7 +676,7 @@ async fn transition_transcript(
                 event,
                 commit,
                 &start,
-                &artifact.transcript_initiator_capability_ref,
+                artifact.transcript_initiator_capability_ref.as_ref(),
             )
         })
         .await?;
@@ -721,7 +754,7 @@ async fn require_endpoint_signer(
 
 async fn require_capture_origin(
     conn: &mut AsyncPgConnection,
-    current: &coland_storage::CallCurrentCut,
+    current: Option<&coland_storage::CallCurrentCut>,
     opening: &CallRecordingStartPayload,
     origin: &CaptureOrigin,
 ) -> PersistenceResult<()> {
@@ -730,6 +763,13 @@ async fn require_capture_origin(
             "Encryption origin differs from the opening capture source",
         ));
     }
+    let Some(current) = current else {
+        return if matches!(origin, CaptureOrigin::ParticipantEndpoint { .. }) {
+            Ok(())
+        } else {
+            Err(conflict("private capture requires an endpoint"))
+        };
+    };
     origin
         .validate_for_scope(&current.scope_ref)
         .map_err(PersistenceError::wire_validation)?;
@@ -808,7 +848,7 @@ async fn validate_recording_artifact(
     commit: &StreamCommit,
     start: &Event,
     opening: &CallRecordingStartPayload,
-    current: &coland_storage::CallCurrentCut,
+    current: Option<&coland_storage::CallCurrentCut>,
     artifact: &CallRecordingArtifact,
     previous: &Value,
 ) -> PersistenceResult<()> {
@@ -862,7 +902,7 @@ async fn validate_transcript_artifact(
     commit: &StreamCommit,
     start: &Event,
     opening: &CallRecordingStartPayload,
-    current: &coland_storage::CallCurrentCut,
+    current: Option<&coland_storage::CallCurrentCut>,
     artifact: &CallTranscriptArtifact,
     previous: &Value,
 ) -> PersistenceResult<()> {
@@ -925,13 +965,7 @@ async fn validate_artifact_storage(
         .await?
         .ok_or_else(|| conflict("Capture Blob has not entered the Arkret pipeline"))?;
     if blob.redacted
-        || blob.realm_id.as_deref()
-            != Some(
-                commit
-                    .require_realm_id()
-                    .map_err(coland_storage::PersistenceError::wire_validation)?
-                    .as_str(),
-            )
+        || blob.scope_ref.as_ref() != Some(&commit.stream_ref.scope_ref())
         || blob.visibility != arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound
         || blob.encryption.is_none()
         || blob.size_bytes < 0
@@ -1030,8 +1064,21 @@ async fn require_capture_initiator(
     event: &Event,
     commit: &StreamCommit,
     start: &Event,
-    grant: &GrantId,
+    grant: Option<&GrantId>,
 ) -> PersistenceResult<()> {
+    let native=match &commit.stream_ref {
+        StreamRef::Sidecar{..}=>true,
+        StreamRef::Realm{realm_id}=>scope::eligible_realm(conn,realm_id,commit.governance_generation).await?.ok_or_else(|| conflict("ineligible call scope"))? == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation,
+        _ => return Err(conflict("unsupported call parent")),
+    };
+    if native {
+        return if grant.is_none() && start.actor_id == event.actor_id {
+            Ok(())
+        } else {
+            Err(conflict("native capture authority differs from Start"))
+        };
+    }
+    let grant = grant.ok_or_else(|| conflict("missing original capture grant"))?;
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
@@ -1095,4 +1142,158 @@ async fn require_capture_initiator(
         ));
     }
     Ok(())
+}
+
+/// A published capture is readable only through the original accepted segment.
+/// The caller checks the current session, scope ACL and Blob lifecycle as well.
+pub(crate) async fn capture_blob_access(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    actor: &arkret_wire::ActorId,
+    endpoint: &arkret_wire::EndpointId,
+    reference: &BlobRef,
+) -> PersistenceResult<Option<bool>> {
+    let stream = StreamRef::from_scope(scope, None).map_err(PersistenceError::wire_validation)?;
+    // Look up the original first. A missing current row must not reclassify a
+    // previously published capture as a normal message attachment.
+    let rows=sql_query("SELECT e.envelope,c.commit_json
+        FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        WHERE c.stream_ref=$1 AND e.kind='ak.call.state' AND e.state='committed'
+          AND (e.envelope#>>'{payload,recording_transition,capture_metadata,artifact,blob_ref}'=$2
+            OR e.envelope#>>'{payload,transcript_transition,capture_metadata,artifact,blob_ref}'=$2)")
+        .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(reference.as_str())
+        .load::<Source>(&mut *conn).await.map_err(PersistenceError::database)?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    for row in rows {
+        let (event, commit) = decode_source(row, &stream)?;
+        let payload: CallStatePayload =
+            serde_json::from_value(json!(event.payload)).map_err(PersistenceError::database)?;
+        payload.validate().map_err(invalid)?;
+        let (kind, segment, start_id, expiry, source) =
+            if let Some(t) = &payload.recording_transition {
+                let Some(a) = t
+                    .capture_metadata
+                    .as_ref()
+                    .and_then(|m| m.artifact.as_ref())
+                else {
+                    return Ok(Some(false));
+                };
+                if t.to != CallRecordingState::Ready
+                    || a.deletion_audit
+                        .as_ref()
+                        .is_some_and(|d| d.status == CallRecordingDeletionStatus::Completed)
+                {
+                    return Ok(Some(false));
+                }
+                (
+                    RecordingCaptureKind::Recording,
+                    &t.recording_id,
+                    &a.recording_start_event_id,
+                    a.retention.retention_expires_at,
+                    json!(a),
+                )
+            } else if let Some(t) = &payload.transcript_transition {
+                let Some(a) = t
+                    .capture_metadata
+                    .as_ref()
+                    .and_then(|m| m.artifact.as_ref())
+                else {
+                    return Ok(Some(false));
+                };
+                if t.to != CallTranscriptState::Ready
+                    || a.deletion_audit
+                        .as_ref()
+                        .is_some_and(|d| d.status == CallRecordingDeletionStatus::Completed)
+                {
+                    return Ok(Some(false));
+                }
+                (
+                    RecordingCaptureKind::Transcript,
+                    &t.recording_id,
+                    &a.transcript_start_event_id,
+                    a.retention.retention_expires_at,
+                    json!(a),
+                )
+            } else {
+                return Ok(Some(false));
+            };
+        if expiry.is_some_and(|t| t <= chrono::Utc::now())
+            || source["scope_ref"] != json!(scope)
+            || source["blob_ref"] != json!(reference)
+        {
+            return Ok(Some(false));
+        }
+        let key = selector(kind, true, &payload.call_id, segment);
+        let Some(ready) = axis(conn, &stream, &key).await? else {
+            return Ok(Some(false));
+        };
+        if ready.current_commit_id != commit.commit_id.as_str()
+            || ready.current_stream_position != commit.stream_position as i64
+            || ready.value["status"] != "ready"
+            || ready.value["details"]["artifact"] != source
+        {
+            return Ok(Some(false));
+        }
+        let (start, opening) = original_start(conn, &payload.call_id, segment, &stream).await?;
+        if &start.event_id != start_id
+            || opening.capture_kind != kind
+            || source["produced_by"] != json!(opening.capture_producer)
+        {
+            return Ok(Some(false));
+        }
+        match scope {
+            ScopeRef::Realm { realm_id } => {
+                if Box::pin(read_in_connection(conn, realm_id, &payload.call_id, actor))
+                    .await?
+                    .is_none()
+                {
+                    return Ok(Some(false));
+                }
+            }
+            ScopeRef::Sidecar { sidecar_id } => {
+                let project =
+                    crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                let Some(owner) = crate::sidecar_access::controller_account_in_connection(
+                    conn, &project, sidecar_id,
+                )
+                .await?
+                else {
+                    return Ok(Some(false));
+                };
+                if actor.as_account_id() == Some(&owner) {
+                    continue;
+                }
+                let Some(floor) = crate::sidecar_authority_cut::caller_floor_in_connection(
+                    conn, &project, sidecar_id, actor,
+                )
+                .await?
+                else {
+                    return Ok(Some(false));
+                };
+                // Replaying a matching Join after re-admission cannot grant an
+                // earlier segment. Select the last accepted leg change before Start.
+                let joined=sql_query("WITH opening AS (
+                    SELECT c.stream_position FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk
+                    WHERE c.stream_ref=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed')
+                    SELECT COALESCE((SELECT e.envelope#>>'{payload,roster_delta,operation}'='join'
+                    FROM stream_commits c JOIN canonical_events e ON c.event_pk=e.pk, opening s
+                    WHERE c.stream_ref=$1 AND c.stream_position >= $3 AND c.stream_position<s.stream_position
+                      AND e.state='committed' AND e.kind='ak.call.state' AND e.envelope#>>'{payload,call_id}'=$4
+                      AND COALESCE(e.envelope#>'{payload,roster_delta,participant,actor_id}',e.envelope#>'{payload,roster_delta,actor_id}')=$5
+                      AND COALESCE(e.envelope#>'{payload,roster_delta,participant,endpoint}',e.envelope#>'{payload,roster_delta,endpoint}')=$6
+                    ORDER BY c.stream_position DESC LIMIT 1),false) AS present")
+                    .bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(start_id.as_str())
+                    .bind::<BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
+                    .bind::<Text,_>(payload.call_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(endpoint))
+                    .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+                if !joined {
+                    return Ok(Some(false));
+                }
+            }
+            _ => return Ok(Some(false)),
+        }
+    }
+    Ok(Some(true))
 }

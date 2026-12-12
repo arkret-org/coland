@@ -353,7 +353,7 @@ async fn realm_review_policy(
         "policy_id":id,"expected_commit_id":null,"value":{"schema":"ak.schema.policy.v1","id":id,"realm_id":fixture.realm,
         "policy_kind":"applet","default_effect":"allow","created_by":account,"created_at":arkret_canonical::format_timestamp_canonical(chrono::Utc::now()),
         "rules":[{"rule_id":"current_realm_review","kind":"applet","effect":"require_review","applet_target":target,"applet_operations":operations,
-            "review_requirement":{"approver_actor_ids":[account],"min_approver_count":1,"max_age_seconds":3600}}]}
+            "review_requirement":{"approver_actor_ids":[account],"min_approver_count":1,"max_age_ms":3600000}}]}
     }));
     boxed_step(|| realm_review_admin_event(fixture, event)).await;
 }

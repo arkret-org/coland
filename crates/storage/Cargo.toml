@@ -14,7 +14,7 @@ default = []
 test-support = ["arkret-event-draft/test-support", "arkret-wire/test-support"]
 
 [dependencies]
-arkret-signatures = { workspace = true, features = ["collaboration"] }
+arkret-signatures = { workspace = true, features = ["collaboration", "signer"] }
 arkret-canonical.workspace = true
 arkret-event-draft.workspace = true
 arkret-identifiers.workspace = true
@@ -34,7 +34,7 @@ serde_json = { workspace = true }
 coland-domain = { workspace = true }
 arkret-deployment-contracts = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 
 [dev-dependencies]

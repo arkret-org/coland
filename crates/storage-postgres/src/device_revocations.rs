@@ -499,6 +499,42 @@ pub(crate) async fn lock_artifact_devices_in_transaction(
     conn: &mut AsyncPgConnection,
     selectors: &[&DeviceRevocationGateSelector],
 ) -> PersistenceResult<()> {
+    for key in artifact_lock_keys(selectors) {
+        sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind::<Text, _>(key)
+            .execute(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+    }
+    Ok(())
+}
+
+/// Writers that already own an Account barrier must never wait in the
+/// reverse order. The caller rolls back the whole transaction on contention.
+pub(crate) async fn try_lock_artifact_devices_in_transaction(
+    conn: &mut AsyncPgConnection,
+    selectors: &[&DeviceRevocationGateSelector],
+) -> PersistenceResult<bool> {
+    #[derive(QueryableByName)]
+    struct Attempt {
+        #[diesel(sql_type=diesel::sql_types::Bool)]
+        acquired: bool,
+    }
+    for key in artifact_lock_keys(selectors) {
+        let attempt =
+            sql_query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired")
+                .bind::<Text, _>(key)
+                .get_result::<Attempt>(&mut *conn)
+                .await
+                .map_err(PersistenceError::database)?;
+        if !attempt.acquired {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn artifact_lock_keys(selectors: &[&DeviceRevocationGateSelector]) -> Vec<String> {
     let mut keys = selectors
         .iter()
         .map(|selector| {
@@ -513,14 +549,7 @@ pub(crate) async fn lock_artifact_devices_in_transaction(
         .collect::<Vec<_>>();
     keys.sort();
     keys.dedup();
-    for key in keys {
-        sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind::<Text, _>(key)
-            .execute(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
-    }
-    Ok(())
+    keys
 }
 
 pub(crate) async fn current_device_binding_in_transaction(
@@ -629,6 +658,16 @@ pub(crate) async fn commit_revocation_in_connection(
         .bind::<Jsonb, _>(&selector)
         .bind::<Jsonb, _>(&committed_ref)
         .bind::<Timestamptz, _>(transition.committed_at)
+        .execute(&mut *conn)
+        .await?;
+        // This exact authorization may never pick up another private update.
+        sql_query(
+            "DELETE FROM read_cursor_device_updates \
+             WHERE recipient=$1 AND device_id=$2 AND recipient_device_authorization=$3",
+        )
+        .bind::<Text, _>(transition.selector.principal_id.as_str())
+        .bind::<Text, _>(&transition.selector.device_id)
+        .bind::<Jsonb, _>(&selector)
         .execute(&mut *conn)
         .await?;
         // Enqueue holds this same device lock and checks the revocation gate.

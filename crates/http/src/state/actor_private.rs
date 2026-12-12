@@ -124,7 +124,7 @@ async fn fanout_account_data(
         sender_account_id: sender_account_id.clone(),
         sender_device_id,
     };
-    let update = ActorPrivateDeviceUpdate::AccountData {
+    let update = ActorPrivateDeviceUpdate {
         sender,
         content,
         created_at: record.updated_at,

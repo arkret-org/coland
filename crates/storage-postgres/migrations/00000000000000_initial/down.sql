@@ -232,6 +232,7 @@ DROP TABLE IF EXISTS device_message_ack_tokens CASCADE;
 DROP TABLE IF EXISTS agent_recipient_delivery_ack_tokens CASCADE;
 DROP TABLE IF EXISTS device_message_idempotency CASCADE;
 DROP TABLE IF EXISTS device_message_txns CASCADE;
+DROP TABLE IF EXISTS read_cursor_device_updates CASCADE;
 DROP TABLE IF EXISTS device_messages CASCADE;
 DROP SEQUENCE IF EXISTS recipient_delivery_position_seq CASCADE;
 DROP TABLE IF EXISTS devices CASCADE;

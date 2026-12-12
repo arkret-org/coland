@@ -1,10 +1,11 @@
 mod native_queue;
 mod queue_authority;
-
+mod read_cursor_updates;
 pub(crate) use queue_authority::{
     enqueue_mls_welcome_in_connection, lock_delivery_order_in_transaction,
     reserve_welcome_for_claim_in_connection,
 };
+pub(crate) use read_cursor_updates::stage_read_cursor_updates;
 
 use super::{
     AsyncConnection, AsyncPgConnection, BTreeMap, BTreeSet, BigInt, Bool, DeviceInventoryRecord,
@@ -104,6 +105,35 @@ struct DeviceMessageSnapshotRow {
     #[diesel(sql_type = Timestamptz)]
     updated_at: chrono::DateTime<Utc>,
 }
+
+/// The caller holds the recipient delivery order lock and has verified admission.
+async fn insert_message(
+    conn: &mut AsyncPgConnection,
+    message: &DeviceMessageRecord,
+) -> Result<(), PgTransactionError> {
+    sql_query(
+        "INSERT INTO device_messages \
+         (id, idempotency_key, sender, recipient, device_id, position, content, \
+          created_at, recipient_device_authorization) \
+         VALUES ($1, $2, $3, $4, $5, nextval('public.recipient_delivery_position_seq'), \
+                 $6, $7, $8)",
+    )
+    .bind::<sql_types::Uuid, _>(Uuid::new_v4())
+    .bind::<Text, _>(&message.idempotency_key)
+    .bind::<Text, _>(&message.sender)
+    .bind::<Text, _>(&message.recipient)
+    .bind::<Text, _>(&message.device_id)
+    .bind::<Jsonb, _>(serde_json::to_value(&message.envelope).map_err(PersistenceError::database)?)
+    .bind::<Timestamptz, _>(message.envelope.sent_at)
+    .bind::<Jsonb, _>(
+        serde_json::to_value(&message.recipient_device_authorization)
+            .map_err(PersistenceError::database)?,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 #[async_trait]
 impl DeviceMessageStore for PgDeviceMessageStore {
     async fn applet_device_queue(
@@ -132,11 +162,16 @@ impl DeviceMessageStore for PgDeviceMessageStore {
             queue_authority::validate_recipient(&message)?;
             let mut selectors = vec![&message.recipient_device_authorization];
             selectors.extend(device_revocation_gate);
-            crate::device_revocations::lock_artifact_devices_in_transaction(conn, &selectors).await?;
+            crate::device_revocations::lock_artifact_devices_in_transaction(conn, &selectors)
+                .await?;
             // Every Account recipient joins the physical-erasure barrier before
             // any shared queue or idempotency table lock is taken.
             queue_authority::require_active_accounts_in_transaction(conn, &selectors).await?;
-            crate::ensure_gate_allowed_in_transaction(conn, &message.recipient_device_authorization).await?;
+            crate::ensure_gate_allowed_in_transaction(
+                conn,
+                &message.recipient_device_authorization,
+            )
+            .await?;
             if let Some(selector) = device_revocation_gate {
                 crate::ensure_gate_allowed_in_transaction(conn, selector).await?;
             }
@@ -154,24 +189,7 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                 ))
                 .into());
             }
-            sql_query(
-                "INSERT INTO device_messages \
-             (id, idempotency_key, sender, recipient, device_id, position, content, created_at, recipient_device_authorization) \
-             VALUES ($1, $2, $3, $4, $5, nextval('public.recipient_delivery_position_seq'), $6, $7, $8) \
-             ON CONFLICT (recipient, device_id, position) DO NOTHING",
-            )
-            .bind::<sql_types::Uuid, _>(Uuid::new_v4())
-            .bind::<Text, _>(&message.idempotency_key)
-            .bind::<Text, _>(&message.sender)
-            .bind::<Text, _>(&message.recipient)
-            .bind::<Text, _>(&message.device_id)
-            .bind::<Jsonb, _>(serde_json::to_value(&message.envelope).map_err(PersistenceError::database)?)
-            .bind::<Timestamptz, _>(message.envelope.sent_at)
-            .bind::<Jsonb, _>(serde_json::to_value(&message.recipient_device_authorization).map_err(PersistenceError::database)?)
-            .execute(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
-            Ok::<(), PgTransactionError>(())
+            insert_message(conn, &message).await
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -247,15 +265,26 @@ impl DeviceMessageStore for PgDeviceMessageStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            let mut batch=batch;
-            let sender_account=if let Some(selector)=batch.device_revocation_gate.as_ref() {
-                Some(arkret_wire::AccountId::new(selector.principal_id.clone(),selector.station_id.clone()))
-            } else if let Some(guard)=batch.sender_agent_guard.as_ref() {
-                match crate::pcr_private_authority::accepted_governance(conn,&guard.pcr_realm_id).await? {
-                    arkret_wire::GenesisGovernance::Agent(account) if account.principal_id==guard.agent_id=>Some(account),
-                    _=>return Ok(DeviceMessageBatchCommitOutcome::SenderAgentUnauthorized),
+            let mut batch = batch;
+            let sender_account = if let Some(selector) = batch.device_revocation_gate.as_ref() {
+                Some(arkret_wire::AccountId::new(
+                    selector.principal_id.clone(),
+                    selector.station_id.clone(),
+                ))
+            } else if let Some(guard) = batch.sender_agent_guard.as_ref() {
+                match crate::pcr_private_authority::accepted_governance(conn, &guard.pcr_realm_id)
+                    .await?
+                {
+                    arkret_wire::GenesisGovernance::Agent(account)
+                        if account.principal_id == guard.agent_id =>
+                    {
+                        Some(account)
+                    }
+                    _ => return Ok(DeviceMessageBatchCommitOutcome::SenderAgentUnauthorized),
                 }
-            } else {None};
+            } else {
+                None
+            };
             let mut selectors = Vec::new();
             selectors.extend(batch.device_revocation_gate.as_ref());
             for item in &batch.items {
@@ -265,14 +294,22 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                 }
             }
             // Device locks always precede the shared idempotency ledger lock.
-            crate::device_revocations::lock_artifact_devices_in_transaction(conn, &selectors).await?;
+            crate::device_revocations::lock_artifact_devices_in_transaction(conn, &selectors)
+                .await?;
             // Every Account recipient joins the physical-erasure barrier before
             // any shared queue or idempotency table lock is taken.
-            let inactive=queue_authority::inactive_batch_recipient_accounts(conn,sender_account.as_ref(),&selectors).await?;
+            let inactive = queue_authority::inactive_batch_recipient_accounts(
+                conn,
+                sender_account.as_ref(),
+                &selectors,
+            )
+            .await?;
             drop(selectors);
             for item in &mut batch.items {
-                if item.message.as_ref().is_some_and(|message|inactive.contains(&message.envelope.recipient_account_id.to_string())) {
-                    item.message=None;
+                if item.message.as_ref().is_some_and(|message| {
+                    inactive.contains(&message.envelope.recipient_account_id.to_string())
+                }) {
+                    item.message = None;
                 }
             }
             sql_query(
@@ -291,14 +328,13 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                 .await
                 .map_err(PersistenceError::database)?;
 
-            let existing_request = sql_query(
-                "SELECT request_digest, outcome FROM device_message_txns WHERE key = $1",
-            )
-            .bind::<Text, _>(&batch.request_key)
-            .get_result::<DeviceMessageTxnRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
+            let existing_request =
+                sql_query("SELECT request_digest, outcome FROM device_message_txns WHERE key = $1")
+                    .bind::<Text, _>(&batch.request_key)
+                    .get_result::<DeviceMessageTxnRow>(&mut *conn)
+                    .await
+                    .optional()
+                    .map_err(PersistenceError::database)?;
             if let Some(existing) = existing_request {
                 return if existing.request_digest == batch.request_digest {
                     let outcome = serde_json::from_value(existing.outcome).map_err(|error| {
@@ -313,12 +349,12 @@ impl DeviceMessageStore for PgDeviceMessageStore {
             }
 
             if let Some(selector) = batch.device_revocation_gate.as_ref() {
-            match crate::gate_status_in_transaction(conn, selector).await? {
-                DeviceRevocationGateStatus::Revoked { .. } => {
-                    return Ok(DeviceMessageBatchCommitOutcome::DeviceRevoked);
+                match crate::gate_status_in_transaction(conn, selector).await? {
+                    DeviceRevocationGateStatus::Revoked { .. } => {
+                        return Ok(DeviceMessageBatchCommitOutcome::DeviceRevoked);
+                    }
+                    status => status.ensure_allowed()?,
                 }
-                status => status.ensure_allowed()?,
-            }
             }
 
             if let Some(guard) = batch.sender_agent_guard.as_ref() {
@@ -370,10 +406,9 @@ impl DeviceMessageStore for PgDeviceMessageStore {
             let mut batch_digests = BTreeMap::new();
             let mut fresh_message_keys = BTreeSet::new();
             for item in &batch.items {
-                if let Some(digest) = batch_digests.insert(
-                    item.message_key.clone(),
-                    item.intent_digest.clone(),
-                ) && digest != item.intent_digest
+                if let Some(digest) =
+                    batch_digests.insert(item.message_key.clone(), item.intent_digest.clone())
+                    && digest != item.intent_digest
                 {
                     return Ok(DeviceMessageBatchCommitOutcome::MessageConflict {
                         message_key: item.message_key.clone(),
@@ -433,7 +468,11 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                     continue;
                 };
                 queue_authority::validate_recipient(&message)?;
-                crate::ensure_gate_allowed_in_transaction(conn, &message.recipient_device_authorization).await?;
+                crate::ensure_gate_allowed_in_transaction(
+                    conn,
+                    &message.recipient_device_authorization,
+                )
+                .await?;
                 if !queue_authority::human_queue_has_capacity_in_transaction(
                     conn,
                     &message,
@@ -450,22 +489,7 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                     ))
                     .into());
                 }
-                sql_query(
-                    "INSERT INTO device_messages \
-                     (id, idempotency_key, sender, recipient, device_id, position, content, created_at, recipient_device_authorization) \
-                     VALUES ($1, $2, $3, $4, $5, nextval('public.recipient_delivery_position_seq'), $6, $7, $8)",
-                )
-                .bind::<sql_types::Uuid, _>(Uuid::new_v4())
-                .bind::<Text, _>(&message.idempotency_key)
-                .bind::<Text, _>(&message.sender)
-                .bind::<Text, _>(&message.recipient)
-                .bind::<Text, _>(&message.device_id)
-                .bind::<Jsonb, _>(serde_json::to_value(&message.envelope).map_err(PersistenceError::database)?)
-                .bind::<Timestamptz, _>(message.envelope.sent_at)
-            .bind::<Jsonb, _>(serde_json::to_value(&message.recipient_device_authorization).map_err(PersistenceError::database)?)
-                .execute(&mut *conn)
-                .await
-                .map_err(PersistenceError::database)?;
+                insert_message(conn, &message).await?;
             }
             sql_query(
                 "INSERT INTO device_message_txns \
@@ -474,13 +498,11 @@ impl DeviceMessageStore for PgDeviceMessageStore {
             )
             .bind::<Text, _>(&batch.request_key)
             .bind::<Text, _>(&batch.request_digest)
-            .bind::<Jsonb, _>(
-                serde_json::to_value(&outcomes).map_err(|error| {
-                    PersistenceError::Internal(format!(
-                        "device message request outcome serialize: {error}"
-                    ))
-                })?,
-            )
+            .bind::<Jsonb, _>(serde_json::to_value(&outcomes).map_err(|error| {
+                PersistenceError::Internal(format!(
+                    "device message request outcome serialize: {error}"
+                ))
+            })?)
             .bind::<Timestamptz, _>(batch.idempotency_expires_at)
             .execute(&mut *conn)
             .await
@@ -490,7 +512,8 @@ impl DeviceMessageStore for PgDeviceMessageStore {
         .await
         .map_err(PgTransactionError::into_persistence)
         .or_else(|error| {
-            if error.conflict_code() == Some(coland_storage::ConflictCode::RecipientQueueAtCapacity) {
+            if error.conflict_code() == Some(coland_storage::ConflictCode::RecipientQueueAtCapacity)
+            {
                 Ok(DeviceMessageBatchCommitOutcome::QueueAtCapacity)
             } else {
                 Err(error)

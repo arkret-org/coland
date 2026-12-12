@@ -6,9 +6,7 @@
 //! RealmCommit, Realm reducer or shared history is involved. Mounted on the
 //! protocol surface at `/_arkret/self/read-cursors*`.
 
-use arkret_models_collaboration::objects::read_receipts::{
-    ReadCursor, ReadCursorPage, ReadMarkerResponseBody,
-};
+use arkret_models_collaboration::objects::read_receipts::{ReadCursor, ReadCursorPage};
 use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event, ReadCursorScope, ReadScopeKind};
 use coland_http::error::AppError;
 use coland_storage::{ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal};
@@ -16,10 +14,6 @@ use salvo::extract::QueryParam;
 use salvo::prelude::*;
 
 use super::AuthArgs;
-use crate::routing::identity::device_messages::{
-    ActorPrivateDeviceUpdate, ActorPrivateReadCursorUpdate, DeviceMessageSender,
-    fanout_actor_private_update,
-};
 use crate::state::AppState;
 use crate::{JsonResult, json_ok};
 
@@ -53,6 +47,7 @@ pub(super) async fn submit_read_cursor(
         canonical_event_digest,
         cursor,
         owner,
+        per_device_queue_capacity: state.config().to_device_queue_capacity,
         producer_guard: Some(producer_guard),
         station_id: state.service_core_id(),
         accepted_at: chrono::Utc::now(),
@@ -68,7 +63,12 @@ pub(super) async fn submit_read_cursor(
             candidate_won,
         } => {
             if candidate_won {
-                fanout_read_cursor_winner(state, session, &marker).await?;
+                // Latency hint only. The winner transaction already recorded
+                // every eligible sibling's pending projection.
+                let _ = state.publish_event_notification(crate::state::EventNotification::account(
+                    advance.owner,
+                    advance.station_id,
+                ));
             }
             marker
         }
@@ -80,44 +80,6 @@ pub(super) async fn submit_read_cursor(
         accepted_event_id,
         marker,
     })
-}
-
-/// Sibling devices observe a new winner as the `ak.read_cursor.update`
-/// device message, whose `updated_at` is the winning advance's envelope time.
-async fn fanout_read_cursor_winner(
-    state: &AppState,
-    session: &coland_services::identity::SessionIdentityState,
-    marker: &ReadMarkerResponseBody,
-) -> Result<(), AppError> {
-    let sender_account_id =
-        crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(state, session)
-            .await?;
-    let sender_device_id = arkret_identifiers::DeviceId::new(
-        session.require_human_device_id().clone(),
-    )
-    .map_err(|error| AppError::internal(format!("authenticated device id is invalid: {error}")))?;
-    fanout_actor_private_update(
-        state,
-        &session.actor,
-        ActorPrivateDeviceUpdate::ReadCursor {
-            sender: DeviceMessageSender::Account {
-                sender_account_id,
-                sender_device_id,
-            },
-            content: ActorPrivateReadCursorUpdate {
-                schema: arkret_wire::SchemaId::READ_CURSOR_UPDATE_V1.to_owned(),
-                actor_id: marker.actor_id.clone(),
-                device_id: marker.device_id.clone(),
-                realm_id: marker.realm_id.clone(),
-                read_scope: marker.read_scope.clone(),
-                position: marker.position.clone(),
-                updated_at: marker.updated_at,
-            },
-            created_at: marker.updated_at,
-        },
-    )
-    .await;
-    Ok(())
 }
 
 /// Every refusal of the actor-private contract writes nothing. A position this

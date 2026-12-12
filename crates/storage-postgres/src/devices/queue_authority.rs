@@ -433,17 +433,29 @@ pub(super) async fn human_queue_has_capacity_in_transaction(
     }
     let binding = serde_json::to_value(&message.recipient_device_authorization)
         .map_err(PersistenceError::database)?;
+    Ok(
+        queued_messages(conn, &message.recipient, &message.device_id, &binding).await?
+            < i64::try_from(capacity).unwrap_or(i64::MAX),
+    )
+}
+
+pub(super) async fn queued_messages(
+    conn: &mut AsyncPgConnection,
+    recipient: &str,
+    device_id: &str,
+    binding: &Value,
+) -> PersistenceResult<i64> {
     let row = sql_query(
         "SELECT COUNT(*) AS count FROM device_messages \
              WHERE recipient=$1 AND device_id=$2 AND recipient_device_authorization=$3",
     )
-    .bind::<Text, _>(&message.recipient)
-    .bind::<Text, _>(&message.device_id)
+    .bind::<Text, _>(recipient)
+    .bind::<Text, _>(device_id)
     .bind::<Jsonb, _>(binding)
     .get_result::<OutstandingCountRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    Ok(row.count < i64::try_from(capacity).unwrap_or(i64::MAX))
+    Ok(row.count)
 }
 
 pub(super) async fn current_binding(
@@ -457,19 +469,25 @@ pub(super) async fn current_binding(
     else {
         return Ok(None);
     };
-    let account =
-        arkret_wire::AccountId::new(binding.principal_id.clone(), binding.station_id.clone());
-    if !crate::pcr_private_authority::is_active_human_account(conn, &account).await? {
-        return Ok(None);
-    }
-    if crate::gate_status_in_transaction(conn, &binding).await?
-        != DeviceRevocationGateStatus::Active
-    {
+    if !visible_recipient(conn, &binding).await? {
         return Ok(None);
     }
     serde_json::to_value(binding)
         .map(Some)
         .map_err(PersistenceError::database)
+}
+
+pub(super) async fn visible_recipient(
+    conn: &mut AsyncPgConnection,
+    binding: &DeviceRevocationGateSelector,
+) -> PersistenceResult<bool> {
+    let account =
+        arkret_wire::AccountId::new(binding.principal_id.clone(), binding.station_id.clone());
+    Ok(
+        crate::pcr_private_authority::is_active_human_account(conn, &account).await?
+            && crate::gate_status_in_transaction(conn, binding).await?
+                == DeviceRevocationGateStatus::Active,
+    )
 }
 
 pub(super) async fn issue_ack_token(
@@ -539,7 +557,7 @@ pub(super) async fn list_after(
 ) -> PersistenceResult<Vec<DeviceMessageRecord>> {
     let mut conn = pg_conn(pool).await.map_err(PersistenceError::database)?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-        let Some(binding) = current_binding(conn, recipient, device_id).await? else { return Ok(vec![]); };
+        let Some(binding) = read_cursor_updates::binding_for_read(conn, recipient, device_id, limit).await? else { return Ok(Vec::new()); };
         let rows = sql_query("SELECT idempotency_key,sender,recipient,device_id,recipient_device_authorization,position,content,created_at FROM device_messages WHERE recipient=$1 AND device_id=$2 AND position>$3 AND recipient_device_authorization=$4 ORDER BY position ASC LIMIT $5")
             .bind::<Text,_>(recipient).bind::<Text,_>(device_id).bind::<BigInt,_>(position).bind::<Jsonb,_>(binding).bind::<BigInt,_>(limit.min(1001) as i64)
             .load::<DeviceMessageRow>(conn).await?;
@@ -668,9 +686,7 @@ pub(super) async fn list_recipient_deliveries(
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         let rows = match selector {
             RecipientQueueSelector::HumanDevice { recipient, device_id } => {
-                let Some(binding) = current_binding(conn, recipient, device_id).await? else {
-                    return Ok(Vec::new());
-                };
+                let Some(binding) = read_cursor_updates::binding_for_read(conn, recipient, device_id, limit).await? else { return Ok(Vec::new()); };
                 sql_query(
                     "SELECT position, 'device_message'::text AS delivery_kind, content AS delivery_json \
                        FROM device_messages WHERE recipient=$1 AND device_id=$2 \

@@ -118,46 +118,10 @@ pub(crate) struct ActorPrivateAccountDataUpdate {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Clone, serde::Serialize)]
-pub(crate) struct ActorPrivateReadCursorUpdate {
-    pub schema: String,
-    pub actor_id: arkret_wire::ActorId,
-    pub device_id: arkret_wire::DeviceId,
-    pub realm_id: arkret_wire::RealmId,
-    pub read_scope: arkret_wire::ReadCursorScope,
-    pub position: arkret_models_collaboration::objects::read_receipts::ReadCursorPosition,
-    #[serde(with = "arkret_wire::serde_helpers::canonical_timestamp")]
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-}
-
-pub(crate) enum ActorPrivateDeviceUpdate {
-    AccountData {
-        sender: DeviceMessageSender,
-        content: ActorPrivateAccountDataUpdate,
-        created_at: chrono::DateTime<chrono::Utc>,
-    },
-    ReadCursor {
-        sender: DeviceMessageSender,
-        content: ActorPrivateReadCursorUpdate,
-        created_at: chrono::DateTime<chrono::Utc>,
-    },
-}
-
-impl ActorPrivateDeviceUpdate {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::AccountData { .. } => arkret_wire::ActorPrivateUpdateKind::ACCOUNT_DATA_UPDATE,
-            Self::ReadCursor { .. } => arkret_wire::ActorPrivateUpdateKind::READ_CURSOR_UPDATE,
-        }
-    }
-
-    fn created_at(&self) -> chrono::DateTime<chrono::Utc> {
-        match self {
-            Self::AccountData { created_at, .. } | Self::ReadCursor { created_at, .. } => {
-                *created_at
-            }
-        }
-    }
+pub(crate) struct ActorPrivateDeviceUpdate {
+    pub sender: DeviceMessageSender,
+    pub content: ActorPrivateAccountDataUpdate,
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Build the only service sender accepted by the internal actor-private
@@ -684,7 +648,7 @@ fn device_message_intent_conflict() -> AppError {
         .with_reason_code(arkret_wire::ReasonCode::DEVICE_MESSAGE_ID_CONFLICT)
 }
 
-/// Fan an actor-private update (account-data / blocklist / read-cursor
+/// Fan an actor-private update (account-data / blocklist
 /// deltas, plaintext `content`) out to the holder's active devices. A real
 /// device sender excludes its origin device; the local Station
 /// materializer has no origin device and therefore reaches every active one.
@@ -713,12 +677,9 @@ pub(crate) async fn fanout_actor_private_update(
     actor: &str,
     update: ActorPrivateDeviceUpdate,
 ) -> usize {
-    let event_type = update.kind();
-    let created_at = arkret_canonical::normalize_timestamp_canonical(update.created_at());
-    let sender = match &update {
-        ActorPrivateDeviceUpdate::AccountData { sender, .. }
-        | ActorPrivateDeviceUpdate::ReadCursor { sender, .. } => sender,
-    };
+    let event_type = arkret_wire::ActorPrivateUpdateKind::ACCOUNT_DATA_UPDATE;
+    let created_at = arkret_canonical::normalize_timestamp_canonical(update.created_at);
+    let sender = &update.sender;
     let (origin_device_id, sender_endpoint_id, sender_revocation_gate) = match sender {
         DeviceMessageSender::Account {
             sender_account_id,
@@ -783,10 +744,7 @@ pub(crate) async fn fanout_actor_private_update(
             return 0;
         }
     };
-    let content = match &update {
-        ActorPrivateDeviceUpdate::AccountData { content, .. } => serde_json::to_value(content),
-        ActorPrivateDeviceUpdate::ReadCursor { content, .. } => serde_json::to_value(content),
-    };
+    let content = serde_json::to_value(&update.content);
     let Ok(Value::Object(content)) = content else {
         tracing::error!(
             actor,
@@ -1234,7 +1192,7 @@ mod tests {
     }
 
     fn account_data_update(sender: DeviceMessageSender) -> ActorPrivateDeviceUpdate {
-        ActorPrivateDeviceUpdate::AccountData {
+        ActorPrivateDeviceUpdate {
             sender,
             content: ActorPrivateAccountDataUpdate {
                 operation: ActorPrivateAccountDataOperation::Put,
@@ -1344,7 +1302,7 @@ mod tests {
         let delivered = fanout_actor_private_update(
             &state,
             &holder,
-            ActorPrivateDeviceUpdate::AccountData {
+            ActorPrivateDeviceUpdate {
                 sender: station_device_message_sender(&state),
                 content: ActorPrivateAccountDataUpdate {
                     operation: ActorPrivateAccountDataOperation::Put,

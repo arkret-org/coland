@@ -533,7 +533,7 @@ async fn fanout_native_updates(
         fanout_actor_private_update(
             state,
             holder.principal_id.as_str(),
-            ActorPrivateDeviceUpdate::AccountData {
+            ActorPrivateDeviceUpdate {
                 sender: station_device_message_sender(state),
                 content: ActorPrivateAccountDataUpdate {
                     operation: ActorPrivateAccountDataOperation::Put,

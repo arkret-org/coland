@@ -70,6 +70,8 @@ struct PositionRow {
 
 #[derive(QueryableByName)]
 struct WinnerRow {
+    #[diesel(sql_type = Text)]
+    winning_event_id: String,
     #[diesel(sql_type = Jsonb)]
     cursor: serde_json::Value,
     #[diesel(sql_type = Timestamptz)]
@@ -250,7 +252,7 @@ async fn advance_in_connection(
         Err(refusal) => return Ok(ReadCursorAdvanceOutcome::Refused(refusal)),
     };
     let current = sql_query(
-        "SELECT cursor, derived_updated_at, position_stream_key, position_stream_position \
+        "SELECT winning_event_id, cursor, derived_updated_at, position_stream_key, position_stream_position \
          FROM read_cursor_winners WHERE account_key=$1 AND realm_id=$2 AND read_scope_key=$3 \
          FOR UPDATE",
     )
@@ -260,6 +262,7 @@ async fn advance_in_connection(
     .get_result::<WinnerRow>(&mut *conn)
     .await
     .optional()?;
+    let previous = current.as_ref().map(|row| row.winning_event_id.clone());
     let (outcome, candidate_won) = match current {
         None => (marker(&advance.cursor, advance.event.created_at), true),
         Some(row) => {
@@ -337,6 +340,9 @@ async fn advance_in_connection(
     .bind::<Timestamptz, _>(advance.accepted_at)
     .execute(&mut *conn)
     .await?;
+    if candidate_won {
+        crate::devices::stage_read_cursor_updates(conn, advance, previous.as_deref()).await?;
+    }
     Ok(ReadCursorAdvanceOutcome::Accepted {
         marker: outcome,
         candidate_won,
@@ -378,7 +384,7 @@ impl ReadCursorStore for PgReadCursorStore {
     ) -> PersistenceResult<Vec<ReadMarkerResponseBody>> {
         let mut conn = pg_conn(&self.pool).await?;
         let rows = sql_query(
-            "SELECT cursor, derived_updated_at, position_stream_key, position_stream_position \
+            "SELECT winning_event_id, cursor, derived_updated_at, position_stream_key, position_stream_position \
              FROM read_cursor_winners WHERE account_key=$1 AND ($2 = '' OR realm_id=$2) \
              ORDER BY realm_id, read_scope_key",
         )

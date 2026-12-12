@@ -67,6 +67,7 @@ fn with_event(
             arkret_canonical::canonical_json_bytes(&event).unwrap(),
         )
         .to_vec(),
+        per_device_queue_capacity: 100,
         accepted_at: event.created_at,
         event,
         cursor,
@@ -278,8 +279,20 @@ async fn unprovable_or_foreign_positions_are_refused_with_zero_writes() {
     );
 
     // An Account that is not a joined member owns no cursor here.
-    let stranger = arkret_wire::DidCoreId::new("ak:did_core:web:stranger.example").unwrap();
-    let outsider = advance(&discussion, &stranger, DEVICE_A, &second, hlc, 2);
+    let stranger = Box::pin(ordinary_realm::human_profile::admit(
+        &pool,
+        &station(),
+        "read-cursor-non-member",
+    ))
+    .await;
+    let outsider = advance(
+        &discussion,
+        &stranger.principal_id,
+        DEVICE_A,
+        &second,
+        hlc,
+        2,
+    );
     assert_eq!(
         refused(store.advance(&outsider).await.unwrap()),
         ReadCursorAdvanceRefusal::NotMember
@@ -302,7 +315,7 @@ async fn unprovable_or_foreign_positions_are_refused_with_zero_writes() {
 
     // An owner that is not the payload actor never reaches the transaction.
     let mut unbound = advance(&discussion, principal, DEVICE_A, &second, hlc, 5);
-    unbound.owner = owner(&stranger);
+    unbound.owner = stranger;
     assert!(store.advance(&unbound).await.is_err());
     assert_eq!(count(&pool, "actor_private_events").await, 0);
 }
@@ -489,5 +502,288 @@ async fn all_history_positions_are_admitted_until_policy_tightens_without_rewrit
             .position
             .event_id,
         *genesis
+    );
+}
+
+/// Stop between the winner commit and the first queue read. A fresh pool
+/// must deliver exactly the accepted projection, even with competing readers.
+#[tokio::test]
+async fn read_cursor_sibling_recovers_after_restart_and_never_replays_dispatch() {
+    use coland_storage::{DeviceMessageStore, RecipientQueueSelector};
+    use coland_storage_postgres::{Db, PgDeviceMessageStore};
+    use diesel_async::SimpleAsyncConnection;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = open_human_discussion(&pool, "read-cursor-recovery").await;
+    let principal = discussion
+        .head
+        .authority_commit
+        .event
+        .actor_id
+        .signing_principal_id();
+    let (first, second) = two_messages(&pool, &discussion).await;
+    let target = ordinary_realm::human_profile::fixture(&station(), "ordinary-founder")
+        .history
+        .founding_device_id
+        .to_string();
+    let store = PgReadCursorStore::new(pool.clone());
+    let first_advance = advance(
+        &discussion,
+        principal,
+        DEVICE_A,
+        &first,
+        "019641370000-0000-00000001",
+        1,
+    );
+    let mut winner = advance(
+        &discussion,
+        principal,
+        DEVICE_B,
+        &second,
+        "019641370001-0000-00000001",
+        2,
+    );
+    winner.per_device_queue_capacity = 1;
+
+    let mut conn = pool.get().await.unwrap();
+    conn.batch_execute(
+        "ALTER TABLE read_cursor_device_updates ADD CONSTRAINT fail_stage CHECK(FALSE) NOT VALID",
+    )
+    .await
+    .unwrap();
+    assert!(store.advance(&first_advance).await.is_err());
+    assert_eq!(count(&pool, "actor_private_events").await, 0);
+    assert_eq!(count(&pool, "read_cursor_winners").await, 0);
+    conn.batch_execute("ALTER TABLE read_cursor_device_updates DROP CONSTRAINT fail_stage")
+        .await
+        .unwrap();
+    drop(conn);
+    assert!(accepted(store.advance(&first_advance).await.unwrap()).2);
+    // A device writer already holds the first lock in normal enqueue order.
+    // Winner admission must abort, not wait while holding the Account barrier.
+    let mut blocker = pool.get().await.unwrap();
+    blocker.batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended(
+        concat_ws(chr(31),recipient,recipient_device_authorization->>'station_id',device_id,
+        recipient_device_authorization#>>'{authorization_ref,event_id}'),0)) FROM read_cursor_device_updates").await.unwrap();
+    let contended =
+        tokio::time::timeout(std::time::Duration::from_secs(4), store.advance(&winner)).await;
+    blocker.batch_execute("ROLLBACK").await.unwrap();
+    drop(blocker);
+    assert_eq!(
+        contended
+            .expect("device contention waited under Account lock")
+            .unwrap_err()
+            .conflict_code(),
+        Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+    );
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 1);
+    assert_eq!(count(&pool, "actor_private_events").await, 1);
+
+    let ReadCursorAdvanceOutcome::Accepted {
+        marker,
+        candidate_won: true,
+    } = store.advance(&winner).await.unwrap()
+    else {
+        panic!("later position did not win")
+    };
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 1);
+    assert_eq!(count(&pool, "device_messages").await, 0);
+    drop(store);
+    drop(pool);
+
+    let pool = Db::connect(Some(database.url()), Default::default())
+        .await
+        .unwrap()
+        .pool
+        .unwrap();
+    let store = PgReadCursorStore::new(pool.clone());
+    let queue = PgDeviceMessageStore { pool: pool.clone() };
+    let recipient = principal.as_str();
+    let selector = RecipientQueueSelector::HumanDevice {
+        recipient: recipient.into(),
+        device_id: target.clone(),
+    };
+    assert!(
+        matches!(store.advance(&winner).await.unwrap(),ReadCursorAdvanceOutcome::Replayed(saved) if saved==marker)
+    );
+    let loser = advance(
+        &discussion,
+        principal,
+        DEVICE_C,
+        &first,
+        "019641370002-0000-00000001",
+        3,
+    );
+    assert!(!accepted(store.advance(&loser).await.unwrap()).2);
+    let mut conn = pool.get().await.unwrap();
+    conn.batch_execute(
+        "ALTER TABLE device_messages ADD CONSTRAINT fail_transfer CHECK(FALSE) NOT VALID",
+    )
+    .await
+    .unwrap();
+    assert!(queue.list_after(recipient, &target, 0, 10).await.is_err());
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 1);
+    assert_eq!(count(&pool, "device_messages").await, 0);
+    conn.batch_execute("ALTER TABLE device_messages DROP CONSTRAINT fail_transfer")
+        .await
+        .unwrap();
+    drop(conn);
+    let (rows, deliveries) = tokio::join!(
+        queue.list_after(recipient, &target, 0, 10),
+        queue.list_recipient_deliveries(&selector, 0, 10)
+    );
+    let rows = rows.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(deliveries.unwrap().len(), 1);
+    let queued = &rows[0];
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 0);
+    assert_eq!(count(&pool, "device_messages").await, 1);
+    let mut expected = serde_json::to_value(&marker).unwrap();
+    expected["schema"] = serde_json::json!("ak.schema.read_cursor_update.v1");
+    assert_eq!(
+        serde_json::to_value(&queued.envelope.content).unwrap(),
+        expected
+    );
+    assert_eq!(queued.envelope.kind.as_str(), "ak.read_cursor.update");
+    assert_eq!(queued.envelope.recipient_device_id.as_str(), target);
+    assert!(
+        queued
+            .idempotency_key
+            .contains(winner.event.event_id.as_str())
+    );
+
+    // Queue backpressure must not block the newer winner or lose the intent.
+    let mut newer = advance(
+        &discussion,
+        principal,
+        DEVICE_B,
+        &second,
+        "019641370003-0000-00000001",
+        4,
+    );
+    newer.per_device_queue_capacity = 1;
+    assert!(accepted(store.advance(&newer).await.unwrap()).2);
+    assert!(
+        queue
+            .list_after(recipient, &target, queued.position, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 1);
+    let token = queue
+        .issue_ack_token(recipient, &target, queued.position)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        queue
+            .ack_with_token(recipient, &target, &token)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    let rows = queue
+        .list_after(recipient, &target, queued.position, 10)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0]
+            .idempotency_key
+            .contains(newer.event.event_id.as_str())
+    );
+    assert!(
+        matches!(store.advance(&winner).await.unwrap(),ReadCursorAdvanceOutcome::Replayed(saved) if saved==marker)
+    );
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 0);
+    assert_eq!(count(&pool, "device_messages").await, 1);
+}
+
+#[tokio::test]
+async fn read_cursor_origin_and_revoked_sibling_are_not_delivery_targets() {
+    use coland_storage::{DeviceMessageStore, DeviceRevocationStore, DeviceRevocationTransition};
+    use coland_storage_postgres::{PgDeviceMessageStore, PgDeviceRevocationStore};
+    use diesel_async::RunQueryDsl;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = open_human_discussion(&pool, "read-cursor-revoke").await;
+    let principal = discussion
+        .head
+        .authority_commit
+        .event
+        .actor_id
+        .signing_principal_id();
+    let (first, second) = two_messages(&pool, &discussion).await;
+    let target = ordinary_realm::human_profile::fixture(&station(), "ordinary-founder")
+        .history
+        .founding_device_id
+        .to_string();
+    let store = PgReadCursorStore::new(pool.clone());
+    let origin = advance(
+        &discussion,
+        principal,
+        &target,
+        &first,
+        "019641370000-0000-00000001",
+        1,
+    );
+    assert!(accepted(store.advance(&origin).await.unwrap()).2);
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 0);
+    let winner = advance(
+        &discussion,
+        principal,
+        DEVICE_A,
+        &second,
+        "019641370001-0000-00000001",
+        2,
+    );
+    assert!(accepted(store.advance(&winner).await.unwrap()).2);
+    #[derive(diesel::QueryableByName)]
+    struct Bound {
+        #[diesel(sql_type=diesel::sql_types::Jsonb)]
+        recipient_device_authorization: serde_json::Value,
+    }
+    let binding =
+        diesel::sql_query("SELECT recipient_device_authorization FROM read_cursor_device_updates")
+            .get_result::<Bound>(&mut *pool.get().await.unwrap())
+            .await
+            .unwrap();
+    let selector: coland_storage::DeviceRevocationGateSelector =
+        serde_json::from_value(binding.recipient_device_authorization).unwrap();
+    let revoke_ref = arkret_wire::CommittedEventRef {
+        event_id: arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [111; 32],
+        ),
+        commit_id: arkret_wire::RealmCommitId::from_digest([112; 32]),
+        stream_ref: selector.authorization_ref.stream_ref.clone(),
+        stream_position: selector.authorization_ref.stream_position + 2,
+    };
+    PgDeviceRevocationStore { pool: pool.clone() }
+        .commit_revocation(&DeviceRevocationTransition {
+            selector,
+            revoke_ref,
+            committed_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 0);
+    let later = advance(
+        &discussion,
+        principal,
+        DEVICE_B,
+        &second,
+        "019641370002-0000-00000001",
+        3,
+    );
+    assert!(accepted(store.advance(&later).await.unwrap()).2);
+    assert_eq!(count(&pool, "read_cursor_device_updates").await, 0);
+    assert!(
+        PgDeviceMessageStore { pool: pool.clone() }
+            .list_after(principal.as_str(), &target, 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

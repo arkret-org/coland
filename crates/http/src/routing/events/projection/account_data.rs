@@ -115,7 +115,7 @@ pub(super) async fn project_account_data_set(
             content: (!tombstone).then_some(applied.payload.clone()),
             updated_at: applied.updated_at,
         };
-        let update = ActorPrivateDeviceUpdate::AccountData {
+        let update = ActorPrivateDeviceUpdate {
             sender,
             content,
             created_at: applied.updated_at,

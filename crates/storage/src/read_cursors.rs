@@ -32,6 +32,8 @@ pub struct ReadCursorAdvance {
     /// This Station; only a Realm it currently governs holds a provable
     /// committed history to classify the position against.
     pub station_id: DidCoreId,
+    /// Upper bound for the recipient queue while materializing this winner.
+    pub per_device_queue_capacity: usize,
     pub accepted_at: DateTime<Utc>,
 }
 

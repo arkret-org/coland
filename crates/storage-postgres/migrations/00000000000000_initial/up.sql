@@ -1918,6 +1918,21 @@ CREATE INDEX device_revocation_cleanup_intents_pending_idx
     ON public.device_revocation_cleanup_intents USING btree (created_at)
     WHERE material_cleanup_completed_at IS NULL OR mls_obligation_completed_at IS NULL;
 
+-- A newer winner replaces unmaterialized projections of the same scope.
+-- No message position is consumed until the bound recipient reads its queue.
+CREATE TABLE public.read_cursor_device_updates (
+    winning_event_id text NOT NULL REFERENCES actor_private_events(event_id) ON DELETE CASCADE,
+    recipient text NOT NULL,
+    device_id text NOT NULL,
+    recipient_device_authorization jsonb NOT NULL,
+    queue_capacity bigint NOT NULL CHECK (queue_capacity >= 0),
+    pending_order bigint GENERATED ALWAYS AS IDENTITY,
+    PRIMARY KEY (winning_event_id, device_id),
+    FOREIGN KEY (recipient, device_id) REFERENCES devices(actor_id, device_id) ON DELETE CASCADE
+);
+CREATE INDEX read_cursor_device_updates_recipient_idx
+    ON public.read_cursor_device_updates (recipient, device_id, pending_order);
+
 CREATE TABLE public.device_messages (
     id uuid PRIMARY KEY,
     idempotency_key text NOT NULL,

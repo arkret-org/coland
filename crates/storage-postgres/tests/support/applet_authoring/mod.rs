@@ -1539,7 +1539,7 @@ impl AppletFormalCommitFactory for AppletAuthoringFactory {
         let (status, current) = self.fixture.admin_post(
             "/_arkret/self/current-state/exact",
             arkret_wire::ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
-            &json!({"realm_id":realm,"selector":{"kind":"applet_registration","applet_id":package.applet_id,"service_id":package.service_id}}),
+            &json!({"stream_ref":arkret_wire::StreamRef::Realm{realm_id:realm.clone()},"selector":{"kind":"applet_registration","applet_id":package.applet_id,"service_id":package.service_id}}),
             None,
         ).await;
         assert_eq!(

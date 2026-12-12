@@ -1432,41 +1432,15 @@ async fn call_creation_fact(
     realm_id: &RealmId,
     call_id: &arkret_wire::CallId,
 ) -> PersistenceResult<CallCreationFact> {
-    let event_id = arkret_wire::EventId::from_token_bytes(call_id.token_bytes())
-        .map_err(PersistenceError::database)?;
-    let token = crate::ids::parse_event_id(event_id.as_str())
-        .ok_or_else(|| rejected("Call creation identity is invalid"))?;
-    let row = sql_query(
-        "SELECT e.envelope,c.stream_ref FROM canonical_events e \
-         JOIN realm_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND e.realm_id=$2 \
-         AND c.realm_id=$2 AND e.kind='ak.call.create' AND e.state='committed'",
-    )
-    .bind::<diesel::sql_types::Binary, _>(token.to_vec())
-    .bind::<Text, _>(realm_id.as_str())
-    .get_result::<MessageCreationScopeRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    .ok_or_else(|| rejected("Call current has no accepted creation"))?;
-    let event: arkret_wire::Event =
-        serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
-    let stream: CommitStreamRef =
-        serde_json::from_value(row.stream_ref).map_err(PersistenceError::database)?;
-    if event.event_id != event_id
-        || event.realm_id != *realm_id
-        || CommitStreamRef::from_scope(&event.scope_ref, None)
-            .map_err(PersistenceError::database)?
-            != stream
-    {
-        return Err(rejected("Call creation is bound to a different stream"));
-    }
+    let (original, _) =
+        crate::call_state_current_states::scope::accepted_creation(conn, realm_id, call_id)
+            .await?
+            .ok_or_else(|| rejected("Call current has no accepted ordinary-Realm creation"))?;
     let payload: arkret_models_collaboration::events_payloads::call::CallCreatePayload =
-        serde_json::from_value(
-            serde_json::to_value(event.payload).map_err(PersistenceError::database)?,
-        )
-        .map_err(PersistenceError::database)?;
+        serde_json::from_value(serde_json::json!(original.event.payload))
+            .map_err(PersistenceError::database)?;
     Ok(CallCreationFact {
-        stream,
+        stream: original.commit.stream_ref,
         initial_state: payload.initial_state.into(),
     })
 }

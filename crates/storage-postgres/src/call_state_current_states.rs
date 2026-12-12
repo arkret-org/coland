@@ -9,6 +9,7 @@ use horme::{OptionalExtension, RunQueryDsl};
 
 mod capture;
 mod deadline;
+pub(crate) mod scope;
 pub(crate) use deadline::due_call_deadlines;
 
 pub(crate) fn validate_capture_current(
@@ -168,6 +169,11 @@ pub(crate) fn commit_in_connection<'a>(
         return Box::pin(std::future::ready(Ok(())));
     }
     crate::boxed_future(|| async move {
+        if scope::is_durable_call(&event.kind) && !scope::accepting(event, commit) {
+            return Err(invalid(
+                "Call Event is not in its exact ordinary Realm stream",
+            ));
+        }
         if let Some(coland_storage::SelfProducerCommitGuard::CallDeadline(source)) = producer {
             return deadline::commit(conn, event, commit, source).await;
         }
@@ -214,15 +220,13 @@ async fn commit_in_connection_inner(
     if event.kind == EventKind::CallRecordingStart {
         return capture::start(conn, event, commit, prepared).await;
     }
-    if !matches!(event.scope_ref, ScopeRef::Realm { .. })
-        || event.scope_ref.realm_id() != &event.realm_id
-        || commit.realm_id != event.realm_id
-        || commit.event_ref != event.event_id
-        || commit.stream_ref
-            != CommitStreamRef::from_scope(&event.scope_ref, None)
-                .map_err(|_| invalid("Call create requires an exact ordinary scope stream"))?
+    if scope::eligible_realm(conn, &event.realm_id, commit.governance_generation)
+        .await?
+        .is_none()
     {
-        return Err(invalid("Call create Event and Commit scope differ"));
+        return Err(invalid(
+            "Call requires an accepted Collaboration or Direct Conversation Realm",
+        ));
     }
     let payload: CallCreatePayload = serde_json::from_value(serde_json::json!(&event.payload))
         .map_err(|_| invalid("Call create payload is invalid"))?;
@@ -265,6 +269,8 @@ async fn commit_in_connection_inner(
 
 #[derive(QueryableByName)]
 struct CurrentRow {
+    #[diesel(sql_type=Text)]
+    create_event_id: String,
     #[diesel(sql_type=Jsonb)]
     value: serde_json::Value,
     #[diesel(sql_type=Jsonb)]
@@ -427,16 +433,25 @@ async fn read_before_in_connection(
     if lock_authorization {
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     }
-    let Some(row) = sql_query("SELECT r.value,r.source_stream_ref,r.current_commit_id,r.current_stream_position FROM call_state_current_states r WHERE r.realm_id=$1 AND r.call_id=$2")
+    let Some(row) = sql_query("SELECT r.create_event_id,r.value,r.source_stream_ref,r.current_commit_id,r.current_stream_position FROM call_state_current_states r WHERE r.realm_id=$1 AND r.call_id=$2")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(call.as_str()).get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)? else { return Ok(None) };
     let stream: CommitStreamRef =
         serde_json::from_value(row.source_stream_ref).map_err(PersistenceError::database)?;
-    let scope = match &stream {
-        CommitStreamRef::Realm { realm_id } => ScopeRef::Realm {
-            realm_id: realm_id.clone(),
-        },
-        _ => return Err(invalid("Call current uses a non-call stream")),
+    // A received Snapshot may populate a cache before it has the original.
+    // Such a row cannot authorize a live Call or media operation.
+    let Some((original, purpose)) =
+        crate::boxed_future(|| scope::accepted_creation(conn, realm, call)).await?
+    else {
+        return Ok(None);
     };
+    let scope = original.event.scope_ref;
+    if stream != original.commit.stream_ref
+        || row.create_event_id != original.event.event_id.as_str()
+        || u64::try_from(row.current_stream_position)
+            .map_or(true, |p| original.commit.stream_position > p)
+    {
+        return Err(invalid("Call current differs from its accepted creation"));
+    }
     if !crate::scope_access::scope_member_at_cut(conn, realm, &scope, actor, lock_authorization)
         .await?
     {
@@ -543,6 +558,12 @@ async fn read_before_in_connection(
         .await
         .map_err(PersistenceError::database)?
         .generation;
+    if purpose
+        == arkret_models_collaboration::events_payloads::realm::RealmPurpose::DirectConversation
+        && generation != 0
+    {
+        return Ok(None);
+    }
     let current: CallStateCurrentValue =
         serde_json::from_value(row.value).map_err(PersistenceError::database)?;
     current.validate().map_err(invalid)?;
@@ -758,14 +779,9 @@ async fn commit_state(
     )
     .await?
     .ok_or_else(|| conflict("Call is not visible in exact scope"))?;
-    if current.scope_ref != event.scope_ref
-        || commit.realm_id != event.realm_id
-        || commit.event_ref != event.event_id
-        || CommitStreamRef::from_scope(&event.scope_ref, None)
-            .map_err(PersistenceError::database)?
-            != commit.stream_ref
+    if current.scope_ref != event.scope_ref || (current.generation != commit.governance_generation)
     {
-        return Err(invalid("Call delta scope differs"));
+        return Err(invalid("Call delta scope or current generation differs"));
     }
     let writes_capture_only = payload.state_transition.is_none()
         && payload.focus.is_none()
@@ -1244,15 +1260,26 @@ pub(crate) async fn release_in_connection(
     else {
         return Ok(false);
     };
-    if matches!(
-        cut.lifecycle,
-        CallLifecycleState::Ended
-            | CallLifecycleState::Failed
-            | CallLifecycleState::Cancelled
-            | CallLifecycleState::Missed
-    ) {
+    if livekit_join.is_some_and(|join| join.stream_ref != cut.head.stream_ref)
+        || matches!(
+            cut.lifecycle,
+            CallLifecycleState::Ended
+                | CallLifecycleState::Failed
+                | CallLifecycleState::Cancelled
+                | CallLifecycleState::Missed
+        )
+    {
         return Ok(false);
     };
+    if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Invitation(invited) =
+        &request.join_context
+        && (invited.invitation.scope_ref != cut.scope_ref
+            || invited.envelope.scope_ref != cut.scope_ref
+            || invited.envelope.realm_id != request.realm_id
+            || invited.invitation.call_id != request.call_id)
+    {
+        return Ok(false);
+    }
     let Some(media) = media_in_connection(conn, &request.realm_id).await? else {
         return Ok(false);
     };

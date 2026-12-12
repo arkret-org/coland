@@ -503,10 +503,7 @@ async fn upsert_call_genesis(
             _ => return Err(malformed("Call lifecycle source kind differs")),
         };
         if event.realm_id != *realm
-            || arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None)
-                .map_err(malformed)?
-                != *source
-            || commit.event_ref != event.event_id
+            || !crate::call_state_current_states::scope::accepting(&event, &commit)
             || commit.realm_id != *realm
             || commit.stream_ref != *source
             || commit.commit_id.as_str() != revision.commit_id
@@ -661,6 +658,7 @@ async fn verify_retained_call_projection(
         _ => return Err(malformed("not an effective Call axis")),
     };
     if original.commit_json != *claimed
+        || !crate::call_state_current_states::scope::accepting(&event, &commit)
         || event.kind != arkret_wire::EventKind::CallState
         || event.event_id != commit.event_ref
         || event.realm_id != *realm
@@ -1336,6 +1334,17 @@ pub(crate) async fn advance_in_connection(
     event: &arkret_wire::Event,
     commit: &arkret_wire::RealmCommit,
 ) -> PersistenceResult<()> {
+    use crate::call_state_current_states::scope as call_scope;
+    if call_scope::is_durable_call(&event.kind)
+        && (!call_scope::accepting(event, commit)
+            || call_scope::eligible_realm(conn, &event.realm_id, commit.governance_generation)
+                .await?
+                .is_none())
+    {
+        return Err(malformed(
+            "Call replica is not in its accepted ordinary Realm stream",
+        ));
+    }
     let commit_id = commit.commit_id.to_string();
     let row = Revision {
         commit_id: &commit_id,
@@ -1437,14 +1446,6 @@ pub(crate) async fn advance_in_connection(
             let body: arkret_models_collaboration::events_payloads::call::CallStatePayload =
                 serde_json::from_value(payload()?).map_err(malformed)?;
             body.validate().map_err(malformed)?;
-            if event.realm_id != commit.realm_id
-                || event.event_id != commit.event_ref
-                || arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None)
-                    .map_err(malformed)?
-                    != commit.stream_ref
-            {
-                return Err(malformed("Call state replica source differs"));
-            }
             if let Some(transition) = &body.state_transition {
                 upsert_call_genesis(
                     conn,
@@ -1505,14 +1506,6 @@ pub(crate) async fn advance_in_connection(
             use arkret_models_collaboration::events_payloads::call::{
                 CallCreatePayload, CallStateCurrentValue,
             };
-            if event.realm_id != commit.realm_id
-                || event.event_id != commit.event_ref
-                || arkret_wire::CommitStreamRef::from_scope(&event.scope_ref, None)
-                    .map_err(malformed)?
-                    != commit.stream_ref
-            {
-                return Err(malformed("Call replica Event and covering Commit differ"));
-            }
             let body: CallCreatePayload = serde_json::from_value(payload()?).map_err(malformed)?;
             let value = serde_json::to_value(CallStateCurrentValue {
                 from: None,
@@ -2978,6 +2971,13 @@ mod tests {
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(call.as_str()).get_result::<ValueRow>(&mut *conn).await.unwrap().value;
         assert_eq!(stored["source"], serde_json::json!(&stream));
         assert_eq!(stored["value"], value);
+        assert!(
+            crate::call_state_current_states::scope::accepted_creation(&mut conn, &realm, &call)
+                .await
+                .unwrap()
+                .is_none(),
+            "an authenticated Snapshot cache is not an accepted CallCreate original"
+        );
         assert_eq!(
             stored["create"],
             call.as_str().replacen("ak:call:", "ak:event:", 1)

@@ -2515,6 +2515,14 @@ impl AuthorityCommitApplication {
         Ok(self.store().committed_event(event_id).await?)
     }
 
+    pub async fn has_accepted_call_creation(
+        &self,
+        realm: &arkret_wire::RealmId,
+        call: &arkret_wire::CallId,
+    ) -> ServiceResult<bool> {
+        Ok(self.store().has_accepted_call_creation(realm, call).await?)
+    }
+
     pub async fn historical_self_pcr_producer_signer_key(
         &self,
         realm_id: &arkret_wire::RealmId,

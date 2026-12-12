@@ -2638,6 +2638,16 @@ pub trait AuthorityCommitStore: Send + Sync {
         Ok(false)
     }
 
+    /// True only for the held accepted CallCreate in this ordinary Realm stream.
+    async fn has_accepted_call_creation(
+        &self,
+        realm: &arkret_wire::RealmId,
+        call: &arkret_wire::CallId,
+    ) -> PersistenceResult<bool> {
+        let _ = (realm, call);
+        Ok(false)
+    }
+
     /// The accepted lifecycle roster of `realm_id` held here: the current
     /// `realm_authority_root` controller and every member that
     /// [`Self::accepted_current_member_joined`] would report joined. `None`

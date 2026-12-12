@@ -268,11 +268,7 @@ pub(super) async fn start(
     .ok_or_else(|| conflict("Capture Call is not visible"))?;
     if current.scope_ref != event.scope_ref
         || current.lifecycle != CallLifecycleState::Active
-        || commit.event_ref != event.event_id
-        || commit.realm_id != event.realm_id
-        || CommitStreamRef::from_scope(&event.scope_ref, None)
-            .map_err(PersistenceError::database)?
-            != commit.stream_ref
+        || current.generation != commit.governance_generation
     {
         return Err(conflict(
             "Capture requires the active Call's exact accepting stream",

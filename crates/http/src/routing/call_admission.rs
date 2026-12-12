@@ -360,6 +360,9 @@ async fn admission_at_authority(
     request: &CallInvitationAdmissionRequestBody,
 ) -> Result<CallInvitationAdmissionDecision, AppError> {
     request.validate().map_err(invalid)?;
+    require_invitation_scope(&request.invitation, &request.envelope)?;
+    // This path attests only the holder's PCR Consent, not Call eligibility.
+    // The Station releasing an invitation/media checks its own exact Call basis.
     let peer = ConsentPeer::Actor {
         actor_id: request.invitation.inviter_actor_id.clone(),
     };
@@ -688,10 +691,25 @@ pub(crate) fn nonce() -> String {
     arkret_canonical::base64url_encode(bytes)
 }
 
+fn require_invitation_scope(
+    invitation: &CallInvitationEnvelope,
+    envelope: &arkret_wire::SignalEnvelope,
+) -> Result<(), AppError> {
+    if matches!(&invitation.scope_ref, arkret_wire::ScopeRef::Realm { realm_id }
+        if realm_id == &envelope.realm_id && invitation.scope_ref == envelope.scope_ref)
+    {
+        return Ok(());
+    }
+    Err(invalid(
+        "Call invitation requires the same ordinary Realm scope",
+    ))
+}
+
 pub(crate) async fn validate_relation(
     state: &AppState,
     request: &CallInvitationSendRequestBody,
 ) -> Result<(), AppError> {
+    require_invitation_scope(&request.invitation, &request.envelope)?;
     request
         .invitation
         .validate_for_envelope(&request.envelope)
@@ -737,22 +755,12 @@ pub(crate) async fn validate_relation(
             &key,
         )
         .map_err(invalid)?;
-    let call = state
+    if !state
         .authority_commits()
-        .committed_event(
-            &arkret_wire::EventId::new(request.invitation.call_id.as_str().replacen(
-                "ak:call:",
-                "ak:event:",
-                1,
-            ))
-            .map_err(invalid)?,
-        )
+        .has_accepted_call_creation(&request.envelope.realm_id, &request.invitation.call_id)
         .await
-        .map_err(unavailable)?;
-    if !call.is_some_and(|c| {
-        c.event.kind == arkret_wire::EventKind::CallCreate
-            && c.event.scope_ref == request.invitation.scope_ref
-    }) {
+        .map_err(unavailable)?
+    {
         return Err(AppError::capability_denied(
             "invitation Call is not accepted in exact scope",
         ));
@@ -850,6 +858,7 @@ async fn accept_local_invitation(
     // A peer invitation and its governing Commit travel independently. Retain
     // the original envelope while that exact basis catches up, then run the
     // ordinary checks against both the declared and current authority cuts.
+    require_invitation_scope(&request.invitation, &request.envelope)?;
     let envelope = &request.envelope;
     let mut delay = std::time::Duration::from_millis(100);
     loop {
@@ -906,6 +915,7 @@ async fn self_send(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let request: CallInvitationSendRequestBody = req.parse_json().await.map_err(invalid)?;
+    require_invitation_scope(&request.invitation, &request.envelope)?;
     super::events::sync::signal::admit_signal(state, &session, &request.envelope).await?;
     validate_relation(state, &request).await?;
     if request.invitation.holder_account_id.station_id == state.service_core_id() {
@@ -957,6 +967,7 @@ async fn peer_relay(
             "invitation relay caller is not actual producer Station",
         ));
     }
+    require_invitation_scope(&request.invitation, &request.envelope)?;
     request
         .invitation
         .validate_for_envelope(&request.envelope)

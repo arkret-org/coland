@@ -504,10 +504,13 @@ async fn prepare_self_event_unit(
         arkret_canonical::DigestSuite::Sha256,
     )
     .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    // A governance change never consumes MLS claims. In particular, a
-    // Direct Conversation must reach its immutable-Genesis refusal before
-    // any peer read or durable consume-receipt refresh.
-    if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange {
+    let native_call_deadline = event.kind == arkret_wire::EventKind::CallState
+        && matches!(&producer, AdmittedProducer::Local(guard)
+            if matches!(guard.as_ref(), SelfProducerCommitGuard::CallDeadline(_)));
+    // An immutable-Genesis decision and a native Call deadline do not consume
+    // MLS claims. In particular, neither depends on an answering device or
+    // the peer's Contact or MLS state.
+    if event.kind != arkret_wire::EventKind::RealmGovernanceStationChange && !native_call_deadline {
         crate::boxed_future(|| refresh_direct_conversation_peer_claim(state, &event.realm_id))
             .await?;
     }
@@ -515,17 +518,23 @@ async fn prepare_self_event_unit(
     // Realm's profile table precedes every other authority, so its Events
     // skip the reducer preflight; the accepting transaction evaluates the
     // table again at its own cut.
-    let direct_conversation = match state
-        .authority_commits()
-        .direct_conversation_admission(event)
-        .await?
-    {
-        coland_storage::DirectConversationAdmissionCut::Refused(code) => {
-            return super::authority_direct_conversation::direct_conversation_refusal(code)
-                .map(|outcome| SelfEventPreparation::Outcome(Box::new(outcome)));
+    let direct_conversation = if native_call_deadline {
+        // The internal guard is not a Direct participant credential. Station
+        // signature, tenure and the exact due basis remain transactional.
+        false
+    } else {
+        match state
+            .authority_commits()
+            .direct_conversation_admission(event)
+            .await?
+        {
+            coland_storage::DirectConversationAdmissionCut::Refused(code) => {
+                return super::authority_direct_conversation::direct_conversation_refusal(code)
+                    .map(|outcome| SelfEventPreparation::Outcome(Box::new(outcome)));
+            }
+            coland_storage::DirectConversationAdmissionCut::Passed => true,
+            coland_storage::DirectConversationAdmissionCut::NotDirectConversation => false,
         }
-        coland_storage::DirectConversationAdmissionCut::Passed => true,
-        coland_storage::DirectConversationAdmissionCut::NotDirectConversation => false,
     };
     if !private_governance
         && !direct_conversation
@@ -548,7 +557,7 @@ async fn prepare_self_event_unit(
         );
     let decided_at_cut = direct_conversation
         || decided_at_commit_cut(&event.kind)
-        || matches!(&producer, AdmittedProducer::Local(guard) if matches!(guard.as_ref(), SelfProducerCommitGuard::CallDeadline(_)))
+        || native_call_deadline
         || poll_at_cut
         || (event.kind == arkret_wire::EventKind::MessageCreate && producer.is_managed_device());
     if !decided_at_cut {

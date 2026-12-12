@@ -294,8 +294,32 @@ pub(crate) fn participant_session_action(action: &str) -> bool {
     )
 }
 
+fn participant_call_action(event: &arkret_wire::Event) -> bool {
+    use arkret_models_collaboration::events_payloads::call::CallStatePayload;
+    match event.kind {
+        // The registered Direct participant profile grants CallJoin, not
+        // Realm ownership or any capture/moderation authority.
+        EventKind::CallCreate => true,
+        EventKind::CallState => serde_json::from_value::<CallStatePayload>(serde_json::json!(
+            event.payload
+        ))
+        .is_ok_and(|payload| {
+            payload.validate().is_ok()
+                && payload.moderation_delta.is_none()
+                && payload.recording_transition.is_none()
+                && payload.transcript_transition.is_none()
+                && payload
+                    .state_transition
+                    .as_ref()
+                    .is_none_or(|transition| transition.timeout_basis.is_none())
+        }),
+        _ => false,
+    }
+}
+
 fn participant_action(event: &arkret_wire::Event) -> bool {
-    unconditional_participant_kind(&event.kind)
+    participant_call_action(event)
+        || unconditional_participant_kind(&event.kind)
         || (event.kind == EventKind::MemberState
             && membership_of(event).as_deref() == Some("leave")
             && membership_target(event).as_ref() == Some(&event.actor_id))

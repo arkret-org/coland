@@ -5034,36 +5034,25 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         &self,
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<bool> {
-        use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};
         let mut conn = pg_conn(&self.pool).await?;
-        let row = sql_query(
-            "SELECT g.value FROM realm_bootstrap_current_states g \
-             WHERE g.realm_id=$1 AND g.state_family='realm_genesis' \
-               AND (EXISTS(SELECT 1 FROM realm_commits c \
-                    WHERE c.commit_id=g.current_commit_id AND c.realm_id=g.realm_id \
-                      AND c.stream_position=g.current_stream_position \
-                      AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',g.realm_id)) \
-                 OR EXISTS(SELECT 1 FROM replica_stream_anchors a \
-                    WHERE a.realm_id=g.realm_id AND a.stream_key=$2 \
-                      AND a.anchor_stream_position>=g.current_stream_position))",
+        Ok(
+            accepted_ordinary_realm_purpose_in_connection(&mut conn, realm_id)
+                .await?
+                .is_some(),
         )
-        .bind::<Text, _>(realm_id.as_str())
-        .bind::<Text, _>(stream_key(&arkret_wire::CommitStreamRef::Realm {
-            realm_id: realm_id.clone(),
-        })?)
-        .get_result::<ProducerCurrentValueRow>(&mut conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?;
-        let Some(row) = row else {
-            return Ok(false);
-        };
-        let genesis: RealmGenesis = decode_json(row.value, "accepted Realm genesis")?;
-        genesis.validate().map_err(PersistenceError::database)?;
-        Ok(matches!(
-            genesis.purpose,
-            RealmPurpose::Collaboration | RealmPurpose::DirectConversation
-        ))
+    }
+
+    async fn has_accepted_call_creation(
+        &self,
+        realm: &arkret_wire::RealmId,
+        call: &arkret_wire::CallId,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool).await?;
+        Ok(
+            crate::call_state_current_states::scope::accepted_creation(&mut conn, realm, call)
+                .await?
+                .is_some(),
+        )
     }
 
     async fn accepted_realm_roster(
@@ -7547,3 +7536,39 @@ const MIMI_BINDING_CURRENT_SQL: &str = "SELECT b.mimi_room_uri,b.realm_id,b.curr
              ON c.commit_id=b.current_commit_id AND c.realm_id=b.realm_id \
              AND c.stream_position=b.current_stream_position AND c.commit_json->>'event_ref'=b.current_event_id \
              WHERE b.mimi_room_uri=$1";
+
+use arkret_models_collaboration::events_payloads::realm::{RealmGenesis, RealmPurpose};
+
+pub(crate) async fn accepted_ordinary_realm_purpose_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+) -> PersistenceResult<Option<RealmPurpose>> {
+    let row = sql_query(
+        "SELECT g.value FROM realm_bootstrap_current_states g \
+             WHERE g.realm_id=$1 AND g.state_family='realm_genesis' \
+               AND (EXISTS(SELECT 1 FROM realm_commits c \
+                    WHERE c.commit_id=g.current_commit_id AND c.realm_id=g.realm_id \
+                      AND c.stream_position=g.current_stream_position \
+                      AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',g.realm_id)) \
+                 OR EXISTS(SELECT 1 FROM replica_stream_anchors a \
+                    WHERE a.realm_id=g.realm_id AND a.stream_key=$2 \
+                      AND a.anchor_stream_position>=g.current_stream_position))",
+    )
+    .bind::<Text, _>(realm_id.as_str())
+    .bind::<Text, _>(stream_key(&arkret_wire::CommitStreamRef::Realm {
+        realm_id: realm_id.clone(),
+    })?)
+    .get_result::<ProducerCurrentValueRow>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let genesis: RealmGenesis = decode_json(row.value, "accepted Realm genesis")?;
+    genesis.validate().map_err(PersistenceError::database)?;
+    Ok(match genesis.purpose {
+        purpose @ (RealmPurpose::Collaboration | RealmPurpose::DirectConversation) => Some(purpose),
+        _ => None,
+    })
+}

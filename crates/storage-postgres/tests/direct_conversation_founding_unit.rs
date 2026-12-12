@@ -230,7 +230,7 @@ fn normal_round(
     };
     let source_signature = |account: &AccountId| {
         fixture_signature(
-            &account.station_id.as_str().replace("ak:did_core:", "did:"),
+            historical_control_source::did_for_core(&account.station_id).as_str(),
             at,
         )
     };
@@ -449,12 +449,24 @@ async fn accept_contact(
 }
 
 async fn pair(pool: &PgPool) -> Pair {
+    pair_with_station(
+        pool,
+        "did:web:direct-conversation-contract.example"
+            .parse()
+            .unwrap(),
+    )
+    .await
+}
+
+async fn pair_with_station(pool: &PgPool, station_did: arkret_wire::Did) -> Pair {
+    let expected_station = arkret_wire::project_did_to_core_id(&station_did).unwrap();
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO device_inventory_station(singleton,station_id) \
-         VALUES(TRUE,'ak:did_core:web:direct-conversation-contract.example') \
+         VALUES(TRUE,$1) \
          ON CONFLICT(singleton) DO NOTHING",
     )
+    .bind::<Text, _>(expected_station.as_str())
     .execute(&mut *conn)
     .await
     .unwrap();
@@ -465,9 +477,8 @@ async fn pair(pool: &PgPool) -> Pair {
             .unwrap();
     drop(conn);
     let station = DidCoreId::new(station.station_id).unwrap();
-    let pcr = pcr_genesis::PcrGenesisFixture::new(device_authorization_history::did_web_station(
-        &station,
-    ));
+    assert_eq!(station, expected_station);
+    let pcr = pcr_genesis::PcrGenesisFixture::new(station_did.clone());
     let selector = Box::pin(pcr.admit_founding_device(&PgPersistenceStore::new(pool.clone())))
         .await
         .expect("accepted founder PCR genesis");
@@ -478,7 +489,7 @@ async fn pair(pool: &PgPool) -> Pair {
         pcr.history.founding_device_signing_seed,
     );
     let peer_pcr = pcr_genesis::PcrGenesisFixture::new_with(
-        device_authorization_history::did_web_station(&station),
+        station_did,
         device_authorization_history::DeviceHistoryFixtureOptions {
             local_id: format!("dc-peer-{}", uuid::Uuid::now_v7().simple()),
             founding_device_id: arkret_wire::DeviceId::new(
@@ -4068,7 +4079,12 @@ async fn binding_current_row(pool: &PgPool, realm_id: &RealmId) -> arkret_wire::
 #[tokio::test]
 async fn participant_authority_and_read_only_signal_scope_follow_the_group_and_binding_at_the_cut()
 {
-    boxed_participant_authority_scenario().await;
+    boxed_participant_authority_scenario(false).await;
+}
+
+#[tokio::test]
+async fn bound_direct_conversation_accepts_call_on_its_generation_zero_stream() {
+    boxed_participant_authority_scenario(true).await;
 }
 
 // Keep signed-source Future construction out of the scenario poll frame.
@@ -4076,14 +4092,25 @@ fn boxed_source<F: std::future::Future>(source: impl FnOnce() -> F) -> std::pin:
     Box::pin(source())
 }
 
-fn boxed_participant_authority_scenario()
--> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(participant_authority_scenario())
+fn boxed_participant_authority_scenario(
+    prove_direct_call: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(participant_authority_scenario(prove_direct_call))
 }
 
-async fn participant_authority_scenario() {
+async fn participant_authority_scenario(prove_direct_call: bool) {
     let (_database, pool) = contract_pool().await;
-    let pair = pair(&pool).await;
+    let portable_station = prove_direct_call.then(|| {
+        historical_control_source::HistoricalControlStation::new(
+            "direct-call-generation-zero",
+            device_authorization_history::STATION_AUTHORITY_SEED,
+        )
+    });
+    let pair = if let Some(station) = &portable_station {
+        Box::pin(pair_with_station(&pool, station.did.clone())).await
+    } else {
+        pair(&pool).await
+    };
     let store = pair.store();
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
@@ -4217,60 +4244,67 @@ async fn participant_authority_scenario() {
         .await;
         assert_eq!(group_state(&pool, &realm_id).await, (false, None));
 
-        // Provisional: the founder alone sends under the bootstrap source.
-        let provisional = boxed_source(|| {
-            sourced_cited(
-                &pair,
-                &genesis.authority_commit,
-                EventKind::MessageCreate,
-                founder.clone(),
-                ciphertext(&facts.main_strand_id, 0, &genesis_ref),
-                Cites::Bootstrap(&create_ref),
-            )
-        })
-        .await;
-        uow.commit_event(provisional.clone()).await.unwrap();
-        let head = provisional.authority_commit.clone();
-        for denied in [
-            boxed_source(|| {
+        let head = if prove_direct_call {
+            // Establish the actual pair/MLS/Welcome/Binding without mixing in
+            // the independent encrypted Message root-package fixture.
+            genesis.authority_commit.clone()
+        } else {
+            // Provisional: the founder alone sends under the bootstrap source.
+            let provisional = boxed_source(|| {
                 sourced_cited(
                     &pair,
-                    &head,
+                    &genesis.authority_commit,
                     EventKind::MessageCreate,
                     founder.clone(),
-                    ciphertext(&facts.main_strand_id, 0, &genesis_ref),
-                    Cites::Nothing,
-                )
-            })
-            .await,
-            boxed_source(|| {
-                sourced_cited(
-                    &pair,
-                    &head,
-                    EventKind::MessageCreate,
-                    founder.clone(),
-                    ciphertext(&facts.main_strand_id, 0, &genesis_ref),
-                    Cites::Bootstrap(&genesis_ref),
-                )
-            })
-            .await,
-            boxed_source(|| {
-                sourced_cited(
-                    &pair,
-                    &head,
-                    EventKind::MessageCreate,
-                    peer.clone(),
                     ciphertext(&facts.main_strand_id, 0, &genesis_ref),
                     Cites::Bootstrap(&create_ref),
                 )
             })
-            .await,
-        ] {
-            assert_eq!(
-                refused(&denied).await,
-                ConflictCode::DirectConversationParticipantAuthorityDenied
-            );
-        }
+            .await;
+            uow.commit_event(provisional.clone()).await.unwrap();
+            let head = provisional.authority_commit.clone();
+            for denied in [
+                boxed_source(|| {
+                    sourced_cited(
+                        &pair,
+                        &head,
+                        EventKind::MessageCreate,
+                        founder.clone(),
+                        ciphertext(&facts.main_strand_id, 0, &genesis_ref),
+                        Cites::Nothing,
+                    )
+                })
+                .await,
+                boxed_source(|| {
+                    sourced_cited(
+                        &pair,
+                        &head,
+                        EventKind::MessageCreate,
+                        founder.clone(),
+                        ciphertext(&facts.main_strand_id, 0, &genesis_ref),
+                        Cites::Bootstrap(&genesis_ref),
+                    )
+                })
+                .await,
+                boxed_source(|| {
+                    sourced_cited(
+                        &pair,
+                        &head,
+                        EventKind::MessageCreate,
+                        peer.clone(),
+                        ciphertext(&facts.main_strand_id, 0, &genesis_ref),
+                        Cites::Bootstrap(&create_ref),
+                    )
+                })
+                .await,
+            ] {
+                assert_eq!(
+                    refused(&denied).await,
+                    ConflictCode::DirectConversationParticipantAuthorityDenied
+                );
+            }
+            head
+        };
 
         // The founder's Add makes the roster exactly the pair: the first such
         // Commit is the binding's initial group state.
@@ -4291,12 +4325,18 @@ async fn participant_authority_scenario() {
             &facts.pair_key,
             &facts.main_strand_id,
             peer_identity.key_package_record().unwrap(),
+            portable_station.as_ref().map(|station| &station.history),
         )
         .await;
         let add_binding = binding(Some(genesis_ref.clone()), 0, 1);
         let real_add = encryption_group
             .add_member_with_governance_binding(&peer_package, &add_binding)
             .unwrap();
+        let direct_publication = prove_direct_call.then(|| {
+            encryption_group
+                .pending_public_group_state_bytes(&real_add.commit, &add_binding)
+                .unwrap()
+        });
         tracker
             .process_public_handshake(
                 &arkret_canonical::base64url_decode(&real_add.commit.commit).unwrap(),
@@ -4336,7 +4376,11 @@ async fn participant_authority_scenario() {
         );
         let material = add.authority_commit.mls_state.as_mut().unwrap();
         material.public_state = tracker.export_state().unwrap();
-        material.public_blobs = vec![public_blob(&tracker.ratchet_tree_bytes().unwrap())];
+        material.public_blobs = if let Some((info, tree)) = direct_publication {
+            vec![public_blob(&info), public_blob(&tree)]
+        } else {
+            vec![public_blob(&tracker.ratchet_tree_bytes().unwrap())]
+        };
         uow.commit_event(add.clone()).await.unwrap();
         boxed_source(|| {
             assert_direct_governance_fixed(&pair, &add.authority_commit, &create_ref, false)
@@ -4397,6 +4441,33 @@ async fn participant_authority_scenario() {
             ),
         })
     };
+    if prove_direct_call {
+        record_peer_welcome(&pool, &pair.station, &add, &peer, "claimed", 0).await;
+        consume_peer_welcome(&pool, &pair.station, &add, &peer).await;
+        let confirmation = boxed_source(|| {
+            sourced_cited(
+                &pair,
+                &add.authority_commit,
+                EventKind::DirectConversationBound,
+                peer.clone(),
+                binding_payload(&add_ref, 1),
+                Cites::Bootstrap(&create_ref),
+            )
+        })
+        .await;
+        let head = confirmation.authority_commit.clone();
+        assert!(
+            commit_participant_request(&pool, confirmation)
+                .await
+                .unwrap()
+                .event_inserted
+        );
+        boxed_source(|| {
+            exercise_bound_direct_call(&pair, &head, &create_ref, &head.event.event_id)
+        })
+        .await;
+        return;
+    }
     let (stale_provisional, later_provisional) = boxed_source(|| async {
         record_peer_welcome(&pool, &pair.station, &add, &peer, "claimed", 0).await;
         // Until the peer's Welcome is durable the Realm stays provisional: no
@@ -5150,6 +5221,298 @@ async fn participant_authority_scenario() {
         );
     })
     .await;
+}
+
+/// Exercise the actual participant policy and accepting writer on a fully
+/// established pair. Neither the owner aggregate nor a local cache can admit
+/// the Call or change the immutable Direct governing Station.
+async fn exercise_bound_direct_call(
+    pair: &Pair,
+    head: &AuthorityCommitTransaction,
+    realm_genesis: &arkret_wire::EventId,
+    binding: &arkret_wire::EventId,
+) {
+    use arkret_models_collaboration::events_payloads::call::CallLifecycleState;
+    use arkret_wire::{CallId, CommitStreamRef, ScopeRef};
+    use serde_json::json;
+
+    let realm = &head.event.realm_id;
+    let store = pair.store();
+    let founder = pair.founder_actor();
+    let peer = pair.peer_actor();
+    let scope = ScopeRef::Realm {
+        realm_id: realm.clone(),
+    };
+    let stream = CommitStreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+
+    let create = boxed_source(|| {
+        sourced_cited(
+            pair,
+            head,
+            EventKind::CallCreate,
+            founder,
+            json!({"initial_state": "ringing"}),
+            Cites::Participant(binding),
+        )
+    })
+    .await;
+    let original = create.authority_commit.clone();
+    assert!(
+        commit_participant_request(&pair.pool, create)
+            .await
+            .unwrap()
+            .event_inserted
+    );
+    let create = original;
+    let call_id = CallId::from_event_id(&create.event.event_id);
+    assert!(
+        store
+            .has_accepted_call_creation(realm, &call_id)
+            .await
+            .unwrap()
+    );
+    let call = store
+        .call_current_cut(realm, &call_id, &peer)
+        .await
+        .unwrap()
+        .expect("the accepted peer can read the Call's exact cut");
+    assert_eq!(call.scope_ref, scope);
+    assert_eq!(call.head.stream_ref, stream);
+    assert_eq!(call.generation, 0);
+    assert_eq!(call.lifecycle, CallLifecycleState::Ringing);
+
+    let state = boxed_source(|| {
+        sourced_cited(
+            pair,
+            &create,
+            EventKind::CallState,
+            peer.clone(),
+            json!({"call_id": call_id, "state_transition": {"from": "ringing", "to": "connecting"}}),
+            Cites::Participant(binding),
+        )
+    })
+    .await;
+    let terminal_source = state.authority_commit.clone();
+    assert!(
+        commit_participant_request(&pair.pool, state)
+            .await
+            .unwrap()
+            .event_inserted
+    );
+    assert_eq!(
+        terminal_source.commit.previous_commit_ref.as_ref(),
+        Some(&create.commit.commit_id)
+    );
+    for source in [&create, &terminal_source] {
+        let accepted = store
+            .committed_event(&source.event.event_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(accepted.event, source.event);
+        assert_eq!(accepted.event.scope_ref, scope);
+        assert_eq!(accepted.commit, source.commit);
+        assert_eq!(accepted.commit.stream_ref, stream);
+        assert_eq!(accepted.commit.governance_generation, 0);
+    }
+    let cut = store
+        .call_current_cut(realm, &call_id, &peer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.lifecycle, CallLifecycleState::Connecting);
+    assert_eq!(cut.head.commit_id, terminal_source.commit.commit_id);
+    assert_eq!(cut.generation, 0);
+
+    // Ordinary scope eligibility still does not grant governance transfer.
+    let before = governance_footprint(&pair.pool).await;
+    let change = boxed_source(|| {
+        sourced_cited(
+            pair,
+            &terminal_source,
+            EventKind::RealmGovernanceStationChange,
+            pair.founder_actor(),
+            json!({
+                "expected_governance_generation": "0",
+                "expected_realm_stream_commit_id": terminal_source.commit.commit_id,
+                "new_governance_station_id": "ak:did_core:web:direct-successor.example"
+            }),
+            Cites::Root(realm_genesis),
+        )
+    })
+    .await;
+    let error = commit_participant_request(&pair.pool, change)
+        .await
+        .unwrap_err();
+    direct_transfer_refused(&error);
+    assert_eq!(governance_footprint(&pair.pool).await, before);
+    let authority = store.current_authority(realm).await.unwrap().unwrap();
+    assert_eq!(authority.service_id, pair.station);
+    assert_eq!(authority.generation, 0);
+    assert!(authority.last_handoff_ref.is_none());
+    boxed_source(|| exercise_bound_direct_deadline(pair, &terminal_source, binding)).await;
+}
+
+/// A missed Call is authored by the actual fixed-governor Service, never by
+/// a presumed Direct participant. Use the ordinary persisted clock; no test
+/// clock override or prebuilt service event supplies its terminal transition.
+async fn exercise_bound_direct_deadline(
+    pair: &Pair,
+    head: &AuthorityCommitTransaction,
+    binding: &arkret_wire::EventId,
+) {
+    use arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact;
+    use arkret_models_collaboration::events_payloads::call::CallLifecycleState;
+    use arkret_wire::{CallId, ScopeRef};
+    use serde_json::json;
+
+    let realm = &head.event.realm_id;
+    let peer = pair.peer_actor();
+    let store = pair.store();
+    let ringing = boxed_source(|| {
+        sourced_cited(
+            pair,
+            head,
+            EventKind::CallCreate,
+            peer.clone(),
+            json!({"initial_state": "ringing"}),
+            Cites::Participant(binding),
+        )
+    })
+    .await;
+    let call_id = CallId::from_event_id(&ringing.authority_commit.event.event_id);
+    let anchor = ringing.authority_commit.commit.clone();
+    assert!(
+        commit_participant_request(&pair.pool, ringing)
+            .await
+            .unwrap()
+            .event_inserted
+    );
+
+    let due = anchor.committed_at + chrono::TimeDelta::seconds(60);
+    let just_before = due - chrono::TimeDelta::milliseconds(1);
+    assert!(
+        store
+            .due_call_deadlines(&pair.station, just_before)
+            .await
+            .unwrap()
+            .iter()
+            .all(|basis| basis.call_id != call_id)
+    );
+    let basis = store
+        .due_call_deadlines(&pair.station, due)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|basis| basis.call_id == call_id)
+        .expect("the exact accepted Direct Call has its original 60-second deadline");
+    assert_eq!(basis.source_commit, anchor.commit_id);
+    assert_eq!(basis.from, CallLifecycleState::Ringing);
+    assert_eq!(basis.expires_at, due);
+    assert_eq!(basis.generation, 0);
+    assert!(basis.roster_commit.is_none());
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("coland_http::state::authority_call_deadline=debug")
+        .with_test_writer()
+        .try_init();
+    let station_seed = device_authorization_history::STATION_AUTHORITY_SEED;
+    let mut config = coland_test_support::app_config();
+    config.notary_signing_key_seed = Some(station_seed);
+    let mut identity = coland_test_support::fixture_service_identity(&config);
+    let arkret_identity::service_identity::DidCoreIdentityState::Ready { identity: ready } =
+        &mut identity
+    else {
+        panic!("the fixed Direct Station fixture needs a serving identity");
+    };
+    ready.did = pair.station_did.clone();
+    ready.service_id = pair.station.clone();
+    let state = coland_test_support::app_state_with_identity(
+        config,
+        std::sync::Arc::new(PgPersistenceStore::new(pair.pool.clone())),
+        identity,
+        station_seed,
+    );
+    let worker = coland_http::state::spawn_call_deadline_worker(state);
+    let remaining = (due - chrono::Utc::now()).to_std().unwrap_or_default();
+    let terminal = tokio::time::timeout(remaining + std::time::Duration::from_secs(12), async {
+        loop {
+            let cut = store
+                .call_current_cut(realm, &call_id, &peer)
+                .await
+                .unwrap()
+                .unwrap();
+            if cut.lifecycle == CallLifecycleState::Missed {
+                return cut;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let _ = worker.await;
+    let terminal =
+        terminal.expect("the genuine Direct governance Station did not accept its due Call");
+    assert_eq!(terminal.generation, 0);
+    assert_eq!(terminal.head.stream_ref, anchor.stream_ref);
+    let accepted = store
+        .committed_event_by_commit_id(&terminal.head.commit_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.event.kind, EventKind::CallState);
+    assert_eq!(
+        accepted.event.actor_id,
+        ActorId::service(pair.station.clone())
+    );
+    assert_eq!(
+        accepted.event.scope_ref,
+        ScopeRef::Realm {
+            realm_id: realm.clone()
+        }
+    );
+    assert_eq!(accepted.event.payload["call_id"], json!(call_id));
+    let transition = &accepted.event.payload["state_transition"];
+    assert_eq!(transition["from"], "ringing");
+    assert_eq!(transition["to"], "missed");
+    assert_eq!(
+        transition["timeout_basis"]["expected_commit_id"],
+        json!(anchor.commit_id)
+    );
+    assert_eq!(transition["timeout_basis"]["governance_generation"], "0");
+    assert!(
+        transition["timeout_basis"]
+            .get("expected_roster_commit_id")
+            .is_none()
+    );
+    assert_eq!(accepted.commit.governance_generation, 0);
+    assert_eq!(accepted.commit.stream_ref, anchor.stream_ref);
+    assert_eq!(accepted.commit.previous_commit_ref, Some(anchor.commit_id));
+    assert!(accepted.event.created_at >= due);
+    assert!(accepted.commit.committed_at >= accepted.event.created_at);
+
+    let signer = store
+        .producer_signer_fact(&accepted.event, &accepted.commit)
+        .await
+        .unwrap()
+        .expect("the terminal commit has original Service provenance");
+    assert_eq!(
+        accepted.commit.producer_signer_fact_digest,
+        Some(signer.digest().unwrap())
+    );
+    let HistoricalProducerSignerFact::CallService(fact) = signer else {
+        panic!("the Direct deadline must retain the native Call Service proof");
+    };
+    assert_eq!(fact.actor, accepted.event.actor_id);
+    assert_eq!(
+        fact.verification_method,
+        accepted.event.producer_proof.unwrap().verification_method
+    );
+    assert_eq!(fact.accepted_at, accepted.commit.committed_at);
+    assert_eq!(fact.key.governance_generation, 0);
+    assert!(fact.key.media_assignment_ref.is_none());
 }
 
 #[tokio::test]
@@ -5936,6 +6299,7 @@ async fn claim_human_peer_package(
     pair_key: &Hash,
     strand_id: &arkret_wire::StrandId,
     mut package: arkret_models_crypto::MlsKeyPackageRecord,
+    issuer_history: Option<&arkret_models_identity::AuthenticatedServiceResolution>,
 ) -> arkret_models_crypto::MlsKeyPackageRecord {
     use arkret_models_crypto::{
         KeyPackageClaimRecord, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
@@ -5949,7 +6313,7 @@ async fn claim_human_peer_package(
     let device = arkret_wire::DeviceId::new(guard.device_id.clone()).unwrap();
     let at =
         chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap();
-    let expires = at + chrono::Duration::minutes(30);
+    let expires = at + chrono::Duration::minutes(if issuer_history.is_some() { 4 } else { 30 });
     assert_eq!(package.actor_id, pair.peer_actor());
     #[derive(diesel::QueryableByName)]
     struct Owner {
@@ -6123,11 +6487,27 @@ async fn claim_human_peer_package(
         state: "claimed".into(),
         updated_at: at.timestamp(),
     };
+    let admission = issuer_history.map(|history| {
+        arkret::verify_keypackage_claim_outcome(&outcome, history).unwrap();
+        std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
+            request,
+            post_join: None,
+            requester: None,
+            mimi_room_uri: None,
+            sign_claim: std::sync::Arc::new(|bytes| {
+                let key = ed25519_dalek::SigningKey::from_bytes(
+                    &device_authorization_history::STATION_AUTHORITY_SEED,
+                );
+                ed25519_dalek::Signer::sign(&key, bytes).to_bytes()
+            }),
+            claim_issuer_resolution: Some(history.clone()),
+        })
+    });
     let group = scope.canonical_mls_group_id().unwrap();
     let result = store
         .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
             welcome_queue_capacity: 10_000,
-            admission: None,
+            admission,
             applet_device_scope_guard: None,
             keypackage_id: &package.keypackage_id,
             mls_group_id: group.as_str(),

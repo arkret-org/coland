@@ -16,6 +16,21 @@ const DEADLINES: &str = "
            END AS expires_at
     FROM call_state_current_states s
     JOIN realm_authorities a ON a.realm_id=s.realm_id
+    JOIN realm_bootstrap_current_states g ON g.realm_id=s.realm_id
+        AND g.state_family='realm_genesis'
+        AND (g.value->>'purpose'='collaboration'
+            OR (g.value->>'purpose'='direct_conversation' AND a.generation=0))
+    JOIN realm_commits gc ON gc.realm_id=s.realm_id AND gc.commit_id=g.current_commit_id
+        AND gc.stream_position=g.current_stream_position AND gc.stream_ref=s.source_stream_ref
+    JOIN canonical_events ce ON ce.id=CASE
+        WHEN s.create_event_id ~ '^ak:event:[A-Za-z0-9_-]{44}$'
+        THEN decode(translate(split_part(s.create_event_id, ':', 3), '-_', '+/'), 'base64') END
+        AND ce.realm_id=s.realm_id AND ce.kind='ak.call.create' AND ce.state='committed'
+        AND ce.scope_ref=s.source_stream_ref AND ce.envelope->>'event_id'=s.create_event_id
+        AND s.call_id='ak:call:' || split_part(s.create_event_id, ':', 3)
+    JOIN realm_commits cc ON cc.event_pk=ce.pk AND cc.realm_id=s.realm_id
+        AND cc.stream_ref=s.source_stream_ref AND cc.stream_position<=s.current_stream_position
+        AND (g.value->>'purpose'<>'direct_conversation' OR cc.governance_generation=0)
     JOIN realm_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id
         AND c.stream_ref=s.source_stream_ref AND c.stream_position=s.current_stream_position
     JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
@@ -25,7 +40,9 @@ const DEADLINES: &str = "
     LEFT JOIN realm_commits rc ON rc.commit_id=r.current_commit_id AND rc.realm_id=r.realm_id
         AND rc.stream_ref=r.source_stream_ref AND rc.stream_position=r.current_stream_position
     LEFT JOIN canonical_events re ON re.pk=rc.event_pk AND re.state='committed'
-    WHERE a.service_id=$1 AND (
+    WHERE a.service_id=$1
+      AND s.source_stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id)
+      AND (
         s.value->>'to' IN ('ringing','connecting')
         OR (s.value->>'to'='active' AND r.value->'entries'='[]'::jsonb
             AND re.kind='ak.call.state' AND re.envelope#>>'{payload,call_id}'=s.call_id

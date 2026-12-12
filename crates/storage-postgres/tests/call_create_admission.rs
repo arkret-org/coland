@@ -21,7 +21,7 @@ struct ValueRow {
 
 async fn footprint(pool: &PgPool) -> Value {
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'issuer_keys',(SELECT count(*) FROM call_participant_issuer_sources),'calls',(SELECT count(*) FROM call_state_current_states),'stop_intents',(SELECT count(*) FROM call_media_stop_intents),'axes',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY realm_id,call_id,selector),'[]') FROM call_component_current_states t)) AS value")
+    diesel::sql_query("SELECT jsonb_build_object('events',(SELECT count(*) FROM canonical_events),'commits',(SELECT count(*) FROM realm_commits),'token_nonces',(SELECT count(*) FROM call_voluntary_join_nonces),'issuer_keys',(SELECT count(*) FROM call_participant_issuer_sources),'calls',(SELECT count(*) FROM call_state_current_states),'stop_intents',(SELECT count(*) FROM call_media_stop_intents),'axes',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY realm_id,call_id,selector),'[]') FROM call_component_current_states t)) AS value")
         .get_result::<ValueRow>(&mut *conn).await.unwrap().value
 }
 
@@ -90,6 +90,89 @@ async fn two_initial_states_derive_call_ids_and_exact_replay_preserves_current()
                 && value == &json!({"from":null,"to":state}))));
         head = request;
     }
+}
+
+#[tokio::test]
+async fn accepted_call_scope_is_not_inherited_by_another_realm_or_the_home_pcr() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let first = Box::pin(ordinary_realm::open_human_discussion(
+        &pool,
+        "call-scope-original",
+    ))
+    .await;
+    let other = Box::pin(ordinary_realm::open_human_discussion(
+        &pool,
+        "call-scope-other",
+    ))
+    .await;
+    let actor = &first.head.authority_commit.event.actor_id;
+    assert_eq!(actor, &other.head.authority_commit.event.actor_id);
+    let home = Box::new(human_profile::fixture(
+        &ordinary_realm::station(),
+        "ordinary-founder",
+    ));
+    assert_eq!(actor.as_account_id(), Some(&home.history.account));
+    let home_realm = &home.unit.transactions[0].event.realm_id;
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+
+    let create = Box::pin(ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::next_request_for_actor(
+            &first.head.authority_commit,
+            EventKind::CallCreate,
+            actor.clone(),
+            json!({"initial_state":"ringing"}),
+            first.committed_at() + chrono::TimeDelta::seconds(1),
+        ),
+    ))
+    .await;
+    let event_id = create.authority_commit.event.event_id.clone();
+    Box::pin(uow.commit_event(create)).await.unwrap();
+    let call = arkret_wire::CallId::from_event_id(&event_id);
+    assert!(
+        store
+            .has_accepted_call_creation(&first.realm_id(), &call)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .accepted_ordinary_realm(&other.realm_id())
+            .await
+            .unwrap()
+    );
+    assert!(store.current_authority(home_realm).await.unwrap().is_some());
+    assert!(!store.accepted_ordinary_realm(home_realm).await.unwrap());
+    for realm in [&other.realm_id(), home_realm] {
+        assert!(
+            !store
+                .has_accepted_call_creation(realm, &call)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .call_current_cut(realm, &call, actor)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let wrong = Box::pin(ordinary_realm::source_request(
+        &pool,
+        ordinary_realm::next_request_for_actor(
+            &other.head.authority_commit,
+            EventKind::CallState,
+            actor.clone(),
+            json!({"call_id":call,"state_transition":{"from":"ringing","to":"connecting"}}),
+            other.committed_at() + chrono::TimeDelta::seconds(1),
+        ),
+    ))
+    .await;
+    Box::pin(refused(&uow, &pool, wrong)).await;
 }
 
 #[tokio::test]
@@ -260,24 +343,23 @@ async fn retired_schedule_other_invalid_creates_and_wrong_scope_have_no_writes()
         );
         assert_eq!(footprint(&pool).await, before);
     }
-    let mut event = ordinary_realm::event(
-        EventKind::CallCreate,
+    let before = footprint(&pool).await;
+    let error = arkret_wire::test_support::raw_event_for_actor_at(
+        EventKind::CallCreate.as_str(),
         arkret_wire::ScopeRef::Sidecar {
             realm_id: discussion.realm_id(),
             sidecar_id: arkret_wire::SidecarId::from_event_id(&head.event.event_id),
         },
-        head.event.actor_id.signing_principal_id(),
-        &ordinary_realm::station(),
+        head.event.actor_id.clone(),
         json!({"initial_state":"ringing"}),
         head.commit.committed_at,
-    );
-    ordinary_realm::reseal(&mut event);
-    refused(
-        &uow,
-        &pool,
-        ordinary_realm::request_for_event(head, event, head.commit.committed_at),
     )
-    .await;
+    .expect_err("the SDK's closed Call envelope rejects Sidecar before submission");
+    assert_eq!(
+        error.error_code(),
+        Some(arkret_wire::ErrorCode::SchemaViolation)
+    );
+    assert_eq!(footprint(&pool).await, before);
 }
 
 #[tokio::test]
@@ -440,6 +522,23 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
                 },
             }),
     };
+    let mut before_create = request.clone();
+    before_create.call_id =
+        arkret_wire::CallId::from_event_id(&media.authority_commit.event.event_id);
+    arkret_signatures::call_invitation::sign_call_voluntary_join(&mut before_create, &key).unwrap();
+    let before = footprint(&pool).await;
+    assert!(
+        !store
+            .check_call_media_release(&before_create, &issuer)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        footprint(&pool).await,
+        before,
+        "no token nonce is consumed without accepted CallCreate"
+    );
+
     arkret_signatures::call_invitation::sign_call_voluntary_join(&mut request, &key).unwrap();
     assert!(
         store

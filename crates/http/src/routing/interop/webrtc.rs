@@ -827,10 +827,9 @@ async fn handle_rtc_token_with_original(
     // Authz (`media-service-binding.md` §6 commit ordering) — the token issuer does NOT
     // depend on any ephemeral signaling session. Per `media-service-binding.md`
     // the client redeems the media token BEFORE it joins the durable
-    // `ak.component.call.roster.v1` OR-Set (the initiator may exchange a token
-    // when no call cell exists yet), so a roster-membership
-    // / session-not-found gate would be wrong. Authorization is the conjunction
-    // of: (1) realm membership, (2) the `ak.call.join` capability, (3) not under
+    // `ak.component.call.roster.v1` OR-Set. A token still requires accepted CallCreate;
+    // neither a roster nor a transient session can replace that valid source. Authorization is the
+    // conjunction of: (1) realm membership, (2) the `ak.call.join` capability, (3) not under
     // an actor-wide ban in the durable call moderation OR-Set.
     //
     // Membership and permission resources come from the accepted exact Call

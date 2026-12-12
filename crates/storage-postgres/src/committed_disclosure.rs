@@ -113,6 +113,15 @@ pub(crate) async fn full_event_for_member_in_connection(
     caller: &arkret_wire::ActorId,
     at: chrono::DateTime<chrono::Utc>,
 ) -> PersistenceResult<bool> {
+    if !crate::call_state_current_states::scope::disclose_original(
+        conn,
+        row,
+        &mut Default::default(),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
     full_event_for_member(conn, row, caller, at, MemberReadSite::Local).await
 }
 
@@ -497,10 +506,18 @@ pub(crate) async fn disclose_in_connection(
         .map(|row| row.commit.commit_id.as_str().to_owned())
         .collect::<Vec<_>>();
     let withheld = withheld_commit_ids_in_connection(conn, &commit_ids).await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            if withheld.contains(row.commit.commit_id.as_str()) {
+    let mut disclosed = Vec::with_capacity(rows.len());
+    let mut call_facts = Default::default();
+    for row in rows {
+        disclosed.push(
+            if withheld.contains(row.commit.commit_id.as_str())
+                || !crate::call_state_current_states::scope::disclose_original(
+                    conn,
+                    &row,
+                    &mut call_facts,
+                )
+                .await?
+            {
                 CommittedEventView::Withheld(CommittedEventWithheldView {
                     commit: row.commit,
                     event_disclosure: EventDisclosure {
@@ -509,9 +526,10 @@ pub(crate) async fn disclose_in_connection(
                 })
             } else {
                 CommittedEventView::Full(row)
-            }
-        })
-        .collect())
+            },
+        );
+    }
+    Ok(disclosed)
 }
 
 /// Reuse the canonical byte withdrawal decision for content current carriers
@@ -548,7 +566,13 @@ pub(crate) async fn disclose_to_member_in_connection(
             continue;
         };
         let full = crate::boxed_future(|| {
-            full_event_for_member_in_connection(conn, &row, caller, chrono::Utc::now())
+            full_event_for_member(
+                conn,
+                &row,
+                caller,
+                chrono::Utc::now(),
+                MemberReadSite::Local,
+            )
         })
         .await?;
         disclosed.push(if full {

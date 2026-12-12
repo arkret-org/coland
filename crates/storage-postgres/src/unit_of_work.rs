@@ -2576,14 +2576,22 @@ async fn commit_prepared_event_authority(
     })
     .await?;
 
-    // contact-and-direct-conversation.md section 8.4: the profile table of a
-    // Direct Conversation Realm precedes every action authority and writer.
-    crate::boxed_future(|| {
-        crate::direct_conversation_admission::admit_direct_conversation_event_in_connection(
-            conn, event,
-        )
-    })
-    .await?;
+    // A native deadline is the guarded current Station, not a Direct
+    // participant. The original signer was proved before this writer and
+    // the Call writer now rechecks the exact due cut and current generation.
+    if !(event.kind == arkret_wire::EventKind::CallState
+        && matches!(
+            request.self_producer_guard.as_ref(),
+            Some(coland_storage::SelfProducerCommitGuard::CallDeadline(_))
+        ))
+    {
+        crate::boxed_future(|| {
+            crate::direct_conversation_admission::admit_direct_conversation_event_in_connection(
+                conn, event,
+            )
+        })
+        .await?;
+    }
     crate::boxed_future(|| {
         crate::organization_moderation_gate::require_organization_join_gate_in_connection(
             conn,

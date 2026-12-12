@@ -4006,6 +4006,24 @@ impl RealmAuthorizationCut {
     ) -> PersistenceResult<()> {
         self.require_open_lifecycle(event)?;
         self.require_governed_member(&event.kind)?;
+        if self.profile_authorized() {
+            // The current Direct profile already verified its accepted
+            // binding, exact pair producer and the typed axis. Reuse that
+            // named authority, never the aggregate Realm-owner fallback.
+            return if !actions.is_empty()
+                && actions.iter().all(|action| {
+                    matches!(
+                        *action,
+                        CapabilityActionId::CALL_JOIN | CapabilityActionId::CALL_SCREEN_SHARE
+                    )
+                }) {
+                Ok(())
+            } else {
+                Err(capability_denied(
+                    "Direct participant does not have this Call axis",
+                ))
+            };
+        }
         let (target, mut facts) = self.event_operation(event);
         self.complete_event_facts_in_connection(conn, event, &mut facts)
             .await?;

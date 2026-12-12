@@ -87,6 +87,18 @@ pub(super) async fn ordinary_winner(
     let proof = &claim.claim_attestation;
     let source: arkret_wire::StreamCommit = serde_json::from_value(row.payload["commit"].clone())
         .map_err(PersistenceError::database)?;
+    if let arkret_wire::StreamRef::Sidecar { sidecar_id } = &source.stream_ref {
+        // A private Add has no Realm membership terminal or late-consume
+        // exception. Keep the normal live claim deadline on this stream.
+        if proof.intended_scope.sidecar_id() != Some(sidecar_id)
+            || proof.intended_scope != receipt.effective_scope
+            || proof.mls_group_id != receipt.mls_group_id
+            || proof.keypackage_ref != receipt.keypackage_ref
+        {
+            return Err(conflict("consume differs from the winning Sidecar Add"));
+        }
+        return Ok(false);
+    }
     let Some(generation) = &proof.target_membership_commit_id else {
         require_live_recipient(conn, &source, &proof.actor_id).await?;
         return Ok(false);

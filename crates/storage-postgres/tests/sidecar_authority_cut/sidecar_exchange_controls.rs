@@ -9,10 +9,11 @@ use arkret_wire::{
 use coland_storage::{AuthorityCommitStore, MlsGroupCurrentStore};
 use coland_storage_postgres::{PgAuthorityCommitStore, PgPool};
 
-use super::{device_authorization_history, fixture_commit_step, ordinary_realm, pcr_genesis};
+use super::{device_authorization_history, ordinary_realm, pcr_genesis};
 
 pub(super) async fn assert_current(
     pool: &PgPool,
+    historical_station: &super::historical_control_source::HistoricalControlStation,
     principal: &pcr_genesis::PcrGenesisFixture,
     sidecar: &SidecarId,
     head: &coland_storage::AuthorityCommitTransaction,
@@ -21,7 +22,42 @@ pub(super) async fn assert_current(
     agent: &arkret_wire::DidCoreId,
 ) {
     let controller = &principal.history.account;
-    let realm = &head.event.require_realm_id().expect("Realm fixture");
+    let native_status = super::management_current_for_accounts(
+        pool,
+        historical_station,
+        std::slice::from_ref(controller),
+    )
+    .await;
+    use arkret_event_draft::EventPayloadExt as _;
+    let auth = principal
+        .history
+        .events
+        .iter()
+        .find(|e| e.kind == EventKind::DeviceAuthorize)
+        .unwrap();
+    let reader = coland_storage::OwnerSidecarHistoryReader {
+        holder: coland_storage::SidecarHistoryHolder::Controller(
+            coland_storage::HumanPcrHistoryReader {
+                account_id: controller.clone(),
+                device_id: principal.history.founding_device_id.clone(),
+                credential_device_binding: Some(
+                    arkret_models_identity::session_credential::SessionGrantDeviceBinding {
+                        device_id: principal.history.founding_device_id.clone(),
+                        authorization_event_id: auth.event_id.clone(),
+                        model_generation_ref: auth
+                            .as_device_authorize()
+                            .unwrap()
+                            .authorized_generation_ref,
+                    },
+                ),
+                credential_expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+                account_status_observation: native_status.observations.into_iter().next(),
+            }
+            .into(),
+        ),
+        station_history: historical_station.history.clone(),
+    };
+
     let scope = ScopeRef::Sidecar {
         sidecar_id: sidecar.clone(),
     };
@@ -29,9 +65,8 @@ pub(super) async fn assert_current(
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     // Observe the H-side transaction projections, including unchanged rows on rejection.
     let before = store
-        .realm_state_snapshot_material(realm)
+        .owner_sidecar_history_material(&reader, &stream, &controller.station_id)
         .await
-        .unwrap()
         .unwrap();
     let context = before
         .current_state_entries
@@ -139,21 +174,16 @@ pub(super) async fn assert_current(
             principal.history.device_verification_method.clone(),
             principal.history.founding_device_signing_seed,
         );
-        let mut request =
-            ordinary_realm::request_for_event(previous, event, head.commit.committed_at);
-        request.authority_commit.commit.stream_ref = stream.clone();
-        request.authority_commit.commit.stream_position = previous.commit.stream_position + 1;
-        request.authority_commit.commit.previous_commit_ref =
-            Some(previous.commit.commit_id.clone());
-        super::source_candidate(pool, &mut request).await;
-        request
+        let request = ordinary_realm::request_for_event(previous, event, head.commit.committed_at);
+        ordinary_realm::source_pcr_request(pool, request).await
     };
     let request = make(
         head,
         EventKind::MessageCreate,
-        serde_json::json!({"strand_id":strand_id,"track_name":"discussion","encrypted_content":content,"encrypted_metadata":metadata}),
+        serde_json::json!({"encrypted_content":content,"encrypted_metadata":metadata}),
         Vec::new(),
-    ).await;
+    )
+    .await;
     for plaintext in [true, false] {
         let mut refused_payload =
             serde_json::to_value(&request.authority_commit.event.payload).unwrap();
@@ -174,32 +204,47 @@ pub(super) async fn assert_current(
             .unwrap();
         }
         assert!(
-            fixture_commit_step(
+            ordinary_realm::submit_private(
                 pool,
-                make(head, EventKind::MessageCreate, refused_payload, Vec::new()).await
+                &make(head, EventKind::MessageCreate, refused_payload, Vec::new()).await
             )
             .await
             .is_err()
         );
         let after = store
-            .realm_state_snapshot_material(realm)
+            .owner_sidecar_history_material(&reader, &stream, &controller.station_id)
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(after.visible_stream_heads, before.visible_stream_heads);
         assert_eq!(after.current_state_entries, before.current_state_entries);
     }
-    fixture_commit_step(pool, request.clone()).await.unwrap();
-    let messages = store
-        .realm_state_snapshot_material(realm)
+    ordinary_realm::submit_private(pool, &request)
         .await
-        .unwrap()
         .unwrap();
-    assert!(messages.current_state_entries.iter().any(|row| matches!(row,
-        CurrentState::Value { selector: CurrentSelector::MessageRevision { message_id }, source_stream_ref, revision, .. }
-        if message_id == &arkret_wire::MessageId::from_event_id(&request.authority_commit.event.event_id)
-            && source_stream_ref == &stream && revision.commit_id == request.authority_commit.commit.commit_id
-    )));
+    // The private history snapshot does not carry Message revisions. Check
+    // the accepted projection against its exact native Commit and carrier.
+    {
+        use diesel::sql_types::{BigInt, Jsonb, Text};
+        use diesel_async::RunQueryDsl;
+        #[derive(diesel::QueryableByName)]
+        struct Message {
+            #[diesel(sql_type = Jsonb)]
+            value: serde_json::Value,
+        }
+        let mut conn = pool.get().await.unwrap();
+        let tx = &request.authority_commit;
+        let message = diesel::sql_query(
+            "SELECT m.value FROM message_revision_current_states m
+             JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.stream_position=m.current_stream_position
+             WHERE m.realm_id IS NULL AND m.message_id=$1 AND c.stream_ref=$2 AND c.commit_id=$3 AND c.stream_position=$4",
+        )
+        .bind::<Text,_>(arkret_wire::MessageId::from_event_id(&tx.event.event_id).as_str())
+        .bind::<Jsonb,_>(serde_json::json!(stream))
+        .bind::<Text,_>(tx.commit.commit_id.as_str())
+        .bind::<BigInt,_>(i64::try_from(tx.commit.stream_position).unwrap())
+        .get_result::<Message>(&mut *conn).await.unwrap();
+        assert_eq!(message.value, serde_json::json!(tx.event.payload));
+    }
     let control = arkret_models_collaboration::sidecar::SidecarExchangeControl {
         schema: arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
         exchange_id: "pg-sidecar-current-000001".to_owned(),
@@ -252,30 +297,25 @@ pub(super) async fn assert_current(
         outsider.history.device_verification_method.clone(),
         outsider.history.founding_device_signing_seed,
     );
-    let mut candidate =
+    // A valid device signer has its own PCR. Admission still requires the
+    // controller of this exact private stream.
+    let candidate =
         ordinary_realm::request_for_event(&request.authority_commit, foreign, foreign_at);
-    candidate.authority_commit.commit.stream_ref = stream.clone();
-    ordinary_realm::seal_final_commit(&mut candidate.authority_commit.commit);
-    let denied = store
-        .prepare_account_device_signer_fact(
-            &candidate.authority_commit.event,
-            candidate.authority_commit.commit.committed_at,
-        )
-        .await
-        .unwrap_err();
+    let candidate = ordinary_realm::source_pcr_request(pool, candidate).await;
     assert!(
-        denied
-            .to_string()
-            .contains("private Sidecar Human producer does not belong to the hosting PCR"),
-        "{denied}"
+        ordinary_realm::submit_private(pool, &candidate)
+            .await
+            .is_err()
     );
-    assert!(fixture_commit_step(pool, candidate).await.is_err());
-    fixture_commit_step(pool, accepted.clone()).await.unwrap();
-    fixture_commit_step(pool, accepted.clone()).await.unwrap();
-    let material = store
-        .realm_state_snapshot_material(realm)
+    ordinary_realm::submit_private(pool, &accepted)
         .await
-        .unwrap()
+        .unwrap();
+    ordinary_realm::submit_private(pool, &accepted)
+        .await
+        .unwrap();
+    let material = store
+        .owner_sidecar_history_material(&reader, &stream, &controller.station_id)
+        .await
         .unwrap();
     let row = material.current_state_entries.iter().find(|row| matches!(row, CurrentState::Value {selector:CurrentSelector::SidecarExchangeControls {sidecar_id,source_context_ref},..} if sidecar_id == sidecar && source_context_ref == &context)).unwrap();
     let CurrentState::Value {
@@ -329,11 +369,14 @@ pub(super) async fn assert_current(
             )],
         )
         .await;
-        assert!(fixture_commit_step(pool, refused).await.is_err());
+        assert!(
+            ordinary_realm::submit_private(pool, &refused)
+                .await
+                .is_err()
+        );
         let after = store
-            .realm_state_snapshot_material(realm)
+            .owner_sidecar_history_material(&reader, &stream, &controller.station_id)
             .await
-            .unwrap()
             .unwrap();
         assert!(
             after.current_state_entries.contains(row),
@@ -364,30 +407,41 @@ async fn publish_human_root(
         .await
         .unwrap()
         .unwrap();
-    let declaration = PgAuthorityCommitStore { pool: pool.clone() }
-        .committed_event(
-            &group
-                .scope()
-                .require_realm_id()
-                .expect("Realm fixture")
-                .event_id(),
-        )
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let creation = store
+        .committed_event(&group.scope().sidecar_id().unwrap().event_id())
         .await
         .unwrap()
         .unwrap();
+    let create: arkret_models_collaboration::events_payloads::sidecar::SidecarCreatePayload =
+        serde_json::from_value(serde_json::json!(creation.event.payload)).unwrap();
+    let (encryption_backup_strategy, backup_strategy_ref) =
+        if let Some(strategy) = create.encryption_backup_strategy {
+            (strategy, creation.event.event_id)
+        } else {
+            let genesis = store
+                .committed_event(&current.genesis_event_ref)
+                .await
+                .unwrap()
+                .unwrap();
+            (
+                genesis
+                    .event
+                    .as_mls_genesis()
+                    .unwrap()
+                    .encryption_backup_strategy
+                    .unwrap(),
+                genesis.event.event_id,
+            )
+        };
     let context = ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: current.genesis_event_ref.clone(),
         epoch: current.epoch,
         group_state_ref: current.current_mls_commit_event_ref.clone(),
         cipher_suite: group.group_ciphersuite_canonical_id().unwrap().to_owned(),
-        encryption_backup_strategy: declaration
-            .event
-            .as_realm_create()
-            .unwrap()
-            .object
-            .initial_encryption_backup_strategy,
-        backup_strategy_ref: declaration.event.event_id,
+        encryption_backup_strategy,
+        backup_strategy_ref,
     };
     let root = group.export_content_root(&context).unwrap();
     let recovery =

@@ -933,7 +933,10 @@ pub(crate) async fn control(
         _ => return Err(denied("unsupported private control operation").into()),
     }
     append(conn, event, position).await?;
-    if event.kind == EventKind::MessageCreate && event.payload.contains_key("encrypted_content") {
+    if (event.kind == EventKind::MessageCreate && event.payload.contains_key("encrypted_content"))
+        || (event.kind == EventKind::SidecarExchangeControl
+            && event.payload.contains_key("encrypted_payload"))
+    {
         Box::pin(crate::content_dependencies::commit_private(
             conn, event, position, owner,
         ))

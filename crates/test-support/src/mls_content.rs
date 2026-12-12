@@ -178,7 +178,15 @@ pub fn local_material(
     kind: &str,
     reference: &EventId,
 ) -> Result<EventContentMaterial> {
-    let realm = group.scope().require_realm_id().expect("Realm fixture");
+    let backup_strategy_ref = if let Some(sidecar) = group.scope().sidecar_id() {
+        sidecar.event_id()
+    } else {
+        let realm = group.scope().require_realm_id()?;
+        EventId::from_digest(
+            realm.digest_suite_code().digest_suite(),
+            realm.digest_bytes(),
+        )
+    };
     let context = ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: reference.clone(),
@@ -186,10 +194,7 @@ pub fn local_material(
         group_state_ref: reference.clone(),
         cipher_suite: group.group_ciphersuite_canonical_id()?.to_owned(),
         encryption_backup_strategy: arkret::EncryptionBackupStrategy::EpochContentRoots,
-        backup_strategy_ref: EventId::from_digest(
-            realm.digest_suite_code().digest_suite(),
-            realm.digest_bytes(),
-        ),
+        backup_strategy_ref,
     };
     let root = group.export_content_root(&context)?;
     let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;

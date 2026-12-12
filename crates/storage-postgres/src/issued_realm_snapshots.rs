@@ -206,7 +206,8 @@ impl PgIssuedRealmSnapshotArchive {
                  JOIN realm_state_snapshot_issuances issued \
                    ON issued.snapshot_id = snapshot.snapshot_id \
                  WHERE snapshot.snapshot_id = $1 AND snapshot.realm_id = $2 \
-                   AND issued.account_id = $3",
+                   AND issued.account_id = $3 \
+                   AND snapshot.snapshot_json->>'realm_id'=snapshot.realm_id",
             )
             .bind::<Text, _>(snapshot_id.as_str())
             .bind::<Text, _>(realm_id.as_str())
@@ -252,7 +253,8 @@ impl PgIssuedRealmSnapshotArchive {
                  JOIN realm_state_snapshot_issuances issued \
                    ON issued.snapshot_id = snapshot.snapshot_id \
                  WHERE snapshot.snapshot_id = $1 AND snapshot.realm_id = $2 \
-                   AND issued.account_id = $3",
+                   AND issued.account_id = $3 \
+                   AND snapshot.snapshot_json->>'realm_id'=snapshot.realm_id",
             )
             .bind::<Text, _>(snapshot_id.as_str())
             .bind::<Text, _>(realm_id.as_str())
@@ -347,6 +349,21 @@ pub(crate) async fn issue_actor_in_connection(
     actor: &arkret_wire::ActorId,
     snapshot: &arkret_wire::RealmStateSnapshot,
 ) -> PersistenceResult<()> {
+    let realm = snapshot
+        .realm_id
+        .as_ref()
+        .ok_or_else(|| undisclosable("Realm snapshot required"))?;
+    store_actor_issuance(conn, actor, realm, snapshot).await
+}
+
+// The archive is indexed by the authority cut's host. A personal stream uses
+// its controller's registered PCR here and has no Realm field on the wire.
+async fn store_actor_issuance(
+    conn: &mut AsyncPgConnection,
+    actor: &arkret_wire::ActorId,
+    host: &arkret_wire::RealmId,
+    snapshot: &arkret_wire::RealmStateSnapshot,
+) -> PersistenceResult<()> {
     snapshot
         .validate_purpose()
         .map_err(PersistenceError::database)?;
@@ -368,15 +385,7 @@ pub(crate) async fn issue_actor_in_connection(
          VALUES ($1,$2,$3,$4,$5) ON CONFLICT (snapshot_id) DO NOTHING",
     )
     .bind::<Text, _>(snapshot.snapshot_id.as_str())
-    .bind::<Text, _>(
-        snapshot
-            .realm_id
-            .as_ref()
-            .ok_or_else(|| {
-                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
-            })?
-            .as_str(),
-    )
+    .bind::<Text, _>(host.as_str())
     .bind::<super::BigInt, _>(generation)
     .bind::<Jsonb, _>(&body)
     .bind::<Timestamptz, _>(snapshot.created_at)
@@ -388,15 +397,7 @@ pub(crate) async fn issue_actor_in_connection(
          WHERE snapshot_id = $1 AND realm_id = $2 FOR SHARE",
     )
     .bind::<Text, _>(snapshot.snapshot_id.as_str())
-    .bind::<Text, _>(
-        snapshot
-            .realm_id
-            .as_ref()
-            .ok_or_else(|| {
-                coland_storage::PersistenceError::SchemaViolation("Realm snapshot required".into())
-            })?
-            .as_str(),
-    )
+    .bind::<Text, _>(host.as_str())
     .get_result::<SnapshotJsonRow>(&mut *conn)
     .await
     .optional()
@@ -505,7 +506,7 @@ pub(crate) async fn issue_actor_head_in_connection(
     let issued = match issued {
         Some(existing) => existing,
         None => {
-            issue_actor_in_connection(conn, actor, &signed).await?;
+            store_actor_issuance(conn, actor, &material.realm_id, &signed).await?;
             signed
         }
     };
@@ -2612,7 +2613,8 @@ pub(crate) async fn account_window_basis(
              FROM realm_state_snapshot_window_reservations reserved \
              JOIN realm_state_snapshots snapshot ON snapshot.snapshot_id = reserved.snapshot_id \
              WHERE reserved.window_cursor=$1 AND reserved.account_id=$2 \
-               AND reserved.stream_key=$3 AND snapshot.realm_id=$4",
+               AND reserved.stream_key=$3 AND snapshot.realm_id=$4 \
+               AND snapshot.snapshot_json->>'realm_id'=snapshot.realm_id",
         )
         .bind::<Text, _>(window_cursor)
         .bind::<Text, _>(&account_key)

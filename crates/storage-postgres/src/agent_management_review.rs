@@ -536,6 +536,17 @@ async fn visible(
     {
         return Ok(false);
     }
+    if request.management_operation == ManagementOperation::MapGhost {
+        return Ok(crate::approval_admission::qualify_management_administrator(
+            conn,
+            &request.effective_scope,
+            caller,
+            at,
+            false,
+        )
+        .await?
+        .is_some());
+    }
     let realm = realm(&request)?;
     let cut =
         crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, realm, caller).await?;
@@ -750,7 +761,7 @@ fn selected_approval_actor(
 /// retain the verified historical key and signature without reinterpreting it.
 async fn current_administrator(
     conn: &mut AsyncPgConnection,
-    scope: &ScopeRef,
+    request: &ManagementReviewRequestBody,
     actor: &ActorId,
     at: DateTime<Utc>,
     current: &coland_storage::ManagementReviewCurrent,
@@ -759,8 +770,15 @@ async fn current_administrator(
     if !current_account_is_active(account, current)? {
         return Ok(None);
     }
-    let Some(basis) =
-        crate::approval_admission::qualify_management_administrator(conn, scope, actor, at).await?
+    let scope = &request.effective_scope;
+    let Some(basis) = crate::approval_admission::qualify_management_administrator(
+        conn,
+        scope,
+        actor,
+        at,
+        request.management_operation != ManagementOperation::MapGhost,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -804,8 +822,7 @@ async fn approvals_still_qualified(
         if actor.signing_principal_id() != &principal {
             return Err(invalid("retained approval Account differs from its signer"));
         }
-        let qualified =
-            current_administrator(conn, &request.effective_scope, &actor, at, current).await?;
+        let qualified = current_administrator(conn, &request, &actor, at, current).await?;
         if qualified.map(stable_qualification)
             != Some(stable_qualification(basis["administrator_current"].clone()))
         {
@@ -938,7 +955,7 @@ pub(crate) async fn request_in_connection(
         .min()
         .ok_or_else(hidden)?
         .min(86_400_000);
-    if applet::creation(request) {
+    if request.management_operation == ManagementOperation::CreateBot {
         applet::require_fresh_creation_preview(conn, request, at).await?;
     }
     let expires_at = at + chrono::Duration::milliseconds(i64::try_from(lifetime).map_err(invalid)?);
@@ -998,7 +1015,8 @@ fn review_binding<'a>(
         created_at: row.created_at,
         expires_at: row.expires_at,
         requester_actor_id: &request.requester_actor_id,
-        target_actor_id: Some(beneficiary),
+        target_actor_id: (request.management_operation != ManagementOperation::MapGhost)
+            .then_some(beneficiary),
     }
 }
 
@@ -1089,15 +1107,14 @@ async fn qualify(
             ));
         }
         let selected_actor = selected_approval_actor(row, principal, current)?;
-        let basis =
-            current_administrator(conn, &request.effective_scope, &selected_actor, at, current)
-                .await?
-                .ok_or_else(|| {
-                    refused(
-                        "capability_denied",
-                        "approver has no current scope administrator authority",
-                    )
-                })?;
+        let basis = current_administrator(conn, &request, &selected_actor, at, current)
+            .await?
+            .ok_or_else(|| {
+                refused(
+                    "capability_denied",
+                    "approver has no current scope administrator authority",
+                )
+            })?;
         let actor: ActorId = serde_json::from_value(basis["actor_id"].clone()).map_err(invalid)?;
         let requirements: Vec<ManagementReviewRequirement> =
             serde_json::from_value(row.requirements.clone()).map_err(invalid)?;
@@ -1707,11 +1724,15 @@ pub(crate) async fn prepare_admission_in_connection(
             )
         })
     }) {
-        if event.kind == EventKind::RealmActorCreate {
+        if matches!(
+            event.kind,
+            EventKind::RealmActorCreate | EventKind::RealmGhostCreate
+        ) {
             let (_, decision) = applet::select_current_creation(conn, event, at).await?;
             if !decision.review_requirements.is_empty() {
-                let candidate = crate::realm_actor_control::creation(event)?.ok_or_else(hidden)?;
-                if at >= candidate.expires_at {
+                if let Some(candidate) = crate::realm_actor_control::creation(event)?
+                    && at >= candidate.expires_at
+                {
                     let pending = sql_query(
                         "SELECT to_jsonb(EXISTS(SELECT 1 FROM management_review_requests
                          WHERE realm_id=$1 AND target_digest=$2 AND created_at<$3
@@ -1773,6 +1794,29 @@ pub(crate) async fn prepare_admission_in_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_ghost_review_retains_service_original_and_realm_installation() {
+        let fixture = arkret_schema_conformance::spec_json_artifact(
+            "fixtures/lightweight-ghost-admission-audit-fixture.json",
+        )
+        .unwrap();
+        let request: ManagementReviewRequestBody =
+            serde_json::from_value(fixture["management_review"].clone()).unwrap();
+        assert!(applet::creation(&request));
+        let event = candidate_event(&request).unwrap();
+        let ghost = crate::realm_ghost::creation(event).unwrap().unwrap();
+        assert_eq!(event.actor_id, request.requester_actor_id);
+        assert_eq!(event.applet_id.as_ref(), Some(&ghost.applet_id));
+        assert_eq!(
+            crate::realm_actor_control::effective_scope(event).unwrap(),
+            request.effective_scope
+        );
+        assert_eq!(
+            json!(event),
+            fixture["management_review"]["target"]["event"]
+        );
+    }
 
     fn realm_control_producer()
     -> arkret_models_collaboration::authority_commit::RealmControlHistoricalSignerFact {

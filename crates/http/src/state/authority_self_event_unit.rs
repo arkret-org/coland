@@ -1073,20 +1073,84 @@ pub(crate) async fn submit_applet_event(
     .await
 }
 
-/// Admit the same Ghost creation unit with the self-submit approval carrier.
+/// The approving human relays the Service original without becoming its producer.
 pub(crate) async fn submit_applet_ghost_creation(
     state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
     submission: &EventAdmissionSubmission,
-    service_did_document: arkret_identity::DidDocument,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
-    if submission.event.kind != arkret_wire::EventKind::RealmGhostCreate {
-        return Err(ServiceError::SchemaViolation(
-            "Ghost creation requires its exact Event kind".into(),
-        ));
+    use arkret_models_integration::management_review::{
+        ManagementReviewStatus, ManagementReviewTarget,
+    };
+    use arkret_wire::{ActorId, ApprovalContext, ManagementOperation};
+    let denied = || {
+        ServiceError::protocol(
+            arkret_wire::ErrorCode::CapabilityDenied,
+            "Ghost creation requires its approving human and exact Service original".to_owned(),
+        )
+    };
+    let caller = crate::routing::identity::session_actor::validated_session_actor(state, session)
+        .await
+        .map_err(|_| denied())?;
+    if session.agent_session().is_some() || !matches!(caller, ActorId::Account { .. }) {
+        return Err(denied());
     }
-    submission
-        .validate()
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+    let event = &submission.event;
+    let signatures = submission
+        .approval_signatures
+        .as_deref()
+        .unwrap_or_default();
+    let request_id = signatures
+        .iter()
+        .find_map(|vote| {
+            let ApprovalContext::Management {
+                management_operation: ManagementOperation::MapGhost,
+                request_id,
+                ..
+            } = &vote.input.approval_context
+            else {
+                return None;
+            };
+            (arkret_wire::project_did_to_core_id(&vote.input.approver_did)
+                .ok()
+                .as_ref()
+                == Some(caller.signing_principal_id()))
+            .then_some(request_id)
+        })
+        .ok_or_else(denied)?;
+    let material = state
+        .persistence()
+        .management_review_material(&caller, request_id, &[])
+        .await?;
+    let ManagementReviewTarget::Event { event: original } = &material.request.target;
+    if !matches!(
+        material.outcome.status,
+        ManagementReviewStatus::Approved | ManagementReviewStatus::Consumed
+    ) || material.request.management_operation != ManagementOperation::MapGhost
+        || original.as_ref() != event
+        || !material
+            .outcome
+            .approval_signatures
+            .iter()
+            .eq(signatures.iter().filter(|vote| {
+                matches!(
+                    vote.input.approval_context,
+                    ApprovalContext::Management { .. }
+                )
+            }))
+    {
+        return Err(denied());
+    }
+    if let Some(outcome) = exact_replay(state, event).await? {
+        return Ok(outcome);
+    }
+    let current = crate::routing::extensions::applet_bridge::prepare_event_current(
+        state,
+        &material.request.target,
+    )
+    .await?
+    .ok_or_else(denied)?;
+    let service_did_document = current.service_did_document;
     commit_event_unit(
         state,
         submission,

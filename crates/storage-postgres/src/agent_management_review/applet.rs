@@ -11,6 +11,11 @@ pub(super) fn native_event(request: &ManagementReviewRequestBody) -> bool {
 
 pub(super) fn event_target(request: &ManagementReviewRequestBody) -> PersistenceResult<&Event> {
     request.validate().map_err(invalid)?;
+    if request.management_operation == ManagementOperation::MapGhost {
+        let ManagementReviewTarget::Event { event } = &request.target;
+        crate::realm_ghost::creation(event)?.ok_or_else(hidden)?;
+        return Ok(event);
+    }
     if creation(request) {
         return creation_target(request).map(|(event, _)| event);
     }
@@ -200,7 +205,7 @@ pub(super) async fn event_pins(
 }
 
 pub(super) fn creation(request: &ManagementReviewRequestBody) -> bool {
-    matches!(&request.target, ManagementReviewTarget::Event { event } if event.kind == EventKind::RealmActorCreate)
+    matches!(&request.target, ManagementReviewTarget::Event { event } if matches!(event.kind, EventKind::RealmActorCreate | EventKind::RealmGhostCreate))
 }
 
 fn creation_target(
@@ -218,6 +223,10 @@ fn creation_target(
 }
 
 pub(super) fn beneficiary(request: &ManagementReviewRequestBody) -> PersistenceResult<ActorId> {
+    if request.management_operation == ManagementOperation::MapGhost {
+        // A lightweight Ghost has no Account. Only the requester is excluded.
+        return Ok(event_target(request)?.actor_id.clone());
+    }
     Ok(creation_target(request)?.1.actor_id)
 }
 
@@ -333,7 +342,7 @@ pub(super) async fn lock(
     _station: &arkret_wire::DidCoreId,
 ) -> PersistenceResult<()> {
     if creation(request) {
-        let (event, _) = creation_target(request)?;
+        let event = event_target(request)?;
         crate::realm_authorization_cut::lock_realm_authorization_cut(
             conn,
             &event
@@ -351,7 +360,11 @@ pub(super) async fn pins(
     at: DateTime<Utc>,
     current: &ManagementReviewCurrent,
 ) -> PersistenceResult<(Value, Vec<ManagementReviewRequirement>)> {
-    let (event, candidate) = creation_target(request)?;
+    let event = event_target(request)?;
+    let applet = event.applet_id.as_ref().ok_or_else(hidden)?;
+    let ActorId::Service { service_id } = &event.actor_id else {
+        return Err(hidden());
+    };
     let material = current.applet_event.as_ref().ok_or_else(|| {
         refused(
             "revision_unavailable",
@@ -381,7 +394,9 @@ pub(super) async fn pins(
     )
     .await?;
     cut.require_open_lifecycle(event)?;
-    arkret_identity::verify_realm_actor_creation_identity(&candidate, at).map_err(invalid)?;
+    if let Some(candidate) = crate::realm_actor_control::creation(event)? {
+        arkret_identity::verify_realm_actor_creation_identity(&candidate, at).map_err(invalid)?;
+    }
     let signer = crate::managed_message_actor::prepare_applet_producer_in_connection(
         conn,
         event,
@@ -408,9 +423,9 @@ pub(super) async fn pins(
             "creation reviewer is not the current governor",
         ));
     }
-    let scope_key = coland_storage::applet_effective_scope_key(&candidate.creation_scope)?;
+    let scope_key = coland_storage::applet_effective_scope_key(&request.effective_scope)?;
     let installation = sql_query("SELECT record AS value FROM applet_installations WHERE applet_id=$1 AND effective_scope_key=$2 AND service_id=$3 FOR UPDATE")
-        .bind::<Text,_>(candidate.applet_id.as_str()).bind::<Text,_>(scope_key).bind::<Text,_>(candidate.service_id.as_str())
+        .bind::<Text,_>(applet.as_str()).bind::<Text,_>(scope_key).bind::<Text,_>(service_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let (policies, decision) = select_current_creation(conn, event, at).await?;
     let revisions = evidence::policy_revisions(conn, &policies).await?;
@@ -419,7 +434,11 @@ pub(super) async fn pins(
         &event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?,
-        candidate.creation_authorization_ref.to_string(),
+        event
+            .authorization_ref
+            .as_ref()
+            .ok_or_else(hidden)?
+            .to_string(),
     )
     .await?;
     let root = evidence::authority_root(
@@ -438,7 +457,7 @@ pub(super) async fn pins(
         .ok_or_else(hidden)?
         .remove("accepted_at");
     Ok((
-        json!({"candidate":candidate,"producer":signer,
+        json!({"candidate":event.payload,"producer":signer,
         "original_target_digest":request.target.canonical_target_digest().map_err(invalid)?,
         "registration":installation.value["registration_event"],"package":installation.value["package"],
         "installation_status":installation.value["status"],"grant_revisions":grants,
@@ -459,8 +478,19 @@ pub(super) async fn select_current_creation(
     use arkret_models_collaboration::governance::operation_wire::{
         AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
     };
-    let candidate = crate::realm_actor_control::creation(event)?.ok_or_else(hidden)?;
-    let scope = &candidate.creation_scope;
+    let candidate = crate::realm_actor_control::creation(event)?;
+    let scope = crate::realm_actor_control::effective_scope(event)?;
+    let applet_id = event.applet_id.as_ref().ok_or_else(hidden)?;
+    let ActorId::Service { service_id } = &event.actor_id else {
+        return Err(hidden());
+    };
+    let operation = if candidate.is_some() {
+        AppletPolicyOperation::CreateBot
+    } else if crate::realm_ghost::creation(event)?.is_some() {
+        AppletPolicyOperation::MapGhost
+    } else {
+        return Err(hidden());
+    };
 
     let policies =
         crate::policy_current_states::read_scoped_applet_management_policies_in_connection(
@@ -483,15 +513,11 @@ pub(super) async fn select_current_creation(
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?,
             requester_actor_id: &event.actor_id,
-            applet_id: &candidate.applet_id,
-            service_id: &candidate.service_id,
-            effective_scope: scope,
-            managed_actor_id: Some(&candidate.actor_id),
-            operation: match candidate.actor_role {
-                arkret_models_integration::RealmActorCreatePayloadActorRole::Bot => {
-                    AppletPolicyOperation::CreateBot
-                }
-            },
+            applet_id,
+            service_id,
+            effective_scope: &scope,
+            managed_actor_id: candidate.as_ref().map(|candidate| &candidate.actor_id),
+            operation,
             content_action: None,
             resources: Some(&resources),
             at,

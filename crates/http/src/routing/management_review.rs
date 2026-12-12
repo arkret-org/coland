@@ -86,7 +86,7 @@ async fn request_review(
             crate::approval_admission::observe_management_accounts(state, accounts).await?;
         current.applet_event = super::extensions::applet_bridge::prepare_event_current(state,&body.target).await?;
         let producer = match (&body.target, &session) {
-            (ManagementReviewTarget::Event { event }, None) if event.kind == arkret_wire::EventKind::RealmActorCreate || (matches!(event.kind, arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate) && matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })) => None,
+            (ManagementReviewTarget::Event { event }, None) if matches!(event.kind, arkret_wire::EventKind::RealmActorCreate | arkret_wire::EventKind::RealmGhostCreate) || (matches!(event.kind, arkret_wire::EventKind::ProfileCreate | arkret_wire::EventKind::ProfileUpdate) && matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })) => None,
             (ManagementReviewTarget::Event { event }, None) if event.applet_id.is_some() => {
                 let authority=state.persistence().applet_managed_event_producer(event,chrono::Utc::now()).await?
                     .ok_or_else(||coland_services::ServiceError::Conflict("capability_denied: management target has no native Device producer".into()))?;

@@ -424,6 +424,7 @@ pub(crate) async fn qualify_management_administrator(
     scope: &arkret_wire::ScopeRef,
     actor: &ActorId,
     at: chrono::DateTime<chrono::Utc>,
+    allow_owner: bool,
 ) -> PersistenceResult<Option<serde_json::Value>> {
     let target = match scope {
         arkret_wire::ScopeRef::Realm { realm_id } => WireResourceSelector::realm(realm_id.clone()),
@@ -440,7 +441,7 @@ pub(crate) async fn qualify_management_administrator(
         &target,
         &OperationFacts::default(),
         at,
-        true,
+        allow_owner,
         Some(actor),
     )
     .await

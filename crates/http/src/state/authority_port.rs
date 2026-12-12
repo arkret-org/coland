@@ -558,6 +558,9 @@ impl AuthorityProtocolPort for AppState {
         super::authority_forward::refuse_bare_mls_commit(event)?;
         super::authority_self_event_unit::validate_replay_event_identity(event)?;
         refuse_actor_private_event(&event.kind)?;
+        if event.kind == arkret_wire::EventKind::RealmGhostCreate {
+            return Box::pin(super::submit_applet_ghost_creation(self, session, &request)).await;
+        }
         if matches!(
             event.scope_ref,
             arkret_wire::ScopeRef::Sidecar { .. } | arkret_wire::ScopeRef::SidecarGenesis

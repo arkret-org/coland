@@ -862,7 +862,6 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
         if !matches!(
             event.kind,
             arkret_wire::EventKind::RealmActorCreate
-                | arkret_wire::EventKind::RealmGhostCreate
                 | arkret_wire::EventKind::RealmActorRecoveryBegin
                 | arkret_wire::EventKind::RealmActorControlReset
         ) || event.actor_id != arkret_wire::ActorId::service(service.service_id.clone())
@@ -872,14 +871,6 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
             return Err(ServiceError::Conflict(
                 "capability_denied: creation does not match its authenticated Service".into(),
             ));
-        }
-        if event.kind == arkret_wire::EventKind::RealmGhostCreate {
-            let outcome = crate::state::submit_applet_ghost_creation(
-                state, submission, service.authenticated_document,
-            ).await?;
-            let outcome = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(outcome);
-            outcome.validate_for_request(&request).map_err(invalid_application_output)?;
-            return Ok(outcome);
         }
         let digest = arkret_wire::Hash::new(
             arkret_canonical::canonical_sha256(&request)

@@ -4458,6 +4458,14 @@ struct RealmLifecycleGates {
     terminal: bool,
 }
 
+pub(crate) async fn project_collaboration_open(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+) -> PersistenceResult<bool> {
+    let state = RealmLifecycleGates::read(conn, realm).await?;
+    Ok(!state.archived && !state.frozen && !state.terminal)
+}
+
 impl RealmLifecycleGates {
     async fn read(conn: &mut AsyncPgConnection, realm_id: &RealmId) -> PersistenceResult<Self> {
         let events = sql_query(

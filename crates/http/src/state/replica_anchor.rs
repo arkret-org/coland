@@ -258,18 +258,23 @@ async fn refresh_project_views(state: &AppState) {
             batches.entry(governor).or_default().insert(realm);
         }
     }
-    for (governor, realms) in batches {
-        // 128 leaves room for the maximum supported ID spelling in both
-        // the 16 KiB request and the 64 KiB signed response.
-        for ids in realms.into_iter().collect::<Vec<_>>().chunks(128) {
-            if state.is_draining() {
-                return;
+    // Bound concurrent destinations without letting one offline governor
+    // exhaust the entire refresh budget of other active station pairs.
+    use futures_util::StreamExt;
+    futures_util::stream::iter(batches)
+        .for_each_concurrent(8, |(governor, realms)| async move {
+            // 128 leaves room for the maximum supported ID spelling in both
+            // the 16 KiB request and the 64 KiB signed response.
+            for ids in realms.into_iter().collect::<Vec<_>>().chunks(128) {
+                if state.is_draining() {
+                    return;
+                }
+                if let Err(error) = refresh_project_batch(state, &governor, ids).await {
+                    tracing::debug!(%error,"project head batch did not advance");
+                }
             }
-            if let Err(error) = refresh_project_batch(state, &governor, ids).await {
-                tracing::debug!(%error,"project head batch did not advance");
-            }
-        }
-    }
+        })
+        .await;
 }
 
 async fn refresh_project_batch(

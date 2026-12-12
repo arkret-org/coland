@@ -569,7 +569,8 @@ impl AuthorityProtocolPort for AppState {
         {
             let guard = super::verify_self_event_producer(self, session, event).await?;
             if let (
-                arkret_wire::EventKind::MessageCreate,
+                arkret_wire::EventKind::MessageCreate
+                | arkret_wire::EventKind::SidecarEndpointConfirm,
                 arkret_wire::ScopeRef::Sidecar { sidecar_id },
                 Some(agent),
             ) = (&event.kind, &event.scope_ref, session.agent_session())
@@ -614,7 +615,13 @@ impl AuthorityProtocolPort for AppState {
                 let operation = coland_storage::AuthorizationOperation {
                     actor: event.actual_signer(),
                     target: &target,
-                    actions: &[arkret_wire::CapabilityActionId::SIDECAR_WRITE],
+                    // A runtime establishes its plaintext read floor before
+                    // it can be granted any private reply capability.
+                    actions: if event.kind == arkret_wire::EventKind::SidecarEndpointConfirm {
+                        &[arkret_wire::CapabilityActionId::EVENT_READ]
+                    } else {
+                        &[arkret_wire::CapabilityActionId::SIDECAR_WRITE]
+                    },
                     facts: &facts,
                     at: chrono::Utc::now(),
                 };

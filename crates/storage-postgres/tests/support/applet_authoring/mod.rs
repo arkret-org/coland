@@ -224,6 +224,7 @@ impl Fixture {
                 arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_REVOKE_V1,
                 arkret_wire::ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
                 arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
+                arkret_wire::ServiceOperationId::SELF_SIDECAR_COMMAND_ENSURE_V1,
                 arkret_wire::ServiceOperationId::SELF_REALM_ACTOR_READ_MATERIAL_V1,
                 arkret_wire::ServiceOperationId::SELF_ACTOR_PROFILE_READ_RESOLVE_V1,
                 arkret_wire::ServiceOperationId::SELF_IDENTITY_READ_RESOLUTION_AUDIT_V1,
@@ -1837,6 +1838,7 @@ mod realm_native_fixture {
     include!("../applet_configuration_fixture.rs");
     include!("../realm_actor_archive_fixture.rs");
     include!("../realm_actor_transport_fixture.rs");
+    include!("project_freshness.rs");
     include!("../realm_actor_queue_boundary_fixture.rs");
     include!("../realm_actor_runtime_recovery_fixture.rs");
     include!("../realm_actor_read_boundary_fixture.rs");
@@ -5775,11 +5777,12 @@ mod realm_native_fixture {
         assert!(substituted.validate_for_request(&request).is_err());
     }
 
-    async fn cross_station_audit(fixture: &Fixture, candidate: &RealmActorCreatePayload) {
+    async fn join_foreign_project(
+        fixture: &Fixture,
+        account_station: &Fixture,
+    ) -> coland_storage::CurrentRealmAuthority {
         use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
-        let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-        let (account_station, _server) = network_fixture(database.pool()).await;
-        for (reader, destination) in [(&account_station, fixture), (fixture, &account_station)] {
+        for (reader, destination) in [(account_station, fixture), (fixture, account_station)] {
             let service_id = destination.state.service_core_id();
             let hosted = destination
                 .state
@@ -5827,7 +5830,6 @@ mod realm_native_fixture {
             account_station.state.service_core_id(),
             fixture.state.service_core_id()
         );
-        let requester = ActorId::account(account_station.pcr.history.account.clone());
         let scope = ScopeRef::Realm {
             realm_id: fixture.realm.clone(),
         };
@@ -5875,6 +5877,18 @@ mod realm_native_fixture {
             StatusCode::OK,
             "foreign Account joins through its real Station: {response}"
         );
+        authority
+    }
+
+    async fn cross_station_audit(fixture: &Fixture, candidate: &RealmActorCreatePayload) {
+        use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+        let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+        let (account_station, _server) = network_fixture(database.pool()).await;
+        let authority = join_foreign_project(fixture, &account_station).await;
+        let requester = ActorId::account(account_station.pcr.history.account.clone());
+        let scope = ScopeRef::Realm {
+            realm_id: fixture.realm.clone(),
+        };
         {
             use diesel::sql_types::{Jsonb, Text};
             use diesel_async::RunQueryDsl;
@@ -9505,6 +9519,9 @@ pub async fn ghost_external_uniqueness(pool: PgPool) {
     realm_native_fixture::run_suite(pool, realm_native_fixture::NativeSuite::GhostIdentity).await;
 }
 
+pub async fn project_head_recovery(pool: PgPool) {
+    realm_native_fixture::project_head_recovery(pool).await;
+}
 pub async fn realm_native_creation(pool: PgPool) {
     realm_native_fixture::run(pool, false).await;
 }

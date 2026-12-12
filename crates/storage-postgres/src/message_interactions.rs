@@ -152,6 +152,20 @@ pub(crate) async fn require_reply_and_mentions_in_connection(
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             for mention in mentions {
                 let actor = arkret_wire::ActorId::account(mention.subject_account_id);
+                if let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &event.scope_ref {
+                    let project =
+                        crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                    if !crate::sidecar_access::participant_in_connection(
+                        conn, &project, sidecar_id, &actor,
+                    )
+                    .await?
+                    {
+                        return Err(rejected(
+                            "private mention is outside the confirmed audience",
+                        ));
+                    }
+                    continue;
+                }
                 crate::scope_access::ensure_scope_member(
                     conn,
                     event

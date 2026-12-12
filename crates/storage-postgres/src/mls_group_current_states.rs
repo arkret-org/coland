@@ -151,9 +151,7 @@ pub(crate) async fn install_sidecar_genesis(
         .map_err(|e| failed_precondition(e.to_string()))?;
     let key = scope_key(&event.scope_ref)?;
     let scope = &payload.governance_binding;
-    if sidecar.encryption_mode
-        != arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired
-        || installation.base.is_some()
+    if installation.base.is_some()
         || installation.epoch != 0
         || installation.recovery_source.is_some()
         || !installation.consumed_proposals.is_empty()
@@ -189,11 +187,10 @@ pub(crate) async fn install_sidecar_genesis(
         JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.stream_ref=s.source_stream_ref AND c.stream_position=0
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
         WHERE s.sidecar_id=$1").bind::<Text,_>(sidecar.id.as_str()).get_result::<crate::query_rows::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
-    if payload.encryption_backup_strategy.is_some()
-        || creation
-            .payload
-            .get("encryption_backup_strategy")
-            .is_none_or(|v| v.is_null())
+    let upgrade = sidecar.encryption_mode
+        == arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed;
+    if payload.encryption_backup_strategy.is_some() != upgrade
+        || creation.payload.get("encryption_backup_strategy").is_some() == upgrade
     {
         return Err(failed_precondition(
             "only a plaintext upgrade declares a backup strategy at Genesis",

@@ -126,14 +126,14 @@ pub(super) async fn blob_scope_allowed(
     state: &AppState,
     session: &SessionRecord,
     scope: &arkret_wire::ScopeRef,
-    reference: Option<&BlobRef>,
+    encrypted: bool,
 ) -> Result<bool, AppError> {
     match scope {
         arkret_wire::ScopeRef::Realm { realm_id } => {
             blob_session_has_realm_membership(state, realm_id.as_str(), session).await
         }
         arkret_wire::ScopeRef::Sidecar { .. } => {
-            Ok(protected_access(state, session, scope, reference).await? == Some(true))
+            Ok(protected_access(state, session, scope, None, Some(encrypted)).await? == Some(true))
         }
         _ => Ok(false),
     }
@@ -144,6 +144,7 @@ async fn protected_access(
     session: &SessionRecord,
     scope: &arkret_wire::ScopeRef,
     reference: Option<&BlobRef>,
+    upload_encrypted: Option<bool>,
 ) -> Result<Option<bool>, AppError> {
     let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, session).await?;
@@ -167,7 +168,7 @@ async fn protected_access(
     };
     state
         .authority_commits()
-        .protected_blob_access(scope, &actor, &endpoint, reference)
+        .protected_blob_access(scope, &actor, &endpoint, reference, upload_encrypted)
         .await
         .map_err(|_| AppError::not_found("blob not found"))
 }
@@ -258,19 +259,17 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     }
     let scope_ref = upload.scope_ref;
     if let Some(scope) = scope_ref.as_ref() {
-        if matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
-            && (upload.encryption.is_none() || native.is_some())
-        {
+        if matches!(scope, arkret_wire::ScopeRef::Sidecar { .. }) && native.is_some() {
             render_error(
                 res,
                 StatusCode::FORBIDDEN,
                 "capability_denied",
-                "private attachments require encrypted native upload",
+                "private attachments require a bound personal endpoint",
             );
             return;
         }
         if let Some(session) = session.as_ref()
-            && !blob_scope_allowed(state, session, scope, None)
+            && !blob_scope_allowed(state, session, scope, upload.encryption.is_some())
                 .await
                 .unwrap_or(false)
         {
@@ -718,7 +717,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 session.as_ref(),
                 BlobRef::new(blob_ref.clone()),
             ) {
-                protected_access(state, session, scope, Some(&reference))
+                protected_access(state, session, scope, Some(&reference), None)
                     .await
                     .unwrap_or(Some(false))
             } else {
@@ -964,7 +963,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     session.as_ref(),
                     BlobRef::new(blob_ref.clone()),
                 )
-                && protected_access(state, session, scope, Some(&reference))
+                && protected_access(state, session, scope, Some(&reference), None)
                     .await
                     .ok()
                     .flatten()

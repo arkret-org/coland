@@ -1,4 +1,4 @@
-//! Durable encrypted exchange controls at one accepted native Sidecar cut.
+//! Durable exchange controls at one accepted native Sidecar cut.
 
 use arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload;
 use arkret_models_collaboration::exact_current_state::CanonicalEventDot;
@@ -107,7 +107,6 @@ pub(crate) async fn commit_in_connection(
                 "Sidecar source context is not attached",
             ));
         }
-        crate::mls_group_current_states::require_mls_send_gate_in_connection(conn, event).await?;
     }
     let source = serde_json::to_value(&stream).map_err(PersistenceError::database)?;
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;

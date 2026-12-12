@@ -449,12 +449,7 @@ fn validate_upload_metadata(
             .ok_or("Upload-Metadata fields require a value")?;
         match key.as_str() {
             "scope_ref" => {
-                let scope = parse_blob_scope(value, true)?;
-                if classification.is_none()
-                    && matches!(scope, arkret_wire::ScopeRef::Sidecar { .. })
-                {
-                    return Err("private attachment must be encrypted");
-                }
+                parse_blob_scope(value, true)?;
             }
             "content_digest" if !is_valid_blob_upload_content_digest(value) => {
                 return Err("invalid Upload-Metadata content_digest");
@@ -677,9 +672,14 @@ async fn metadata_allowed(
     let Ok(scope) = parse_blob_scope(value, true) else {
         return false;
     };
-    blob_scope_allowed(state, session, &scope, None)
-        .await
-        .unwrap_or(false)
+    blob_scope_allowed(
+        state,
+        session,
+        &scope,
+        metadata.get("encryption").and_then(Option::as_deref) != Some("null"),
+    )
+    .await
+    .unwrap_or(false)
 }
 
 async fn load_gated(
@@ -976,7 +976,7 @@ async fn complete_resumable_upload(
     let scope_ref = meta_value("scope_ref")
         .map(|value| parse_blob_scope(&value, true).expect("validated Upload-Metadata"));
     if let Some(scope) = &scope_ref
-        && !blob_scope_allowed(state, session, scope, None)
+        && !blob_scope_allowed(state, session, scope, encryption.is_some())
             .await
             .unwrap_or(false)
     {

@@ -115,6 +115,7 @@ pub(crate) async fn in_connection(
     sidecar: &SidecarId,
     controller: &AccountId,
 ) -> PersistenceResult<Option<SidecarParticipantAuthorityCut>> {
+    crate::project_head::require_current(conn, realm, &controller.station_id).await?;
     in_connection_for_state(conn, realm, sidecar, controller, true).await
 }
 
@@ -405,7 +406,7 @@ pub async fn read_access(
             return Ok(None);
         };
         Ok(Some(
-            access_for_cut(conn, realm, sidecar, device, cut).await?,
+            access_for_cut(conn, realm, sidecar, device, cut, true).await?,
         ))
     })
     .await
@@ -580,7 +581,6 @@ pub(crate) async fn locked_in_connection(
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(controller.station_id.as_str())
         .load::<RealmRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    crate::project_head::require_current(conn, realm, &controller.station_id).await?;
     in_connection(conn, realm, sidecar, controller).await
 }
 
@@ -706,6 +706,7 @@ async fn access_for_cut(
     sidecar: &SidecarId,
     device: &arkret_wire::DeviceId,
     cut: SidecarParticipantAuthorityCut,
+    active: bool,
 ) -> PersistenceResult<(
     SidecarParticipantAuthorityCut,
     Vec<DidCoreId>,
@@ -717,8 +718,11 @@ async fn access_for_cut(
             "capability_denied: private access cut changed".into(),
         ));
     }
-    let effective =
-        crate::sidecar_effective_access::effective_agents_in_connection(conn, &cut).await?;
+    let effective = if active {
+        crate::sidecar_effective_access::effective_agents_in_connection(conn, &cut).await?
+    } else {
+        Vec::new()
+    };
     #[derive(QueryableByName)]
     struct GroupValue {
         #[diesel(sql_type = Jsonb)]
@@ -734,13 +738,13 @@ async fn access_for_cut(
             .bind::<Text,_>(key).get_result::<GroupValue>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .map(|row| serde_json::from_value(row.value).map_err(PersistenceError::database)).transpose()?;
     let device_ready = match &group {
-        Some(group) => {
+        Some(group) if active => {
             crate::sidecar_mls_readiness::controller_device_ready_in_connection(
                 conn, &cut, group, device,
             )
             .await?
         }
-        None => false,
+        _ => false,
     };
     Ok((cut, effective, group, device_ready))
 }
@@ -763,10 +767,20 @@ pub(crate) async fn list_views(
             .bind::<Jsonb,_>(serde_json::json!(controller)).bind::<diesel::sql_types::Nullable<Text>,_>(realm.map(RealmId::as_str)).load::<Row>(&mut *conn).await?;
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
-            let sidecar: Sidecar = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-            let cut = in_connection_for_state(conn, &sidecar.source_realm_id, &sidecar.id, controller, false).await?.ok_or_else(|| invalid("Sidecar list has no accepted owner cut"))?;
-            let (cut, mut effective, group, ready) = access_for_cut(conn, &sidecar.source_realm_id, &sidecar.id, device, cut).await?;
-            if sidecar.state != SidecarState::Active { effective.clear(); }
+            let mut sidecar: Sidecar = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            let Some(cut) = in_connection_for_state(conn, &sidecar.source_realm_id, &sidecar.id, controller, false).await? else {
+                // The private history directory is independent. Do not invent a
+                // current owner join or hide another project's active view.
+                continue;
+            };
+            let fresh=match crate::project_head::require_current(conn,&sidecar.source_realm_id,&controller.station_id).await {
+                Ok(())=>true,Err(PersistenceError::Conflict(_))=>false,Err(error)=>return Err(error.into()),
+            };
+            let (cut, effective, group, ready) = access_for_cut(conn, &sidecar.source_realm_id, &sidecar.id, device, cut,fresh && sidecar.state==SidecarState::Active).await?;
+            if group.is_some() {
+                sidecar.encryption_mode=arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired;
+            }
+            let plaintext=group.is_none() && crate::sidecar_current_states::plaintext_confirmed(conn,&cut).await?;
             let binding_current = if let Some(group) = &group {
                 let row = sql_query("SELECT e.envelope->'payload'->'governance_binding' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.id=$1 AND c.stream_ref->>'sidecar_id'=$2 AND e.state='committed'")
                     .bind::<diesel::sql_types::Binary,_>(group.current_mls_commit_event_ref.token_bytes().to_vec()).bind::<Text,_>(sidecar.id.as_str()).get_result::<Row>(&mut *conn).await?;
@@ -775,13 +789,18 @@ pub(crate) async fn list_views(
             } else { false };
             let pending=cut.desired_agents.iter().any(|agent|!effective.contains(&agent.agent_account_id.principal_id));
             let mut effective_endpoints=Vec::new();
-            if sidecar.state==SidecarState::Active && binding_current {
+            if fresh && sidecar.state==SidecarState::Active && (binding_current || plaintext) {
                 effective_endpoints=crate::sidecar_effective_access::effective_endpoints_in_connection(conn,&cut,None).await?;
             }
             let audience_current=if let Some(group)=&group {
                 crate::sidecar_current_states::confirmed_audience(conn,&cut,&group.genesis_event_ref).await?
             }else{false};
-            let access_readiness=if group.is_some() && !audience_current {
+            let access_readiness=if !fresh || sidecar.state!=SidecarState::Active {
+                SidecarAccessReadiness::Failed
+            }else if plaintext && !pending {SidecarAccessReadiness::Ready}
+            else if group.is_none() && sidecar.encryption_mode==arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed && !crate::sidecar_current_states::source_encrypted(conn,&cut.source_realm_id).await? {
+                SidecarAccessReadiness::Opening
+            }else if group.is_some() && !audience_current {
                 SidecarAccessReadiness::Opening
             }else if group.is_some() && (!binding_current || pending) {
                 SidecarAccessReadiness::EpochUpdateRequired

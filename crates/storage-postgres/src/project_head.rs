@@ -10,11 +10,26 @@ use super::{
     sql_query,
 };
 
-static PROCESS: LazyLock<(uuid::Uuid, std::time::Instant)> =
-    LazyLock::new(|| (uuid::Uuid::now_v7(), std::time::Instant::now()));
+static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+
+/// The lease belongs to one uninterrupted clock basis. A rollback invalidates
+/// every previously observed item, even after wall time catches up again.
+fn clock_basis() -> uuid::Uuid {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    static BASIS: LazyLock<Mutex<(SystemTime, uuid::Uuid)>> =
+        LazyLock::new(|| Mutex::new((SystemTime::now(), uuid::Uuid::now_v7())));
+    let mut basis = BASIS.lock().unwrap_or_else(|error| error.into_inner());
+    let now = SystemTime::now();
+    if now < basis.0 {
+        basis.1 = uuid::Uuid::now_v7();
+    }
+    basis.0 = now;
+    basis.1
+}
 
 pub(crate) fn ticks() -> i64 {
-    i64::try_from(PROCESS.1.elapsed().as_millis()).unwrap_or(i64::MAX)
+    i64::try_from(START.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
 pub(crate) async fn destination(
@@ -57,7 +72,8 @@ pub(crate) async fn observe(
     response: &ProjectHeadFreshness,
     deadline: std::time::Instant,
 ) -> PersistenceResult<()> {
-    let deadline_ms = i64::try_from(deadline.saturating_duration_since(PROCESS.1).as_millis())
+    let basis = clock_basis();
+    let deadline_ms = i64::try_from(deadline.saturating_duration_since(*START).as_millis())
         .map_err(PersistenceError::database)?;
     for head in &response.heads {
         let realm = head.realm_id();
@@ -92,7 +108,7 @@ pub(crate) async fn observe(
                 .bind::<Text,_>(realm.as_str()).bind::<BigInt,_>(i64::try_from(*governance_generation).map_err(PersistenceError::database)?)
                 .bind::<BigInt,_>(i64::try_from(*stream_position).map_err(PersistenceError::database)?)
                 .bind::<Text,_>(commit_id.as_str()).bind::<Timestamptz,_>(response.evaluated_at)
-                .bind::<Timestamptz,_>(response.expires_at).bind::<Uuid,_>(PROCESS.0)
+                .bind::<Timestamptz,_>(response.expires_at).bind::<Uuid,_>(basis)
                 .bind::<BigInt,_>(deadline_ms).execute(conn).await.map_err(PersistenceError::database)?;
             if result == 1 {
                 continue;
@@ -127,9 +143,12 @@ pub(crate) async fn require_current(
              AND h.evaluated_at<=clock_timestamp() AND h.expires_at>clock_timestamp()
              AND NOT EXISTS(SELECT 1 FROM stream_commits n WHERE n.stream_key=$4 AND n.stream_position>h.stream_position)))) AS present")
        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(home.as_str()).bind::<Jsonb,_>(serde_json::json!(stream))
-       .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?).bind::<Uuid,_>(PROCESS.0)
+       .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?).bind::<Uuid,_>(clock_basis())
        .bind::<BigInt,_>(ticks()).get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?.present;
-    if !current || crate::realm_management_archive::is_frozen(conn, realm).await? {
+    if !current
+        || crate::realm_management_archive::is_frozen(conn, realm).await?
+        || !crate::realm_authorization_cut::project_collaboration_open(conn, realm).await?
+    {
         return Err(PersistenceError::Conflict(
             "temporarily_unavailable: project head is not fresh and continuously installed".into(),
         ));

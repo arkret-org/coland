@@ -335,6 +335,10 @@ pub(crate) async fn list_private_streams(
     reader: &coland_storage::OwnerSidecarHistoryReader,
 ) -> Result<AccountRealmStreamList, PgTransactionError> {
     let caller = &ActorId::account(reader.account().clone());
+    let session_project = reader
+        .agent_credentials()
+        .map(crate::sidecar_access::session_project)
+        .transpose()?;
     let mut visible = Vec::new();
     let heads = sql_query(
         "SELECT h.commit_id,h.stream_position,h.stream_ref
@@ -357,6 +361,9 @@ pub(crate) async fn list_private_streams(
             StreamRef::Sidecar { sidecar_id, .. } => {
                 let source_project =
                     crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                if session_project.is_some_and(|project| project != &source_project) {
+                    continue;
+                }
                 crate::sidecar_authority_cut::caller_floor_in_connection(
                     conn,
                     &source_project,

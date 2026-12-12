@@ -3718,6 +3718,7 @@ pub trait AuthorityCommitStore: Send + Sync {
         _actor: &arkret_wire::ActorId,
         _endpoint: &arkret_wire::EndpointId,
         _reference: Option<&arkret_wire::BlobRef>,
+        _upload_encrypted: Option<bool>,
     ) -> PersistenceResult<Option<bool>> {
         Ok(None)
     }

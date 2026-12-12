@@ -6742,6 +6742,7 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
         actor: &arkret_wire::ActorId,
         endpoint: &arkret_wire::EndpointId,
         reference: Option<&arkret_wire::BlobRef>,
+        upload_encrypted: Option<bool>,
     ) -> PersistenceResult<Option<bool>> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -6749,7 +6750,12 @@ impl AuthorityCommitStore for PgAuthorityCommitStore {
                 .execute(conn)
                 .await?;
             Ok(Box::pin(crate::blobs::protected_access(
-                conn, scope, actor, endpoint, reference,
+                conn,
+                scope,
+                actor,
+                endpoint,
+                reference,
+                upload_encrypted,
             ))
             .await?)
         })

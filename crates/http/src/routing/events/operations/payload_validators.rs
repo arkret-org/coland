@@ -43,7 +43,17 @@ fn payload_string(payload: &serde_json::Map<String, Value>, field: &str) -> Opti
 }
 
 pub fn validate_message_operation_payload(operation: &Operation) -> Result<(), &'static str> {
-    if coland_services::operation_semantics::operation_is_message_create(operation) {
+    let private = matches!(
+        operation.context.accepted_scope_ref,
+        arkret_wire::ScopeRef::Sidecar { .. }
+    );
+    if private {
+        if operation.payload.get("strand_id").is_some()
+            || operation.payload.get("track_name").is_some()
+        {
+            return Err("private Message carries no shared Strand or track");
+        }
+    } else if coland_services::operation_semantics::operation_is_message_create(operation) {
         if operation
             .payload
             .get("strand_id")
@@ -63,6 +73,19 @@ pub fn validate_message_operation_payload(operation: &Operation) -> Result<(), &
         && let Some(content) = operation.payload.get("content")
     {
         validate_content_blocks(content)?;
+        if private {
+            use arkret_models_collaboration::events_payloads::mention::{
+                MentionNode, collect_mention_nodes,
+            };
+            if collect_mention_nodes(content)
+                .map_err(|error| error.message())?
+                .iter()
+                .any(|node| matches!(node, MentionNode::RealmMention(_)))
+            {
+                return Err("private mentions must use an Account");
+            }
+            return Ok(());
+        }
         arkret_models_collaboration::events_payloads::validate_mentions_in_realm(
             content,
             &operation.require_realm_id().map_err(|_| "realm_required")?,

@@ -6,76 +6,10 @@ use super::super::*;
 // `schema_violation`-class [`EventValidationError`] carrying the precise
 // reason code.
 
-/// Forbidden-wire-fields registry entry `sidecar_exchange_binding`
-/// (spec/v1/artifacts/registry/forbidden-wire-fields.json, zh/models/sidecar.md
-/// §7.2.1): the Agent Sidecar exchange binding, exchange control plaintext,
-/// and `exchange_id` are legal only inside MLS-encrypted payload/metadata of
-/// Sidecar events. Any plaintext occurrence on the
-/// submitted wire — the key `sidecar_exchange_binding`, the key `exchange_id`,
-/// or a string value equal to one of the two Sidecar schema ids — is a
-/// hard-reject `schema_violation`. `ak.sidecar.exchange.control` needs
-/// no exemption: its outer payload carries only `strand_id` plus an
-/// `encrypted_payload` envelope whose ciphertext is an opaque string, so
-/// conforming producers never trip this structural scan.
-///
-/// The machine-readable key (`sidecar_exchange_binding`) is queried from the
-/// SDK projection of the registry; `exchange_id` and the two schema-id string
-/// values exist only in the entry's prose notes, so they stay spelled out
-/// here until the registry projects them.
-const SIDECAR_FORBIDDEN_WIRE_CONTEXT: &str = "plaintext_metadata_or_shared_scope_payload";
-
-const SIDECAR_FORBIDDEN_WIRE_STRING_VALUES: &[&str] = &[
-    arkret_wire::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1,
-    arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1,
-];
-
-fn scan_sidecar_forbidden_wire_fields(value: &Value) -> Result<(), EventValidationError> {
-    match value {
-        Value::Object(object) => {
-            for (key, nested) in object {
-                if arkret_wire::forbidden_wire::forbidden_wire_path_hard_reject(
-                    SIDECAR_FORBIDDEN_WIRE_CONTEXT,
-                    key,
-                ) || key == "exchange_id"
-                {
-                    return Err(sidecar_forbidden_wire_field_error(key));
-                }
-                scan_sidecar_forbidden_wire_fields(nested)?;
-            }
-            Ok(())
-        }
-        Value::Array(values) => {
-            for nested in values {
-                scan_sidecar_forbidden_wire_fields(nested)?;
-            }
-            Ok(())
-        }
-        Value::String(text) => {
-            if SIDECAR_FORBIDDEN_WIRE_STRING_VALUES.contains(&text.as_str()) {
-                return Err(sidecar_forbidden_wire_field_error(text));
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn sidecar_forbidden_wire_field_error(token: &str) -> EventValidationError {
-    event_validation_error(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "schema_violation",
-        format!(
-            "`{token}` is Sidecar-exchange material and must not appear in plaintext event payloads \
-             (forbidden-wire-fields sidecar_exchange_binding)"
-        ),
-    )
-}
-
 pub(super) fn validate_pre_schema_wire_shape(
     kind: &str,
     payload: &Value,
 ) -> Result<(), EventValidationError> {
-    scan_sidecar_forbidden_wire_fields(payload)?;
     reject_carried_event_derived_object_id(kind, payload)?;
     if kind == arkret_wire::event_kind_str::MEMBER_IDENTITY_UPDATE {
         coland_http::wire_validators::member_identity::validate_member_identity_update_payload(
@@ -227,90 +161,6 @@ pub(super) fn validate_event_audience_fields(
 
 mod tests {
     use super::*;
-
-    #[test]
-    fn plaintext_sidecar_exchange_binding_key_is_rejected_pre_schema() {
-        let payload = json!({
-            "message_id": "ak:message:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
-            "strand_id": "ak:strand:ASeIBHNVQyeIcU4aBIt2t2BF_ikuVMH0kNru_HgO_gG1",
-            "content": {"kind": "ak.content.text", "body": "hello"},
-            "metadata": {
-                "sidecar_exchange_binding": {
-                    "role": "request"
-                }
-            }
-        });
-        let error = validate_pre_schema_wire_shape(
-            arkret_wire::EventKind::MessageCreate.as_str(),
-            &payload,
-        )
-        .expect_err("plaintext metadata must not carry the exchange binding");
-        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(error.code, "schema_violation");
-    }
-
-    #[test]
-    fn plaintext_exchange_id_field_is_rejected_pre_schema() {
-        let payload = json!({
-            "message_id": "ak:message:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19",
-            "strand_id": "ak:strand:ASeIBHNVQyeIcU4aBIt2t2BF_ikuVMH0kNru_HgO_gG1",
-            "content": {"kind": "ak.content.text", "body": "hello"},
-            "refs": [{"role": "after", "exchange_id": "018f-abc"}]
-        });
-        let error = validate_pre_schema_wire_shape(
-            arkret_wire::EventKind::MessageCreate.as_str(),
-            &payload,
-        )
-        .expect_err("plaintext exchange_id must be rejected in any nested position");
-        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(error.code, "schema_violation");
-    }
-
-    #[test]
-    fn plaintext_sidecar_schema_id_values_are_rejected_pre_schema() {
-        for schema_id in [
-            "ak.schema.sidecar_event_exchange_binding.v1",
-            "ak.schema.sidecar_exchange_control.v1",
-        ] {
-            let payload = json!({
-                "strand_id": "ak:strand:ASeIBHNVQyeIcU4aBIt2t2BF_ikuVMH0kNru_HgO_gG1",
-                "metadata": {"fields": {"schema": schema_id}}
-            });
-            let error = validate_pre_schema_wire_shape(
-                arkret_wire::EventKind::MessageCreate.as_str(),
-                &payload,
-            )
-            .expect_err("Sidecar schema ids must never appear as plaintext wire values");
-            assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(error.code, "schema_violation");
-        }
-    }
-
-    #[test]
-    fn ordinary_message_and_exchange_control_outer_payload_pass_the_sidecar_scan() {
-        let message = json!({
-            "strand_id": "ak:strand:ASeIBHNVQyeIcU4aBIt2t2BF_ikuVMH0kNru_HgO_gG1",
-            "content": {"kind": "ak.content.text", "body": "hello"},
-            "metadata": {"fields": {"jira_status": "open"}}
-        });
-        validate_pre_schema_wire_shape(arkret_wire::EventKind::MessageCreate.as_str(), &message)
-            .expect("ordinary messages are unaffected by the sidecar forbidden-wire scan");
-
-        // The exchange control Event's outer payload is only strand_id plus an
-        // opaque encrypted envelope; the structural scan must not reject it.
-        let control = json!({
-            "strand_id": "ak:strand:ASeIBHNVQyeIcU4aBIt2t2BF_ikuVMH0kNru_HgO_gG1",
-            "encrypted_payload": {
-                "ciphertext": "b3BhcXVlLW1scy1jaXBoZXJ0ZXh0",
-                "content_type": "application/vnd.arkret.mls-ciphertext"
-            }
-        });
-        validate_pre_schema_wire_shape(
-            arkret_wire::EventKind::SidecarExchangeControl.as_str(),
-            &control,
-        )
-        .expect("conforming exchange control outer payloads carry no plaintext exchange material");
-    }
 
     #[test]
     fn registry_declared_create_rejects_carried_object_id_with_stable_reason() {

@@ -309,7 +309,6 @@ pub(crate) async fn admission(
     let cut = if locked {
         crate::sidecar_authority_cut::locked_in_connection(conn, &project, id, &owner).await?
     } else {
-        crate::project_head::require_current(conn, &project, &owner.station_id).await?;
         crate::sidecar_authority_cut::in_connection(conn, &project, id, &owner).await?
     };
     let Some(cut) = cut else { return Ok(None) };
@@ -332,6 +331,21 @@ pub(crate) async fn admission(
     let Some(row) = row else { return Ok(None) };
     let confirmed:arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload=
         serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+    let installed=sql_query("SELECT value->'genesis_event_ref' AS payload FROM mls_group_current_states WHERE value->'effective_scope'=$1")
+        .bind::<Jsonb,_>(serde_json::json!(stream))
+        .get_result::<crate::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
+    if let Some(row) = installed {
+        if confirmed
+            .genesis_event_ref
+            .as_ref()
+            .map(|id| serde_json::json!(id))
+            != Some(row.payload)
+        {
+            return Ok(None);
+        }
+    } else if !crate::sidecar_current_states::plaintext_confirmed(conn, &cut).await? {
+        return Ok(None);
+    }
     let prior = &confirmed.participant_authority;
     Ok((prior.sidecar_id == *id
         && prior.source_realm_id == project

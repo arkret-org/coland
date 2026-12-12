@@ -247,6 +247,15 @@ async fn commit_message_create_current_state_in_connection_inner(
     let typed: arkret_models_collaboration::events_payloads::message::MessageCreatePayload =
         serde_json::from_value(payload.clone())
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    if typed
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.sidecar_exchange_binding.is_some())
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "private exchange metadata requires Sidecar scope".into(),
+        ));
+    }
     // content-types.md §2: blob_refs is signed reducer metadata. Validate its
     // original byte references, then use the same Message send cut below.
     // Referencing an attachment never grants access to the referenced bytes;
@@ -445,16 +454,19 @@ async fn admit_sidecar_message(
         serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
     )
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if payload.content.is_some()
-        || payload.metadata.is_some()
-        || payload
-            .encrypted_content
-            .as_ref()
-            .is_none_or(|content| content.content_type != MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE)
-        || payload
-            .encrypted_metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.content_type != MESSAGE_METADATA_MLS_CONTENT_TYPE)
+    let plain = payload.content.is_some()
+        && payload.encrypted_content.is_none()
+        && payload.encrypted_metadata.is_none();
+    if !plain
+        && (payload.content.is_some()
+            || payload.metadata.is_some()
+            || payload.encrypted_content.as_ref().is_none_or(|content| {
+                content.content_type != MESSAGE_CONTENT_BLOCK_MLS_CONTENT_TYPE
+            })
+            || payload
+                .encrypted_metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.content_type != MESSAGE_METADATA_MLS_CONTENT_TYPE))
     {
         return Err(conflict(
             "private Message requires the registered encrypted carriers",

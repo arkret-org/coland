@@ -211,10 +211,75 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
     )
 }
 
+/// Keep private exchange fields in their registered carriers. The SDK validates
+/// the signed scope and the closed binding or control object. Other payloads
+/// can contain extensible application fields, including ordinary text.
+fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
+    use arkret_wire::{EventKind, SchemaId, ScopeRef};
+    use serde_json::Value;
+    fn misplaced(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => fields.iter().any(|(name, child)| {
+                matches!(name.as_str(), "sidecar_exchange_binding" | "exchange_id")
+                    || (name == "schema"
+                        && matches!(
+                            child.as_str(),
+                            Some(
+                                SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1
+                                    | SchemaId::SIDECAR_EXCHANGE_CONTROL_V1
+                            )
+                        ))
+                    || misplaced(child)
+            }),
+            Value::Array(values) => values.iter().any(misplaced),
+            _ => false,
+        }
+    }
+    let private = matches!(event.scope_ref, ScopeRef::Sidecar { .. });
+    for (name, value) in &event.payload {
+        if private
+            && matches!(
+                event.kind,
+                EventKind::MessageCreate | EventKind::MessageRevise
+            )
+            && name == "metadata"
+            && let Some(fields) = value.as_object()
+            && fields.contains_key("sidecar_exchange_binding")
+        {
+            arkret_event_draft::validate_event_payload(
+                &event.kind,
+                &serde_json::json!(event.payload),
+            )
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+            if fields.iter().all(|(field, child)| {
+                field == "sidecar_exchange_binding" || (field != "exchange_id" && !misplaced(child))
+            }) {
+                continue;
+            }
+        }
+        if private && event.kind == EventKind::SidecarExchangeControl && name == "plaintext_control"
+        {
+            arkret_event_draft::validate_event_payload(
+                &event.kind,
+                &serde_json::json!(event.payload),
+            )
+            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
+            continue;
+        }
+        if matches!(name.as_str(), "exchange_id" | "sidecar_exchange_binding") || misplaced(value) {
+            return Err(ServiceError::SchemaViolation(
+                "private exchange material requires its registered Sidecar carrier".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Content identity and the immutable Genesis timestamp contract are checked
 /// before any Event-ID lookup, without refreshing the historical producer's
 /// current authority or device state.
 pub(super) fn validate_replay_event_identity(event: &Event) -> ServiceResult<()> {
+    validate_exchange_fields(event)?;
     let derived = event
         .derive_event_id_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
         .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
@@ -1186,6 +1251,56 @@ pub(crate) async fn submit_mimi_binding_event(
 #[cfg(test)]
 mod claim_privacy_tests {
     use super::*;
+
+    #[test]
+    fn native_plaintext_request_response_and_control_use_their_declared_carriers() {
+        use arkret_wire::{DidCoreId, EventId, ScopeRef};
+        use serde_json::json;
+        let id = |n| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [n; 32]);
+        let strand = arkret_wire::StrandId::from_event_id(&id(3));
+        let scope = ScopeRef::Sidecar {
+            sidecar_id: arkret_wire::SidecarId::from_event_id(&id(1)),
+        };
+        let owner = DidCoreId::new("ak:did_core:web:owner.example").unwrap();
+        let agent = DidCoreId::new("ak:did_core:web:runtime.example").unwrap();
+        let exchange = "exchange-fixture-0000001";
+        let event = |kind: &str, subject: &DidCoreId, payload| {
+            let event = arkret_wire::test_support::raw_event(
+                kind,
+                scope.clone(),
+                subject.clone(),
+                DidCoreId::new("ak:did_core:web:home.example").unwrap(),
+                payload,
+            )
+            .unwrap();
+            let wire: Event = serde_json::from_value(json!(event)).unwrap();
+            validate_replay_event_identity(&wire).unwrap();
+            wire.event_id
+        };
+        let content = json!({"kind":"ak.content.text","format":"plain","body":"ak.schema.sidecar_exchange_control.v1"});
+        let request = event(
+            "ak.message.create",
+            &owner,
+            json!({"content":content,"metadata":{"sidecar_exchange_binding":{
+            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":exchange,"role":"request",
+            "request_context":{"source_track_ref":{"realm_id":arkret_wire::RealmId::from_event_id(&id(4)),"strand_id":strand,"track_name":"discussion"},
+            "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"order-1","addressed_agent_ids":[agent]}}}}),
+        );
+        let reply = event(
+            "ak.message.create",
+            &agent,
+            json!({"content":content,"metadata":{"sidecar_exchange_binding":{
+            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":exchange,"role":"user_facing_response","request_event_id":request}}}),
+        );
+        let mut basis = [request.clone(), reply.clone()];
+        basis.sort();
+        event(
+            "ak.sidecar.exchange.control",
+            &owner,
+            json!({"source_context_ref":{"kind":"strand","strand_id":strand},"plaintext_control":{
+            "schema":"ak.schema.sidecar_exchange_control.v1","exchange_id":exchange,"request_event_id":request,"basis_event_ids":basis,"response_event_ids":[reply],"action":"close"}}),
+        );
+    }
 
     #[test]
     fn relationship_and_scope_policy_admission_use_the_durable_current_cut() {

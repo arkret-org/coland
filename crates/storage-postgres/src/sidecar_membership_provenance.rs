@@ -338,6 +338,26 @@ pub(crate) async fn agent_floor_in_connection(
     else {
         return Ok(None);
     };
+    if crate::sidecar_current_states::plaintext_confirmed(conn, &cut).await? {
+        let endpoints =
+            crate::sidecar_effective_access::effective_endpoints_in_connection(conn, &cut, None)
+                .await?;
+        let Some(active) = endpoints
+            .into_iter()
+            .filter(|e| e.agent_account_id == agent.agent_account_id)
+            .max_by_key(|e| e.history_floor)
+        else {
+            return Ok(None);
+        };
+        return crate::sidecar_effective_access::plaintext_floor(
+            conn,
+            &cut,
+            agent,
+            &active.endpoint,
+            &active.authorization_event_ref,
+        )
+        .await;
+    }
     let scope = ScopeRef::Sidecar {
         sidecar_id: sidecar.clone(),
     };

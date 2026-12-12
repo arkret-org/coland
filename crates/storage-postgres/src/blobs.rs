@@ -292,6 +292,7 @@ pub(crate) async fn protected_access(
     actor: &arkret_wire::ActorId,
     endpoint: &arkret_wire::EndpointId,
     reference: Option<&arkret_wire::BlobRef>,
+    upload_encrypted: Option<bool>,
 ) -> PersistenceResult<Option<bool>> {
     let capture = if let Some(reference) = reference {
         Box::pin(crate::call_state_current_states::capture_blob_access(
@@ -315,6 +316,7 @@ pub(crate) async fn protected_access(
                     endpoint,
                     reference,
                     capture.is_some(),
+                    upload_encrypted,
                 )
                 .await?,
             ))
@@ -330,6 +332,7 @@ async fn private_access(
     endpoint: &arkret_wire::EndpointId,
     reference: Option<&arkret_wire::BlobRef>,
     capture: bool,
+    upload_encrypted: Option<bool>,
 ) -> PersistenceResult<bool> {
     use arkret_wire::{EndpointId, StreamRef};
     let Some(account) = actor.as_account_id() else {
@@ -342,64 +345,88 @@ async fn private_access(
     else {
         return Ok(false);
     };
-    let Some(cut) = crate::sidecar_access::cut_in_connection(conn, &project, sidecar).await? else {
-        return Ok(false);
-    };
-    if account.station_id != cut.controller_account_id.station_id {
-        return Ok(false);
-    }
     let stream = StreamRef::Sidecar {
         sidecar_id: sidecar.clone(),
     };
-    let key = crate::mls_group_current_states::scope_key(&stream.scope_ref())?;
-    let group =
-        sql_query("SELECT value AS payload FROM mls_group_current_states WHERE scope_key=$1")
-            .bind::<Text, _>(&key)
-            .get_result::<crate::JsonPayloadRow>(conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-    let Some(row) = group else { return Ok(false) };
-    let group: arkret_wire::MlsGroupValue =
-        serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-    if group.effective_scope != stream.scope_ref() {
-        return Ok(false);
-    }
-    if reference.is_none() {
-        crate::project_head::require_current(conn, &project, &account.station_id).await?;
-        if group.current_key_access_revision != group.covered_key_access_revision
-            || !crate::sidecar_current_states::confirmed_audience(
-                conn,
-                &cut,
-                &group.genesis_event_ref,
-            )
+    // A locally eligible owner retains accepted history even when the
+    // upstream project is closed. Uploads and Agent reads use the live cut.
+    let retained_owner = reference.is_some()
+        && matches!(endpoint, EndpointId::Device { .. })
+        && crate::sidecar_access::controller_account_in_connection(conn, &project, sidecar)
             .await?
-        {
+            .as_ref()
+            == Some(account);
+    if retained_owner {
+        crate::pcr_private_authority::require_active_human_account(conn, account).await?;
+    } else {
+        let Some(cut) = crate::sidecar_access::cut_in_connection(conn, &project, sidecar).await?
+        else {
+            return Ok(false);
+        };
+        if account.station_id != cut.controller_account_id.station_id {
             return Ok(false);
         }
-    }
-    let live = match endpoint {
-        EndpointId::Device { device_id } if account == &cut.controller_account_id => {
-            crate::sidecar_mls_readiness::controller_device_ready_in_connection(
-                conn, &cut, &group, device_id,
-            )
-            .await?
+        let key = crate::mls_group_current_states::scope_key(&stream.scope_ref())?;
+        let group: Option<arkret_wire::MlsGroupValue> =
+            sql_query("SELECT value AS payload FROM mls_group_current_states WHERE scope_key=$1")
+                .bind::<Text, _>(&key)
+                .get_result::<crate::JsonPayloadRow>(conn)
+                .await
+                .optional()
+                .map_err(PersistenceError::database)?
+                .map(|row| serde_json::from_value(row.payload))
+                .transpose()
+                .map_err(PersistenceError::database)?;
+        if reference.is_none() && upload_encrypted != Some(group.is_some()) {
+            return Ok(false);
         }
-        EndpointId::AgentRuntime {
-            verification_method,
-        } if account != &cut.controller_account_id => {
-            crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
-                conn,
-                &cut,
-                Some((&account.principal_id, verification_method, None)),
-            )
-            .await?
-            .contains(&account.principal_id)
+        if let Some(group) = &group {
+            if group.effective_scope != stream.scope_ref()
+                || (reference.is_none()
+                    && (group.current_key_access_revision != group.covered_key_access_revision
+                        || !crate::sidecar_current_states::confirmed_audience(
+                            conn,
+                            &cut,
+                            &group.genesis_event_ref,
+                        )
+                        .await?))
+            {
+                return Ok(false);
+            }
+        } else if !crate::sidecar_current_states::plaintext_confirmed(conn, &cut).await? {
+            return Ok(false);
         }
-        _ => false,
-    };
-    if !live {
-        return Ok(false);
+        let live = match endpoint {
+            EndpointId::Device { device_id } if account == &cut.controller_account_id => {
+                crate::pcr_private_authority::require_active_human_account(conn, account).await?;
+                if let Some(group) = &group {
+                    crate::sidecar_mls_readiness::controller_device_ready_in_connection(
+                        conn, &cut, group, device_id,
+                    )
+                    .await?
+                } else {
+                    true
+                }
+            }
+            EndpointId::AgentRuntime {
+                verification_method,
+            } if account != &cut.controller_account_id => {
+                (reference.is_some()
+                    || crate::sidecar_access::reply_allowed(conn, &cut, account, i64::MAX as u64)
+                        .await?)
+                    && crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
+                        conn,
+                        &cut,
+                        Some((&account.principal_id, verification_method, None)),
+                    )
+                    .await?
+                    .contains(&account.principal_id)
+            }
+            _ => false,
+        };
+        if !live {
+            return Ok(false);
+        }
     }
     let Some(reference) = reference else {
         return Ok(true);
@@ -410,7 +437,7 @@ async fn private_access(
     if blob.scope_ref.as_ref() != Some(&stream.scope_ref())
         || blob.redacted
         || blob.legal_hold
-        || blob.encryption.is_none()
+        || (capture && blob.encryption.is_none())
     {
         return Ok(false);
     }
@@ -419,9 +446,9 @@ async fn private_access(
     }
     let rows=sql_query("SELECT e.envelope->'event_id' AS payload FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
         WHERE c.stream_ref=$1 AND c.stream_position>=$2 AND e.state='committed' AND e.kind='ak.message.create'
-           AND e.envelope->'scope_ref'=$3 AND e.envelope->'payload'->'blob_refs' ? $4")
+           AND e.envelope->'scope_ref'=$3 AND e.envelope->'payload'->'blob_refs' ? $4 AND (e.envelope->'payload' ? 'encrypted_content')=$5")
         .bind::<Jsonb,_>(serde_json::json!(stream)).bind::<BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
-        .bind::<Jsonb,_>(serde_json::json!(stream.scope_ref())).bind::<Text,_>(reference.as_str())
+        .bind::<Jsonb,_>(serde_json::json!(stream.scope_ref())).bind::<Text,_>(reference.as_str()).bind::<Bool,_>(blob.encryption.is_some())
         .load::<crate::JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
     for row in rows {
         let id = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;

@@ -1540,7 +1540,10 @@ pub(crate) async fn owner_history_material(
         stream_position: head.stream_position,
         commit_id: head.commit_id.clone(),
     };
-    let rows = private_current_rows(conn, stream, sidecar_floor.oldest_position).await?;
+    let mut rows = private_current_rows(conn, stream, sidecar_floor.oldest_position).await?;
+    let calls = private_call_rows(conn, stream, reader, sidecar_floor.oldest_position).await?;
+    crate::call_state_current_states::validate_capture_current_pairs(&calls)?;
+    rows.extend(calls);
     let mut material = coland_storage::RealmStateSnapshotMaterial {
         realm_id: realm_id.clone(),
         governance_generation: 0,
@@ -1645,9 +1648,11 @@ pub(crate) async fn owner_history_material(
                 revision,
                 ..
             } = old;
-            if source_stream_ref!=stream || (selector!=&definition && revision.stream_position<sidecar_floor.oldest_position) ||
-                !material.current_state_entries.iter().any(|row|matches!(row,CurrentState::Value{selector:current,..} if current==selector)){
-                return Err(rejected("private current subject is no longer visible"))
+            let chat_group = matches!(selector,CurrentSelector::MlsGroup{scope_ref} if scope_ref==&stream.scope_ref());
+            if source_stream_ref!=stream
+                || (selector!=&definition && !chat_group && revision.stream_position<sidecar_floor.oldest_position)
+                || !material.current_state_entries.iter().any(|row|matches!(row,CurrentState::Value{selector:current,..} if current==selector)) {
+                return Err(rejected("private current subject is no longer visible"));
             }
         }
         use arkret_models_collaboration::sidecar::SidecarHistorySnapshotExt as _;
@@ -1682,8 +1687,144 @@ pub(crate) async fn owner_history_material(
     Ok(material)
 }
 
+/// The chat group and a per-call group are distinct selectors on this
+/// stream. Keep their full effective scopes, including the call parent.
+async fn private_call_rows(
+    conn: &mut AsyncPgConnection,
+    stream: &StreamRef,
+    reader: &coland_storage::OwnerSidecarHistoryReader,
+    floor: u64,
+) -> PersistenceResult<Vec<CurrentState>> {
+    use arkret_models_collaboration::events_payloads::call::CallRosterCurrentValue;
+    use serde_json::json;
+    #[derive(QueryableByName)]
+    struct CallRow {
+        #[diesel(sql_type=SqlText)]
+        call_id: String,
+        #[diesel(sql_type=Jsonb)]
+        selector: serde_json::Value,
+        #[diesel(sql_type=Jsonb)]
+        value: serde_json::Value,
+        #[diesel(sql_type=SqlText)]
+        commit_id: String,
+        #[diesel(sql_type=diesel::sql_types::BigInt)]
+        stream_position: i64,
+        #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+        segment_start: Option<i64>,
+    }
+    let agent = reader.agent_credentials();
+    let rows=sql_query("WITH calls AS (
+        SELECT s.* FROM call_state_current_states s
+        JOIN canonical_events e ON e.envelope->>'event_id'=s.create_event_id AND e.kind='ak.call.create' AND e.state='committed'
+        JOIN stream_commits birth ON birth.stream_ref=s.source_stream_ref AND birth.event_pk=e.pk
+        WHERE s.source_stream_ref=$1 AND e.envelope->'scope_ref'=$1 AND birth.stream_position >= $2
+    ), axes AS (
+        SELECT call_id,jsonb_build_object('kind','call_state','call_id',call_id) AS selector,value,current_commit_id,current_stream_position
+        FROM calls
+        UNION ALL SELECT x.call_id,x.selector,x.value,x.current_commit_id,x.current_stream_position
+        FROM call_component_current_states x JOIN calls c ON x.source_stream_ref=c.source_stream_ref AND x.call_id=c.call_id
+        UNION ALL SELECT c.call_id,jsonb_build_object('kind','mls_group','scope_ref',g.value->'effective_scope'),g.value,g.current_commit_id,g.current_stream_position
+        FROM mls_group_current_states g JOIN calls c
+        ON g.value->'effective_scope'=jsonb_build_object('kind','call','parent_scope',c.source_stream_ref,'call_id',c.call_id)
+    )
+    SELECT a.call_id,a.selector,a.value,r.commit_id,r.stream_position,
+      (SELECT t.stream_position FROM stream_commits t JOIN canonical_events e ON t.event_pk=e.pk
+       WHERE t.stream_ref=$1 AND e.state='committed' AND e.kind='ak.call.recording.start'
+       AND e.envelope#>>'{payload,call_id}'=a.call_id AND e.envelope#>>'{payload,recording_id}'=a.selector->>'recording_id') AS segment_start
+    FROM axes a JOIN stream_commits r ON r.stream_ref=$1 AND r.commit_id=a.current_commit_id AND r.stream_position=a.current_stream_position
+    JOIN canonical_events original ON original.pk=r.event_pk AND original.state='committed'
+    ORDER BY r.stream_position,a.selector")
+    .bind::<Jsonb,_>(json!(stream)).bind::<diesel::sql_types::BigInt,_>(i64::try_from(floor).map_err(PersistenceError::database)?)
+    .load::<CallRow>(conn).await.map_err(PersistenceError::database)?;
+    let mut legs = std::collections::BTreeMap::new();
+    if let Some(credentials) = agent {
+        let Some(key) = credentials.agent_endpoint.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let actor = ActorId::account(reader.account().clone());
+        let StreamRef::Sidecar { sidecar_id } = stream else {
+            return Err(rejected("private Call requires a Sidecar"));
+        };
+        let Some((actions, session)) = credentials.agent_session_scope.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let project = crate::sidecar_access::session_project(credentials)?;
+        let target = arkret_wire::WireResourceSelector::realm(project.clone());
+        let facts = coland_storage::OperationFacts {
+            object_kind: Some("call".into()),
+            ..Default::default()
+        };
+        let operation = coland_storage::AuthorizationOperation {
+            actor: &actor,
+            target: &target,
+            actions: &[arkret_wire::CapabilityActionId::CALL_JOIN],
+            facts: &facts,
+            at: chrono::Utc::now(),
+        };
+        if coland_storage::require_session_content_ceiling(actions, session, &operation).is_err() {
+            return Ok(Vec::new());
+        }
+        let Some(cut) = crate::sidecar_access::cut_in_connection(conn, project, sidecar_id).await?
+        else {
+            return Ok(Vec::new());
+        };
+        let can_initiate =
+            crate::call_state_current_states::private::permission(conn, &cut, reader.account())
+                .await?
+                .is_some_and(|p| p.call_initiate_allowed);
+        let endpoint = arkret_wire::EndpointId::AgentRuntime {
+            verification_method: key.verification_method.clone(),
+        };
+        for row in rows.iter().filter(|r| r.selector["kind"] == "call_roster") {
+            let roster: CallRosterCurrentValue =
+                serde_json::from_value(row.value.clone()).map_err(PersistenceError::database)?;
+            for (participant, join) in roster
+                .active_participants()
+                .map_err(PersistenceError::database)?
+            {
+                if participant.actor_id == actor
+                    && participant.endpoint == endpoint
+                    && (participant.answer_invitation.is_some() || can_initiate)
+                    && &join.stream_ref == stream
+                    && join.stream_position >= floor
+                {
+                    legs.insert(row.call_id.clone(), join.stream_position);
+                }
+            }
+        }
+    }
+    let mut disclosed = Vec::new();
+    for row in rows {
+        if agent.is_some() {
+            let Some(join) = legs.get(&row.call_id) else {
+                continue;
+            };
+            if row.selector.get("recording_id").is_some()
+                && row
+                    .segment_start
+                    .and_then(|p| u64::try_from(p).ok())
+                    .is_none_or(|start| start <= *join)
+            {
+                continue;
+            }
+        }
+        disclosed.push(CurrentState::Value {
+            selector: serde_json::from_value(row.selector).map_err(PersistenceError::database)?,
+            source_stream_ref: stream.clone(),
+            revision: arkret_wire::CurrentRevision {
+                commit_id: arkret_wire::StreamCommitId::new(row.commit_id)
+                    .map_err(PersistenceError::database)?,
+                stream_position: u64::try_from(row.stream_position)
+                    .map_err(PersistenceError::database)?,
+            },
+            value: row.value,
+        });
+    }
+    Ok(disclosed)
+}
+
 /// The private cut has one native stream. Definition carries its own genesis
-/// revision and the remaining current subjects respect the selected reader floor.
+/// revision. A current MLS row proves activation even before a reader's floor.
 pub(crate) async fn private_current_rows(
     conn: &mut AsyncPgConnection,
     stream: &StreamRef,
@@ -1714,7 +1855,7 @@ pub(crate) async fn private_current_rows(
         SELECT s.kind,s.context,s.value,c.commit_id,c.stream_position FROM subjects s
         JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$2
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-        WHERE c.stream_position >= $3 OR (s.kind='definition' AND c.stream_position=0) ORDER BY c.stream_position,s.kind")
+        WHERE c.stream_position >= $3 OR s.kind='mls' OR (s.kind='definition' AND c.stream_position=0) ORDER BY c.stream_position,s.kind")
         .bind::<SqlText,_>(sidecar_id.as_str()).bind::<Jsonb,_>(serde_json::json!(stream))
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(floor).map_err(PersistenceError::database)?)
         .load::<Row>(conn).await.map_err(PersistenceError::database)?;

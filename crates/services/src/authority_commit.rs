@@ -3158,10 +3158,11 @@ impl AuthorityCommitApplication {
         actor: &arkret_wire::ActorId,
         endpoint: &arkret_wire::EndpointId,
         reference: Option<&arkret_wire::BlobRef>,
+        upload_encrypted: Option<bool>,
     ) -> ServiceResult<Option<bool>> {
         Ok(self
             .store()
-            .protected_blob_access(scope, actor, endpoint, reference)
+            .protected_blob_access(scope, actor, endpoint, reference, upload_encrypted)
             .await?)
     }
 

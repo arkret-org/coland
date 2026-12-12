@@ -227,3 +227,9 @@ async fn registered_non_event_grants_require_exact_current_installation_sources(
     ))
     .await;
 }
+
+#[tokio::test]
+async fn private_project_heads_expire_and_recover() {
+    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    Box::pin(applet_authoring::project_head_recovery(database.pool())).await;
+}

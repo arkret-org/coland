@@ -1,5 +1,4 @@
 //! Real HTTP Realm and personal stream discovery, cursor binding and snapshot isolation.
-use coland_storage::EventCommitUnitOfWork as _;
 
 #[path = "../../storage-postgres/tests/support/ordinary_realm.rs"]
 #[allow(dead_code)]
@@ -202,9 +201,9 @@ async fn open_personal_stream(
     );
     let mut attach = ordinary_realm::source_pcr_request(pool, attach).await;
     seal_commit(state, &mut attach.authority_commit.commit);
-    coland_storage_postgres::PgEventCommitUnitOfWork::new(pool.clone())
-        .commit_event_batch(ordinary_realm::sidecar_batch(create, attach.clone()))
+    Box::pin(ordinary_realm::submit_ensure(pool, &create, &attach))
         .await
+        .unwrap()
         .unwrap();
     attach
 }

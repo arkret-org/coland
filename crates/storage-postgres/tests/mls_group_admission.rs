@@ -306,7 +306,7 @@ async fn mls_genesis_and_commit_install_the_group_at_their_commits() {
                 .as_deref(),
             Some(blob.bytes.as_slice())
         );
-        assert_eq!(stored.realm_id.as_deref(), Some(realm_id.as_str()));
+        assert_eq!(stored.realm_id(), Some(realm_id.as_str()));
     }
     let genesis_ref = genesis.authority_commit.event.event_id.clone();
     let installed = groups.current(&scope).await.unwrap().unwrap();
@@ -411,7 +411,7 @@ async fn mls_genesis_and_commit_install_the_group_at_their_commits() {
         .unwrap()
         .expect("the post-Commit tree row is committed with the current cut");
     assert_eq!(stored_tree.storage_key, tree.storage_key());
-    assert_eq!(stored_tree.realm_id.as_deref(), Some(realm_id.as_str()));
+    assert_eq!(stored_tree.realm_id(), Some(realm_id.as_str()));
     assert_eq!(
         advanced.value.current_mls_commit_event_ref,
         commit.authority_commit.event.event_id

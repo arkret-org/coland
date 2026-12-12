@@ -226,14 +226,17 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
         SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::NeverWritten { .. })
     ));
     let watch = ordinary_realm::next_request(
-        &create.authority_commit,
+        previous,
         arkret_wire::EventKind::StrandWatchSet,
         previous.event.actor_id.signing_principal_id(),
         json!({"strand_id":discussion.strand_id,"watcher_actor_id":previous.event.actor_id,"level":"all"}),
         discussion.committed_at() + chrono::Duration::seconds(30),
     );
     let watch = Box::pin(ordinary_realm::source_request(&pool, watch)).await;
-    uow.commit_event(watch).await.unwrap();
+    PgEventCommitUnitOfWork::new(pool.clone())
+        .commit_event(watch)
+        .await
+        .unwrap();
     assert!(matches!(
         read(&pool, &discussion).await,
         SelfExactCurrentRead::Answer(StrandWatchCurrentResponseBody::Current { .. })

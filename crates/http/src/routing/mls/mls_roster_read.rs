@@ -390,8 +390,17 @@ pub(super) async fn resolve_self_mls_roster_authority(
             .await?
         }
     };
-    member_request.cursor = governor_cursor;
-    let mut page = member_page(state, &member_request).await?;
+    let mut page = if member_request.installation_nonce.is_some() {
+        Box::pin(verified_installation_page(
+            state,
+            &member_request,
+            governor_cursor.as_deref(),
+        ))
+        .await?
+    } else {
+        member_request.cursor = governor_cursor;
+        member_page(state, &member_request).await?
+    };
     cursor.issue(state, &mut page.roster.next_cursor).await?;
     guarded_json_ok(
         serde_json::to_value(page).map_err(|_| unavailable())?,
@@ -529,11 +538,12 @@ async fn member_page(
         &resolution,
     )
     .map_err(|_| unavailable())?;
-    page.validate_continuation().map_err(|_| unavailable())?;
+    page.validate_selection(&request)
+        .map_err(|_| unavailable())?;
     if page.records.is_empty()
-        || page.records.len() > 8
-        || page.page_index >= page.manifest.page_count
-        || page.has_more != (page.page_index + 1 < page.manifest.page_count)
+        || page.records.len() > 256
+        || page.page_index >= page.selected_page_count()
+        || page.has_more != (page.page_index + 1 < page.selected_page_count())
     {
         return Err(unavailable());
     }
@@ -574,6 +584,107 @@ fn governor_cursor_problem(status: u16, body: &[u8]) -> AppError {
         }
         _ => unavailable(),
     }
+}
+
+/// A private continuation is useful only after the same H has verified all
+/// pages again. The caller cannot substitute a governor cursor or a page hash.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallationContinuation {
+    full_manifest_digest: arkret_wire::Hash,
+    page_index: u64,
+    record_index: u64,
+}
+
+async fn verified_installation_page(
+    state: &AppState,
+    selector: &MlsMemberRosterAuthorityReadRequestBody,
+    cursor: Option<&str>,
+) -> Result<
+    arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody,
+    AppError,
+> {
+    let position: Option<InstallationContinuation> = cursor
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| invalid_cursor())?;
+    let (peer, mut excerpt) = Box::pin(complete_member_pages(state, selector)).await?;
+    let manifest = &excerpt[0]
+        .roster
+        .installation
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .manifest;
+    let digest = &manifest.full_manifest_digest;
+    let index = match position {
+        None => 0,
+        Some(position) => {
+            let index = usize::try_from(position.page_index).map_err(|_| invalid_cursor())?;
+            if position.full_manifest_digest != *digest
+                || index == 0
+                || excerpt
+                    .get(index)
+                    .and_then(|page| page.roster.installation.as_ref())
+                    .and_then(|view| view.sources.first())
+                    .map(|source| source.record_index)
+                    != Some(position.record_index)
+            {
+                return Err(invalid_cursor());
+            }
+            index
+        }
+    };
+    let mut full_selector = selector.clone();
+    full_selector.installation_nonce = None;
+    full_selector.full_manifest_digest = Some(digest.clone());
+    let (full_peer, full) = Box::pin(complete_member_pages(state, &full_selector)).await?;
+    if peer.genesis_event_ref != full_peer.genesis_event_ref
+        || !state
+            .authority_commits()
+            .verify_roster_projection(&peer, &full, &excerpt)
+            .await
+            .map_err(internal_read_error)?
+    {
+        return Err(unavailable());
+    }
+    let authority = state
+        .authority_commits()
+        .current_authority(
+            selector
+                .effective_scope
+                .as_realm_scope()
+                .ok_or_else(not_found)?,
+        )
+        .await
+        .map_err(internal_read_error)?
+        .ok_or_else(not_found)?;
+    if authority.generation != manifest.governance_generation
+        || authority.service_id != excerpt[0].roster.manifest.governance_station_id
+    {
+        return Err(unavailable());
+    }
+    recheck_self_cut(state, selector, &peer, &authority).await?;
+    let next = if let Some(page) = excerpt.get(index + 1) {
+        let source = page
+            .roster
+            .installation
+            .as_ref()
+            .and_then(|view| view.sources.first())
+            .ok_or_else(unavailable)?;
+        Some(
+            serde_json::to_string(&InstallationContinuation {
+                full_manifest_digest: digest.clone(),
+                page_index: page.roster.page_index,
+                record_index: source.record_index,
+            })
+            .map_err(|_| unavailable())?,
+        )
+    } else {
+        None
+    };
+    let mut page = excerpt.swap_remove(index);
+    page.roster.next_cursor = next;
+    Ok(page)
 }
 
 async fn complete_member_pages(

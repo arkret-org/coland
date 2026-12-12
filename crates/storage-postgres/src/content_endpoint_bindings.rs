@@ -250,6 +250,15 @@ pub(crate) async fn install_verified(
                 .await?;
             }
         }
+        if origin_event == event.event_id.as_str()
+            && matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+        {
+            sql_query("INSERT INTO mls_roster_leaf_origins(scope_key,origin_event_ref,origin_signature_key,actor_id,leaf_index,created_epoch) VALUES($1,$2,$3,$4,$5,$6)")
+             .bind::<Text,_>(&key).bind::<Text,_>(&origin_event).bind::<Text,_>(&origin_key)
+             .bind::<Jsonb,_>(&actor).bind::<BigInt,_>(index)
+             .bind::<BigInt,_>(i64::try_from(installation.epoch).map_err(PersistenceError::database)?)
+             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        }
         sql_query("INSERT INTO mls_endpoint_current_bindings(scope_key,leaf_index,actor_id,leaf_signature_key,binding,origin_event_ref,origin_signature_key,current_event_ref,epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind::<Text,_>(&key).bind::<BigInt,_>(index).bind::<Jsonb,_>(actor).bind::<Text,_>(leaf.signature_key.as_str())
             .bind::<Nullable<Jsonb>,_>(binding.map(serde_json::to_value).transpose().map_err(PersistenceError::database)?)

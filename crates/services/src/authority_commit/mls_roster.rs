@@ -2,7 +2,8 @@
 
 use arkret_models_collaboration::mls_roster_authority::{
     MlsRosterAuthorityManifest, MlsRosterAuthorityReadRequestBody,
-    MlsRosterAuthorityReadResponseBody, MlsRosterRecord,
+    MlsRosterAuthorityReadResponseBody, MlsRosterInstallation, MlsRosterInstallationManifest,
+    MlsRosterInstallationSource, MlsRosterRecord,
 };
 use arkret_models_crypto::KeyOperationSignature;
 use arkret_wire::{
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::AuthorityCommitApplication;
 use crate::{ServiceError, ServiceResult};
 
-const PAGE_SIZE: usize = 8;
+const PAGE_SIZE: usize = 256;
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -211,15 +212,141 @@ impl AuthorityCommitApplication {
         if !facts_match_preflight(&facts, preflight_head_commit_event_ref) {
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         }
-        sign_page(
+        if request.full_manifest_digest.is_none() && request.installation_nonce.is_none() {
+            return sign_page(
+                request,
+                issuer,
+                verification_method,
+                signing_key,
+                now,
+                facts,
+            );
+        }
+        let frozen = self
+            .store()
+            .mls_roster_frozen_manifest(request, None)
+            .await?;
+        if frozen.is_none()
+            && (request.full_manifest_digest.is_some()
+                || request.cursor.is_some()
+                || facts.authority_head_commit_event_ref != request.target_commit_event_ref)
+        {
+            return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
+        }
+        let projection = if request.installation_nonce.is_some() {
+            let Some(selected) = self
+                .store()
+                .mls_roster_projection(request, &facts.records)
+                .await?
+            else {
+                return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
+            };
+            Some(selected)
+        } else {
+            None
+        };
+        let first = frozen.is_none();
+        let result = sign_selected(
             request,
             issuer,
             verification_method,
             signing_key,
             now,
             facts,
-        )
+            Selection { frozen, projection },
+        )?;
+        if first && let MlsRosterAuthorityApplicationRead::Page(page) = &result {
+            let issued = self
+                .store()
+                .mls_roster_frozen_manifest(request, Some(&page.manifest))
+                .await?;
+            if issued.is_none_or(|signed| signed.signature != page.manifest.signature) {
+                return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
+            }
+        }
+        Ok(result)
     }
+
+    /// Recompute this Station's selected original positions from the complete
+    /// verified roster; a remote projection is never used as its own proof.
+    pub async fn verify_roster_projection(
+        &self,
+        request: &MlsRosterAuthorityReadRequestBody,
+        full:&[arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
+        selected:&[arkret_models_collaboration::mls_roster_authority::MlsSelfRosterAuthorityReadResponseBody],
+    ) -> ServiceResult<bool> {
+        let records: Vec<_> = full
+            .iter()
+            .flat_map(|p| p.roster.records.iter().cloned())
+            .collect();
+        let Some(projection) = self
+            .store()
+            .mls_roster_projection(request, &records)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Some(manifest) = full.first().map(|p| &p.roster.manifest) else {
+            return Ok(false);
+        };
+        let Some(view) = selected
+            .first()
+            .and_then(|p| p.roster.installation.as_ref())
+        else {
+            return Ok(false);
+        };
+        let digest = cursor_request_digest(request)?;
+        let Some(expected) = project_records(&records, &projection.sources) else {
+            return Ok(false);
+        };
+        let plan = MlsRosterInstallation {
+            manifest: view.manifest.clone(),
+            sources: projection.sources,
+        };
+        if plan.manifest.governance_generation != projection.governance_generation
+            || plan.manifest.target_ratchet_tree_ref != projection.target_ratchet_tree_ref
+            || plan.manifest.full_manifest_digest.as_str()
+                != arkret_canonical::canonical_sha256(manifest)
+                    .map_err(|e| internal(e.to_string()))?
+        {
+            return Ok(false);
+        }
+        let Some(spans) = partition_pages(&expected, manifest, &digest, Some(&plan))? else {
+            return Ok(false);
+        };
+        if spans.len() != selected.len() {
+            return Ok(false);
+        }
+        for ((start, end), page) in spans.into_iter().zip(selected) {
+            let Some(selection) = page.roster.installation.as_ref() else {
+                return Ok(false);
+            };
+            if selection.sources != plan.sources[start..end]
+                || arkret_canonical::canonical_json_bytes(&page.roster.records)
+                    .map_err(|e| internal(e.to_string()))?
+                    != arkret_canonical::canonical_json_bytes(&expected[start..end].to_vec())
+                        .map_err(|e| internal(e.to_string()))?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+struct Selection {
+    frozen: Option<MlsRosterAuthorityManifest>,
+    projection: Option<coland_storage::MlsRosterProjection>,
+}
+
+fn project_records(
+    full: &[MlsRosterRecord],
+    sources: &[MlsRosterInstallationSource],
+) -> Option<Vec<MlsRosterRecord>> {
+    sources
+        .iter()
+        .map(|s| full.get(usize::try_from(s.record_index).ok()?).cloned())
+        .collect()
 }
 
 fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
@@ -297,6 +424,7 @@ fn roster_page(
     records: &[MlsRosterRecord],
     manifest: &MlsRosterAuthorityManifest,
     request_digest: &Hash,
+    selection: Option<&MlsRosterInstallation>,
     start: usize,
     end: usize,
     page_index: usize,
@@ -309,15 +437,17 @@ fn roster_page(
             records_digest: manifest.records_digest.clone(),
             page_index: u64::try_from(page_index + 1)
                 .map_err(|_| internal("MLS roster page index exceeds u64"))?,
-            next_record_offset: u64::try_from(end)
-                .map_err(|_| internal("MLS roster record offset exceeds u64"))?,
+            next_record_offset: selection.map_or(end as u64, |view| view.sources[end].record_index),
             issued_at: manifest.issued_at,
         })?)
     } else {
         None
     };
     Ok(MlsRosterAuthorityReadResponseBody {
-        installation: None,
+        installation: selection.map(|view| MlsRosterInstallation {
+            manifest: view.manifest.clone(),
+            sources: view.sources[start..end].to_vec(),
+        }),
         manifest: manifest.clone(),
         page_index: u64::try_from(page_index)
             .map_err(|_| internal("MLS roster page index exceeds u64"))?,
@@ -333,25 +463,42 @@ fn partition_pages(
     records: &[MlsRosterRecord],
     manifest: &MlsRosterAuthorityManifest,
     request_digest: &Hash,
+    selection: Option<&MlsRosterInstallation>,
 ) -> ServiceResult<Option<Vec<(usize, usize)>>> {
     let mut pages = Vec::new();
     let mut start = 0;
     while start < records.len() {
-        let mut selected = None;
-        for end in (start + 1)..=(start + PAGE_SIZE).min(records.len()) {
-            let page = roster_page(records, manifest, request_digest, start, end, pages.len())?;
-            let size = arkret_canonical::canonical_json_bytes(&page)
-                .map_err(|error| internal(error.to_string()))?
-                .len();
-            if size > MAX_PAGE_BYTES
-                || arkret::mls_self_roster_authority_page_encoded_size(&page)
-                    .map_err(|error| internal(error.to_string()))?
-                    > MAX_PAGE_BYTES
-            {
-                break;
+        let fits = |end: usize| -> ServiceResult<bool> {
+            let page = roster_page(
+                records,
+                manifest,
+                request_digest,
+                selection,
+                start,
+                end,
+                pages.len(),
+            )?;
+            Ok(arkret_canonical::canonical_json_bytes(&page)
+                .map_err(|e| internal(e.to_string()))?
+                .len()
+                <= MAX_PAGE_BYTES
+                && arkret::mls_self_roster_authority_page_encoded_size(&page)
+                    .map_err(|e| internal(e.to_string()))?
+                    <= MAX_PAGE_BYTES)
+        };
+        // The final page omits its cursor and can fit even if a shorter
+        // page would exceed the limit. Check the entire candidate first.
+        let mut hi = (start + PAGE_SIZE).min(records.len());
+        let selected = if fits(hi)? {
+            Some(hi)
+        } else {
+            let mut lo = start;
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if fits(mid)? { lo = mid } else { hi = mid }
             }
-            selected = Some(end);
-        }
+            (lo > start).then_some(lo)
+        };
         let Some(end) = selected else {
             return Ok(None);
         };
@@ -368,6 +515,29 @@ fn sign_page(
     signing_key: &SigningKey,
     now: DateTime<Utc>,
     facts: MlsRosterAuthorityFacts,
+) -> ServiceResult<MlsRosterAuthorityApplicationRead> {
+    sign_selected(
+        request,
+        issuer,
+        verification_method,
+        signing_key,
+        now,
+        facts,
+        Selection {
+            frozen: None,
+            projection: None,
+        },
+    )
+}
+
+fn sign_selected(
+    request: &MlsRosterAuthorityReadRequestBody,
+    issuer: &DidCoreId,
+    verification_method: &DidUrl,
+    signing_key: &SigningKey,
+    now: DateTime<Utc>,
+    facts: MlsRosterAuthorityFacts,
+    selection: Selection,
 ) -> ServiceResult<MlsRosterAuthorityApplicationRead> {
     if facts.records.is_empty() {
         return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
@@ -390,7 +560,13 @@ fn sign_page(
         {
             return Ok(MlsRosterAuthorityApplicationRead::CursorInvalid);
         }
-        if cursor.authority_head_commit_event_ref != facts.authority_head_commit_event_ref
+        if &cursor.authority_head_commit_event_ref
+            != selection
+                .frozen
+                .as_ref()
+                .map_or(&facts.authority_head_commit_event_ref, |f| {
+                    &f.authority_head_commit_event_ref
+                })
             || cursor.records_digest != records_digest
         {
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
@@ -430,20 +606,118 @@ fn sign_page(
     // `page_count` is included in the signed manifest and therefore in the
     // response size. Start with the upper bound and repeat until it agrees
     // with the deterministic longest-prefix partition.
-    let pages = loop {
-        signed_manifest(&mut manifest, request, verification_method, signing_key)?;
-        let Some(pages) = partition_pages(&facts.records, &manifest, &request_digest)? else {
+    let pages = if let Some(saved) = selection.frozen {
+        if saved.validate_for_request(request).is_err()
+            || saved.governance_station_id != *issuer
+            || saved.records_digest != manifest.records_digest
+            || saved.total_record_count != manifest.total_record_count
+            || saved.group_info_ref != manifest.group_info_ref
+            || saved.ratchet_tree_ref != manifest.ratchet_tree_ref
+            || saved.sidecar_backup_strategy != manifest.sidecar_backup_strategy
+            || request.full_manifest_digest.as_ref().is_some_and(|digest| {
+                arkret_canonical::canonical_sha256(&saved).ok().as_deref() != Some(digest.as_str())
+            })
+            || request.installation_nonce.is_some()
+                && arkret_signatures::keypackages::verify_keypackage_signing_input(
+                    &signing_key.verifying_key().to_bytes(),
+                    verification_method.as_str(),
+                    &saved.signing_bytes().map_err(|e| internal(e.to_string()))?,
+                    &saved.signature,
+                )
+                .is_err()
+        {
+            return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
+        }
+        manifest = saved;
+        let Some(pages) = partition_pages(&facts.records, &manifest, &request_digest, None)? else {
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         };
-        let actual = u64::try_from(pages.len())
-            .map_err(|_| internal("MLS roster page count exceeds u64"))?;
-        if actual == manifest.page_count {
-            break pages;
+        if pages.len() as u64 != manifest.page_count {
+            return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         }
-        if actual > manifest.page_count {
-            return Err(internal("MLS roster page partition did not converge"));
+        pages
+    } else {
+        loop {
+            signed_manifest(&mut manifest, request, verification_method, signing_key)?;
+            let Some(pages) = partition_pages(&facts.records, &manifest, &request_digest, None)?
+            else {
+                return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
+            };
+            let actual = u64::try_from(pages.len())
+                .map_err(|_| internal("MLS roster page count exceeds u64"))?;
+            if actual == manifest.page_count {
+                break pages;
+            }
+            if actual > manifest.page_count {
+                return Err(internal("MLS roster page partition did not converge"));
+            }
+            manifest.page_count = actual;
         }
-        manifest.page_count = actual;
+    };
+    let (records, pages, installation) = if let Some(projection) = selection.projection {
+        let Some(records) = project_records(&facts.records, &projection.sources) else {
+            return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
+        };
+        let mut view = MlsRosterInstallation {
+            manifest: MlsRosterInstallationManifest {
+                installation_nonce: request
+                    .installation_nonce
+                    .clone()
+                    .ok_or_else(|| internal("missing installation nonce"))?,
+                full_manifest_digest: Hash::new(
+                    arkret_canonical::canonical_sha256(&manifest)
+                        .map_err(|e| internal(e.to_string()))?,
+                )
+                .map_err(|e| internal(e.to_string()))?,
+                governance_generation: projection.governance_generation,
+                target_ratchet_tree_ref: projection.target_ratchet_tree_ref,
+                total_record_count: records.len() as u64,
+                page_count: records.len() as u64,
+                records_digest: manifest.records_digest.clone(),
+                signature: manifest.signature.clone(),
+            },
+            sources: projection.sources,
+        };
+        let spans = loop {
+            let Some(spans) = partition_pages(&records, &manifest, &request_digest, Some(&view))?
+            else {
+                return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
+            };
+            if spans.len() as u64 == view.manifest.page_count {
+                break spans;
+            }
+            if spans.len() as u64 > view.manifest.page_count {
+                return Err(internal("installation page partition failed to converge"));
+            }
+            view.manifest.page_count = spans.len() as u64;
+        };
+        let mut transcript = Vec::with_capacity(records.len());
+        for (page_index, (start, end)) in spans.iter().copied().enumerate() {
+            for (source, record) in view.sources[start..end].iter().zip(&records[start..end]) {
+                transcript.push((
+                    page_index as u64,
+                    source.record_index,
+                    &source.purpose,
+                    record,
+                ));
+            }
+        }
+        view.manifest.records_digest = Hash::new(
+            arkret_canonical::canonical_sha256(&transcript).map_err(|e| internal(e.to_string()))?,
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        view.manifest.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &signing_key.to_bytes(),
+            verification_method.as_str(),
+            &view
+                .manifest
+                .signing_bytes()
+                .map_err(|e| internal(e.to_string()))?,
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        (records, spans, Some(view))
+    } else {
+        (facts.records, pages, None)
     };
     let page_index = cursor
         .as_ref()
@@ -454,16 +728,19 @@ fn sign_page(
     let Some(&(start, end)) = pages.get(page_index) else {
         return Ok(MlsRosterAuthorityApplicationRead::CursorInvalid);
     };
-    if cursor
-        .as_ref()
-        .is_some_and(|cursor| usize::try_from(cursor.next_record_offset).ok() != Some(start))
-    {
+    if cursor.as_ref().is_some_and(|cursor| {
+        cursor.next_record_offset
+            != installation
+                .as_ref()
+                .map_or(start as u64, |view| view.sources[start].record_index)
+    }) {
         return Ok(MlsRosterAuthorityApplicationRead::CursorInvalid);
     }
     let page = roster_page(
-        &facts.records,
+        &records,
         &manifest,
         &request_digest,
+        installation.as_ref(),
         start,
         end,
         page_index,
@@ -715,7 +992,7 @@ mod tests {
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "1".repeat(64))).unwrap(),
             ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "2".repeat(64))).unwrap(),
             authority_head_commit_event_ref: target.clone(),
-            records: (0..9)
+            records: (0..257)
                 .map(|_| MlsRosterRecord::Genesis {
                     genesis_event_ref: genesis.clone(),
                     actor_id: actor.clone(),
@@ -732,10 +1009,10 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         let first = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
-        assert_eq!((first.page_index, first.records.len()), (0, 8));
+        assert_eq!((first.page_index, first.records.len()), (0, 256));
         assert_eq!(
             (first.manifest.total_record_count, first.manifest.page_count),
-            (9, 2)
+            (257, 2)
         );
         arkret_signatures::keypackages::verify_keypackage_signing_input(
             &key.verifying_key().to_bytes(),
@@ -771,6 +1048,102 @@ mod tests {
             sign_page(&request, &issuer, &method, &key, now, changed_head).unwrap(),
             MlsRosterAuthorityApplicationRead::RevisionUnavailable
         ));
+    }
+
+    #[test]
+    fn installation_binds_original_sources_then_serves_frozen_full_manifest_after_advance() {
+        use arkret_models_collaboration::mls_roster_authority::MlsRosterInstallationPurpose as Purpose;
+        let mut facts = signed_add_facts();
+        let MlsRosterRecord::Add {
+            claim_attestation: claim,
+            claim_issuer_resolution: resolution,
+            ..
+        } = &facts.records[1]
+        else {
+            panic!("fixture Add")
+        };
+        let issuer = claim.issuer_station_id.clone();
+        let method = DidUrl::new(claim.signature.kid.as_str().to_owned()).unwrap();
+        let key = SigningKey::from_bytes(&[41; 32]);
+        let now = claim.claimed_at;
+        let resolution = resolution.clone();
+        let mut request = MlsRosterAuthorityReadRequestBody {
+            installation_nonce: Some(arkret_canonical::base64url_encode([37; 32])),
+            full_manifest_digest: None,
+            effective_scope: claim.intended_scope.clone(),
+            mls_group_id: claim.mls_group_id.clone(),
+            genesis_event_ref: event(11),
+            target_commit_event_ref: event(12),
+            target_epoch: 1,
+            caller_actor_id: claim.actor_id.clone(),
+            cursor: None,
+        };
+        let projection = coland_storage::MlsRosterProjection {
+            governance_generation: 1,
+            target_ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "6".repeat(64)))
+                .unwrap(),
+            sources: vec![
+                MlsRosterInstallationSource {
+                    record_index: 0,
+                    purpose: Purpose::Genesis,
+                },
+                MlsRosterInstallationSource {
+                    record_index: 1,
+                    purpose: Purpose::ActiveEndpoint,
+                },
+            ],
+        };
+        let selected = page(
+            sign_selected(
+                &request,
+                &issuer,
+                &method,
+                &key,
+                now,
+                facts.clone(),
+                Selection {
+                    frozen: None,
+                    projection: Some(projection),
+                },
+            )
+            .unwrap(),
+        );
+        arkret::verify_mls_roster_authority_pages(
+            std::slice::from_ref(&selected),
+            &request,
+            &issuer,
+            &event(12),
+            &resolution,
+        )
+        .unwrap();
+        request.installation_nonce = None;
+        request.full_manifest_digest =
+            Some(selected.installation.unwrap().manifest.full_manifest_digest);
+        facts.authority_head_commit_event_ref = event(23);
+        let full = page(
+            sign_selected(
+                &request,
+                &issuer,
+                &method,
+                &key,
+                now + chrono::Duration::hours(1),
+                facts,
+                Selection {
+                    frozen: Some(selected.manifest.clone()),
+                    projection: None,
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(full.manifest.signature, selected.manifest.signature);
+        arkret::verify_mls_roster_authority_pages(
+            &[full],
+            &request,
+            &issuer,
+            &event(12),
+            &resolution,
+        )
+        .unwrap();
     }
 
     #[test]

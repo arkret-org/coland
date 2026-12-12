@@ -1,6 +1,7 @@
 //! Complete MLS historical roster at one member-authorized PostgreSQL cut.
 //! Never expose a partial result: missing/corrupt Add provenance is uniformly
 //! unavailable to an otherwise authorized caller.
+pub(crate) mod installation;
 mod recovery;
 
 use arkret_models_collaboration::events_payloads::MlsGenesisPayload;
@@ -337,7 +338,10 @@ pub(crate) async fn original_facts(
         || target_event.scope_ref != request.effective_scope
         || head_event.scope_ref != request.effective_scope
         || head_commit.stream_position < target_commit.stream_position
-        || (request.target_epoch == 0 && head_event.event_id != request.genesis_event_ref)
+        || (request.target_epoch == 0
+            && head_event.event_id != request.genesis_event_ref
+            && request.full_manifest_digest.is_none()
+            && request.installation_nonce.is_none())
     {
         return Ok(unavailable());
     }

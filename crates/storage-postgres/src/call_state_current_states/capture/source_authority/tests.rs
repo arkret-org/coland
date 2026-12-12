@@ -25,7 +25,7 @@ fn fixture(constraints: Value) -> (Event, StreamCommit, ActorRealmAuthorization)
     };
     let cited = GrantId::from_event_id(&event_id(0x91));
     let mut start = arkret_test_kit::SignedEventFixtureBuilder::new("ak.call.recording.start", arkret_wire::ScopeRef::Realm { realm_id: realm }, actor.clone(), json!({
-        "call_id":arkret_wire::CallId::from_event_id(&event_id(0x92)),"recording_id":"approval-source-adapter","recording_agent_id":"ak:did_core:web:recorder.example",
+        "call_id":arkret_wire::CallId::from_event_id(&event_id(0x92)),"recording_id":"approval-source-adapter","capture_producer":{"kind":"media_service","service_id":"ak:did_core:web:recorder.example"},
         "capture_kind":"recording","mode":"audio","visible_notice":true,"capture_metadata":{"key_ref":{"algorithm":"MLS","group_state_ref":event_id(0x90)},"retention":{"consent_confirmed":true}},
     })).with_created_at(at).build_unsigned().unwrap();
     start.authorization_ref = Some(arkret_wire::AuthorizationRef::new(cited.to_string()).unwrap());

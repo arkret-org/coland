@@ -229,13 +229,6 @@ async fn read_with_authority(
         ScopeRef::Call { parent_scope, .. } => parent_scope.as_ref(),
         scope => scope,
     };
-    let realm_id = match parent_scope {
-        ScopeRef::Realm { realm_id } => realm_id,
-        ScopeRef::Sidecar { sidecar_id } => {
-            &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
-        }
-        _ => return Ok(Read::NotFound),
-    };
     let expected_stream = StreamRef::from_scope(&request.effective_scope, None)
         .map_err(PersistenceError::wire_validation)?;
     let Some(target_row) = accepted_row(conn, target_ref).await? else {
@@ -245,6 +238,13 @@ async fn read_with_authority(
     if target.stream_ref != expected_stream || target.event_ref != *target_ref {
         return Ok(Read::NotFound);
     }
+    let realm_id = match parent_scope {
+        ScopeRef::Realm { realm_id } => realm_id,
+        ScopeRef::Sidecar { sidecar_id } => {
+            &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?
+        }
+        _ => return Ok(Read::NotFound),
+    };
     if matches!(request.effective_scope, ScopeRef::Call { .. })
         && !crate::mls_group_current_states::call::roster(conn, &request.effective_scope)
             .await?

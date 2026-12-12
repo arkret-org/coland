@@ -190,7 +190,7 @@ pub(crate) async fn project(
         let fence=sql_query("SELECT request_digest,outcome FROM consent_private_effect_fences WHERE holder_account_id=$1 AND governance_generation=$2 AND nonce=$3")
             .bind::<Jsonb,_>(&holder).bind::<BigInt,_>(generation).bind::<Text,_>(&request.nonce).get_result::<Fence>(&mut *conn).await.optional()?;
         if let Some(fence)=fence {
-            if fence.request_digest!=digest {return Err(unavailable("publication nonce conflicts with its original request").into());}
+            if fence.request_digest!=digest {return Err(PersistenceError::Conflict("duplicate_conflict: Consent nonce already binds another request".into()).into());}
             return Ok(PrivateEffectsProjection{outcome:serde_json::from_value(fence.outcome).map_err(PersistenceError::database)?,updates:Vec::new()});
         }
         let published=sql_query("SELECT realm_id,governance_generation,head_stream_position,head_commit_id,cell_revisions FROM consent_private_effect_cuts WHERE holder_account_id=$1 FOR UPDATE")

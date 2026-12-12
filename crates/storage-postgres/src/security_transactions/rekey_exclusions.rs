@@ -1,33 +1,234 @@
 //! Durable exclusion facts from the governor's verified recovery transition.
 use arkret_models_crypto::ContentEndpoint;
 use arkret_wire::EventKind;
-use coland_storage::{
-    AuthorityCommitTransaction, MlsStateInstallation, PersistenceError, PersistenceResult,
-};
+use coland_storage::{MlsStateInstallation, PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 
 use crate::{AsyncPgConnection, JsonPayloadRow};
 
-/// Freeze the authorization's original admission key as well as the key on its
-/// current leaf. An intervening MLS Update can have changed the latter.
+/// Resolve an original authority in the accepted PCR chain, without inferring
+/// replacement from leaf order, clocks or account identity.
+pub(super) async fn replaced(
+    conn: &mut AsyncPgConnection,
+    before: &ContentEndpoint,
+    after: &ContentEndpoint,
+    predecessors: &[arkret_wire::EventId],
+) -> PersistenceResult<bool> {
+    if before.actor_id != after.actor_id
+        || before.authorization_event_ref == after.authorization_event_ref
+    {
+        return Ok(false);
+    }
+    if predecessors.contains(&before.authorization_event_ref) {
+        return Ok(true);
+    }
+    let row=sql_query("WITH RECURSIVE auth AS (
+       SELECT e.envelope->>'event_id' AS id, e.kind, e.envelope->'payload' AS body, c.stream_ref,c.stream_position
+       FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+       WHERE e.kind IN ('ak.device.authorize','ak.agent.key.authorize') AND e.state='committed' AND e.envelope->'actor_id'=$1
+    ), chain AS (
+       SELECT * FROM auth WHERE id=$3 AND kind='ak.agent.key.authorize'
+       UNION
+       SELECT a.* FROM chain p CROSS JOIN LATERAL jsonb_array_elements(p.body->'supersedes') prev
+          JOIN auth a ON a.id=prev->>'authorized_event_ref' AND a.body->>'key_id'=prev->>'key_id'
+         WHERE a.stream_ref=p.stream_ref AND a.stream_position<p.stream_position AND a.kind=p.kind
+    )
+    SELECT to_jsonb(CASE WHEN old.kind='ak.device.authorize' THEN
+       new.body->>'authorization_binding_kind'='pcr_recovery'
+       AND (old.body->>'authorized_generation_ref')::bigint < (new.body->>'authorized_generation_ref')::bigint
+       ELSE EXISTS(SELECT 1 FROM chain WHERE id=old.id) END) AS payload
+    FROM auth old JOIN auth new ON new.stream_ref=old.stream_ref AND new.kind=old.kind
+    WHERE old.id=$2 AND new.id=$3")
+    .bind::<Jsonb,_>(serde_json::json!(after.actor_id))
+    .bind::<Text,_>(before.authorization_event_ref.as_str()).bind::<Text,_>(after.authorization_event_ref.as_str())
+    .get_result::<JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
+    row.and_then(|v| v.payload.as_bool()).ok_or_else(|| {
+        PersistenceError::Conflict(
+            "revision_unavailable: missing native replacement relation".into(),
+        )
+    })
+}
+
+/// The origin signs the frozen causal association, including on a refused retirement.
+/// Verify the held historical source at issuance, never against today's service key.
+pub(super) async fn verified_predecessors(
+    conn: &mut AsyncPgConnection,
+    custodian: &str,
+    binding: &arkret_models_crypto::ContentRecoveryBinding,
+    entry: &arkret_models_crypto::ContentRecoveryInventoryEntry,
+    destination: &arkret_wire::DidCoreId,
+) -> PersistenceResult<Vec<arkret_wire::EventId>> {
+    use serde_json::json;
+    let unavailable = || {
+        PersistenceError::Conflict(
+            "revision_unavailable: incomplete recovery predecessor coverage".into(),
+        )
+    };
+    let row=sql_query("SELECT jsonb_build_object('source',convert_from(c.source_bytes,'UTF8')::jsonb,
+        'refs',i.predecessor_authorization_event_refs,'nonce',i.nonce_base64url,'challenge',c.challenge_base64url) AS payload
+        FROM content_recovery_cleanup_intents i JOIN content_recovery_cleanup_challenges c ON c.intent_id=i.id
+        WHERE i.custodian=$1 AND i.replacement=$2 AND i.inventory_digest=$3 AND i.inventory_entry=$4
+        AND convert_from(c.source_bytes,'UTF8')::jsonb->'attestation'->>'destination_service_id'=$5
+        ORDER BY c.challenge_base64url LIMIT 1 FOR SHARE OF i,c")
+        .bind::<Text,_>(custodian).bind::<Jsonb,_>(json!(binding.replacement)).bind::<Text,_>(binding.inventory_digest.as_str())
+        .bind::<Jsonb,_>(json!(entry)).bind::<Text,_>(destination.as_str())
+        .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let refs = if let Some(row) = row {
+        let source: coland_storage::RecoveryScopeCleanupSource =
+            serde_json::from_value(row.payload["source"].clone())
+                .map_err(PersistenceError::database)?;
+        let a = &source.attestation;
+        let owner = binding
+            .replacement
+            .actor_id
+            .as_account_id()
+            .ok_or_else(unavailable)?;
+        arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
+            &source,
+            &owner.station_id,
+            destination,
+            a.attested_at,
+        )
+        .map_err(|_| unavailable())?;
+        if a.replacement != binding.replacement
+            || a.inventory_entry != *entry
+            || a.inventory_digest != binding.inventory_digest
+            || json!(a.predecessor_authorization_event_refs) != row.payload["refs"]
+            || a.nonce_base64url != row.payload["nonce"]
+            || a.delivery_challenge_base64url != row.payload["challenge"]
+        {
+            return Err(unavailable());
+        }
+        a.predecessor_authorization_event_refs.clone()
+    } else {
+        Vec::new()
+    };
+    if custodian == "governor" {
+        let ids = refs.iter().map(|id| id.as_str()).collect::<Vec<_>>();
+        let row=sql_query("WITH prior AS (SELECT i.authorization_event_ref AS id,
+          o.intent_id IS NOT NULL AND o.satisfaction IS NULL AND o.retirement_proof IS NULL AS pending
+          FROM content_recovery_cleanup_intents i LEFT JOIN content_recovery_scope_obligations o ON i.id=o.intent_id
+          WHERE i.custodian='governor' AND i.actor_id=$1 AND i.inventory_entry=$2 AND i.authorization_event_ref<>$3
+          AND NOT $3=ANY(i.predecessor_authorization_event_refs)
+          AND EXISTS(SELECT 1 FROM content_recovery_cleanup_challenges c WHERE c.intent_id=i.id))
+          SELECT to_jsonb(NOT EXISTS(SELECT 1 FROM prior WHERE pending AND NOT id=ANY($4))
+            AND NOT EXISTS(SELECT unnest($4::text[]) EXCEPT SELECT id FROM prior)) AS payload")
+          .bind::<Jsonb,_>(json!(binding.replacement.actor_id)).bind::<Jsonb,_>(json!(entry))
+          .bind::<Text,_>(binding.authorization_event_ref.as_str()).bind::<diesel::sql_types::Array<Text>,_>(ids)
+          .get_result::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
+        if row.payload != true {
+            return Err(unavailable());
+        }
+    }
+    Ok(refs)
+}
+
+/// A durable fence covers both the admitted key and later Update keys.
+/// Resolve each authorization independently, including removed admissions.
 pub(super) async fn accepted_endpoints(
-    _conn: &mut AsyncPgConnection,
-    _scope: &str,
-    _head: &arkret_wire::EventId,
+    conn: &mut AsyncPgConnection,
+    scope: &str,
+    group: &arkret_wire::MlsGroupValue,
+    replacement: &ContentEndpoint,
+    leaves: &[arkret_mls::MlsPublicEndpointLeaf],
+    predecessors: &[arkret_wire::EventId],
 ) -> PersistenceResult<Vec<ContentEndpoint>> {
-    Ok(Vec::new())
+    let mut excluded = Vec::new();
+    let rows = sql_query(
+        "SELECT binding AS payload FROM content_endpoint_admission_history
+        WHERE effective_scope=$1 AND genesis_event_ref=$2 AND binding->'actor_id'=$3",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(group.effective_scope))
+    .bind::<Text, _>(group.genesis_event_ref.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(replacement.actor_id))
+    .get_results::<JsonPayloadRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    for row in rows {
+        let old: ContentEndpoint =
+            serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        if replaced(conn, &old, replacement, predecessors).await? {
+            excluded.push(old);
+        }
+    }
+    for leaf in leaves.iter().filter(|l| l.actor_id == replacement.actor_id) {
+        let row=sql_query("SELECT jsonb_build_array(binding,origin_signature_key) AS payload FROM mls_endpoint_current_bindings
+           WHERE scope_key=$1 AND current_event_ref=$2 AND leaf_index=$3 AND actor_id=$4 AND leaf_signature_key=$5 AND binding IS NOT NULL FOR SHARE")
+           .bind::<Text,_>(scope).bind::<Text,_>(group.current_mls_commit_event_ref.as_str())
+           .bind::<BigInt,_>(i64::from(leaf.leaf_index)).bind::<Jsonb,_>(serde_json::json!(leaf.actor_id)).bind::<Text,_>(leaf.signature_key.as_str())
+           .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+           .ok_or_else(||PersistenceError::Conflict("revision_unavailable: missing current leaf admission".into()))?;
+        let (mut endpoint, original): (ContentEndpoint, String) =
+            serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        if endpoint.actor_id != leaf.actor_id
+            || endpoint.signature_key_base64url != leaf.signature_key.as_str()
+        {
+            return Err(PersistenceError::Conflict(
+                "revision_unavailable: inconsistent current leaf admission".into(),
+            ));
+        }
+        if replaced(conn, &endpoint, replacement, predecessors).await? {
+            if !excluded.contains(&endpoint) {
+                excluded.push(endpoint.clone());
+            }
+            endpoint.signature_key_base64url = original;
+            if !excluded.contains(&endpoint) {
+                excluded.push(endpoint);
+            }
+        }
+    }
+    Ok(excluded)
+}
+
+/// Leaf indices are computed only from the locked group's exact current
+/// endpoint map. A retained historical index is never an instruction.
+pub(crate) async fn pending_leaves(
+    conn: &mut AsyncPgConnection,
+    key: &str,
+    head: &arkret_wire::EventId,
+) -> PersistenceResult<std::collections::BTreeSet<u32>> {
+    let rows=sql_query("WITH obligations AS (
+       SELECT excluded_endpoints FROM content_recovery_scope_obligations WHERE scope_key=$1
+       UNION ALL SELECT excluded_endpoints FROM content_recovery_group_commits WHERE scope_key=$1 AND step='external'
+    ) SELECT DISTINCT to_jsonb(b.leaf_index) AS payload FROM obligations o CROSS JOIN LATERAL jsonb_array_elements(o.excluded_endpoints) old
+    JOIN mls_endpoint_current_bindings b ON b.actor_id=old->'actor_id' AND b.binding->>'authorization_event_ref'=old->>'authorization_event_ref'
+    WHERE b.scope_key=$1 AND b.current_event_ref=$2")
+    .bind::<Text,_>(key).bind::<Text,_>(head.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let mut wanted = rows
+        .into_iter()
+        .map(|r| serde_json::from_value(r.payload).map_err(PersistenceError::database))
+        .collect::<PersistenceResult<std::collections::BTreeSet<u32>>>()?;
+    // Native census obligations already exist before prepared. Their complete
+    // authorization chain remains private at this Station.
+    let active=sql_query("SELECT DISTINCT jsonb_build_array(b.leaf_index,b.binding,e.replacement) AS payload
+        FROM mls_endpoint_current_bindings b JOIN mls_group_current_states g USING(scope_key)
+        JOIN content_recovery_episodes e ON e.actor_id=b.actor_id
+        JOIN content_recovery_census_sources s ON s.authorization_event_ref=e.authorization_event_ref
+           AND s.effective_scope=g.value->'effective_scope'
+        WHERE b.scope_key=$1 AND b.current_event_ref=$2 AND e.security_completed_at IS NULL")
+        .bind::<Text,_>(key).bind::<Text,_>(head.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    for row in active {
+        let (index, old, replacement): (u32, ContentEndpoint, ContentEndpoint) =
+            serde_json::from_value(row.payload).map_err(|_| {
+                PersistenceError::Conflict("revision_unavailable: missing native admission".into())
+            })?;
+        if replaced(conn, &old, &replacement, &[]).await? {
+            wanted.insert(index);
+        }
+    }
+    Ok(wanted)
 }
 
 /// Each row belongs to a winning recovery for this scope. Current endpoint
 /// bindings may be replaced at every Commit; the excluded authorization cannot be.
 pub(crate) async fn guard_transition(
     conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
+    event: &arkret_wire::Event,
+    welcomes: &[coland_storage::VerifiedMlsWelcome],
     installation: &MlsStateInstallation,
 ) -> PersistenceResult<()> {
-    let event = &transaction.event;
     if event.kind != EventKind::MlsCommit {
         return Ok(());
     }
@@ -44,6 +245,46 @@ pub(crate) async fn guard_transition(
         return Err(PersistenceError::Conflict(
             "failed_precondition: the original MLS group is permanently terminated".into(),
         ));
+    }
+    // A local census is already a durable authorization fence before any
+    // External Commit. A previously issued package cannot reopen its old key.
+    for welcome in welcomes {
+        let actors = sql_query(
+            "SELECT e.replacement AS payload FROM content_recovery_episodes e
+            WHERE e.actor_id=$1 AND EXISTS(SELECT 1 FROM content_recovery_census_sources s
+            WHERE s.authorization_event_ref=e.authorization_event_ref AND s.effective_scope=$2)",
+        )
+        .bind::<Jsonb, _>(serde_json::json!(welcome.delivery.recipient_actor_id))
+        .bind::<Jsonb, _>(serde_json::json!(event.scope_ref))
+        .get_results::<JsonPayloadRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        for row in actors {
+            let replacement: ContentEndpoint =
+                serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+            let claim = &welcome
+                .claim_source
+                .as_ref()
+                .ok_or_else(|| {
+                    PersistenceError::Conflict(
+                        "revision_unavailable: missing local source of endpoint admission".into(),
+                    )
+                })?
+                .claim_attestation;
+            let endpoint = ContentEndpoint {
+                actor_id: claim.actor_id.clone(),
+                endpoint: claim.endpoint.clone(),
+                authorization_event_ref: claim.authorization_event_ref.clone(),
+                signature_key_base64url: claim.leaf_signature_key_base64url.to_string(),
+            };
+            if endpoint.actor_id != welcome.delivery.recipient_actor_id
+                || replaced(conn, &endpoint, &replacement, &[]).await?
+            {
+                return Err(PersistenceError::Conflict(
+                    "failed_precondition: superseded endpoint admission".into(),
+                ));
+            }
+        }
     }
     let rows = sql_query(
         "SELECT excluded_endpoints AS payload FROM content_recovery_group_commits
@@ -104,7 +345,7 @@ pub(crate) async fn guard_transition(
                     "failed_precondition: excluded recovery leaf signing key".into(),
                 ));
             }
-            for welcome in &transaction.welcomes {
+            for welcome in welcomes {
                 if welcome.delivery.recipient_actor_id != old.actor_id
                     || welcome.delivery.recipient_endpoint != old.endpoint
                 {
@@ -162,13 +403,30 @@ pub(crate) async fn record_isolation(
     conn: &mut AsyncPgConnection,
     key: &str,
 ) -> PersistenceResult<()> {
-    sql_query(
+    let rows=sql_query("SELECT convert_from(recovery_source,'UTF8')::jsonb AS payload FROM content_recovery_group_commits
+       WHERE scope_key=$1 AND step='external' AND isolation_commit_id IS NULL FOR UPDATE")
+       .bind::<Text,_>(key).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    for row in rows {
+        let source: arkret_models_collaboration::content_history::ContentRecoverySource =
+            serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        let a = &source.attestation;
+        if !super::recovery_scope_cleanup::governor::scope_admissions_closed(
+            conn,
+            &a.effective_scope,
+            &a.replacement.actor_id,
+            key,
+        )
+        .await?
+        {
+            continue;
+        }
+        sql_query(
         "UPDATE content_recovery_group_commits x SET isolation_commit_id=c.commit_id
          FROM mls_group_current_states g
          JOIN canonical_events e ON e.envelope->>'event_id'=g.value->>'current_mls_commit_event_ref'
              AND e.kind='ak.mls.commit' AND e.state='committed'
-         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=g.realm_id
-         WHERE g.scope_key=$1 AND x.scope_key=g.scope_key AND x.step='external' AND x.isolation_commit_id IS NULL
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.stream_ref=g.value->'effective_scope'
+         WHERE g.scope_key=$1 AND x.scope_key=g.scope_key AND x.step='external' AND x.isolation_commit_id IS NULL AND x.authorization_event_ref=$2
            AND NOT EXISTS (
                SELECT 1 FROM jsonb_array_elements(x.excluded_endpoints) old_endpoint
                JOIN mls_endpoint_current_bindings b ON b.scope_key=$1 AND
@@ -178,6 +436,8 @@ pub(crate) async fn record_isolation(
            )",
     )
     .bind::<Text,_>(key)
-    .execute(conn).await.map_err(PersistenceError::database)?;
+    .bind::<Text,_>(a.replacement.authorization_event_ref.as_str())
+    .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    }
     Ok(())
 }

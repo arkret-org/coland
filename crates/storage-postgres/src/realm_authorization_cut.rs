@@ -2697,7 +2697,12 @@ impl RealmAuthorizationCut {
         &self,
         event: &arkret_wire::Event,
     ) -> PersistenceResult<()> {
-        if self.lifecycle.terminal && !arkret_wire::events::kinds::is_audit_kind(&event.kind) {
+        if self.lifecycle.terminal
+            && !matches!(
+                event.kind.as_str(),
+                "ak.audit.erasure_receipt" | "ak.audit.accessed"
+            )
+        {
             return Err(PersistenceError::Conflict(format!(
                 "failed_precondition: the Realm is terminal and refuses {}",
                 event.kind.as_str()
@@ -2846,6 +2851,32 @@ impl RealmAuthorizationCut {
                 ))
             };
         }
+        if event.kind == EventKind::RelationReplace {
+            let (_, mut facts) = self.event_operation(event);
+            self.complete_event_facts_in_connection(conn, event, &mut facts)
+                .await?;
+            for (action, target) in self.replacement_targets(event)? {
+                let actions = [action.as_str(), CapabilityActionId::REALM_OWNER];
+                if self
+                    .admit_actions_in_connection(
+                        conn,
+                        &actions,
+                        &target,
+                        &facts,
+                        self.actor_is_root_controller(),
+                        event,
+                        at,
+                    )
+                    .await?
+                    != ActionAdmission::Admitted
+                {
+                    return Err(capability_denied(
+                        "Relation replacement requires both edge actions",
+                    ));
+                }
+            }
+            return Ok(());
+        }
         if self.profile_authorized() {
             return Ok(());
         }
@@ -2921,7 +2952,7 @@ impl RealmAuthorizationCut {
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
         source: Option<&arkret_wire::SpaceId>,
-        destination: &arkret_wire::SpaceId,
+        destination: Option<&arkret_wire::SpaceId>,
         commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<(bool, Vec<crate::approval_admission::QualifiedApproval>)> {
@@ -2936,7 +2967,8 @@ impl RealmAuthorizationCut {
             self.actor_is_root_controller() && actions.contains(&CapabilityActionId::REALM_OWNER);
         let (target, mut facts) = self.event_operation(event);
         facts.from_container_id = source.map(ToString::to_string);
-        facts.to_container_id = Some(destination.to_string());
+        facts.to_container_id = destination.map(ToString::to_string);
+        facts.space_id = destination.or(source).map(ToString::to_string);
         if matches!(
             self.evaluate_current_sources(
                 &AuthorizationOperation {
@@ -3276,6 +3308,30 @@ impl RealmAuthorizationCut {
         Ok(())
     }
 
+    /// Both grants are evaluated against the same signed replacement and cut.
+    /// Never synthesize independent tombstone/create Events for authorization.
+    fn replacement_targets(
+        &self,
+        event: &arkret_wire::Event,
+    ) -> PersistenceResult<[(CapabilityActionId, WireResourceSelector); 2]> {
+        let payload: arkret_models_collaboration::events_payloads::RelationReplacePayload =
+            serde_json::from_value(serde_json::json!(event.payload))
+                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        payload
+            .validate()
+            .map_err(PersistenceError::wire_validation)?;
+        let mut target = WireResourceSelector::realm(self.realm_id.clone());
+        target.kind = arkret_wire::ResourceSelectorKind::Relation;
+        target.relation_kind = Some(payload.relation.relation_kind.as_str().to_owned());
+        let mut old = target.clone();
+        old.relation_id = Some(payload.old_relation_id);
+        target.relation_id = Some(arkret_wire::RelationId::from_event_id(&event.event_id));
+        Ok([
+            (CapabilityActionId::RelationTombstone, old),
+            (CapabilityActionId::RelationCreate, target),
+        ])
+    }
+
     pub(crate) async fn require_event_with_approvals(
         &self,
         conn: &mut AsyncPgConnection,
@@ -3284,6 +3340,29 @@ impl RealmAuthorizationCut {
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         self.require_open_lifecycle(event)?;
+        if event.kind == EventKind::RelationReplace {
+            self.require_governed_member(&event.kind)?;
+            let (_, mut facts) = self.event_operation(event);
+            self.complete_event_facts_in_connection(conn, event, &mut facts)
+                .await?;
+            let mut accepted = Vec::new();
+            for (action, target) in self.replacement_targets(event)? {
+                accepted.extend(
+                    Box::pin(self.require_selected_action_with_approvals(
+                        conn,
+                        event,
+                        commit,
+                        prepared,
+                        action,
+                        &target,
+                        &facts,
+                        &[action.as_str(), CapabilityActionId::REALM_OWNER],
+                    ))
+                    .await?,
+                );
+            }
+            return Ok(accepted);
+        }
         if event.kind == EventKind::ReactionRemove {
             let payload: arkret_models_collaboration::events_payloads::reaction::ReactionRemovePayload =
                 serde_json::from_value(serde_json::to_value(&event.payload).map_err(PersistenceError::database)?)
@@ -4376,11 +4455,11 @@ impl RealmAuthorizationCut {
                 serde_json::from_value::<
                     arkret_models_collaboration::events_payloads::strand::StrandReorderPayload,
                 >(payload)
-                .map(|body| (body.strand_id, body.space_id))
+                .map(|body| (body.strand_id, Some(body.space_id)))
             };
             if let Ok((strand, list)) = target {
                 facts.strand_id = Some(strand.as_str().to_owned());
-                facts.space_id = Some(list.as_str().to_owned());
+                facts.space_id = list.map(|id| id.to_string());
                 return (
                     WireResourceSelector::strand(self.realm_id.clone(), strand),
                     facts,
@@ -4505,13 +4584,22 @@ pub(crate) async fn prepare_commit_lifecycle_in_connection(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let gates = RealmLifecycleGates::read(conn, &event_realm_id).await?;
-    if gates.terminal && !arkret_wire::events::kinds::is_audit_kind(&event.kind) {
+    if gates.terminal
+        && !matches!(
+            event.kind.as_str(),
+            "ak.audit.erasure_receipt" | "ak.audit.accessed"
+        )
+    {
         return Err(PersistenceError::Conflict(
             "failed_precondition: the Realm is terminal".to_owned(),
         ));
     }
     let payload = serde_json::Value::Object(event.payload.clone().into_iter().collect());
+    // A candidate repair is proved by the locked MLS writer in this very
+    // transaction. Every other Commit must still pass require_open_lifecycle.
+    let repair_candidate = crate::realm_lifecycle_current_states::repair_candidate(event)?;
     if (gates.archived || gates.frozen)
+        && !repair_candidate
         && !arkret_wire::events::kinds::realm_write_gate_exempt(&event.kind, &payload)
     {
         return Err(PersistenceError::Conflict(
@@ -4710,7 +4798,7 @@ pub(crate) async fn authorize_strand_position_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     source: Option<&arkret_wire::SpaceId>,
-    destination: &arkret_wire::SpaceId,
+    destination: Option<&arkret_wire::SpaceId>,
     commit: &arkret_wire::StreamCommit,
     prepared: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<(bool, Vec<crate::approval_admission::QualifiedApproval>)> {

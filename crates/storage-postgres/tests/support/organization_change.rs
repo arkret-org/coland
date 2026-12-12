@@ -28,10 +28,10 @@ pub(crate) fn author_change(
     at: DateTime<Utc>,
 ) -> EventAdmissionSubmission {
     let mut event = fixture.write.request.event_submission.event.clone();
-    event.kind = EventKind::RealmGovernanceStationChange;
     event.scope_ref = ScopeRef::Realm {
         realm_id: event.require_realm_id().expect("Realm fixture"),
     };
+    event.kind = EventKind::RealmGovernanceStationChange;
     event.created_at = at - Duration::seconds(2);
     event.authorization_ref = Some(serde_json::from_value(json!(root)).unwrap());
     event.payload = serde_json::from_value(json!({

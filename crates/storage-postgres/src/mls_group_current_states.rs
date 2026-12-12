@@ -249,8 +249,7 @@ pub(crate) async fn install_sidecar_commit(
     let key = scope_key(&event.scope_ref)?;
     let prior = locked_group(conn, &key).await?.ok_or_else(fail)?.value;
     if event.actor_id.as_account_id() != Some(&sidecar.controller_account_id)
-        || installation.recovery_source.is_some()
-        || payload.recovery_binding().is_some()
+        || installation.recovery_source.is_some() != payload.recovery_binding().is_some()
         || installation.effective_scope != event.scope_ref
         || binding.effective_scope() != &event.scope_ref
         || base.current_mls_commit_event_ref != prior.current_mls_commit_event_ref
@@ -281,7 +280,30 @@ pub(crate) async fn install_sidecar_commit(
     .await
     .map_err(PersistenceError::database)?
     .present;
-    if !authorized
+    let recovering = payload.recovery_binding().is_some();
+    if recovering {
+        if !position.welcomes.is_empty() {
+            return Err(fail());
+        }
+        let signer=arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact::AccountDevice(fact.clone());
+        Box::pin(crate::security_transactions::local_rekey::accept_signed(
+            conn,
+            event,
+            &position.commit,
+            &signer,
+            &sidecar.controller_account_id.station_id,
+            installation,
+        ))
+        .await?;
+    }
+    crate::security_transactions::rekey_exclusions::guard_transition(
+        conn,
+        event,
+        &position.welcomes,
+        installation,
+    )
+    .await?;
+    if (!authorized && !recovering)
         || (!position.welcomes.is_empty()
             && !crate::sidecar_current_states::confirmed_audience(
                 conn,
@@ -313,14 +335,18 @@ pub(crate) async fn install_sidecar_commit(
         &position.welcomes,
     )
     .await?;
-    if !crate::sidecar_mls_readiness::tree_authorized_in_connection(
-        conn,
-        &cut,
-        &next,
-        &installation.public_state,
-        None,
-    )
-    .await?
+    crate::security_transactions::rekey_exclusions::record_isolation(conn, &key).await?;
+    // External recovery retains the exact prior leaves until the following
+    // Remove. Its intermediate group is never eligible for business data.
+    if !(recovering && !authorized)
+        && !crate::sidecar_mls_readiness::tree_authorized_in_connection(
+            conn,
+            &cut,
+            &next,
+            &installation.public_state,
+            None,
+        )
+        .await?
     {
         return Err(fail());
     }
@@ -533,6 +559,9 @@ async fn qualify_mls_group<'a>(
         false
     };
     if !controller_reconciliation && !own_pcr_genesis {
+        if Box::pin(departures::repair(conn, transaction, installation)).await? {
+            return Ok(installation);
+        }
         let authorization =
             crate::realm_authorization_cut::authorize_capability_gated_event_with_source(
                 conn, event, commit, prepared,
@@ -567,7 +596,8 @@ async fn install_authorized_mls_group(
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     crate::security_transactions::rekey_exclusions::guard_transition(
         conn,
-        transaction,
+        event,
+        &transaction.welcomes,
         installation,
     )
     .await?;
@@ -2055,6 +2085,10 @@ pub(crate) async fn require_mls_send_gate_in_connection(
     .map_err(PersistenceError::database)?
     .map(decode_row)
     .transpose()?;
+    if let Some(installed) = &current {
+        departures::require_eligible_leaves(conn, &installed.value, &installed.public_state)
+            .await?;
+    }
     if let ScopeRef::Sidecar { sidecar_id, .. } = &event.scope_ref {
         let Some(current) = &current else {
             return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());

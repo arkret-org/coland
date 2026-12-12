@@ -20,6 +20,15 @@ fn unavailable(error: impl std::fmt::Display) -> AppError {
     crate::app_error!(TemporarilyUnavailable, error.to_string())
 }
 
+fn private_command_error(error: coland_storage::PersistenceError) -> AppError {
+    if error.conflict_code() == Some(coland_storage::ConflictCode::DuplicateConflict) {
+        AppError::conflict("Consent nonce already binds another request")
+            .with_wire_code("duplicate_conflict")
+    } else {
+        unavailable(error)
+    }
+}
+
 pub(super) fn peer_router() -> Router {
     Router::with_path("consent")
         .push(Router::with_path("request").post(peer_request))
@@ -270,7 +279,7 @@ async fn execute_at_authority(
             prepared.as_ref(),
         )
         .await
-        .map_err(unavailable)
+        .map_err(private_command_error)
 }
 
 pub(crate) async fn holder_command(
@@ -516,7 +525,7 @@ async fn project_verified_effects(
             head,
         )
         .await
-        .map_err(unavailable)?;
+        .map_err(private_command_error)?;
     fanout_native_updates(state, &request.holder_account_id, projection.updates).await;
     Ok(projection.outcome)
 }

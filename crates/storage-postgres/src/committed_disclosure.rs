@@ -446,6 +446,7 @@ pub(crate) async fn member_event_visible_in_connection(
     if matches!(
         event.kind,
         arkret_wire::EventKind::RelationCreate
+            | arkret_wire::EventKind::RelationReplace
             | arkret_wire::EventKind::RelationUpdate
             | arkret_wire::EventKind::RelationTombstone
     ) && !crate::relation_disclosure::event_visible_in_connection(conn, event, caller).await?

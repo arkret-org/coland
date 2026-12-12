@@ -43,7 +43,7 @@ fn command(peer: ContactPeer) -> ContactPrepareRequestBody {
         peer,
         granted_to_peer_scopes: vec![ContactScope::Presence],
         introduction_evidence: ContactIntroductionEvidence::SameStation,
-        message: Some("private Contact preparation".into()),
+        message: Some("  é  ".into()),
     }
 }
 

@@ -140,6 +140,7 @@ DROP TABLE IF EXISTS ordinary_realm_bootstrap_units;
 DROP TABLE IF EXISTS realm_link_current_states;
 DROP TABLE IF EXISTS realm_policy_bundle_current_states;
 DROP TABLE IF EXISTS realm_authority_root_current_states;
+DROP TABLE IF EXISTS relation_replacement_history;
 DROP TABLE IF EXISTS relation_current_states;
 DROP TABLE IF EXISTS current_state_versions;
 DROP TABLE IF EXISTS current_state_heads;

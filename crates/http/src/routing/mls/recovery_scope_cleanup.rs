@@ -278,8 +278,19 @@ pub(super) async fn reconcile(
         Bound::Human(Box::new(reader))
     };
     let reserved = bound.native(state, &session, &request, None, None).await?;
-    let located = locate(state, &request.effective_scope).await?;
-    let destination = located.authority.current_service_id();
+    let home = state.service_core_id();
+    let private = matches!(
+        request.effective_scope,
+        arkret_wire::ScopeRef::Sidecar { .. }
+    );
+    let located = if private {
+        None
+    } else {
+        Some(locate(state, &request.effective_scope).await?)
+    };
+    let destination = located
+        .as_ref()
+        .map_or(&home, |v| v.authority.current_service_id());
     let source = match reserved {
         Admission::Issued(original) => original,
         Admission::Reserved(_) => {
@@ -288,7 +299,7 @@ pub(super) async fn reconcile(
                 method: state.service_verification_method("notary-key").map_err(|_| unavailable())?,
                 history: crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await?,
                 key: state.notary_signing_key(),
-                authority_expires_at: located.authority.current_assertion_expires_at().ok_or_else(unavailable)?,
+                authority_expires_at: match &located {Some(v)=>v.authority.current_assertion_expires_at().ok_or_else(unavailable)?,None=>chrono::Utc::now()+chrono::Duration::minutes(5)},
             };
             let issue = |reservation: &coland_storage::RecoveryScopeCleanupReservation| {
                 signer.sign(&request, reservation)
@@ -310,6 +321,50 @@ pub(super) async fn reconcile(
         chrono::Utc::now(),
     )
     .map_err(|_| unavailable())?;
+    if private {
+        let history =
+            crate::routing::system::service_resolution::current_authenticated_service_resolution(
+                state,
+            )
+            .await?;
+        let method = state
+            .service_verification_method("notary-key")
+            .map_err(|_| unavailable())?;
+        let key = state.notary_signing_key();
+        let signer = |bytes: &[u8]| key.sign(bytes).to_bytes();
+        let governor = Governor {
+            material: Some(state),
+            service: &home,
+            generation: 0,
+            method: &method,
+            resolution: &history,
+            assertion_expires_at: source.attestation.expires_at,
+            sign: &signer,
+        };
+        // The home owns both records. No private selector or challenge is
+        // routed to the source project's governor.
+        let result = state
+            .security_transactions()
+            .reconcile_peer_recovery_scope(&source, &home, &governor)
+            .await
+            .map_err(service_error)?;
+        let delivery = Delivery {
+            response: Some(&result),
+            realm: None,
+            original_resolution: Some(&history),
+            delivery_resolution: Some(&history),
+        };
+        let Admission::Accepted(value) = bound
+            .native(state, &session, &request, None, Some(&delivery))
+            .await?
+        else {
+            return Err(unavailable());
+        };
+        return guarded_json_ok(
+            *value,
+            Some(bound.delivery_guard(state, &session, &request).await?),
+        );
+    }
     let bytes = arkret_canonical::canonical_json_bytes(&source).map_err(|_| unavailable())?;
     let peer = crate::routing::federation::outbox::signed_peer_request(
         state,
@@ -365,9 +420,7 @@ pub(super) async fn reconcile(
         };
     let delivery = Delivery {
         response: response.as_ref(),
-        authority: &current.authority,
-        bundle: &current.bundle,
-        keys: &current.keys,
+        realm: Some((&current.authority, &current.bundle, &current.keys)),
         original_resolution: original_history.as_ref(),
         delivery_resolution: delivery_history.as_ref(),
     };

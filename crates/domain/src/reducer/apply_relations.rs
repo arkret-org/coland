@@ -1,5 +1,5 @@
 use arkret_models_collaboration::events_payloads::{
-    RelationCreatePayload, RelationTombstonePayload, RelationUpdatePayload,
+    RelationCreatePayload, RelationReplacePayload, RelationTombstonePayload, RelationUpdatePayload,
 };
 use arkret_models_collaboration::objects::relation::{
     RelationEndpoint, RelationPrimaryConflictDomain,
@@ -70,15 +70,114 @@ impl ProjectionState {
                 };
             }
         }
+        if let Some(target) = self.missing_relation_endpoint(
+            relation.from_ref.as_object_ref(),
+            relation.to_ref.as_object_ref(),
+        ) {
+            return self.queue_pending_replay(target, operation, "relation_endpoint_unknown");
+        }
+        self.install_relation(
+            operation,
+            now,
+            operation_realm.as_str(),
+            domain_key,
+            relation_id,
+            relation,
+        )
+    }
+
+    pub(crate) fn apply_relation_replace(
+        &mut self,
+        operation: &Operation,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> ProjectionEffect {
+        let Ok(realm) = operation.require_realm_id() else {
+            return ProjectionEffect::Rejected {
+                reason: "realm_scope_required".into(),
+            };
+        };
+        let relation_id =
+            arkret_identifiers::RelationId::from_event_id(&operation.context.event_id).to_string();
+        if let Some(existing) = self.relations.get(&relation_id) {
+            return ProjectionEffect::RelationCreated(existing.clone());
+        }
+        let Ok(payload) =
+            serde_json::from_value::<RelationReplacePayload>(operation.payload.clone())
+        else {
+            return ProjectionEffect::Rejected {
+                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.into(),
+            };
+        };
+        if let Err(reason) = self.check_relation_invariants(operation) {
+            return ProjectionEffect::Rejected {
+                reason: reason.into(),
+            };
+        }
+        let old_id = payload.old_relation_id.to_string();
+        let old_key = (
+            realm.to_string(),
+            relation_primary_domain_key(&payload.old_primary_conflict_domain),
+        );
+        let new_key = (
+            realm.to_string(),
+            relation_primary_domain_key(&payload.new_primary_conflict_domain),
+        );
+        let Some(old) = self.relations.get(&old_id) else {
+            return self.queue_pending_replay(old_id, operation, "relation_unknown");
+        };
+        if self.relation_current.get(&old_key) != Some(&old_id)
+            || old.state != "active"
+            || old.realm_id != realm.as_str()
+            || !relation_primary_domain_matches(&payload.old_primary_conflict_domain, old)
+            || old.to_ref.as_ref() == Some(&payload.relation.to_ref)
+            || (old_key != new_key
+                && self.relation_current.get(&new_key).is_some_and(|id| {
+                    self.relations
+                        .get(id)
+                        .is_none_or(|record| record.state != "tombstoned")
+                }))
+        {
+            return ProjectionEffect::Rejected {
+                reason: arkret_wire::ErrorCode::FAILED_PRECONDITION.into(),
+            };
+        }
+        if let Some(target) = self.missing_relation_endpoint(
+            payload.relation.from_ref.as_object_ref(),
+            payload.relation.to_ref.as_object_ref(),
+        ) {
+            return self.queue_pending_replay(target, operation, "relation_endpoint_unknown");
+        }
+        // The reducer sees one accepted operation. Resolve all prerequisites
+        // before changing either key, and never enqueue a partial mutation.
+        let old = self
+            .relations
+            .get_mut(&old_id)
+            .expect("validated active Relation");
+        old.state = "tombstoned".to_owned();
+        old.updated_at = now;
+        self.relation_current_metadata.remove(&old_key);
+        self.install_relation(
+            operation,
+            now,
+            realm.as_str(),
+            new_key.1,
+            relation_id,
+            &payload.relation,
+        )
+    }
+
+    fn install_relation(
+        &mut self,
+        operation: &Operation,
+        now: chrono::DateTime<chrono::Utc>,
+        operation_realm: &str,
+        domain_key: String,
+        relation_id: String,
+        relation: &arkret_wire::relation::RelationDefinition,
+    ) -> ProjectionEffect {
         let relation_kind = relation.relation_kind.as_str().to_owned();
         let from_ref = Some(relation.from_ref.clone());
         let to_ref = Some(relation.to_ref.clone());
-        if let Some(target_ref) = self.missing_relation_endpoint(
-            from_ref.as_ref().and_then(RelationEndpoint::as_object_ref),
-            to_ref.as_ref().and_then(RelationEndpoint::as_object_ref),
-        ) {
-            return self.queue_pending_replay(target_ref, operation, "relation_endpoint_unknown");
-        }
         let fields = relation.fields.clone();
         let source_event_id = Some(operation.context.event_id.to_string());
         let source_event_digest = Some(relation_event_digest(operation));
@@ -211,6 +310,38 @@ impl ProjectionState {
             return Ok(());
         };
 
+        if kind == arkret_wire::EventKind::RelationReplace {
+            let payload =
+                serde_json::from_value::<RelationReplacePayload>(operation.payload.clone())
+                    .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
+            payload
+                .validate()
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
+            let definition = serde_json::to_value(&payload.relation)
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)?;
+            let kind = payload.relation.relation_kind.as_str();
+            validate_relation_endpoint_shape(&definition, kind)?;
+            self.check_relation_effective_scope(operation_realm.as_str(), &definition, kind)?;
+            for endpoint in [
+                Some(&payload.relation.from_ref),
+                Some(&payload.relation.to_ref),
+                self.relations
+                    .get(payload.old_relation_id.as_str())
+                    .and_then(|row| row.to_ref.as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(RelationEndpoint::as_object_ref)
+            {
+                if self
+                    .resolve_object_realm(endpoint)
+                    .is_some_and(|r| r != operation_realm.as_str())
+                {
+                    return Err(arkret_wire::ReasonCode::RELATION_REPLACE_CROSS_REALM_FORBIDDEN);
+                }
+            }
+            return Ok(());
+        }
         if kind == arkret_wire::EventKind::RelationCreate {
             let payload =
                 serde_json::from_value::<RelationCreatePayload>(operation.payload.clone())
@@ -543,6 +674,12 @@ mod relation_primary_domain_tests {
                 serde_json::from_value::<RelationCreatePayload>(payload.clone())
                     .expect("current relation create fixture");
             }
+            arkret_wire::EventKind::RelationReplace => {
+                serde_json::from_value::<RelationReplacePayload>(payload.clone())
+                    .expect("replacement fixture")
+                    .validate()
+                    .unwrap();
+            }
             arkret_wire::EventKind::RelationUpdate => {
                 serde_json::from_value::<RelationUpdatePayload>(payload.clone())
                     .expect("current relation update fixture");
@@ -584,6 +721,60 @@ mod relation_primary_domain_tests {
 
     fn commit_id(byte: u8) -> Value {
         json!(arkret_wire::StreamCommitId::from_digest([byte; 32]))
+    }
+
+    #[test]
+    fn replay_replaces_a_tuple_once_and_preserves_the_old_tombstone() {
+        let mut state = ProjectionState::default();
+        let now = chrono::Utc::now();
+        let actor = |name: &str| {
+            json!({"kind":"account","account_id":{
+                "principal_id":format!("ak:did_core:web:{name}.example"),
+                "station_id":"ak:did_core:web:station.example"
+            }})
+        };
+        let tuple = |target: &str| {
+            json!({
+                "domain_kind":"tuple","relation_kind":"references","from_ref":REALM,"to_ref":actor(target)
+            })
+        };
+        let definition = |target: &str| {
+            json!({
+                "relation_kind":"references","from_ref":REALM,"to_ref":actor(target)
+            })
+        };
+        let first = operation(
+            arkret_wire::EventKind::RelationCreate,
+            "000000000001",
+            json!({
+                "primary_conflict_domain":tuple("first"), "expected_commit_id":null,
+                "relation":definition("first")
+            }),
+        );
+        let old_id = arkret_identifiers::RelationId::from_event_id(&first.context.event_id);
+        assert!(matches!(
+            state.apply_relation_create(&first, now),
+            ProjectionEffect::RelationCreated(_)
+        ));
+        let replacement = operation(
+            arkret_wire::EventKind::RelationReplace,
+            "000000000002",
+            json!({
+                "old_primary_conflict_domain":tuple("first"),"old_relation_id":old_id,
+                "old_expected_commit_id":commit_id(1),"new_primary_conflict_domain":tuple("second"),
+                "new_expected_commit_id":null,"relation":definition("second")
+            }),
+        );
+        let new_id = arkret_identifiers::RelationId::from_event_id(&replacement.context.event_id);
+        for _ in 0..2 {
+            assert!(matches!(
+                state.apply_relation_replace(&replacement, now),
+                ProjectionEffect::RelationCreated(_)
+            ));
+            assert_eq!(state.relation_current.len(), 2);
+            assert_eq!(state.relations[old_id.as_str()].state, "tombstoned");
+            assert_eq!(state.relations[new_id.as_str()].state, "active");
+        }
     }
 
     #[test]

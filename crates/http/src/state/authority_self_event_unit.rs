@@ -173,6 +173,7 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::StrandStageSet
             | arkret_wire::EventKind::StrandMove
             | arkret_wire::EventKind::StrandReorder
+            | arkret_wire::EventKind::SpaceRebalanceRanks
             | arkret_wire::EventKind::StrandWatchSet
             | arkret_wire::EventKind::AgentInteractionSet
             | arkret_wire::EventKind::RealmInviteLinkCreate
@@ -197,6 +198,7 @@ fn decided_at_commit_cut(kind: &arkret_wire::EventKind) -> bool {
             | arkret_wire::EventKind::MlsGenesis
             | arkret_wire::EventKind::MlsCommit
             | arkret_wire::EventKind::RelationCreate
+            | arkret_wire::EventKind::RelationReplace
             | arkret_wire::EventKind::RelationUpdate
             | arkret_wire::EventKind::RelationTombstone
             | arkret_wire::EventKind::SpaceArchive

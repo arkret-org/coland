@@ -71,31 +71,53 @@ pub(in super::super) async fn reconcile(
     let auth = &source.attestation;
     let entry = &auth.inventory_entry;
     let scope = &entry.effective_scope;
-    let authority = crate::authority_commit::locked_authority(
-        conn,
-        scope
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?,
-    )
-    .await
-    .map_err(crate::PgTransactionError::into_persistence)?
-    .ok_or_else(|| unavailable("missing authority"))?;
-    if &authority.service_id != governor.service || authority.generation != governor.generation {
-        return Err(unavailable("current governing tenure changed"));
+    if let ScopeRef::Sidecar { sidecar_id } = scope {
+        let account = auth
+            .replacement
+            .actor_id
+            .as_account_id()
+            .ok_or_else(|| unavailable("missing local replacement"))?;
+        let project = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+        let owner =
+            crate::sidecar_access::controller_account_in_connection(conn, &project, sidecar_id)
+                .await?
+                .ok_or_else(|| unavailable("missing private controller"))?;
+        if &owner.station_id != governor.service
+            || caller != governor.service
+            || &account.station_id != governor.service
+            || governor.generation != 0
+        {
+            return Err(unavailable("only the home station governs private cleanup"));
+        }
+    } else {
+        let authority = crate::authority_commit::locked_authority(
+            conn,
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?
+        .ok_or_else(|| unavailable("missing authority"))?;
+        if &authority.service_id != governor.service || authority.generation != governor.generation
+        {
+            return Err(unavailable("current governing tenure changed"));
+        }
+        crate::realm_management_archive::require_unfrozen(
+            conn,
+            scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        )
+        .await?;
     }
-    crate::realm_management_archive::require_unfrozen(
-        conn,
-        scope
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?,
-    )
-    .await?;
     let key = crate::mls_group_current_states::scope_key(scope)?;
     let group = crate::mls_group_current_states::locked_group(conn, &key)
         .await?
         .ok_or_else(|| unavailable("governor lacks accepted target group"))?;
-    let basis = basis::verify(conn, auth, &group, governor.material).await?;
-    let native = history::read(conn, auth, &group).await?;
+    let basis = basis::verify(conn, auth, &group).await?;
+    let participation =
+        history::participation(conn, entry, &auth.replacement.actor_id, &group).await?;
     check(source, caller, governor)?;
     let refs = auth
         .predecessor_authorization_event_refs
@@ -148,7 +170,16 @@ pub(in super::super) async fn reconcile(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let outcome = observe(conn, intent, source, caller, governor, &group, &native).await;
+    let outcome = observe(
+        conn,
+        intent,
+        source,
+        caller,
+        governor,
+        &group,
+        participation,
+    )
+    .await;
     let (state, response) = match outcome {
         Ok(Some(result)) => (
             if matches!(result, Response::Pending(_)) {
@@ -207,7 +238,7 @@ async fn observe(
     caller: &DidCoreId,
     governor: &Governor<'_>,
     group: &MlsGroupCurrentRecord,
-    native: &history::History,
+    participation: history::Participation,
 ) -> PersistenceResult<Option<Response>> {
     let auth = &source.attestation;
     let entry = &auth.inventory_entry;
@@ -286,6 +317,14 @@ async fn observe(
             return Ok(None);
         }
     }
+    let native = &history::read(
+        conn,
+        &auth.replacement,
+        &auth.predecessor_authorization_event_refs,
+        group,
+        participation,
+    )
+    .await?;
     if record.is_none() {
         sql_query("INSERT INTO content_recovery_scope_obligations(intent_id,authorization_event_ref,scope_key,genesis_event_ref,
             first_challenge,excluded_endpoints,first_native_evidence) VALUES($1,$2,$3,$4,$5,$6,$7)")
@@ -358,9 +397,22 @@ async fn admissions_closed(
     key: &str,
 ) -> PersistenceResult<bool> {
     let auth = &source.attestation;
-    let account = auth
-        .replacement
-        .actor_id
+    scope_admissions_closed(
+        conn,
+        &auth.inventory_entry.effective_scope,
+        &auth.replacement.actor_id,
+        key,
+    )
+    .await
+}
+
+pub(in super::super) async fn scope_admissions_closed(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    actor: &arkret_wire::ActorId,
+    key: &str,
+) -> PersistenceResult<bool> {
+    let account = actor
         .as_account_id()
         .ok_or_else(|| unavailable("missing subject"))?;
     let rows=sql_query("SELECT DISTINCT jsonb_build_object('source_id',source_id,'claim_request_id',claim_request_id,
@@ -368,17 +420,13 @@ async fn admissions_closed(
         SELECT source_id,claim_request_id,request_digest,request_body FROM keypackage_claim_sources
         UNION ALL SELECT source_id,claim_request_id,request_digest,request_body FROM ordinary_keypackage_claim_sources
         UNION ALL SELECT source_id,claim_request_id,request_digest,request_body FROM realm_keypackage_claim_sources
-        ) src WHERE request_body->'effective_scope'=$1 AND (request_body->'target_account_id'=$2 OR request_body->'requester_account_id'=$2)")
-        .bind::<Jsonb,_>(json!(auth.inventory_entry.effective_scope)).bind::<Jsonb,_>(json!(account))
+        ) src WHERE request_body->'intended_scope'=$1 AND (request_body->'target_account_id'=$2 OR request_body->'requester_account_id'=$2)")
+        .bind::<Jsonb,_>(json!(scope)).bind::<Jsonb,_>(json!(account))
         .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for row in rows {
-        if super::super::recovery_inventory::claim_commits(
-            conn,
-            &auth.inventory_entry.effective_scope,
-            &row.payload,
-        )
-        .await?
-        .is_none()
+        if super::super::recovery_inventory::claim_commits(conn, scope, &row.payload)
+            .await?
+            .is_none()
         {
             return Ok(false);
         }
@@ -388,7 +436,7 @@ async fn admissions_closed(
         COALESCE(NULLIF(e.envelope->'executed_by','null'::jsonb),e.envelope->'actor_id')=$2 AND e.state<>'committed'
         AND f.terminal_outcome_json IS NULL) OR EXISTS (SELECT 1 FROM mls_consumed_proposal_provenance p LEFT JOIN mls_roster_add_claims c
         USING(scope_key,commit_event_ref,consumed_proposal_ordinal) WHERE p.scope_key=$3 AND p.proposal_type=1 AND c.claim_id IS NULL)) AS payload")
-        .bind::<Jsonb,_>(json!(auth.inventory_entry.effective_scope)).bind::<Jsonb,_>(json!(auth.replacement.actor_id)).bind::<Text,_>(key)
+        .bind::<Jsonb,_>(json!(scope)).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(key)
         .get_result::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
     Ok(pending.payload == false)
 }
@@ -436,6 +484,30 @@ async fn removals(
     Ok(true)
 }
 
+/// A healthy member can remove every superseded endpoint before the local
+/// replacement has prepared its inventory. Replay the original admissions and
+/// corresponding signed Removes without manufacturing a personal winner.
+pub(in super::super) async fn isolated_before_rekey(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    key: &str,
+    replacement: &arkret_models_crypto::ContentEndpoint,
+) -> PersistenceResult<bool> {
+    let group = crate::mls_group_current_states::locked_group(conn, key)
+        .await?
+        .ok_or_else(|| unavailable("missing local group"))?;
+    let entry = arkret_models_crypto::ContentRecoveryInventoryEntry {
+        effective_scope: scope.clone(),
+        genesis_event_ref: group.value.genesis_event_ref.clone(),
+    };
+    if !scope_admissions_closed(conn, scope, &replacement.actor_id, key).await? {
+        return Ok(false);
+    }
+    let accepted = history::participation(conn, &entry, &replacement.actor_id, &group).await?;
+    let native = history::read(conn, replacement, &[], &group, accepted).await?;
+    Ok(!native.old_leaf_present && removals(conn, &native, key).await?)
+}
+
 /// The group send gate uses local RFC isolation and admission facts immediately.
 /// It does not wait for a former participant or the owning Station to poll.
 pub(in super::super) async fn require_sendable(
@@ -473,7 +545,21 @@ pub(in super::super) async fn require_sendable(
         if source.attestation.inventory_entry.effective_scope != *scope {
             return Err(unavailable("scope obligation conflicts with group"));
         }
-        let native = history::read(conn, &source.attestation, &group).await?;
+        let participation = history::participation(
+            conn,
+            &source.attestation.inventory_entry,
+            &source.attestation.replacement.actor_id,
+            &group,
+        )
+        .await?;
+        let native = history::read(
+            conn,
+            &source.attestation.replacement,
+            &source.attestation.predecessor_authorization_event_refs,
+            &group,
+            participation,
+        )
+        .await?;
         if native.old_leaf_present
             || !admissions_closed(conn, &source, key).await?
             || !removals(conn, &native, key).await?

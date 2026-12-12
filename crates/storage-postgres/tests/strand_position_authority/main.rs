@@ -1557,3 +1557,113 @@ async fn terminal_target_keeps_canonical_position_without_breaking_the_joined_re
     assert_eq!(strand.board_space_id.as_ref(), Some(&board_id));
     assert_eq!(strand.list_space_id.as_ref(), Some(&list_a_id));
 }
+
+#[tokio::test]
+async fn clearing_and_replacing_a_card_preserves_the_versioned_empty_position() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let setup = Box::pin(prepare_placement_setup(&pool)).await;
+    let mut head = Box::pin(exercise_placement_cas_and_reorder(&pool, &setup)).await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let card = &setup.opened.strand_id;
+    let board = &setup.board_id;
+    let initial = position(&pool, board, card).await;
+    for (payload, expected) in [
+        (
+            json!({"board_space_id":board,"strand_id":card,"from_space_id":setup.list_a_id,
+            "target_space_id":null,"expected_position":initial.value}),
+            Value::Null,
+        ),
+        (
+            json!({"board_space_id":board,"strand_id":card,"expected_position":null,
+            "target_space_id":setup.list_b_id,"rank":"c"}),
+            json!({"list_space_id":setup.list_b_id,"rank":"c"}),
+        ),
+    ] {
+        let request = Box::pin(ordinary_realm::source_request(
+            &pool,
+            next_request(
+                &head.authority_commit,
+                arkret_wire::EventKind::StrandMove,
+                setup
+                    .opened
+                    .head
+                    .authority_commit
+                    .event
+                    .actor_id
+                    .signing_principal_id(),
+                payload,
+                setup.opened.head.authority_commit.commit.committed_at,
+            ),
+        ))
+        .await;
+        uow.commit_event(request.clone()).await.unwrap();
+        uow.commit_event(request.clone()).await.unwrap();
+        let row = position(&pool, board, card).await;
+        assert_eq!(row.value, expected);
+        assert_eq!(
+            row.current_stream_position,
+            request.authority_commit.commit.stream_position as i64
+        );
+        head = request;
+    }
+}
+
+#[tokio::test]
+async fn exhausted_head_rebalances_the_confirmed_list_under_one_commit() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let setup = Box::pin(prepare_placement_setup(&pool)).await;
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let board = &setup.board_id;
+    let list = &setup.list_b_id;
+    let card = &setup.opened.strand_id;
+    let actor = setup
+        .opened
+        .head
+        .authority_commit
+        .event
+        .actor_id
+        .signing_principal_id();
+    let at = setup.opened.head.authority_commit.commit.committed_at;
+    let placed = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &setup.list_b.authority_commit,
+            arkret_wire::EventKind::StrandMove,
+            actor,
+            json!({"board_space_id":board,"strand_id":card,"target_space_id":list,"rank":"0"}),
+            at,
+        ),
+    ))
+    .await;
+    uow.commit_event(placed.clone()).await.unwrap();
+    let guard = arkret_event_draft::prepare_rank_rebalance(
+        board.clone(),
+        list.clone(),
+        vec![(card.clone(), "0".to_owned())],
+    )
+    .unwrap();
+    let balanced = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &placed.authority_commit,
+            arkret_wire::EventKind::SpaceRebalanceRanks,
+            actor,
+            json!(guard),
+            at,
+        ),
+    ))
+    .await;
+    uow.commit_event(balanced.clone()).await.unwrap();
+    uow.commit_event(balanced.clone()).await.unwrap();
+    let row = position(&pool, board, card).await;
+    assert_eq!(
+        row.value,
+        json!({"list_space_id":list,"rank":arkret_event_draft::canonical_even_ranks(1).unwrap()[0]})
+    );
+    assert_eq!(
+        row.current_stream_position,
+        balanced.authority_commit.commit.stream_position as i64
+    );
+}

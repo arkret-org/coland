@@ -1,10 +1,9 @@
 //! Governor-local archival originals and current RFC state; none leave G.
-use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::mls_roster_authority::{
     MlsRosterAuthorityReadRequestBody, MlsRosterRecord,
 };
-use arkret_models_crypto::{ContentEndpoint, ContentRecoveryScopeCleanupAuthorization};
-use arkret_wire::{CommittedEventRef, EventId, EventKind};
+use arkret_models_crypto::{ContentEndpoint, ContentRecoveryInventoryEntry};
+use arkret_wire::{CommittedEventRef, EventId, StreamCommit};
 use coland_storage::{MlsGroupCurrentRecord, MlsRosterAuthorityRead, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text};
@@ -23,14 +22,19 @@ pub(super) struct History {
     pub(super) old_leaf_present: bool,
 }
 
-pub(super) async fn read(
+pub(super) struct Participation {
+    head_commit: StreamCommit,
+    admissions: Vec<(EventId, ContentEndpoint)>,
+    records: Value,
+}
+
+pub(super) async fn participation(
     conn: &mut AsyncPgConnection,
-    auth: &ContentRecoveryScopeCleanupAuthorization,
+    entry: &ContentRecoveryInventoryEntry,
+    actor: &arkret_wire::ActorId,
     group: &MlsGroupCurrentRecord,
-) -> PersistenceResult<History> {
-    let entry = &auth.inventory_entry;
+) -> PersistenceResult<Participation> {
     let scope = &entry.effective_scope;
-    let actor = &auth.replacement.actor_id;
     if group.value.effective_scope != *scope
         || group.value.genesis_event_ref != entry.genesis_event_ref
     {
@@ -39,18 +43,9 @@ pub(super) async fn read(
         ));
     }
     let (genesis, _) = original_in_scope(conn, &entry.genesis_event_ref, scope).await?;
-    let (base, base_commit) =
-        original_in_scope(conn, &group.value.current_mls_commit_event_ref, scope).await?;
     let (head, head_commit) =
         original_in_scope(conn, &group.value.current_mls_commit_event_ref, scope).await?;
     let group_id = scope.canonical_mls_group_id().map_err(unavailable)?;
-    if head_commit.stream_ref != base_commit.stream_ref
-        || head_commit.stream_position < base_commit.stream_position
-    {
-        return Err(unavailable(
-            "inventory or current MLS cut differs from original",
-        ));
-    }
     let selector = MlsRosterAuthorityReadRequestBody {
         installation_nonce: None,
         full_manifest_digest: None,
@@ -67,8 +62,7 @@ pub(super) async fn read(
     else {
         return Err(unavailable("governor lacks complete original admissions"));
     };
-    let mut excluded = Vec::new();
-    let mut admitted_records = Vec::new();
+    let mut admissions = Vec::new();
     for record in &facts.records {
         let (endpoint, position, origin) = match record {
             MlsRosterRecord::Genesis {
@@ -114,37 +108,47 @@ pub(super) async fn read(
                 &commit_event.event_id,
             ),
         };
-        if &endpoint.actor_id == actor
-            && endpoint.authorization_event_ref != auth.replacement.authorization_event_ref
-        {
+        if &endpoint.actor_id == actor && position <= head_commit.stream_position {
             endpoint.validate().map_err(unavailable)?;
-            if position <= base_commit.stream_position && !excluded.contains(&endpoint) {
+            admissions.push((origin.clone(), endpoint));
+        }
+    }
+    if admissions.is_empty() {
+        return Err(unavailable("missing accepted original participation"));
+    }
+    Ok(Participation {
+        head_commit,
+        admissions,
+        records: json!(facts.records),
+    })
+}
+
+pub(super) async fn read(
+    conn: &mut AsyncPgConnection,
+    replacement: &ContentEndpoint,
+    predecessors: &[EventId],
+    group: &MlsGroupCurrentRecord,
+    participation: Participation,
+) -> PersistenceResult<History> {
+    let scope = &group.value.effective_scope;
+    let actor = &replacement.actor_id;
+    let group_id = scope.canonical_mls_group_id().map_err(unavailable)?;
+    let Participation {
+        head_commit,
+        admissions: all,
+        records,
+    } = participation;
+    let mut admissions = Vec::new();
+    let mut excluded = Vec::new();
+    for (origin, endpoint) in all {
+        if super::super::rekey_exclusions::replaced(conn, &endpoint, replacement, predecessors)
+            .await?
+        {
+            if !excluded.contains(&endpoint) {
                 excluded.push(endpoint.clone());
             }
-            admitted_records.push((origin.clone(), endpoint));
+            admissions.push((origin, endpoint));
         }
-    }
-    // A late Add under an old authorization can be accepted between H's basis and
-    // G's first observation. Every separate admission needs its own genuine Remove.
-    let admissions: Vec<_> = admitted_records
-        .into_iter()
-        .filter(|(_, admitted)| {
-            excluded.iter().any(|old| {
-                old.actor_id == admitted.actor_id
-                    && old.endpoint == admitted.endpoint
-                    && old.authorization_event_ref == admitted.authorization_event_ref
-            })
-        })
-        .collect();
-    for (_, admitted) in &admissions {
-        if !excluded.contains(admitted) {
-            excluded.push(admitted.clone());
-        }
-    }
-    if excluded.is_empty() {
-        return Err(unavailable(
-            "no original target endpoint participation before the inventory basis",
-        ));
     }
     // An Update may have replaced the leaf key since its verified admission.
     // Match the original authorization as well as the current RFC leaf.
@@ -162,7 +166,7 @@ pub(super) async fn read(
         let row = sql_query("SELECT jsonb_build_array(binding,origin_signature_key) AS payload FROM mls_endpoint_current_bindings
             WHERE scope_key=$1 AND leaf_index=$2 AND actor_id=$3 AND leaf_signature_key=$4 AND current_event_ref=$5 AND binding IS NOT NULL FOR SHARE")
             .bind::<Text,_>(&key).bind::<BigInt,_>(i64::from(leaf.leaf_index)).bind::<Jsonb,_>(json!(actor))
-            .bind::<Text,_>(leaf.signature_key.as_str()).bind::<Text,_>(head.event_id.as_str())
+            .bind::<Text,_>(leaf.signature_key.as_str()).bind::<Text,_>(head_commit.event_ref.as_str())
             .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(coland_storage::PersistenceError::database)?
             .ok_or_else(|| unavailable("missing provenance of an occupied RFC leaf"))?;
         let (bound, original_key): (ContentEndpoint, String) =
@@ -210,8 +214,8 @@ pub(super) async fn read(
             "group projection differs from its independently accepted cut",
         ));
     }
-    let evidence = json!({"genesis":genesis.event_id,"basis":base_commit,"head":head_commit,
-        "projection":projection,"records":facts.records,"public_tree_ref":group.value.public_tree_ref});
+    let evidence = json!({"genesis":group.value.genesis_event_ref,"basis":head_commit,"head":head_commit,
+        "projection":projection,"records":records,"public_tree_ref":group.value.public_tree_ref});
     let current_cut = CommittedEventRef {
         event_id: projection.event_ref,
         commit_id: projection.commit_id,

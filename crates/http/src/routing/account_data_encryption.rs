@@ -435,7 +435,7 @@ mod tests {
     }
 
     const NOTIFICATION_INBOX_KEY: &str =
-        "ak.notifications.inbox.ak:notification:0196419b-0000-7000-8000-000000000002";
+        "ak.notifications.inbox.ak:notification_projection:ARb9hm0FB-v02RhQsGoivvsiaqDpxXbN1LK_Z7FZ1Kya";
 
     #[test]
     fn notification_inbox_requires_encrypted_envelope() {
@@ -447,7 +447,7 @@ mod tests {
         let err = validate_encrypted_account_data_value(
             NOTIFICATION_INBOX_KEY,
             &json!({
-                "notification_id": "ak:notification:0196419b-0000-7000-8000-000000000002",
+                "notification_id": "ak:notification_projection:ARb9hm0FB-v02RhQsGoivvsiaqDpxXbN1LK_Z7FZ1Kya",
                 "state": "dismissed",
                 "updated_hlc": "01904100-0000-7000-8000-000000000001"
             }),

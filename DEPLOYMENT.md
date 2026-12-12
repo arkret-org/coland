@@ -622,14 +622,45 @@ is not a private backup. Restore into an isolated database before serving it;
 keep Station identity and key custody under the destination deployment's own
 configuration rather than deriving identity from imported Realm rows.
 
-For a planned Realm handoff, first accept the governance change to freeze the
-outgoing streams, then privately import the consistent frozen state. The
-registered handoff HTTP operation activates that pre-imported state; it is not
-an alternative bulk-data carrier. Activation checks complete originals, final
-heads, signer inventory, pair request/outcome fences, frozen Watch observations
-and their private approval digests. Missing or changed audit material returns
-`revision_unavailable` without activation. Exact handoff replay repeats the
-private archive checks.
+A planned handoff requires an online outgoing governor (G0). Only ordinary
+Collaboration Realms and Organization PCRs with verified independent origins
+are eligible. Keep Human and Agent PCRs, Direct conversations and personal
+Sidecars at their original homes. Moving a host under the same Station identity
+is a deployment change.
+
+1. Before accepting a change, verify controller authority, tenure, every stream
+   head, the receiving Station's identity and role, confidentiality and capacity.
+   Rehearse export, validation and import of every applicable domain using
+   synthetic data only. Cancel on any failed prerequisite. G0 remains the sole
+   writer until commit. Keep all originals, private ledgers and keys at G0.
+2. Recheck these prerequisites under the authority locks. The controller's
+   signed governance change and the freeze of all outgoing streams and private
+   writes must commit together. After an interruption check that transaction
+   before proceeding. Once committed, retain G0's signed handoff, its unique
+   ID, both Stations, consecutive tenures, change and Commit, final heads,
+   Snapshot and private commitments. Resume this exact transfer only. Never
+   reopen G0 on timeout, switch targets or promote a backup.
+3. Import the frozen cut over the private operations channel into isolation at
+   G1. Verify durable results for every domain, including originals, signer
+   inventory, request and outcome fences, Watch clears, observations and private
+   approval digests, membership dispositions, revocations and recovery ledgers.
+   Repeat after restart. Missing or uncertain evidence keeps both sides read-only.
+   Sign and durably retain the unique acceptance only after verification.
+4. Activate through the registered handoff HTTP operation using both signatures.
+   It accepts a pre-imported cut. Missing or changed audit material returns
+   `revision_unavailable`. G1 may write only after durable activation and must
+   continue each frozen head. Replay the identical handoff after response loss.
+   G0 remains frozen. If the outcome is uncertain, expose only the last proven
+   positions permitted by the reader's disclosure rights.
+
+Transfer the project's own call evidence, roster, revisions and original segment
+timers. G0 cannot renew leases or declare timeouts after the freeze. Exclude
+personal Sidecar heads and call identifiers, private captures, local Agent
+admission data, media leases and members' MLS private state. At the Sidecar
+home, suspend project-dependent collaboration while preserving authorized
+history. Resume after verifying G1 activation, catching up the complete project
+prefix and rechecking source membership and the encryption floor. An old-tenure
+proof cannot renew the dependency.
 
 An origin retains the complete signed pair before forwarding and its verified
 original acknowledgement afterwards. After response loss, retry the same unit;

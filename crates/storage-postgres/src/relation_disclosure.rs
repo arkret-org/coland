@@ -89,7 +89,8 @@ pub(crate) async fn event_visible_in_connection(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     use arkret_models_collaboration::events_payloads::relation::{
-        RelationCreatePayload, RelationTombstonePayload, RelationUpdatePayload,
+        RelationCreatePayload, RelationReplacePayload, RelationTombstonePayload,
+        RelationUpdatePayload,
     };
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     let definition = if event.kind == arkret_wire::EventKind::RelationCreate {
@@ -98,6 +99,25 @@ pub(crate) async fn event_visible_in_connection(
         payload.relation
     } else {
         let (id, domain) = match event.kind {
+            arkret_wire::EventKind::RelationReplace => {
+                let payload: RelationReplacePayload =
+                    serde_json::from_value(payload).map_err(PersistenceError::database)?;
+                payload
+                    .validate()
+                    .map_err(PersistenceError::wire_validation)?;
+                if !references_visible(
+                    conn,
+                    &event_realm_id,
+                    &event.scope_ref,
+                    [&payload.relation.from_ref, &payload.relation.to_ref],
+                    caller,
+                )
+                .await?
+                {
+                    return Ok(false);
+                }
+                (payload.old_relation_id, payload.old_primary_conflict_domain)
+            }
             arkret_wire::EventKind::RelationUpdate => {
                 let payload: RelationUpdatePayload =
                     serde_json::from_value(payload).map_err(PersistenceError::database)?;
@@ -119,7 +139,7 @@ pub(crate) async fn event_visible_in_connection(
         })?;
         let Some(row) = sql_query(
             "SELECT e.envelope,c.commit_json FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
-             WHERE e.id=$1 AND e.realm_id=$2 AND e.kind='ak.relation.create' AND e.state='committed'",
+             WHERE e.id=$1 AND e.realm_id=$2 AND e.kind IN ('ak.relation.create','ak.relation.replace') AND e.state='committed'",
         ).bind::<diesel::sql_types::Binary, _>(token.to_vec()).bind::<Text, _>(event_realm_id.as_str())
             .get_result::<EventRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         else { return Ok(false); };
@@ -135,14 +155,23 @@ pub(crate) async fn event_visible_in_connection(
                 "Relation history names another create".to_owned(),
             ));
         }
-        let payload: RelationCreatePayload = serde_json::from_value(
-            serde_json::to_value(create.payload).map_err(PersistenceError::database)?,
-        )
-        .map_err(PersistenceError::database)?;
+        let original = serde_json::to_value(create.payload).map_err(PersistenceError::database)?;
+        let definition = if create.kind == arkret_wire::EventKind::RelationReplace {
+            let payload: RelationReplacePayload =
+                serde_json::from_value(original).map_err(PersistenceError::database)?;
+            payload
+                .validate()
+                .map_err(PersistenceError::wire_validation)?;
+            payload.relation
+        } else {
+            serde_json::from_value::<RelationCreatePayload>(original)
+                .map_err(PersistenceError::database)?
+                .relation
+        };
         domain
-            .validate_for_definition(&payload.relation)
+            .validate_for_definition(&definition)
             .map_err(PersistenceError::database)?;
-        payload.relation
+        definition
     };
     references_visible(
         conn,

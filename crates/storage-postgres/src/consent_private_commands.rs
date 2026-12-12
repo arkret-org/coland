@@ -160,7 +160,7 @@ pub(crate) async fn execute(
             .get_result::<Fence>(&mut *conn).await.optional()?;
         if let Some(held) = held {
             if held.request_digest != digest || held.expires_at != request.expires_at {
-                return Err(invalid("private command nonce was rebound").into());
+                return Err(PersistenceError::Conflict("duplicate_conflict: Consent nonce already binds another request".into()).into());
             }
             let outcome: ConsentPrivateProxyResponseBody =
                 serde_json::from_value(held.outcome).map_err(invalid)?;

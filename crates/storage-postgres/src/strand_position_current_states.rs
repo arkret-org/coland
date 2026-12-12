@@ -1,6 +1,8 @@
 //! Registered typed-pair Strand position current storage. The value and
 //! selector types come from the SDK, including the whole JSON-null value.
 
+mod rebalance;
+
 use arkret_models_collaboration::objects::strand::StrandPositionCurrent;
 use arkret_wire::{CurrentRevision, RealmId, SpaceId, StrandId};
 use coland_storage::{PersistenceError, PersistenceResult};
@@ -87,6 +89,9 @@ pub(crate) async fn commit_authority_position_in_connection(
     commit: &arkret_wire::StreamCommit,
     event_approvals: Option<&coland_storage::EventApprovalCommit>,
 ) -> PersistenceResult<()> {
+    if event.kind == arkret_wire::EventKind::SpaceRebalanceRanks {
+        return Box::pin(rebalance::apply(conn, event, commit, true)).await;
+    }
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
@@ -114,8 +119,8 @@ pub(crate) async fn commit_authority_position_in_connection(
             (
                 body.board_space_id,
                 body.strand_id,
-                body.space_id,
-                body.rank,
+                Some(body.space_id),
+                Some(body.rank),
                 None,
                 body.expected_position.map(Some),
                 true,
@@ -180,28 +185,6 @@ pub(crate) async fn commit_authority_position_in_connection(
     // Metadata and parent have independent registered writers.
     // Read them at this locked cut and prove each family's own source Commit;
     // a legal reparent need not rewrite metadata at its new revision.
-    let list = diesel::sql_query(SPACE_PLACEMENT_SQL)
-        .bind::<Text, _>(destination.as_str())
-        .get_result::<SpacePlacementRow>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?
-        .ok_or_else(|| refused("placement List is absent or incomplete"))?;
-    if list.realm_id != event_realm_id.as_str() {
-        return Err(refused("space_realm_mismatch"));
-    }
-    if list.space_position >= position
-        || list.parent_position >= position
-        || list.space.get("kind") != Some(&json!("list"))
-        || list.space.get("state") != Some(&json!("active"))
-        || list
-            .space
-            .get("scope_circle_id")
-            .is_some_and(|v| !v.is_null())
-        || list.parent != json!({"parent_space_id":board})
-    {
-        return Err(refused("space_not_active"));
-    }
     let previous = diesel::sql_query("SELECT p.realm_id,p.current_stream_position,p.value,(c.commit_id IS NOT NULL) AS covered FROM strand_position_current_states p LEFT JOIN stream_commits c ON c.commit_id=p.current_commit_id AND c.realm_id=p.realm_id AND c.stream_position=p.current_stream_position AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=p.realm_id WHERE p.board_space_id=$1 AND p.strand_id=$2 FOR UPDATE OF p")
         .bind::<Text,_>(board.as_str()).bind::<Text,_>(strand.as_str())
         .get_result::<PositionRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -236,7 +219,7 @@ pub(crate) async fn commit_authority_position_in_connection(
     if reorder
         && current
             .as_ref()
-            .is_none_or(|value| value.list_space_id != destination)
+            .is_none_or(|value| Some(&value.list_space_id) != destination.as_ref())
     {
         return Err(refused("reorder requires the current List"));
     }
@@ -268,12 +251,66 @@ pub(crate) async fn commit_authority_position_in_connection(
             conn,
             event,
             current.as_ref().map(|value| &value.list_space_id),
-            &destination,
+            destination.as_ref(),
             commit,
             event_approvals,
         )
         .await?;
     accepted_approvals.extend(general_approvals);
+    let Some(destination) = destination else {
+        let Some(Some(before)) = expected else {
+            return Err(refused(
+                "clearing a position requires its full previous value",
+            ));
+        };
+        if rank.is_some() {
+            return Err(refused("a cleared position has no rank"));
+        }
+        install_in_connection(
+            conn,
+            &event_realm_id,
+            &board,
+            &strand,
+            &CurrentRevision {
+                commit_id: commit.commit_id.clone(),
+                stream_position: commit.stream_position,
+            },
+            &None,
+            commit.committed_at,
+        )
+        .await?;
+        return crate::approval_admission::consume_and_audit(
+            conn,
+            event,
+            commit,
+            &accepted_approvals,
+            &json!({"from_space_id":before.list_space_id, "list_space_id":null}),
+        )
+        .await;
+    };
+    let rank = rank.ok_or_else(|| refused("a placed Strand requires a rank"))?;
+    let list = diesel::sql_query(SPACE_PLACEMENT_SQL)
+        .bind::<Text, _>(destination.as_str())
+        .get_result::<SpacePlacementRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| refused("placement List is absent or incomplete"))?;
+    if list.realm_id != event_realm_id.as_str() {
+        return Err(refused("space_realm_mismatch"));
+    }
+    if list.space_position >= position
+        || list.parent_position >= position
+        || list.space.get("kind") != Some(&json!("list"))
+        || list.space.get("state") != Some(&json!("active"))
+        || list
+            .space
+            .get("scope_circle_id")
+            .is_some_and(|v| !v.is_null())
+        || list.parent != json!({"parent_space_id":board})
+    {
+        return Err(refused("space_not_active"));
+    }
     if !reorder {
         let fields = &list.space["fields"];
         if let Some(limit) = fields
@@ -422,6 +459,9 @@ pub(crate) async fn project_verified_event_in_connection(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    if event.kind == arkret_wire::EventKind::SpaceRebalanceRanks {
+        return Box::pin(rebalance::apply(conn, event, commit, false)).await;
+    }
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
@@ -436,9 +476,17 @@ pub(crate) async fn project_verified_event_in_connection(
             (
                 body.board_space_id,
                 body.strand_id,
-                StrandPositionCurrent {
-                    list_space_id: body.target_space_id,
-                    rank: body.rank,
+                match (body.target_space_id, body.rank) {
+                    (Some(list_space_id), Some(rank)) => Some(StrandPositionCurrent {
+                        list_space_id,
+                        rank,
+                    }),
+                    (None, None) if matches!(body.expected_position, Some(Some(_))) => None,
+                    _ => {
+                        return Err(refused(
+                            "invalid placement target, previous position or rank",
+                        ));
+                    }
                 },
             )
         }
@@ -448,10 +496,10 @@ pub(crate) async fn project_verified_event_in_connection(
             (
                 body.board_space_id,
                 body.strand_id,
-                StrandPositionCurrent {
+                Some(StrandPositionCurrent {
                     list_space_id: body.space_id,
                     rank: body.rank,
-                },
+                }),
             )
         }
         _ => return Ok(()),
@@ -479,7 +527,7 @@ pub(crate) async fn project_verified_event_in_connection(
             commit_id: commit.commit_id.clone(),
             stream_position: commit.stream_position,
         },
-        &Some(current),
+        &current,
         commit.committed_at,
     )
     .await

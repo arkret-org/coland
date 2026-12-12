@@ -251,3 +251,162 @@ pub(super) async fn require_current_claim_generation(
     }
     Ok(())
 }
+
+/// Exclusions are identified by accepted membership/authorization facts.
+/// A station being offline is never such a fact.
+async fn excluded_members(
+    conn: &mut AsyncPgConnection,
+    key: &str,
+    realm: &arkret_wire::RealmId,
+    covered: u64,
+) -> PersistenceResult<std::collections::BTreeSet<String>> {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=Text)]
+        member_id: String,
+    }
+    let rows=sql_query("SELECT member_id FROM mls_membership_departures
+        WHERE scope_key=$1 AND access_at_departure<>'absent' AND key_access_revision>$2
+        UNION SELECT m.member_id FROM member_state_current_states m
+        WHERE m.realm_id=$3 AND m.membership='join' AND NOT member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)")
+        .bind::<Text,_>(key).bind::<BigInt,_>(position(covered)?).bind::<Text,_>(realm.as_str())
+        .get_results::<Row>(conn).await.map_err(PersistenceError::database)?;
+    Ok(rows.into_iter().map(|r| r.member_id).collect())
+}
+
+pub(super) async fn require_eligible_leaves(
+    conn: &mut AsyncPgConnection,
+    group: &MlsGroupValue,
+    public: &[u8],
+) -> PersistenceResult<()> {
+    let ScopeRef::Realm { realm_id } = &group.effective_scope else {
+        return Ok(());
+    };
+    let key = scope_key(&group.effective_scope)?;
+    let excluded =
+        excluded_members(conn, &key, realm_id, group.covered_key_access_revision).await?;
+    if excluded.is_empty() {
+        return Ok(());
+    }
+    let id = group
+        .effective_scope
+        .canonical_mls_group_id()
+        .map_err(PersistenceError::database)?;
+    let tracker = arkret_mls::MlsPublicGroupTracker::restore(public, id.as_str(), group.epoch)
+        .map_err(PersistenceError::database)?;
+    if tracker
+        .leaves()
+        .map_err(PersistenceError::database)?
+        .iter()
+        .any(|leaf| excluded.contains(&leaf.actor_id.to_string()))
+    {
+        return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());
+    }
+    Ok(())
+}
+
+/// Reconstruct the exact repair from the locked tree. A false result
+/// delegates an ordinary Commit to the existing high-risk authorization.
+pub(super) async fn repair(
+    conn: &mut AsyncPgConnection,
+    tx: &AuthorityCommitTransaction,
+    installation: &coland_storage::MlsStateInstallation,
+) -> PersistenceResult<bool> {
+    let event = &tx.event;
+    let ScopeRef::Realm { realm_id } = &event.scope_ref else {
+        return Ok(false);
+    };
+    if event.kind != EventKind::MlsCommit {
+        return Ok(false);
+    }
+    let key = scope_key(&event.scope_ref)?;
+    let Some(current) = locked_group(conn, &key).await? else {
+        return Ok(false);
+    };
+    let group = &current.value;
+    let members = excluded_members(conn, &key, realm_id, group.covered_key_access_revision).await?;
+    let endpoints = crate::security_transactions::rekey_exclusions::pending_leaves(
+        conn,
+        &key,
+        &group.current_mls_commit_event_ref,
+    )
+    .await?;
+    if members.is_empty() && endpoints.is_empty() {
+        return Ok(false);
+    }
+    let gid = event
+        .scope_ref
+        .canonical_mls_group_id()
+        .map_err(PersistenceError::database)?;
+    let mut tracker = arkret_mls::MlsPublicGroupTracker::restore(
+        &current.public_state,
+        gid.as_str(),
+        group.epoch,
+    )
+    .map_err(PersistenceError::database)?;
+    let mut wanted: Vec<_> = tracker
+        .leaves()
+        .map_err(PersistenceError::database)?
+        .into_iter()
+        .filter(|leaf| {
+            members.contains(&leaf.actor_id.to_string()) || endpoints.contains(&leaf.leaf_index)
+        })
+        .map(|leaf| leaf.leaf_index)
+        .collect();
+    if wanted.is_empty() {
+        return Ok(false);
+    }
+    let refuse = || failed_precondition("MLS repair must exactly remove the accepted exclusions");
+    if !matches!(
+        crate::account_stream_scan::realm_purpose(conn, realm_id).await?,
+        Some(RealmPurpose::Collaboration | RealmPurpose::DirectConversation)
+    ) || !tx.welcomes.is_empty()
+        || event.executed_by.is_some()
+        || event.actual_signer() != &event.actor_id
+    {
+        return Err(refuse());
+    }
+    let cut =
+        crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event).await?;
+    cut.require_open_content_read()?;
+    if !cut.actor_is_joined()
+        || crate::direct_conversation_admission::admission_refusal_in_connection(conn, event)
+            .await?
+            .is_some()
+    {
+        return Err(refuse());
+    }
+    let payload = event.as_mls_commit().map_err(|_| refuse())?;
+    let bytes =
+        arkret_canonical::base64url_decode(payload.commit_base64url()).map_err(|_| refuse())?;
+    let arkret_mls::MlsPublicHandshakeTransition::Commit {
+        pure_removals: Some(mut removed),
+        sender_leaf: Some(sender),
+        ..
+    } = tracker
+        .process_public_handshake(&bytes)
+        .map_err(|_| refuse())?
+    else {
+        return Err(refuse());
+    };
+    let endpoint =
+        crate::content_endpoint_bindings::current_producer_in_connection(conn, tx, group).await?;
+    wanted.sort_unstable();
+    removed.sort_unstable();
+    if wanted != removed
+        || wanted.contains(&sender.leaf_index)
+        || sender.actor_id != event.actor_id
+        || sender.signature_key.as_str() != endpoint.signature_key_base64url
+        || tracker.leaves().map_err(|_| refuse())?
+            != arkret_mls::MlsPublicGroupTracker::restore(
+                &installation.public_state,
+                gid.as_str(),
+                installation.epoch,
+            )
+            .and_then(|next| next.leaves())
+            .map_err(|_| refuse())?
+    {
+        return Err(refuse());
+    }
+    Ok(true)
+}

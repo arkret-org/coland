@@ -247,6 +247,129 @@ async fn relation_create_is_authorized_cas_guarded_and_rejects_cross_realm_struc
     assert_eq!(count(&pool, "relation_current_states", &realm_id).await, 1);
 }
 
+#[tokio::test]
+async fn replacement_updates_tuple_and_from_domains_once_at_the_covering_commit() {
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let discussion = Box::pin(open_discussion(&pool, "relation-reassignment")).await;
+    let realm = discussion.realm_id();
+    let at = discussion.committed_at();
+    let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let mut head = discussion.head;
+    let mut boards = Vec::new();
+    for title in ["First board", "Second board"] {
+        let mut object = board(&realm, at, "board", None);
+        object["object"]["title"] = json!(title);
+        let request = Box::pin(ordinary_realm::source_request(
+            &pool,
+            next_request(
+                &head.authority_commit,
+                arkret_wire::EventKind::SpaceCreate,
+                &founder(),
+                object,
+                at,
+            ),
+        ))
+        .await;
+        uow.commit_event(request.clone()).await.unwrap();
+        boards.push(arkret_wire::SpaceId::from_event_id(
+            &request.authority_commit.event.event_id,
+        ));
+        head = request;
+    }
+    let recipient = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        intruder(),
+        ordinary_realm::station(),
+    ));
+    for (kind, domain, before, after) in [
+        (
+            "assigned_to",
+            "tuple",
+            json!(recipient),
+            json!(founder_actor()),
+        ),
+        ("belongs_to", "from", json!(boards[0]), json!(boards[1])),
+    ] {
+        let old = relation_create(kind, domain, json!(discussion.strand_id), before.clone());
+        let new = relation_create(kind, domain, json!(discussion.strand_id), after.clone());
+        let accepted = Box::pin(ordinary_realm::source_request(
+            &pool,
+            next_request(
+                &head.authority_commit,
+                arkret_wire::EventKind::RelationCreate,
+                &founder(),
+                old.clone(),
+                at,
+            ),
+        ))
+        .await;
+        uow.commit_event(accepted.clone()).await.unwrap();
+        let old_id =
+            arkret_wire::RelationId::from_event_id(&accepted.authority_commit.event.event_id);
+        let previous = &accepted.authority_commit.commit.commit_id;
+        let payload = json!({
+            "old_primary_conflict_domain":old["primary_conflict_domain"],
+            "old_relation_id":old_id,
+            "old_expected_commit_id":previous,
+            "new_primary_conflict_domain":new["primary_conflict_domain"],
+            "new_expected_commit_id":(domain=="from").then_some(previous),
+            "relation":new["relation"]
+        });
+        let replacement = Box::pin(ordinary_realm::source_request(
+            &pool,
+            next_request(
+                &accepted.authority_commit,
+                arkret_wire::EventKind::RelationReplace,
+                &founder(),
+                payload,
+                at,
+            ),
+        ))
+        .await;
+        let count_before = count(&pool, "stream_commits", &realm).await;
+        assert!(
+            uow.commit_event(replacement.clone())
+                .await
+                .unwrap()
+                .event_inserted
+        );
+        assert!(
+            !uow.commit_event(replacement.clone())
+                .await
+                .unwrap()
+                .event_inserted
+        );
+        assert_eq!(
+            count(&pool, "stream_commits", &realm).await,
+            count_before + 1
+        );
+        let old_query = if domain == "from" {
+            "SELECT value || jsonb_build_object('commit_id',replacement_commit_id) AS value FROM relation_replacement_history WHERE relation_id=$1"
+        } else {
+            "SELECT value || jsonb_build_object('commit_id',current_commit_id) AS value FROM relation_current_states WHERE relation_id=$1"
+        };
+        let old_value = value(&pool, old_query, old_id.as_str()).await;
+        assert_eq!(old_value["state"], "tombstoned");
+        assert_eq!(old_value["to_ref"], before);
+        assert_eq!(
+            old_value["commit_id"],
+            json!(replacement.authority_commit.commit.commit_id)
+        );
+        let new_id =
+            arkret_wire::RelationId::from_event_id(&replacement.authority_commit.event.event_id);
+        let new_value = value(&pool,"SELECT value || jsonb_build_object('commit_id',current_commit_id) AS value FROM relation_current_states WHERE relation_id=$1",new_id.as_str()).await;
+        assert_eq!(new_value["state"], "active");
+        assert_eq!(new_value["to_ref"], after);
+        assert_eq!(new_value["commit_id"], old_value["commit_id"]);
+        head = replacement;
+    }
+    assert_eq!(count(&pool, "relation_current_states", &realm).await, 3);
+    assert_eq!(
+        count(&pool, "relation_replacement_history", &realm).await,
+        1
+    );
+}
+
 fn board(
     realm_id: &arkret_wire::RealmId,
     at: chrono::DateTime<chrono::Utc>,
@@ -1031,7 +1154,7 @@ async fn relation_exact_current_proves_first_assignment_and_preserves_station_id
         json!(founder_actor()),
     );
     let request: ExactCurrentStateReadRequestBody = serde_json::from_value(json!({
-        "realm_id": realm,
+        "stream_ref":{"kind":"realm","realm_id":realm},
         "selector": {"kind":"relation", "primary_conflict_domain":payload["primary_conflict_domain"]},
     })).unwrap();
     let before = count(&pool, "stream_commits", &realm).await;
@@ -1080,7 +1203,7 @@ async fn relation_exact_current_proves_first_assignment_and_preserves_station_id
         "assigned_to is weak semantic and both endpoints are disclosed here"
     );
     let cross: ExactCurrentStateReadRequestBody = serde_json::from_value(json!({
-        "realm_id":realm, "selector":{"kind":"relation", "primary_conflict_domain":{
+        "stream_ref":{"kind":"realm","realm_id":realm}, "selector":{"kind":"relation", "primary_conflict_domain":{
             "domain_kind":"from", "relation_kind":"belongs_to", "from_ref":other.strand_id,
         }},
     }))

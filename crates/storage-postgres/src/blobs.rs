@@ -129,53 +129,61 @@ impl BlobStore for PgBlobStore {
             .map_err(PersistenceError::database)?;
         crate::realm_identity::ensure_optional_realm_pk(&mut conn, record.realm_id()).await?;
         let payload = metadata(record)?;
-        sql_query(
-            "INSERT INTO blobs \
-             (id, sha256, media_type, filename, uploaded_by, realm_id, size_bytes, \
-              storage_backend, storage_key, payload, legal_hold, redacted, visibility, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
-             ON CONFLICT (id) DO UPDATE SET \
-             sha256 = EXCLUDED.sha256, \
-             media_type = EXCLUDED.media_type, \
-             filename = EXCLUDED.filename, \
-             uploaded_by = EXCLUDED.uploaded_by, \
-             realm_id = EXCLUDED.realm_id, \
-             size_bytes = EXCLUDED.size_bytes, \
-             storage_backend = EXCLUDED.storage_backend, \
-             storage_key = EXCLUDED.storage_key, \
-             payload = EXCLUDED.payload, \
-             legal_hold = EXCLUDED.legal_hold, \
-             redacted = blobs.redacted OR EXCLUDED.redacted, \
-             visibility = EXCLUDED.visibility, \
-             created_at = EXCLUDED.created_at \
-             WHERE blobs.payload = EXCLUDED.payload AND blobs.storage_backend <> 'recovery_inventory'",
-        )
-        .bind::<Text, _>(blob_ref)
-        .bind::<Text, _>(&record.sha256)
-        .bind::<Text, _>(&record.media_type)
-        .bind::<Nullable<Text>, _>(&record.filename)
-        .bind::<Text, _>(&record.uploaded_by)
-        .bind::<Nullable<Text>, _>(record.realm_id())
-        .bind::<BigInt, _>(record.size_bytes)
-        .bind::<Text, _>(&record.storage_backend)
-        .bind::<Text, _>(&record.storage_key)
-        .bind::<Jsonb, _>(&payload)
-        .bind::<Bool, _>(record.legal_hold)
-        .bind::<Bool, _>(record.redacted)
-        .bind::<Text, _>(record.visibility.as_str())
-        .bind::<Timestamptz, _>(record.created_at)
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)
-        .and_then(|written| {
+        conn.transaction::<_,crate::PgTransactionError,_>(async |conn| {
+            // Serialize with profile admission, then read the current avatar
+            // reference in the next statement's snapshot.
+            sql_query("SELECT '{}'::jsonb AS payload FROM blobs WHERE id=$1 FOR UPDATE")
+                .bind::<Text,_>(blob_ref)
+                .get_result::<crate::JsonPayloadRow>(&mut *conn)
+                .await.optional()?;
+            let written = sql_query(
+                "INSERT INTO blobs \
+                 (id, sha256, media_type, filename, uploaded_by, realm_id, size_bytes, \
+                  storage_backend, storage_key, payload, legal_hold, redacted, visibility, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+                 ON CONFLICT (id) DO UPDATE SET \
+                 sha256 = EXCLUDED.sha256, \
+                 media_type = EXCLUDED.media_type, \
+                 filename = EXCLUDED.filename, \
+                 uploaded_by = EXCLUDED.uploaded_by, \
+                 realm_id = EXCLUDED.realm_id, \
+                 size_bytes = EXCLUDED.size_bytes, \
+                 storage_backend = EXCLUDED.storage_backend, \
+                 storage_key = EXCLUDED.storage_key, \
+                 payload = EXCLUDED.payload, \
+                 legal_hold = EXCLUDED.legal_hold, \
+                 redacted = blobs.redacted OR EXCLUDED.redacted, \
+                 visibility = EXCLUDED.visibility, \
+                 created_at = EXCLUDED.created_at \
+                 WHERE blobs.payload = EXCLUDED.payload AND blobs.storage_backend <> 'recovery_inventory'
+                 AND ((blobs.sha256, blobs.size_bytes, blobs.media_type, blobs.redacted)
+                        IS NOT DISTINCT FROM (EXCLUDED.sha256, EXCLUDED.size_bytes, EXCLUDED.media_type, EXCLUDED.redacted)
+                     OR NOT EXISTS (SELECT 1 FROM actor_profile_current_states p WHERE p.value->>'avatar_blob_ref'=blobs.id))",
+            )
+            .bind::<Text, _>(blob_ref)
+            .bind::<Text, _>(&record.sha256)
+            .bind::<Text, _>(&record.media_type)
+            .bind::<Nullable<Text>, _>(&record.filename)
+            .bind::<Text, _>(&record.uploaded_by)
+            .bind::<Nullable<Text>, _>(record.realm_id())
+            .bind::<BigInt, _>(record.size_bytes)
+            .bind::<Text, _>(&record.storage_backend)
+            .bind::<Text, _>(&record.storage_key)
+            .bind::<Jsonb, _>(&payload)
+            .bind::<Bool, _>(record.legal_hold)
+            .bind::<Bool, _>(record.redacted)
+            .bind::<Text, _>(record.visibility.as_str())
+            .bind::<Timestamptz, _>(record.created_at)
+            .execute(&mut *conn)
+            .await?;
             if written == 1 {
                 Ok(())
             } else {
                 Err(PersistenceError::Conflict(
-                    "failed_precondition: blob encryption classification is immutable".to_owned(),
-                ))
+                    "failed_precondition: protected Blob metadata or current avatar cannot change".to_owned(),
+                ).into())
             }
-        })
+        }).await.map_err(crate::PgTransactionError::into_persistence)
     }
 
     async fn put_if_absent(&self, blob_ref: &str, record: &BlobRecord) -> PersistenceResult<bool> {
@@ -194,7 +202,7 @@ impl BlobStore for PgBlobStore {
             if live.payload.as_str()==Some("recovery_inventory") {
                 return Err(PersistenceError::Conflict("failed_precondition: Blob is required by a prepared recovery".into()).into());
             }
-            let referenced = sql_query("SELECT '{}'::jsonb AS payload FROM content_original_blobs WHERE blob_ref=$1 LIMIT 1 FOR SHARE")
+            let referenced = sql_query("SELECT '{}'::jsonb AS payload WHERE EXISTS(SELECT 1 FROM content_original_blobs WHERE blob_ref=$1) OR EXISTS(SELECT 1 FROM actor_profile_current_states WHERE value->>'avatar_blob_ref'=$1)")
                 .bind::<Text,_>(blob_ref).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?;
             if referenced.is_some() {
                 return Err(PersistenceError::Conflict("failed_precondition: Blob is required by retained original content".into()).into());

@@ -1004,6 +1004,12 @@ pub(crate) async fn commit_relation_current_state_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
+    if event.kind == arkret_wire::EventKind::RelationReplace {
+        return Box::pin(relation_replacement::commit_in_connection(
+            conn, event, commit, authorize, prepared,
+        ))
+        .await;
+    }
     let Some(mutation) = relation_current_state_mutation(event)? else {
         return Ok(());
     };
@@ -1039,28 +1045,7 @@ pub(crate) async fn commit_relation_current_state_in_connection(
             "Relation primary conflict domain serialization failed: {error}"
         ))
     })?;
-    let lock_key = format!(
-        "relation:{}:{domain_key}",
-        event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-    );
-    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL AS accepted")
-        .bind::<Text, _>(&lock_key)
-        .get_result::<AcceptedFlagRow>(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
-
-    let current = sql_query(
-        "SELECT relation_id,state,current_commit_id,value \
-         FROM relation_current_states WHERE realm_id=$1 AND domain_key=$2 FOR UPDATE",
-    )
-    .bind::<Text, _>(event_realm_id.as_str())
-    .bind::<Text, _>(&domain_key)
-    .get_result::<RelationCurrentStateRow>(&mut *conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
+    let current = lock_relation_domain(conn, &event_realm_id, &domain_key).await?;
 
     let value = match (mutation, current.as_ref()) {
         (RelationCurrentStateMutation::Create(payload), None) => {
@@ -1225,6 +1210,52 @@ pub(crate) async fn commit_relation_current_state_in_connection(
         )
         .await?;
     }
+    store_relation_current(
+        conn,
+        &event_realm_id,
+        &domain_key,
+        &domain_json,
+        &value,
+        commit,
+        lifecycle_time,
+    )
+    .await
+}
+
+mod relation_replacement;
+
+async fn lock_relation_domain(
+    conn: &mut AsyncPgConnection,
+    event_realm_id: &arkret_wire::RealmId,
+    domain_key: &str,
+) -> PersistenceResult<Option<RelationCurrentStateRow>> {
+    let lock_key = format!("relation:{event_realm_id}:{domain_key}");
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0)) IS NULL AS accepted")
+        .bind::<Text, _>(&lock_key)
+        .get_result::<AcceptedFlagRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    sql_query(
+        "SELECT relation_id,state,current_commit_id,value \
+         FROM relation_current_states WHERE realm_id=$1 AND domain_key=$2 FOR UPDATE",
+    )
+    .bind::<Text, _>(event_realm_id.as_str())
+    .bind::<Text, _>(domain_key)
+    .get_result::<RelationCurrentStateRow>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)
+}
+
+async fn store_relation_current(
+    conn: &mut AsyncPgConnection,
+    event_realm_id: &arkret_wire::RealmId,
+    domain_key: &str,
+    domain_json: &serde_json::Value,
+    value: &arkret_wire::relation::Relation,
+    commit: &arkret_wire::StreamCommit,
+    lifecycle_time: chrono::DateTime<chrono::Utc>,
+) -> PersistenceResult<()> {
     let relation_id = value.id.clone().ok_or_else(|| {
         PersistenceError::Internal("Relation current value has no derived id".to_owned())
     })?;
@@ -1255,8 +1286,8 @@ pub(crate) async fn commit_relation_current_state_in_connection(
            current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
     .bind::<Text, _>(event_realm_id.as_str())
-    .bind::<Text, _>(&domain_key)
-    .bind::<Jsonb, _>(&domain_json)
+    .bind::<Text, _>(domain_key)
+    .bind::<Jsonb, _>(domain_json)
     .bind::<Text, _>(relation_id.as_str())
     .bind::<Text, _>(state)
     .bind::<Text, _>(commit.commit_id.as_str())

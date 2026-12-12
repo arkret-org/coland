@@ -4449,6 +4449,16 @@ CREATE TABLE relation_current_states (
 );
 CREATE INDEX relation_current_state_identity ON relation_current_states(realm_id,relation_id);
 
+-- One "from" slot has exactly one current object. Keep the displaced
+-- identity's final materialization independently of the new current value.
+CREATE TABLE relation_replacement_history (
+ realm_id TEXT NOT NULL, relation_id TEXT NOT NULL,
+ domain JSONB NOT NULL, replacement_commit_id TEXT NOT NULL,
+ value JSONB NOT NULL, PRIMARY KEY(realm_id,relation_id),
+ CHECK(value->>'id'=relation_id AND value->>'state'='tombstoned'),
+ CHECK(domain->>'domain_kind'='from')
+);
+
 -- Realm delegation authority is distinct from the governance Station tenure
 -- in realm_authorities. Capability issuance locks this row in the accepting
 -- transaction; it must never infer the controller or delegation generation

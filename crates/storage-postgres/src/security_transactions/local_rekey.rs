@@ -81,7 +81,10 @@ pub(super) async fn replacement_inventory(
         || event.executed_by.is_some()
         || event.authorization_ref.is_some()
         || replacement.actor_id != event.actor_id
-        || !matches!(event.scope_ref, ScopeRef::Realm { .. })
+        || !matches!(
+            event.scope_ref,
+            ScopeRef::Realm { .. } | ScopeRef::Sidecar { .. }
+        )
         || !crate::content_recovery_fence::locked_active(conn, &event.actor_id).await?
     {
         return Err(invalid("missing native episode"));
@@ -188,28 +191,42 @@ pub(crate) async fn accept(
     tx: &AuthorityCommitTransaction,
     state: &MlsStateInstallation,
 ) -> PersistenceResult<()> {
-    let event = &tx.event;
+    let fact = tx
+        .producer_signer_fact
+        .as_ref()
+        .ok_or_else(|| invalid("has no original endpoint signer fact"))?;
+    accept_signed(
+        conn,
+        &tx.event,
+        &tx.commit,
+        fact,
+        &tx.expected_authority.service_id,
+        state,
+    )
+    .await
+}
+
+pub(crate) async fn accept_signed(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    fact: &arkret_models_collaboration::authority_commit::HistoricalProducerSignerFact,
+    governor: &arkret_wire::DidCoreId,
+    state: &MlsStateInstallation,
+) -> PersistenceResult<()> {
     let source = state
         .recovery_source
         .as_ref()
         .ok_or_else(|| invalid("requires the original native source"))?;
     let a = &source.attestation;
-    let fact = tx
-        .producer_signer_fact
-        .as_ref()
-        .ok_or_else(|| invalid("has no original endpoint signer fact"))?;
     source
-        .validate_original_binding(event, tx.commit.committed_at, fact)
+        .validate_original_binding(event, commit.committed_at, fact)
         .map_err(invalid)?;
     arkret_identity::content_scope_cleanup::verify_mls_recovery_source(source).map_err(invalid)?;
     arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
         event,
         fact,
-        event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            .digest_suite_code()
-            .digest_suite(),
+        event.event_id.digest_suite_code().digest_suite(),
     )
     .map_err(invalid)?;
     let account = event
@@ -217,7 +234,7 @@ pub(crate) async fn accept(
         .as_account_id()
         .ok_or_else(|| invalid("requires an Account"))?;
     let auth = &a.replacement.authorization_event_ref;
-    let native = tx.expected_authority.service_id == account.station_id;
+    let native = governor == &account.station_id;
     let recovery = event
         .as_mls_commit()
         .map_err(invalid)?
@@ -233,33 +250,39 @@ pub(crate) async fn accept(
             }
             HistoricalProducerSignerFact::AgentRuntime(f) => {
                 f.public_key_base64url == recovery.replacement.signature_key_base64url
-                    && f.accepted_at == tx.commit.committed_at
+                    && f.accepted_at == commit.committed_at
             }
             _ => false,
         };
         if !authentic || a.attested_at < authorization.committed_at {
             return Err(invalid("changed authorization time"));
         }
-        if event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            == pcr
-        {
-            if fact.as_account_device().is_some() {
-                crate::content_endpoint_bindings::home_human_device_producer(conn, tx, None)
-                    .await?;
+        match &event.scope_ref {
+            ScopeRef::Realm { realm_id }
+                if realm_id != &pcr
+                    && crate::scope_access::scope_member_in_connection(
+                        conn,
+                        realm_id,
+                        &event.scope_ref,
+                        &event.actor_id,
+                    )
+                    .await? => {}
+            ScopeRef::Sidecar { sidecar_id } => {
+                let project =
+                    crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
+                if crate::sidecar_access::controller_account_in_connection(
+                    conn, &project, sidecar_id,
+                )
+                .await?
+                .as_ref()
+                    != Some(account)
+                {
+                    return Err(invalid(
+                        "only the local controller can replace its private leaf",
+                    ));
+                }
             }
-        } else if !crate::scope_access::scope_member_in_connection(
-            conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
-            &event.scope_ref,
-            &event.actor_id,
-        )
-        .await?
-        {
-            return Err(invalid("Actor is no longer joined"));
+            _ => return Err(invalid("replacement requires an eligible chat group")),
         }
         inv.entries
             .into_iter()
@@ -286,14 +309,13 @@ pub(crate) async fn accept(
         return Err(invalid("accepted base differs"));
     }
     let group_id = event.scope_ref.canonical_mls_group_id().map_err(invalid)?;
-    let previous = arkret_mls::MlsPublicGroupTracker::restore(
+    let mut previous_group = arkret_mls::MlsPublicGroupTracker::restore(
         &group.public_state,
         group_id.as_str(),
         group.value.epoch,
     )
-    .map_err(invalid)?
-    .leaves()
     .map_err(invalid)?;
+    let previous = previous_group.leaves().map_err(invalid)?;
     let next = arkret_mls::MlsPublicGroupTracker::restore(
         &state.public_state,
         group_id.as_str(),
@@ -347,12 +369,64 @@ pub(crate) async fn accept(
         }
         "remove"
     };
+    let predecessors = super::rekey_exclusions::verified_predecessors(
+        conn, "governor", &recovery, &entry, governor,
+    )
+    .await?;
     let excluded = super::rekey_exclusions::accepted_endpoints(
         conn,
         &key,
-        &group.value.current_mls_commit_event_ref,
+        &group.value,
+        &a.replacement,
+        &previous,
+        &predecessors,
     )
     .await?;
+    if step == "remove" {
+        // The replacement author can remove only this actor's exact old
+        // leaves. Other actors' obligations belong to the member repair path.
+        let removed: std::collections::BTreeSet<_> = previous
+            .iter()
+            .filter(|leaf| {
+                excluded.iter().any(|old| {
+                    leaf.actor_id == old.actor_id
+                        && leaf.signature_key.as_str() == old.signature_key_base64url
+                })
+            })
+            .map(|leaf| leaf.leaf_index)
+            .collect();
+        let payload = event.as_mls_commit().map_err(invalid)?;
+        let bytes =
+            arkret_canonical::base64url_decode(payload.commit_base64url()).map_err(invalid)?;
+        let arkret_mls::MlsPublicHandshakeTransition::Commit {
+            pure_removals: Some(mut removals),
+            sender_leaf: Some(sender),
+            ..
+        } = previous_group
+            .process_public_handshake(&bytes)
+            .map_err(invalid)?
+        else {
+            return Err(invalid("not an authenticated pure Remove"));
+        };
+        removals.sort_unstable();
+        if !replacement(&sender)
+            || !removals.iter().eq(removed.iter())
+            || previous_group.leaves().map_err(invalid)? != next
+        {
+            return Err(invalid("Remove differs from accepted tree or sender"));
+        }
+        if previous
+            .iter()
+            .filter(|l| !removed.contains(&l.leaf_index) && !replacement(l))
+            .any(|l| !next.contains(l))
+            || next
+                .iter()
+                .any(|l| !replacement(l) && !previous.contains(l))
+            || next.iter().any(|l| removed.contains(&l.leaf_index))
+        {
+            return Err(invalid("cleanup is not the exact accepted exclusion"));
+        }
+    }
     sql_query(
         "INSERT INTO content_recovery_group_commits(authorization_event_ref,scope_key,step,event_ref,commit_id,recovery_source,producer_signer_fact,excluded_endpoints)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
@@ -361,7 +435,7 @@ pub(crate) async fn accept(
     .bind::<Text, _>(&key)
     .bind::<Text, _>(step)
     .bind::<Text, _>(event.event_id.as_str())
-    .bind::<Text, _>(tx.commit.commit_id.as_str())
+    .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<Binary, _>(arkret_canonical::canonical_json_bytes(source).map_err(invalid)?)
     .bind::<Binary, _>(arkret_canonical::canonical_json_bytes(fact).map_err(invalid)?)
     .bind::<Jsonb, _>(json!(excluded))
@@ -413,21 +487,37 @@ pub(crate) async fn require_sendable(
                AND NOT EXISTS (SELECT 1 FROM content_recovery_scope_obligations g WHERE g.scope_key=$1
                    AND g.authorization_event_ref=e.authorization_event_ref)
          )
-         SELECT to_jsonb(o.authorization_event_ref) AS payload FROM obligations o
+         SELECT jsonb_build_object('replacement',a.replacement) AS payload FROM obligations o
+         LEFT JOIN content_recovery_episodes a USING(authorization_event_ref)
          WHERE NOT EXISTS (
              SELECT 1 FROM content_recovery_group_commits r
              JOIN stream_commits c ON c.commit_id=r.isolation_commit_id
              JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.mls.commit'
              WHERE r.scope_key=$1 AND r.authorization_event_ref=o.authorization_event_ref AND r.step='external'
-         ) LIMIT 1",
+         )",
     )
     .bind::<Text, _>(&key)
     .bind::<Jsonb, _>(json!(scope))
-    .get_result::<JsonPayloadRow>(conn)
+    .get_results::<JsonPayloadRow>(&mut *conn)
     .await
-    .optional()
     .map_err(PersistenceError::database)?;
-    if unresolved.is_some() {
+    for row in unresolved {
+        if let Some(replacement) = serde_json::from_value::<
+            Option<arkret_models_crypto::ContentEndpoint>,
+        >(row.payload["replacement"].clone())
+        .map_err(invalid)?
+            && Box::pin(
+                super::recovery_scope_cleanup::governor::isolated_before_rekey(
+                    conn,
+                    scope,
+                    &key,
+                    &replacement,
+                ),
+            )
+            .await?
+        {
+            continue;
+        }
         return Err(coland_storage::MlsSendGateRefusal::EpochUpdateRequired.into_conflict());
     }
     Ok(())

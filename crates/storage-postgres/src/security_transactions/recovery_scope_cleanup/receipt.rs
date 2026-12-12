@@ -24,38 +24,52 @@ pub(super) async fn accept(
     delivery: &Delivery<'_>,
 ) -> PersistenceResult<Admission> {
     let at = arkret_canonical::normalize_timestamp_canonical(chrono::Utc::now());
-    let authority = delivery.authority;
-    let route = &delivery.bundle;
     let account = inventory
         .actor_id
         .as_account_id()
         .ok_or_else(|| unavailable("missing owning Station"))?;
-    if route.realm_id
-        != *request
-            .effective_scope
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-        || route.realm_id != *authority.realm_id()
-        || route.current_generation != authority.current_generation()
-        || &route.current_service_id != authority.current_service_id()
-        || authority
-            .current_assertion_expires_at()
-            .is_none_or(|until| at >= until)
-    {
-        return Err(unavailable(
-            "accepted route differs from the current authority",
-        ));
-    }
+    let (destination, bundle, methods) = if let Some((authority, route, keys)) = delivery.realm {
+        if route.realm_id
+            != *request
+                .effective_scope
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+            || route.realm_id != *authority.realm_id()
+            || route.current_generation != authority.current_generation()
+            || &route.current_service_id != authority.current_service_id()
+            || authority
+                .current_assertion_expires_at()
+                .is_none_or(|until| at >= until)
+        {
+            return Err(unavailable(
+                "accepted route differs from the current authority",
+            ));
+        }
+        (
+            authority.current_service_id(),
+            json!(route),
+            json!(route_methods(route, keys)?),
+        )
+    } else {
+        if !matches!(
+            request.effective_scope,
+            arkret_wire::ScopeRef::Sidecar { .. }
+        ) || !crate::sidecar_access::is_owning_station_in_connection(conn, account).await?
+        {
+            return Err(unavailable("private retirement requires its local holder"));
+        }
+        (&account.station_id, serde_json::Value::Null, json!([]))
+    };
     arkret_identity::content_scope_cleanup::verify_content_recovery_scope_cleanup_source(
         source,
         &account.station_id,
-        authority.current_service_id(),
+        destination,
         at,
     )
     .map_err(unavailable)?;
     let attestation = &source.attestation;
     let (outcome, result) = if let Some(response) = delivery.response {
-        let projected =
+        let projected = if let Some((authority, ..)) = delivery.realm {
             arkret_identity::content_scope_cleanup::verify_content_scope_cleanup_delivery(
                 response,
                 source,
@@ -64,7 +78,17 @@ pub(super) async fn accept(
                 authority,
                 at,
             )
-            .map_err(unavailable)?;
+        } else {
+            arkret_identity::content_scope_cleanup::verify_private_content_scope_cleanup_delivery(
+                response,
+                source,
+                delivery.original_resolution,
+                delivery.delivery_resolution,
+                destination,
+                at,
+            )
+        }
+        .map_err(unavailable)?;
         let state = if matches!(response, Response::Pending(_)) {
             "pending"
         } else {
@@ -94,8 +118,8 @@ pub(super) async fn accept(
         ON CONFLICT(intent_id,challenge) DO NOTHING")
         .bind::<BigInt,_>(intent).bind::<Text,_>(&request.delivery_challenge_base64url).bind::<Timestamptz,_>(at)
         .bind::<Jsonb,_>(json!(request)).bind::<Nullable<Binary>,_>(delivery.response.map(arkret_canonical::canonical_json_bytes).transpose().map_err(unavailable)?)
-        .bind::<Jsonb,_>(json!(route)).bind::<Nullable<Jsonb>,_>(delivery.original_resolution.map(|r|json!(r)))
-        .bind::<Nullable<Jsonb>,_>(delivery.delivery_resolution.map(|r|json!(r))).bind::<Jsonb,_>(json!(route_methods(route,delivery.keys)?)).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Jsonb,_>(bundle).bind::<Nullable<Jsonb>,_>(delivery.original_resolution.map(|r|json!(r)))
+        .bind::<Nullable<Jsonb>,_>(delivery.delivery_resolution.map(|r|json!(r))).bind::<Jsonb,_>(methods).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if let Some(Response::Retired(retired)) = delivery.response {
         let cleanup = json!(retired.cleanup);
         let key = crate::mls_group_current_states::scope_key(&request.effective_scope)?;
@@ -232,31 +256,48 @@ pub(in super::super) async fn verify_retained(
             "retained proof differs from its native inventory",
         ));
     }
-    let methods: Vec<HistoricalMethod> =
-        serde_json::from_value(r.authority_methods).map_err(unavailable)?;
-    let mut keys = arkret_identity::RealmAuthorityKeyMap::new();
-    for m in methods {
-        keys.insert_at(&m.method, m.at, m.key);
-    }
-    let bundle: arkret_wire::RealmAuthorityBundle =
-        serde_json::from_value(r.authority_bundle).map_err(unavailable)?;
-    let freshness = arkret_identity::RealmAuthorityFreshness::new(
-        r.accepted_at,
-        bundle.current_assertion.nonce.clone(),
-    );
-    let authority = arkret_identity::verify_realm_authority_bundle(&bundle, &freshness, &keys)
-        .map_err(unavailable)?;
     let original = serde_json::from_value(r.original_resolution).map_err(unavailable)?;
     let delivery = serde_json::from_value(r.delivery_resolution).map_err(unavailable)?;
-    let projected = arkret_identity::content_scope_cleanup::verify_content_scope_cleanup_delivery(
-        &response,
-        &source,
-        Some(&original),
-        Some(&delivery),
-        &authority,
-        r.accepted_at,
-    )
-    .map_err(unavailable)?;
+    let projected = if matches!(scope, arkret_wire::ScopeRef::Sidecar { .. }) {
+        let home = &inventory
+            .actor_id
+            .as_account_id()
+            .ok_or_else(|| unavailable("missing private holder"))?
+            .station_id;
+        arkret_identity::content_scope_cleanup::verify_private_content_scope_cleanup_delivery(
+            &response,
+            &source,
+            Some(&original),
+            Some(&delivery),
+            home,
+            r.accepted_at,
+        )
+        .map_err(unavailable)?
+    } else {
+        let methods: Vec<HistoricalMethod> =
+            serde_json::from_value(r.authority_methods).map_err(unavailable)?;
+        let mut keys = arkret_identity::RealmAuthorityKeyMap::new();
+        for m in methods {
+            keys.insert_at(&m.method, m.at, m.key);
+        }
+        let bundle: arkret_wire::RealmAuthorityBundle =
+            serde_json::from_value(r.authority_bundle).map_err(unavailable)?;
+        let freshness = arkret_identity::RealmAuthorityFreshness::new(
+            r.accepted_at,
+            bundle.current_assertion.nonce.clone(),
+        );
+        let authority = arkret_identity::verify_realm_authority_bundle(&bundle, &freshness, &keys)
+            .map_err(unavailable)?;
+        arkret_identity::content_scope_cleanup::verify_content_scope_cleanup_delivery(
+            &response,
+            &source,
+            Some(&original),
+            Some(&delivery),
+            &authority,
+            r.accepted_at,
+        )
+        .map_err(unavailable)?
+    };
     projected
         .validate_for_request(&request)
         .map_err(unavailable)?;

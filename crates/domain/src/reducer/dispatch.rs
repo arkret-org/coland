@@ -225,6 +225,13 @@ fn apply_relation_create_dispatch(
 ) -> ProjectionEffect {
     s.apply_relation_create(op, op.created_at)
 }
+fn apply_relation_replace_dispatch(
+    s: &mut ProjectionState,
+    op: &Operation,
+    _hlc: &ServerHlc,
+) -> ProjectionEffect {
+    s.apply_relation_replace(op, op.created_at)
+}
 fn apply_relation_update_dispatch(
     s: &mut ProjectionState,
     op: &Operation,

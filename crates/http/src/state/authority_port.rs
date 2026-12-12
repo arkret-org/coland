@@ -112,6 +112,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::StrandStageSet
         | EventKind::StrandMove
         | EventKind::StrandReorder
+        | EventKind::SpaceRebalanceRanks
         | EventKind::StrandWatchSet
         | EventKind::AgentInteractionSet
         | EventKind::AgentActionApprove
@@ -153,6 +154,7 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::CapabilityRevoke
         | EventKind::CapabilityRelinquish
         | EventKind::RelationCreate
+        | EventKind::RelationReplace
         | EventKind::RelationUpdate
         | EventKind::RelationTombstone
         | EventKind::SpaceArchive
@@ -1170,6 +1172,7 @@ mod tests {
             EventKind::StrandStageSet,
             EventKind::StrandMove,
             EventKind::StrandReorder,
+            EventKind::SpaceRebalanceRanks,
             EventKind::StrandWatchSet,
             EventKind::AgentInteractionSet,
             EventKind::SpaceCreate,
@@ -1196,6 +1199,7 @@ mod tests {
             EventKind::CapabilityRevoke,
             EventKind::CapabilityRelinquish,
             EventKind::RelationCreate,
+            EventKind::RelationReplace,
             EventKind::RelationUpdate,
             EventKind::RelationTombstone,
             EventKind::SpaceArchive,
@@ -1253,6 +1257,7 @@ mod tests {
             EventKind::StrandStageSet,
             EventKind::StrandMove,
             EventKind::StrandReorder,
+            EventKind::SpaceRebalanceRanks,
             EventKind::StrandWatchSet,
             EventKind::AgentInteractionSet,
             EventKind::SpaceCreate,
@@ -1279,6 +1284,7 @@ mod tests {
             EventKind::CapabilityRevoke,
             EventKind::CapabilityRelinquish,
             EventKind::RelationCreate,
+            EventKind::RelationReplace,
             EventKind::RelationUpdate,
             EventKind::RelationTombstone,
             EventKind::SpaceArchive,

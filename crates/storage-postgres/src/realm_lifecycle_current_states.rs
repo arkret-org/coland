@@ -15,6 +15,21 @@ struct ReplicaLifecycle {
     frozen: bool,
 }
 
+/// Only G decides the exclusion set. A replica receives its authenticated
+/// successor, while G must still prove the RFC transition before accepting it.
+pub(crate) fn repair_candidate(event: &arkret_wire::Event) -> PersistenceResult<bool> {
+    use arkret_event_draft::EventPayloadExt as _;
+    if !matches!(event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
+        || event.kind != arkret_wire::EventKind::MlsCommit
+    {
+        return Ok(false);
+    }
+    let p = event
+        .as_mls_commit()
+        .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+    Ok(p.recovery_binding().is_none() && event.executed_by.is_none())
+}
+
 /// A fresh successor may project only while its anchored scope is live.
 /// Historical rows at or below the installed anchor do not call this gate.
 pub(crate) async fn require_replica_live_in_connection(
@@ -36,7 +51,12 @@ pub(crate) async fn require_replica_live_in_connection(
     .get_result::<ReplicaLifecycle>(conn)
     .await
     .map_err(PersistenceError::database)?;
-    if gates.terminal && !arkret_wire::events::kinds::is_audit_kind(&event.kind) {
+    if gates.terminal
+        && !matches!(
+            event.kind.as_str(),
+            "ak.audit.erasure_receipt" | "ak.audit.accessed"
+        )
+    {
         return Err(PersistenceError::Conflict(
             "failed_precondition: replica cannot create live effects in a terminal Realm"
                 .to_owned(),
@@ -54,6 +74,7 @@ pub(crate) async fn require_replica_live_in_connection(
         }
     }
     if (gates.archived || gates.frozen)
+        && !repair_candidate(event)?
         && !arkret_wire::events::kinds::realm_write_gate_exempt(&event.kind, &payload)
     {
         return Err(PersistenceError::Conflict(

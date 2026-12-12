@@ -754,7 +754,9 @@ async fn prepare_context<K: arkret_event_draft::EventSpec, T: Serialize>(
         "event_kind": K::KIND,
         "request": request,
     }))
-    .map_err(|error| AppError::internal(format!("Contact prepare digest: {error}")))?;
+    .map_err(|_| {
+        AppError::param_invalid("Contact request is outside the canonical JSON string profile")
+    })?;
     let outcome = replay::<ContactOperationResponseBody>(
         state,
         &session.actor,
@@ -2475,7 +2477,7 @@ pub(super) async fn request(
                 granted_to_peer_scopes: body.granted_to_peer_scopes.clone(),
                 introduction_evidence_digest,
                 initial_contact_round_id: initial_contact_round_id.clone(),
-                message: normalize_contact_message(body.message.as_deref())?,
+                message: body.message,
             };
             prepare::<arkret_wire::event_spec::ContactRequested>(
                 state,
@@ -2806,23 +2808,6 @@ pub(super) async fn tombstone(
         }
         ContactTombstoneRequestBody::Commit(body) => commit(state, session, body).await,
     }
-}
-
-fn normalize_contact_message(raw: Option<&str>) -> Result<Option<String>, AppError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let normalized = arkret_canonical::to_nfc(trimmed);
-    if normalized.chars().count() > 2_000 {
-        return Err(AppError::param_invalid(
-            "Contact request message must be at most 2000 characters",
-        ));
-    }
-    Ok(Some(normalized))
 }
 
 fn contact_mirror_target_holder_key(holder: &arkret_wire::ActorId) -> String {

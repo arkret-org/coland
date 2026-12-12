@@ -1786,7 +1786,7 @@ pub(crate) async fn advance_in_connection(
             )
             .await?;
         }
-        arkret_wire::EventKind::StrandMove | arkret_wire::EventKind::StrandReorder => {
+        arkret_wire::EventKind::StrandMove | arkret_wire::EventKind::StrandReorder | arkret_wire::EventKind::SpaceRebalanceRanks => {
             crate::strand_position_current_states::project_verified_event_in_connection(
                 conn, event, commit,
             )
@@ -1821,6 +1821,7 @@ pub(crate) async fn advance_in_connection(
             .await?;
         }
         arkret_wire::EventKind::RelationCreate
+        | arkret_wire::EventKind::RelationReplace
         | arkret_wire::EventKind::RelationUpdate
         | arkret_wire::EventKind::RelationTombstone => {
             crate::unit_of_work::commit_relation_current_state_in_connection(

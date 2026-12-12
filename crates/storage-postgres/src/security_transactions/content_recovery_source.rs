@@ -54,9 +54,7 @@ pub(super) async fn original_in_scope(
     event_id: &EventId,
     scope: &arkret_wire::ScopeRef,
 ) -> PersistenceResult<(Event, StreamCommit)> {
-    let realm = scope
-        .realm_id()
-        .ok_or_else(|| unavailable("original has no effective Realm"))?;
+    let stream = arkret_wire::StreamRef::from_scope(scope, None).map_err(unavailable)?;
     let token = crate::ids::parse_event_id(event_id.as_str())
         .ok_or_else(|| unavailable("Event ID is invalid"))?;
     let row = sql_query(
@@ -71,22 +69,19 @@ pub(super) async fn original_in_scope(
     .ok_or_else(|| unavailable("accepted original is absent"))?;
     let event: Event = serde_json::from_value(row.envelope).map_err(unavailable)?;
     let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(unavailable)?;
-    let suite = realm.digest_suite_code().digest_suite();
+    let suite = match &stream {
+        arkret_wire::StreamRef::Realm { realm_id } => realm_id.digest_suite_code().digest_suite(),
+        arkret_wire::StreamRef::Sidecar { sidecar_id } => {
+            sidecar_id.event_id().digest_suite_code().digest_suite()
+        }
+        _ => return Err(unavailable("recovery requires the accepted stream")),
+    };
     let preimage =
         arkret_canonical::canonical_json_bytes(&event.digest_payload().map_err(unavailable)?)
             .map_err(unavailable)?;
     if event.event_id != *event_id
-        || event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != *realm
         || &event.scope_ref != scope
-        || *commit
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?
-            != *realm
-        || commit.stream_ref
-            != arkret_wire::StreamRef::from_scope(scope, None).map_err(unavailable)?
+        || commit.stream_ref != stream
         || event
             .derive_event_id_with_digest_suite(suite)
             .map_err(unavailable)?

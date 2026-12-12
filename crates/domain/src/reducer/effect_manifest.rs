@@ -930,13 +930,13 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
-        slot: CacheSlot::FailClosed,
+        slot: CacheSlot::Shared(apply_relation_replace_dispatch),
     },
     EffectRegistration {
         kind: arkret_wire::CapabilityActionId::SPACE_REBALANCE_RANKS,
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
-        slot: CacheSlot::FailClosed,
+        slot: CacheSlot::Shared(apply_durable_fact_dispatch),
     },
 ];

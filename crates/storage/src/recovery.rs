@@ -590,9 +590,12 @@ pub struct RecoveryScopeCleanupGovernor<'a> {
 
 pub struct RecoveryScopeCleanupDelivery<'a> {
     pub response: Option<&'a arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>,
-    pub authority: &'a arkret_identity::VerifiedRealmAuthority,
-    pub bundle: &'a arkret_wire::RealmAuthorityBundle,
-    pub keys: &'a arkret_identity::RealmAuthorityKeyMap,
+    /// Absent only for private streams governed at their fixed home.
+    pub realm: Option<(
+        &'a arkret_identity::VerifiedRealmAuthority,
+        &'a arkret_wire::RealmAuthorityBundle,
+        &'a arkret_identity::RealmAuthorityKeyMap,
+    )>,
     pub original_resolution: Option<&'a arkret_models_identity::AuthenticatedServiceResolution>,
     pub delivery_resolution: Option<&'a arkret_models_identity::AuthenticatedServiceResolution>,
 }

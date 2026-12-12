@@ -64,6 +64,7 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::StrandStageSet,
     EventKind::StrandMove,
     EventKind::StrandReorder,
+    EventKind::SpaceRebalanceRanks,
     EventKind::SpaceCreate,
     EventKind::SpaceUpdate,
     EventKind::SchemaDefine,

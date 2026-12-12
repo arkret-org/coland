@@ -7,9 +7,9 @@ use diesel::sql_types::{Jsonb, Text};
 use horme::RunQueryDsl as _;
 
 #[derive(diesel::QueryableByName)]
-struct CoverageRow {
+struct OriginalRow {
     #[diesel(sql_type=Jsonb)]
-    coverage: Value,
+    original: Value,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -20,7 +20,7 @@ struct StoredContentCoverage {
 }
 
 #[tokio::test]
-async fn pcr_control_coverage_starts_at_genesis_without_mls_activation() {
+async fn pcr_control_history_keeps_each_signed_original_and_commit_from_genesis() {
     let database = database().await;
     let fixture = RootFixture::new(database.pool()).await;
     let mut conn = database.pool().get().await.unwrap();
@@ -32,14 +32,10 @@ async fn pcr_control_coverage_starts_at_genesis_without_mls_activation() {
         .iter()
         .zip(&fixture.pcr.history.commits)
     {
-        let row = diesel::sql_query("SELECT coverage FROM content_originals WHERE event_id=$1 AND commit_id=$2 AND retain_full_history=true")
+        let row = diesel::sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS original FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.envelope->>'event_id'=$1 AND c.commit_id=$2 AND e.state='committed'")
             .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
-            .get_result::<CoverageRow>(&mut *conn).await.unwrap();
-        let coverage: StoredContentCoverage = serde_json::from_value(row.coverage).unwrap();
-        assert_eq!(coverage.source.event_id, event.event_id);
-        assert_eq!(coverage.source.commit_id, commit.commit_id);
-        assert_eq!(coverage.source.stream_position, commit.stream_position);
-        assert!(coverage.root_refs.is_empty() && coverage.blob_refs.is_empty());
+            .get_result::<OriginalRow>(&mut *conn).await.unwrap();
+        assert_eq!(row.original, json!({"event":event,"commit":commit}));
     }
 }
 
@@ -159,18 +155,10 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
         coland_storage::ActorProfileAdmissionOutcome::Committed(_)
     ));
     let mut conn = database.pool().get().await.unwrap();
-    let coverage = diesel::sql_query(
-        "SELECT coverage FROM content_originals WHERE event_id=$1 AND retain_full_history=true",
-    )
-    .bind::<Text, _>(event.event_id.as_str())
-    .get_result::<CoverageRow>(&mut *conn)
-    .await
-    .unwrap();
-    let coverage: StoredContentCoverage = serde_json::from_value(coverage.coverage).unwrap();
-    assert_eq!(
-        coverage.blob_refs,
-        vec![arkret_wire::BlobRef::new(reference.clone()).unwrap()]
-    );
+    let avatar = diesel::sql_query("SELECT value AS original FROM actor_profile_current_states WHERE realm_id=$1 AND actor_id=$2")
+        .bind::<Text,_>(event.require_realm_id().unwrap().as_str()).bind::<Jsonb,_>(json!(event.actor_id))
+        .get_result::<OriginalRow>(&mut *conn).await.unwrap();
+    assert_eq!(avatar.original["avatar_blob_ref"], reference);
     drop(conn);
     assert_eq!(
         persistence

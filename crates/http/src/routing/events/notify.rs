@@ -71,7 +71,10 @@ pub(crate) async fn dispatch_committed_event_notifications(
 ) {
     if !matches!(
         event.kind,
-        EventKind::MessageCreate | EventKind::RelationCreate | EventKind::StrandUpdate
+        EventKind::MessageCreate
+            | EventKind::RelationCreate
+            | EventKind::RelationReplace
+            | EventKind::StrandUpdate
     ) {
         return;
     }
@@ -122,7 +125,9 @@ async fn fan_out(state: &AppState, source: &CommittedSource<'_>, basis: &Notific
 fn source_strand_id(source: &CommittedSource<'_>) -> Option<StrandId> {
     let value = match source.kind {
         EventKind::MessageCreate => source.payload.get("strand_id"),
-        EventKind::RelationCreate => source.payload.pointer("/relation/from_ref"),
+        EventKind::RelationCreate | EventKind::RelationReplace => {
+            source.payload.pointer("/relation/from_ref")
+        }
         EventKind::StrandUpdate => source.payload.get("strand_id"),
         _ => None,
     }?;
@@ -144,7 +149,9 @@ fn plan(
     };
     match source.kind {
         EventKind::MessageCreate => plan_message(&gate, strand_id),
-        EventKind::RelationCreate => plan_assignment(&gate, strand_id).into_iter().collect(),
+        EventKind::RelationCreate | EventKind::RelationReplace => {
+            plan_assignment(&gate, strand_id).into_iter().collect()
+        }
         EventKind::StrandUpdate => plan_schedule(&gate, strand_id),
         _ => Vec::new(),
     }
@@ -238,7 +245,7 @@ fn plan_message(gate: &RecipientGate<'_>, strand_id: StrandId) -> Vec<PlannedNot
     planned
 }
 
-/// `ak.relation.create` of an `assigned_to` Relation from an active Strand
+/// Creation or replacement of an `assigned_to` Relation from an active Strand
 /// notifies its `to_ref` actor (private-objects.md section 3.5).
 fn plan_assignment(gate: &RecipientGate<'_>, strand_id: StrandId) -> Option<PlannedNotification> {
     let relation = gate.source.payload.get("relation")?;
@@ -729,6 +736,37 @@ mod tests {
         assert_eq!(
             message("000000009976", alice.clone(), &[&bob, &carol]).plan(&basis),
             vec![(bob, NotificationKind::Mention)],
+        );
+    }
+
+    #[test]
+    fn reassignment_notifies_the_new_target_with_the_replacement_identity() {
+        let (alice, bob) = (actor(ALICE), actor(BOB));
+        let old = assignment("000000009987", alice.clone(), &alice);
+        let new = assignment("000000009988", alice.clone(), &bob);
+        let replacement = Fixture {
+            kind: EventKind::RelationReplace,
+            payload: json!({
+                "old_primary_conflict_domain": old.payload["primary_conflict_domain"],
+                "old_relation_id":arkret_identifiers::RelationId::from_event_id(&old.event_id),
+                "old_expected_commit_id":arkret_wire::StreamCommitId::from_digest([16;32]),
+                "new_primary_conflict_domain":new.payload["primary_conflict_domain"],
+                "new_expected_commit_id":null,
+                "relation":new.payload["relation"]
+            }),
+            ..new
+        };
+        let output = plan(
+            &replacement.source(),
+            &basis(&[&alice, &bob]),
+            &local_station(),
+        );
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].recipient, bob);
+        assert_eq!(output[0].notification_kind, NotificationKind::Assignment);
+        assert_eq!(
+            output[0].source_ref,
+            arkret_identifiers::RelationId::from_event_id(&replacement.event_id).to_string()
         );
     }
 

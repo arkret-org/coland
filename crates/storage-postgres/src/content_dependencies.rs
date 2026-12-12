@@ -741,7 +741,7 @@ pub(crate) async fn commit_in_connection(
         if transaction.content_backup_source.is_some() {
             return Err(invalid("clear original cannot carry a root custody source").into());
         }
-        return commit_plain_pcr_coverage(conn, transaction).await;
+        return check_control_profile_blobs(conn, transaction).await;
     }
     let current = current_group_in_connection(conn, event).await?;
     let group = &current.group;
@@ -988,29 +988,16 @@ async fn freeze_coverage(
     Ok(())
 }
 
-async fn commit_plain_pcr_coverage(
+async fn check_control_profile_blobs(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
 ) -> Result<(), PgTransactionError> {
     let event = &transaction.event;
-    let declaration = if event.kind == EventKind::RealmCreate {
-        Some(event.clone())
-    } else {
-        sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE e.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
-            .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?
-            .map(|row| serde_json::from_value::<Event>(row.payload)).transpose().map_err(PersistenceError::database)?
-    };
-    let Some(declaration) = declaration else {
-        return Ok(());
-    };
-    let purpose = declaration
-        .as_realm_create()
-        .map_err(|error| invalid(error.to_string()))?
-        .object
-        .purpose;
+    // Control Events are recovered from the signed PCR prefix. Only the
+    // current profile, not each historic original, retains its avatar.
     if !matches!(
-        purpose,
-        RealmPurpose::PrincipalControl | RealmPurpose::AgentControl
+        event.kind,
+        EventKind::ProfileCreate | EventKind::ProfileUpdate
     ) {
         return Ok(());
     }
@@ -1024,27 +1011,11 @@ async fn commit_plain_pcr_coverage(
                 .await
                 .optional()?
                 .is_some();
-        let staged = transaction.mls_state.as_ref().is_some_and(|state| {
-            state
-                .public_blobs
-                .iter()
-                .any(|blob| &blob.blob_ref == reference)
-        });
-        if !present && !staged {
-            return Err(missing("PCR original references an unavailable durable Blob").into());
+        if !present {
+            return Err(missing("profile references an unavailable durable Blob").into());
         }
     }
-    let coverage = StoredContentCoverage {
-        source: CommittedEventRef {
-            event_id: event.event_id.clone(),
-            commit_id: transaction.commit.commit_id.clone(),
-            stream_ref: transaction.commit.stream_ref.clone(),
-            stream_position: transaction.commit.stream_position,
-        },
-        root_refs: vec![],
-        blob_refs: blobs.into_iter().collect(),
-    };
-    freeze_coverage(conn, event, None, &coverage, true).await
+    Ok(())
 }
 
 /// Policy publication precedes the actor-series/body locks in every writer.

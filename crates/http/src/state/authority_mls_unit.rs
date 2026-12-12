@@ -150,18 +150,41 @@ pub(super) async fn admit_private_commit(
     let payload: MlsCommitPayload = payload(event)?;
     if request.approval_signatures.is_some()
         || request.recovery_source.is_some()
-        || payload.recovery_binding().is_some()
         || session.agent_session().is_some() && !matches!(event.scope_ref, ScopeRef::Call { .. })
     {
         return Err(failed_precondition(
             "private group reconciliation requires its controller device",
         ));
     }
+    let recovery_source = if let Some(recovery) = payload.recovery_binding() {
+        let selector = guard.human_device_selector().ok_or_else(|| {
+            failed_precondition("private replacement requires its authenticated device")
+        })?;
+        if !matches!(event.scope_ref, ScopeRef::Sidecar { .. })
+            || !request.welcomes.is_empty()
+            || recovery.replacement.actor_id != event.actor_id
+            || event.actual_signer() != &event.actor_id
+            || event.actor_id.as_account_id().is_none_or(|account| {
+                account.station_id != state.service_core_id()
+                    || account.principal_id != selector.principal_id
+                    || account.station_id != selector.station_id
+            })
+            || !matches!(&recovery.replacement.endpoint,EndpointId::Device{device_id} if device_id.as_str()==selector.device_id)
+            || selector.authorization_ref.event_id != recovery.authorization_event_ref
+        {
+            return Err(failed_precondition(
+                "private recovery must bind the exact home controller",
+            ));
+        }
+        Some(local_recovery_source(state, event, recovery).await?)
+    } else {
+        None
+    };
     let PreparedCommit::Ready(installation, adds) = prepare_commit(
         state,
         event,
         request.mls_group_state_material.as_ref(),
-        None,
+        recovery_source,
     )
     .await?
     else {

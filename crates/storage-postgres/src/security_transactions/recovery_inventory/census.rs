@@ -69,7 +69,7 @@ pub(super) async fn groups(
         .bind::<Text,_>(authorization.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut required = BTreeSet::new();
     let mut groups = BTreeMap::new();
-    let mut outcomes = Vec::new();
+    let mut intents = Vec::new();
     for row in sources {
         if row.payload["kind"] == "predecessor" {
             let parent =
@@ -83,6 +83,9 @@ pub(super) async fn groups(
         }
         let scope: ScopeRef =
             serde_json::from_value(row.payload["scope"].clone()).map_err(invalid)?;
+        if matches!(scope, ScopeRef::Call { .. }) {
+            continue;
+        }
         let source = &row.payload["source"];
         match row.payload["kind"].as_str() {
             Some("admission") => {
@@ -113,50 +116,35 @@ pub(super) async fn groups(
                     outcome.validate_shape().map_err(invalid)?;
                     continue;
                 }
-                outcomes.push((scope, event));
+                intents.push(scope);
             }
             Some("outgoing_claim" | "incoming_claim") => {
-                let Some(commits) = claim_commits(conn, &scope, source).await? else {
-                    return Ok(None);
-                };
-                outcomes.extend(commits.into_iter().map(|event| (scope.clone(), event)));
+                intents.push(scope);
             }
             _ => return Err(invalid("unknown frozen source")),
         }
     }
-    // A remote winner can be installed after the fence for an exact frozen
-    // intent. Its first admission was then necessarily absent from the cut.
-    for (scope, event) in &outcomes {
-        let retained=sql_query("SELECT jsonb_build_object('genesis_event_ref',h.genesis_event_ref,'first_source',h.first_source,'admission_key',h.admission_key) AS payload FROM content_endpoint_admission_history h WHERE h.effective_scope=$1 AND h.binding->'actor_id'=$2 AND h.first_source->>'event_id'=$3")
-            .bind::<Jsonb,_>(json!(scope)).bind::<Jsonb,_>(json!(replacement.actor_id)).bind::<Text,_>(event.as_str())
+    // A claim or a still in-flight forward is itself a risk. Use the
+    // group's durable genesis even if there is not yet a winning Add.
+    for scope in intents {
+        if groups.values().any(|(s, _)| *s == scope) {
+            continue;
+        }
+        let rows = sql_query("SELECT DISTINCT genesis AS payload FROM (
+             SELECT value->'genesis_event_ref' AS genesis FROM mls_group_current_states WHERE scope_key=$1
+             UNION ALL SELECT e.envelope->'event_id' FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
+               WHERE e.kind='ak.mls.genesis' AND e.state='committed' AND e.scope_ref=$2 AND c.stream_ref=$2
+             UNION ALL SELECT value->'genesis_event_ref' FROM replica_authorization_rows WHERE selector->>'kind'='mls_group' AND selector->'scope_ref'=$2
+             UNION ALL SELECT to_jsonb(genesis_event_ref) FROM content_endpoint_admission_history WHERE effective_scope=$2 AND binding->'actor_id'=$3
+             ) AS native")
+            .bind::<Text,_>(crate::mls_group_current_states::scope_key(&scope)?)
+            .bind::<Jsonb,_>(json!(scope)).bind::<Jsonb,_>(json!(replacement.actor_id))
             .get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        for row in retained {
-            let genesis: EventId = serde_json::from_value(row.payload["genesis_event_ref"].clone())
-                .map_err(invalid)?;
-            super::super::recovery_census_cut::verify_admission(
-                conn,
-                &replacement.actor_id,
-                scope,
-                &genesis,
-                &row.payload,
-            )
-            .await?;
-            let key = group_key(scope, &genesis)?;
-            groups.insert(key, (scope.clone(), genesis));
-        }
-    }
-    let known_scopes = groups
-        .values()
-        .map(|(scope, _)| crate::mls_group_current_states::scope_key(scope))
-        .collect::<PersistenceResult<BTreeSet<_>>>()?;
-    for (scope, event) in outcomes {
-        if !known_scopes.contains(&crate::mls_group_current_states::scope_key(&scope)?) {
+        let [row] = rows.as_slice() else {
             return Ok(None);
-        }
-        let (original, _) = original_in_scope(conn, &event, &scope).await?;
-        if !matches!(original.kind, EventKind::MlsCommit | EventKind::MlsGenesis) {
-            return Err(invalid("outcome lacks a winning MLS original"));
-        }
+        };
+        let genesis = serde_json::from_value::<EventId>(row.payload.clone()).map_err(invalid)?;
+        groups.insert(group_key(&scope, &genesis)?, (scope, genesis));
     }
     if required.iter().any(|key| !groups.contains_key(key)) {
         return Ok(None);
@@ -171,11 +159,20 @@ pub(in super::super) async fn predecessors(
     episode: &arkret_models_crypto::ContentRecoveryPreparation,
     entry: &ContentRecoveryInventoryEntry,
 ) -> PersistenceResult<Vec<EventId>> {
+    predecessors_at(conn, &episode.replacement, &episode.pcr_cut, entry).await
+}
+
+pub(in super::super) async fn predecessors_at(
+    conn: &mut AsyncPgConnection,
+    replacement: &ContentEndpoint,
+    cut: &CommittedEventRef,
+    entry: &ContentRecoveryInventoryEntry,
+) -> PersistenceResult<Vec<EventId>> {
     let sources = sql_query(
         "SELECT source AS payload FROM content_recovery_census_sources
         WHERE authorization_event_ref=$1 AND source_kind='predecessor' FOR SHARE",
     )
-    .bind::<Text, _>(episode.replacement.authorization_event_ref.as_str())
+    .bind::<Text, _>(replacement.authorization_event_ref.as_str())
     .get_results::<JsonPayloadRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
@@ -183,7 +180,7 @@ pub(in super::super) async fn predecessors(
     let mut refs = Vec::new();
     for source in sources {
         let source = source.payload;
-        let prior = predecessor_groups(conn, &episode.replacement, &episode.pcr_cut, &source)
+        let prior = predecessor_groups(conn, replacement, cut, &source)
             .await?
             .ok_or_else(|| invalid("missing frozen predecessor"))?;
         let associated = match prior {

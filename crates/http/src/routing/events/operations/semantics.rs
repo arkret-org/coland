@@ -223,6 +223,7 @@ fn operation_extra_validator_for_kind(kind: &arkret_wire::EventKind) -> Option<O
             Some(validate_message_operation_payload)
         }
         arkret_wire::EventKind::RelationCreate
+        | arkret_wire::EventKind::RelationReplace
         | arkret_wire::EventKind::RelationUpdate
         | arkret_wire::EventKind::RelationTombstone => Some(validate_relation_operation_payload),
         arkret_wire::EventKind::ReadCursorAdvance => Some(validate_read_marker_payload),

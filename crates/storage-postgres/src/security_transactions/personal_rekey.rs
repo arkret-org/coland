@@ -67,6 +67,9 @@ async fn verify_remote_removal(
     commit: &StreamCommit,
     entry: &ContentRecoveryInventoryEntry,
 ) -> PersistenceResult<()> {
+    if entry.effective_scope != removed.scope_ref {
+        return Err(invalid("winner differs from inventory scope"));
+    }
     let remove = removed.as_mls_commit().map_err(invalid)?;
     let binding = remove
         .recovery_binding()
@@ -116,8 +119,6 @@ pub(crate) async fn finish_root(
              WHERE e.authorization_event_ref=$1 AND e.actor_id=$2 AND e.state='prepared'
              AND e.security_completed_at IS NULL AND ev.kind='ak.mls.commit'
              AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_ref'=$1
-             AND NOT EXISTS(SELECT 1 FROM content_recovery_census_sources p
-                WHERE p.authorization_event_ref=e.authorization_event_ref AND p.source_kind='predecessor')
              AND NOT EXISTS(SELECT 1 FROM content_recovery_scope_results r
                 WHERE r.authorization_event_ref=e.authorization_event_ref AND r.scope_key=$4)",
         )
@@ -147,28 +148,53 @@ pub(crate) async fn finish_root(
         if entry.genesis_event_ref != ctx.genesis_event_ref || payload.next_epoch() != ctx.epoch {
             return Err(invalid("root and winning epoch differ"));
         }
-        let authority = crate::authority_commit::locked_authority(
-            conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
-        )
-        .await
-        .map_err(crate::PgTransactionError::into_persistence)?
-        .ok_or_else(|| invalid("missing Realm authority"))?;
         let account = backup
             .actor_id
             .as_account_id()
             .ok_or_else(|| invalid("requires a native Account"))?;
-        let declaration = crate::content_dependencies::original_event(
+        let destination = match &ctx.effective_scope {
+            arkret_wire::ScopeRef::Realm { realm_id } => {
+                crate::authority_commit::locked_authority(conn, realm_id)
+                    .await
+                    .map_err(crate::PgTransactionError::into_persistence)?
+                    .ok_or_else(|| invalid("missing Realm authority"))?
+                    .service_id
+            }
+            arkret_wire::ScopeRef::Sidecar { .. }
+                if crate::sidecar_access::is_owning_station_in_connection(conn, account)
+                    .await? =>
+            {
+                account.station_id.clone()
+            }
+            _ => continue,
+        };
+        let refs = super::rekey_exclusions::verified_predecessors(
             conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-                .event_id(),
+            "origin",
+            binding,
+            entry,
+            &destination,
         )
         .await?;
-        if authority.service_id == account.station_id {
+        if refs
+            != super::recovery_inventory::predecessors_at(
+                conn,
+                &binding.replacement,
+                &inventory.pcr_cut,
+                entry,
+            )
+            .await?
+            || !super::recovery_scope_cleanup::governor::scope_admissions_closed(
+                conn,
+                &ctx.effective_scope,
+                &backup.actor_id,
+                &key,
+            )
+            .await?
+        {
+            continue;
+        }
+        if destination == account.station_id {
             let group = crate::mls_group_current_states::held_current_value_in_connection(
                 conn,
                 &ctx.effective_scope,
@@ -179,17 +205,27 @@ pub(crate) async fn finish_root(
             if group.current_mls_commit_event_ref != event.event_id || group.epoch != ctx.epoch {
                 continue;
             }
-            let isolated = sql_query("SELECT to_jsonb(r.commit_id) AS payload FROM content_recovery_group_commits r
-                JOIN content_recovery_group_commits x USING(authorization_event_ref,scope_key)
-                WHERE r.authorization_event_ref=$1 AND r.scope_key=$2 AND r.step='remove' AND x.step='external'
-                AND r.commit_id=$3 AND x.isolation_commit_id=r.commit_id")
+            super::rekey_exclusions::record_isolation(conn, &key).await?;
+            let isolated=sql_query("SELECT to_jsonb(x.isolation_commit_id) AS payload FROM content_recovery_group_commits x
+                WHERE x.authorization_event_ref=$1 AND x.scope_key=$2 AND x.step='external' AND x.isolation_commit_id=$3")
                 .bind::<Text,_>(auth.as_str()).bind::<Text,_>(&key).bind::<Text,_>(commit.commit_id.as_str())
                 .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             if isolated.is_none() {
                 continue;
             }
-            crate::content_dependencies::validate_root_basis(conn, ctx, &group, &declaration)
+            if let arkret_wire::ScopeRef::Sidecar { sidecar_id } = &ctx.effective_scope {
+                if &crate::agent_root_backup::sidecar_context(conn, sidecar_id).await? != ctx {
+                    return Err(invalid("private root differs from governing scope"));
+                }
+            } else {
+                let declaration = crate::content_dependencies::original_event(
+                    conn,
+                    &event.require_realm_id().map_err(invalid)?.event_id(),
+                )
                 .await?;
+                crate::content_dependencies::validate_root_basis(conn, ctx, &group, &declaration)
+                    .await?;
+            }
         } else {
             // The governor checked membership, the RFC tree and isolation at this signed
             // winner. Later business traffic must not change the coordinates of that result.
@@ -205,6 +241,11 @@ pub(crate) async fn finish_root(
             {
                 return Err(invalid("root cipher suite differs from accepted Genesis"));
             }
+            let declaration = crate::content_dependencies::original_event(
+                conn,
+                &event.require_realm_id().map_err(invalid)?.event_id(),
+            )
+            .await?;
             crate::content_dependencies::validate_original_root_basis(conn, ctx, &declaration)
                 .await?;
         }

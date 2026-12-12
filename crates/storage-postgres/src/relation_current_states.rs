@@ -195,7 +195,17 @@ async fn endpoint_home(
          FROM space_current_states WHERE space_id=$1 ORDER BY realm_id LIMIT 1"
     } else if endpoint.starts_with("ak:message:") {
         "SELECT realm_id \
-         FROM message_revision_current_states WHERE message_id=$1 ORDER BY realm_id LIMIT 1"
+         FROM message_revision_current_states WHERE message_id=$1 AND realm_id IS NOT NULL ORDER BY realm_id LIMIT 1"
+    } else if endpoint.starts_with("ak:relation:") {
+        "SELECT realm_id FROM relation_current_states WHERE relation_id=$1"
+    } else if endpoint.starts_with("ak:actor_profile:") {
+        "SELECT realm_id FROM actor_profile_current_states WHERE actor_profile_id=$1"
+    } else if endpoint.starts_with("ak:event:") {
+        "SELECT c.realm_id FROM canonical_events e JOIN stream_commits c ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.state='committed' AND c.stream_ref->>'kind'='realm'"
+    } else if endpoint.starts_with("ak:blob:") {
+        "SELECT payload->'scope_ref'->>'realm_id' AS realm_id FROM blobs WHERE id=$1 AND payload->'scope_ref'->>'kind'='realm'"
+    } else if endpoint.starts_with("ak:realm:") {
+        "SELECT realm_id FROM realm_authorities WHERE realm_id=$1"
     } else {
         return Ok(None);
     };
@@ -205,6 +215,38 @@ async fn endpoint_home(
         .await
         .optional()
         .map_err(PersistenceError::database)
+}
+
+/// Replacement cannot disclose an external endpoint, including for weak
+/// Relation kinds which ordinarily permit a withheld cross-Realm reference.
+pub(crate) async fn require_replacement_endpoints(
+    conn: &mut AsyncPgConnection,
+    old: &Relation,
+    new: &Relation,
+) -> PersistenceResult<()> {
+    let origin = old.from_ref.as_object_ref().ok_or_else(|| {
+        PersistenceError::SchemaViolation(
+            "Relation replacement requires a local object origin".into(),
+        )
+    })?;
+    for object in [
+        Some(origin),
+        old.to_ref.as_object_ref(),
+        new.to_ref.as_object_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if endpoint_home(conn, object)
+            .await?
+            .is_none_or(|home| home.realm_id != new.realm_id.as_str())
+        {
+            return Err(precondition(
+                arkret_wire::ReasonCode::RELATION_REPLACE_CROSS_REALM_FORBIDDEN,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Structural endpoints must belong to the accepting Realm. A Space that

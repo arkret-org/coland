@@ -2,14 +2,11 @@ async fn native_applet_reads(
     fixture: &Fixture,
     native: &NativeService,
     candidate: &RealmActorCreatePayload,
+    bot: bool,
 ) {
     if !super::native_read_evidence::recording() {
         return;
     }
-    let external = candidate
-        .external_ref
-        .as_ref()
-        .expect("actual accepted Ghost required");
     let view = boxed_step(|| query_managed_actor(fixture, native, &candidate.actor_id))
         .await
         .unwrap();
@@ -44,6 +41,18 @@ async fn native_applet_reads(
         json!(view),
         originals.clone(),
     );
+    if bot {
+        assert_eq!(
+            candidate.actor_role,
+            arkret::RealmActorCreatePayloadActorRole::Bot
+        );
+        assert!(candidate.external_ref.is_none());
+        return;
+    }
+    let external = candidate
+        .external_ref
+        .as_ref()
+        .expect("actual accepted Ghost required");
     let client = arkret_http_client::Client::builder(native.package.base_url.parse().unwrap())
         .http_client(native_http_client(std::time::Duration::from_secs(30)))
         .retry(arkret_http_client::RetryConfig::disabled())

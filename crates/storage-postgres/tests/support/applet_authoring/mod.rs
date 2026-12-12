@@ -7793,12 +7793,17 @@ mod realm_native_fixture {
             candidate
         };
         let actor = candidate.actor_id.clone();
-        boxed_step(|| native_applet_reads(&factory.fixture, &native, &candidate)).await;
+        boxed_step(|| native_applet_reads(&factory.fixture, &native, &candidate, bot)).await;
         assert!(
             edge.installed_managed_authoring(&candidate.creation_scope, &actor)
                 .unwrap()
                 .is_some()
         );
+        if bot && super::native_read_evidence::recording() {
+            // The read fixture needs only the accepted creation and the current
+            // manager binding. Device lifecycle is exercised by the full runs.
+            return;
+        }
         drop(author);
         drop(manager);
         *native.managed_router.lock().unwrap() = None;

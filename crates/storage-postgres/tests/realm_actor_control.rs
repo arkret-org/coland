@@ -35,6 +35,12 @@ async fn public_read_contracts_preserve_fourteen_native_authority_closures() {
     Box::pin(applet_authoring::native_read_evidence::run(database.pool())).await;
 }
 #[tokio::test]
+async fn bridge_bot_actor_resolution_binds_the_accepted_native_creation() {
+    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
+    Box::pin(applet_authoring::native_read_evidence::verify_bot_actor_read(database.pool())).await;
+}
+
+#[tokio::test]
 async fn bridge_ghost_external_tuple_is_unique_and_exact_creation_replays() {
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     Box::pin(applet_authoring::ghost_external_uniqueness(database.pool())).await;

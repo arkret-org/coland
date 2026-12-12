@@ -175,10 +175,37 @@ fn validate_original_addresses(value: &Value) {
     }
 }
 
+async fn bot_actor_read(pool: PgPool) {
+    realm_native_fixture::boxed_step(|| {
+        realm_native_fixture::run_bridge(pool, false, true, false, None)
+    })
+    .await;
+}
+
+pub async fn verify_bot_actor_read(pool: PgPool) {
+    let records = Arc::new(Mutex::new(BTreeMap::new()));
+    READ_EVIDENCE
+        .scope(records.clone(), bot_actor_read(pool))
+        .await;
+    let records = records.lock().unwrap();
+    let operation = arkret_wire::ServiceOperationId::EdgeAppletActorReadResolveV1;
+    let read = records.get(operation.as_str()).expect("real Bot lookup");
+    let creation = &read["accepted_originals"]["creation"]["event"];
+    assert_eq!(creation["payload"]["actor_role"], "bot");
+    assert_eq!(
+        read["response_body"]["actor_id"],
+        creation["payload"]["actor_id"]
+    );
+}
+
 pub async fn run(pool: PgPool) {
     let records = Arc::new(Mutex::new(BTreeMap::new()));
     READ_EVIDENCE
         .scope(records.clone(), async {
+            {
+                let bot = coland_storage_postgres::test_database::TestDatabase::lease().await;
+                bot_actor_read(bot.pool()).await;
+            }
             let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
             realm_native_fixture::boxed_step(|| realm_native_fixture::run(pool, false)).await;
             realm_native_fixture::boxed_step(|| realm_native_fixture::run(database.pool(), true))
